@@ -15,7 +15,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import {
+  adaptPluginNodeProcess,
+  cleanupPluginProcessCwd,
+  mergeMissingEnv,
+  pluginNodeEnvironment,
+  resolvePluginProcessCwd,
+} from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
@@ -715,11 +721,15 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       fork as never,
     );
 
+    const expectedCwd = resolvePluginProcessCwd();
+    expect(expectedCwd).not.toBe(os.tmpdir());
+    expect(expectedCwd).not.toBe('/plugins/demo');
+    expect(path.dirname(expectedCwd)).toBe(os.tmpdir());
     expect(fork).toHaveBeenCalledWith(
       expect.stringMatching(/nodeRuntimeWorkerProcess\.desktop\.js$/),
       ['/plugins/demo/node/worker.cjs'],
       expect.objectContaining({
-        cwd: os.tmpdir(),
+        cwd: expectedCwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         serviceName: 'cindy-ghost-node:demo',
         env: expect.objectContaining({
@@ -727,6 +737,7 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
         }),
       }),
     );
+    cleanupPluginProcessCwd();
     const forkOptions = fork.mock.calls[0][2] as { env: Record<string, string> };
     expect(forkOptions.env).not.toHaveProperty('CINDY_GHOST_DIR');
     expect(forkOptions.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
@@ -3439,6 +3450,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     let running = true;
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send, steerToAgent: async () => {}, abortSession: async () => {},
       isTurnRunning: () => running, isLiveTurnRunning: () => running,
       hasPendingInteraction: () => false, getAgentKind: () => 'codex', getSdkSessionId: async () => 'sdk',
@@ -3814,6 +3826,24 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     });
     return { broker, spawned, warn };
   }
+
+  it('counts a task engine for maintenance while it starts or stops, but not while its started session waits between turns', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(), false);
+    try {
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      await vi.waitFor(() => expect(spawned).toHaveLength(1));
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('spawn');
+      await starting;
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      spawned[0]!.proc.kill = () => true;
+      broker.stop('node-ghost');
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('exit', 0, null);
+      expect(broker.maintenanceActiveCount()).toBe(0);
+    } finally { broker.destroyAll(); }
+  });
 
   it.each(['retiring', 'unknown'] as const)('reports %s admission as stopped before allocating harness resources', async state => {
     const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),

@@ -483,10 +483,21 @@ function GhostCardCanvas({
     [renderedCardHtml],
   );
 
+  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
+  const canPersistHeight = persistHeight && !formFields;
+  const heightInputs = useRef({ callId, height, canPersistHeight });
+  const measurementSeq = useRef(0);
+  useLayoutEffect(() => {
+    heightInputs.current = { callId, height, canPersistHeight };
+    return () => { measurementSeq.current++; };
+  }, [callId, height, canPersistHeight, cardSrcDoc]);
+
   const measureHeight = useCallback(() => {
+    const seq = ++measurementSeq.current;
+    const { callId, height, canPersistHeight } = heightInputs.current;
     const doc = iframeRef.current?.contentDocument;
     const body = doc?.body;
-    if (!doc || !body) return;
+    if (!doc || !body || (!body.hasChildNodes() && doc.URL === 'about:blank')) return;
     const rectHeight = body.getBoundingClientRect().height;
     const h = Math.ceil(rectHeight > 0 ? rectHeight : body.scrollHeight);
     if (h <= 0) return;
@@ -498,11 +509,15 @@ function GhostCardCanvas({
     }
     setMeasuredHeight(clamped);
     pendingSettleRef.current = true;
-    if (persistHeight && !formFields && Math.abs(clamped - height) > 2) {
+    if (!canPersistHeight || Math.abs(clamped - height) <= 2) return;
+    const entry = getGhostCardEntry(callId);
+    queueMicrotask(() => {
+      if (measurementSeq.current !== seq || iframeRef.current?.contentDocument !== doc
+        || getGhostCardEntry(callId) !== entry) return;
       noteCardMeasuredHeight(callId, clamped);
       if (!remoteRef.current) window.electronAPI?.ghosts?.reportCardHeight?.(callId, clamped)?.catch(() => {});
-    }
-  }, [callId, height, formFields, persistHeight]);
+    });
+  }, []);
 
   const bindAudioSlot = useCallback(
     (slot: HTMLElement, url: string) => {
@@ -879,7 +894,6 @@ function GhostCardCanvas({
   }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
   attachClickBridgeRef.current = attachClickBridge;
 
-  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
   const initialDocumentRef = useRef(cardSrcDoc);
   const appliedSrcDocRef = useRef<string | null>(null);
   const syncSettingsButton = useCallback((doc: Document) => {

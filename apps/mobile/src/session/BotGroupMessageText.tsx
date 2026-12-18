@@ -3,11 +3,12 @@ import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActionSheetIOS, Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
+import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import { playHaptic } from '@/platform/haptics';
+import { showActionMenu } from '@/platform/chrome/showActionMenu';
 import { copyMessageText } from './messageActions';
 import { BotGroupLinkLongPressContext, useSuppressMessageLongPress } from './botGroupMessageGestureContext';
 import { HighlightedCodeText } from './HighlightedCodeText';
@@ -16,7 +17,7 @@ import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
 import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
@@ -28,6 +29,7 @@ import { buildMessageContentLayout } from './messageContentLayout';
 import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
 import { botGroupMentionMember, splitMobileBotGroupMentionSegments, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
 import { MarkdownBody, MessagePayloadModal, MessageHeavyContentVisibilityContext } from './MessageRenderer';
+import { lightboxImagesForPayload, isLightboxMediaKind } from './messageGallery';
 import { ImageLightbox } from './ImageLightbox';
 import type { MessagePayload } from './messagePayload';
 import { ChatFilePathContext } from './chatFilePathContext';
@@ -68,18 +70,23 @@ function useMentionTouchContext(context?: BotGroupMentionContext) {
         });
       }
   }, [onPress]);
-  const { members, mentions, serverBacked, allLabels, allBotsLabels, labels } = context ?? {};
+  const { members, mentions, serverBacked, allLabels, allBotsLabels, labels, selfMemberId, emphasize } = context ?? {};
   const anchored = useMemo(() => members && mentions && allLabels && allBotsLabels && labels
-    ? { members, mentions, serverBacked: !!serverBacked, allLabels, allBotsLabels, labels, onPress: anchoredPress }
-    : undefined, [members, mentions, serverBacked, allLabels, allBotsLabels, labels, anchoredPress]);
+    ? { members, mentions, serverBacked: !!serverBacked, allLabels, allBotsLabels, labels, selfMemberId, emphasize, onPress: anchoredPress }
+    : undefined, [members, mentions, serverBacked, allLabels, allBotsLabels, labels, selfMemberId, emphasize, anchoredPress]);
   return { ref: body, onTouchStart, context: anchored };
 }
 
 function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label?: string })[], styles: Styles, context?: BotGroupMentionContext, textStyle?: StyleProp<TextStyle>, selectable = true, onChildLongPress?: () => void): ReactNode {
   const Span = selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
   return segments.map((segment, index) => {
-    const member = segment.mention && context ? botGroupMentionMember(segment.label ?? segment.text, context) : undefined;
-    return <Span key={index} style={[textStyle, segment.mention && styles.mention]}
+    const label = segment.label ?? segment.text;
+    const member = segment.mention && context ? botGroupMentionMember(label, context) : undefined;
+    const tone = segment.mention && context && context.emphasize !== false
+      ? botGroupMentionTone(label, context.mentions, context.allLabels, context.allBotsLabels, member?.botId, context.selfMemberId)
+      : 'plain';
+    const mentionStyle = tone === 'self' ? styles.mentionSelf : tone === 'all' ? styles.mentionAll : styles.mention;
+    return <Span key={index} style={[segment.mention && mentionStyle, textStyle]}
       accessibilityRole={member ? 'link' : undefined}
       onPress={member ? event => { event.stopPropagation(); context?.onPress(member); } : undefined}
       onLongPress={member ? event => {
@@ -251,7 +258,7 @@ function renderBlock(
       return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
     case 'blockquote':
       return <View key={block.key} style={styles.quote}>
-        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
+        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context && { ...context, emphasize: false })}</MarkdownSelectableText>
       </View>;
     case 'list_item':
       return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * styles.text.fontSize }]}>
@@ -326,6 +333,9 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   const { t } = useTranslation();
   const tRef = useRef(t);
   tRef.current = t;
+  const { mode } = useTheme();
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
   const openLinkActionSheet = useCallback((url: string) => {
@@ -336,23 +346,33 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     const copyLabel = tr('interaction.inputHandoff.qr.copyLink');
     const cancelLabel = tr('session.common.cancel');
     const previewTitle = url.length > 96 ? `${url.slice(0, 95)}…` : url;
+    const runAction = (action: 'open' | 'copy') => {
+      if (action === 'open') void Linking.openURL(url).catch(() => undefined);
+      else void copyMessageText(url);
+    };
     const present = (dismiss: () => void) => {
-      const select = (buttonIndex: number) => {
-        dismiss();
-        if (buttonIndex === 0) void Linking.openURL(url).catch(() => undefined);
-        else if (buttonIndex === 1) void copyMessageText(url);
-      };
-      if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {
-        ActionSheetIOS.showActionSheetWithOptions(
-          { title: previewTitle, options: [openLabel, copyLabel, cancelLabel], cancelButtonIndex: 2 },
-          select,
-        );
+      if (Platform.OS === 'ios') {
+        const uiStyle = modeRef.current === 'dark' || modeRef.current === 'light' ? modeRef.current : undefined;
+        void showActionMenu({
+          title: previewTitle,
+          items: [
+            { key: 'open', label: openLabel },
+            { key: 'copy', label: copyLabel },
+          ],
+          cancelLabel,
+          ...(uiStyle ? { userInterfaceStyle: uiStyle } : {}),
+        }).then((result) => {
+          dismiss();
+          if (result.kind === 'action') runAction(result.key);
+        }, () => {
+          dismiss();
+        });
         return;
       }
       Alert.alert(previewTitle, undefined, [
-        { text: openLabel, onPress: () => select(0) },
-        { text: copyLabel, onPress: () => select(1) },
-        { text: cancelLabel, style: 'cancel', onPress: () => select(2) },
+        { text: openLabel, onPress: () => { dismiss(); runAction('open'); } },
+        { text: copyLabel, onPress: () => { dismiss(); runAction('copy'); } },
+        { text: cancelLabel, style: 'cancel', onPress: dismiss },
       ], { onDismiss: dismiss });
     };
     if (Platform.OS === 'ios' || Platform.OS === 'android') presentNativeActionMenu(present);
@@ -382,7 +402,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
       <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
-        <MessageHeavyContentVisibilityContext.Provider value={active && (!visibility || visible)}>
+        <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
               groupExternalLinks={richContent ? (interactive ? 'interactive' : 'static') : undefined}
@@ -391,8 +411,8 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
               onOpenPayload={next => {
                 if (next.kind === 'mermaid' || (next.kind === 'media' && /^https?:\/\//i.test(next.media.url))) setPayload(next);
               }} />
-            {payload?.kind === 'media' && payload.media.kind === 'image'
-              ? <ImageLightbox images={[{ key: messageKey ?? instanceKey, title: payload.title, url: payload.media.url, payload }]}
+            {payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind)
+              ? <ImageLightbox images={lightboxImagesForPayload([], payload)}
                   initialUrl={payload.media.url} onClose={() => setPayload(null)} />
               : payload ? <MessagePayloadModal payload={payload} onClose={() => setPayload(null)} /> : null}
           </ChatFilePathContext.Provider>
@@ -469,6 +489,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   tableText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
   tableHeaderText: { color: colors.textSecondary, fontWeight: fontWeight.medium },
   mention: { color: colors.groupMentionText },
+  mentionSelf: { color: colors.groupMentionSelfForeground, backgroundColor: colors.groupMentionSelfBackground, fontWeight: fontWeight.medium },
+  mentionAll: { color: colors.groupMentionText, backgroundColor: `${colors.groupMentionText}24`, fontWeight: fontWeight.medium },
 });
 
 const useGroupReadingStyles = createReadingStyles(makeStyles, ['text', 'inlineCode', 'markdownCodeText', 'tableText']);

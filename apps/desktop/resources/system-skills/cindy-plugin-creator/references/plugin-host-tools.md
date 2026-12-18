@@ -55,7 +55,7 @@
 | `computer` | `cindy_computer` | 本机窗口、键盘和鼠标工具 |
 | `ssh` | `cindy_ssh` | 已配置 SSH 连接与远程命令 |
 | `docs` | `cindy_docs` | 插件私有目录内的文档生成、转换与读取 |
-| `discovery` | `cindy_helper` | 查询执行宿主提供的服务与本插件声明 |
+| `discovery` | `cindy_helper` | 查询执行宿主提供的服务、本插件声明与同账号电脑列表（`host_services`、`host_devices`） |
 | `github` | `cindy_helper` | 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联 |
 
 各组在安装、更新确认和详情页展示。安装或更新确认是整体决定：接受即授予该版本 manifest 声明的全部已知能力，拒绝则不安装或不更新。已启用且整体安装批准有效的插件可直接调用已声明组，不另存分组批准，也没有补批入口。旧 receipt 中的分项批准字段读取时忽略，不迁移或清理数据。未知组按 Manifest v3 原样保存，当前宿主不支持。
@@ -213,6 +213,20 @@ const { scope, services } = JSON.parse(result.content.find(item => item.type ===
 `available:true` 只说明宿主已接入且允许使用该服务；外部账号、浏览器连接、驱动安装和系统权限仍由原工具检查。
 服务注册替换后目录重建，开关、声明和整体安装批准每次现查。Node Host 缺少生产调度器等服务时明确返回不可用。
 普通 Agent 使用同一个 helper 工具查询服务，不附插件批准字段。查询能力不会赋予安装、停用或撤销其他插件的权限。
+
+### 发现同账号电脑（`host_devices`）
+
+声明 `agent.hostTools:['discovery']` 且整体安装批准有效后，无需另申 `history` 即可只读发现同账号电脑列表：
+
+```js
+const result = await cindy.host.call('cindy_helper', 'host_devices', {});
+const { devices, crossDeviceAvailable } = JSON.parse(result.content.find(item => item.type === 'text').text);
+```
+
+- `devices[]` 含本机（`deviceId:'local'`、`local:true`）及同账号其他电脑的精确 `deviceId`、`deviceName`、`online`、`available`；不可用时附 `unavailableReason`（`REMOTE_DEVICE_OFFLINE` 或 `REMOTE_DISABLED`）。
+- 返回的 `deviceId` 可直接传给各已获准宿主工具（如 `usage`、`history`、`settings`、`github`、`control`）的 `device` 参数，跨设备执行沿用目标电脑现有的远程控制前提。
+- 未登录 Cindy 云账号或宿主未接设备目录时，仍返回本机项并标注 `crossDeviceAvailable:false`。
+- 列表不含手机、SSH 主机、跨账号或共享任务访客；不会开启远程控制，也不读取目标电脑的数据。实际跨机调用仍须在失败或离线时按局部结果处理，不能把已返回设备的合计当作全部设备总数。
 
 ## 查询 GitHub PR 与任务关联
 

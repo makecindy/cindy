@@ -1,5 +1,11 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
+import { newRuntimeState, translateSdkMessage } from '../../../../../../packages/maker-core/src/agents/claude-code/translator';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
+import { UsageTracker } from '../../../../../../packages/maker-core/src/agents/shared/usage-tracker';
+import type { AgentEvent } from '@cindy/maker-core';
+import { relayRunFailureOf } from '../../remote-agent/host/groupRelay';
+import { decideProviderGroupFailure, mixedPoolRecoveryDisposition } from '../failurePolicy';
 import { readTurnUsageResetAt } from '../../goal-host/usageLimit';
 import { createAutomaticContinueEligibility, type CompanionFailoverSnapshot } from '../../maker-ipc/automaticContinueEligibility';
 
@@ -193,6 +199,46 @@ describe('companion group failover eligibility', () => {
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
     return { ...h, companion, state, eligibility, eligibilityDeps: deps };
   }
+
+  it('keeps a Claude sign-in refusal on the original session even with another connected member', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'assistant', error: 'invalid_request', apiError: 'stored_login_refused',
+      apiErrorParams: { refusal: 'session_owner_profile', account: 'private-account', organization: 'private-org' },
+      message: { content: [{ type: 'text', text: 'private-account' }] },
+    }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    expect(JSON.stringify(relayed)).not.toContain('private-');
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
+    await h.service.onTurnError('s1', failure, 1);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
 
   it.each(['canonical', 'thread'])('relocates a failed %s input once without scheduling quota recovery', async role => {
     const h = companionHarness(role);
@@ -1645,6 +1691,33 @@ describe('switching accounts between messages to balance quota', () => {
     return { ...h, usage };
   }
 
+  it('waits for the prompt cache to expire before suggesting a quota move', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+    h.row.lastTurnEndedAt = h.deps.now() - 5 * 60_000;
+    expect(await h.service.rebalanceSuggestion('s1')).toMatchObject({ kind: 'auto', memberKey: MINI.key });
+  });
+
+  it('discards an accepted quota move when a turn has just warmed the cache', async () => {
+    const h = paced();
+    expect(await h.service.rebalanceDecision('s1', MINI.key, false, 'message-a')).toBe(true);
+    h.row.lastTurnEndedAt = h.deps.now();
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+  });
+
+  it('still fails over from an exhausted account with a warm prompt cache', async () => {
+    const h = paced();
+    h.row.lastTurnEndedAt = h.deps.now() - 70_000;
+    h.usage.local.fiveHour = { utilization: 100, resetsAt: 3_000 };
+    await h.service.beforeSend('s1', { clientId: 'message-a' });
+    expect(h.row.agentDeviceId).toBe('mini');
+    expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
+  });
+
   it('does not suggest moving for quota unless the group picks by expiring quota', async () => {
     const h = harness({ members: [LOCAL, MINI], usage: paceUsage(1_000_000), strategy: 'order' });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
@@ -2056,6 +2129,30 @@ describe('onTurnError for a shared user (the sharer’s group picks the computer
     },
   );
 
+  it.each(['none', 'stale', 'current'] as const)(
+    'prepares a quota reopen without probing the direct Host (%s offer)', async mode => {
+      const h = guestHarness();
+      const requestSwitch = vi.fn(async () => 'token-direct-aaaaaaaaaaaa');
+      const service = createProviderGroupService({ ...h.deps, guestSwitch: h.guestSwitch,
+        directGuestSession: () => ({
+          ownerRoute: SHARE_ROUTE, requestSwitch,
+          captureRecovery: () => ({ ownerRoute: SHARE_ROUTE, requestSwitch, isCurrent: () => true }),
+        }),
+      });
+      if (mode !== 'none') h.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');
+      if (mode === 'stale') h.tick(PROVIDER_GROUP_SWITCH_OFFER_TTL_MS + 1);
+
+      const recovery = await service.prepareGuestStartSwitch('s1', { offerOnly: true });
+      try {
+        expect(recovery?.isCurrent() ?? false).toBe(mode === 'current');
+        expect(h.guestSwitch.takeForOpen('s1')).toBe(mode === 'current' ? 'token-aaaaaaaaaaaaaaaa' : undefined);
+        expect(requestSwitch).not.toHaveBeenCalled();
+      } finally {
+        recovery?.dispose();
+      }
+    },
+  );
+
   it('ignores a stale token, a token the user already took over from, and failures any computer would hit', async () => {
     const stale = guestHarness();
     stale.guestSwitch.offer('s1', 'token-aaaaaaaaaaaaaaaa');
@@ -2450,6 +2547,17 @@ describe('supplier process restart', () => {
 });
 
 describe('local multi-account pool failover', () => {
+  it.each([true, false])('checks unbound local Codex usage limits for an orphaned account (replacement: %s)', async available => {
+    const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6', sdkSessionId: 'old' } });
+    const readAccountSwitch = vi.fn(async () => available ? 'local#openai:default' : null);
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch });
+    const signals = { codexErrorInfo: 'usageLimitExceeded' };
+    await service.onTurnError('s1', signals, 7);
+    expect(readAccountSwitch).toHaveBeenCalledExactlyOnceWith('s1', true);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(available ? 1 : 0);
+    expect(h.deps.fallback).toHaveBeenCalledTimes(available ? 0 : 1);
+  });
+
   it.each([
     ['mixed', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
     ['pure-subscription', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }],
@@ -2524,6 +2632,107 @@ describe('local multi-account pool failover', () => {
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
+  });
+
+  it.each([
+    ['usage-limit', { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" }],
+    ['auth', { sdkError: 'authentication_failed', message: 'OAuth token expired' }],
+  ] as const)(
+    'immediately switches to a sibling account in a pure-subscription local pool on mid-turn %s',
+    async (_cause, signals) => {
+      const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+      const readAccountSwitch = vi.fn(async () => 'local#anthropic:default');
+      const commitExternalAutomaticRecovery = vi.fn();
+      const notHandled = vi.fn(() => true);
+      const accountsExhausted = vi.fn(() => true);
+      const fallback = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readGroup: () => null,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => false,
+        isLocalSubscriptionMultiAccountTurn: () => true,
+        commitExternalAutomaticRecovery,
+      });
+      expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+      await service.onTurnError('s1', signals, 7, { notHandled, accountsExhausted, fallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({ attempt: 1 }));
+      expect(h.deps.continueSession.mock.calls[0]).toHaveLength(3);
+      expect(notHandled).not.toHaveBeenCalled();
+      expect(accountsExhausted).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('hands a pure-subscription local pool usage-limit back to quota wait when no sibling account is available', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const readAccountSwitch = vi.fn(async () => null);
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+    await service.onTurnError('s1', signals, 7, { notHandled, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(notHandled).not.toHaveBeenCalled();
+    expect(beforeFallback).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledWith(7, { accountSwitchChecked: true });
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  it('releases recovery budget and transfers to Smart Routing on pure-subscription usage-limit when no sibling can take over', async () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const order: string[] = [];
+    const readAccountSwitch = vi.fn(async () => null);
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    const beforeFallback = vi.fn();
+    const fallback = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch,
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => true,
+      releaseExternalAutomaticRecovery,
+      commitExternalAutomaticRecovery,
+    });
+    const signals = { sdkError: 'rate_limit', message: "You've hit your 5-hour limit · resets 1:30pm" };
+    await service.onTurnError('s1', signals, 7, { accountsExhausted, beforeFallback, fallback });
+    expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+    expect(accountsExhausted).toHaveBeenCalledWith(7);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('does not claim mid-turn usage-limit recovery for a single-account local subscription turn', () => {
+    const h = harness({ row: { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } });
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => null,
+      readAccountSwitch: vi.fn(async () => 'local#anthropic:default'),
+      isLocalAccountPoolTurn: () => false,
+      isLocalSubscriptionMultiAccountTurn: () => false,
+    });
+    expect(service.mayHandleTurnError('s1', {
+      sdkError: 'rate_limit',
+      message: "You've hit your 5-hour limit · resets 1:30pm",
+    })).toBe(false);
   });
 });
 

@@ -1,10 +1,17 @@
-import { link, symlink, mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { link, symlink, mkdtemp, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureSshAgentSession, captureSshKeySelection, createSshKeyOperations } from '../sshKeyOperationsCore.js';
 import { selectDesktopCodexAuth, sshCodexAuthActions } from '../sshCodexAuthCore.js';
 import { buildInstallCommand, listLocalSshKeys } from '../ssh-keys.js';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => ({ ...logger.createLogger(scope), warn }) };
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -50,6 +57,34 @@ async function setup() {
 }
 
 describe('SSH public key selection and agent admission', () => {
+  it('keeps the 4096-byte key selectable when a longer key and unrelated changes share the directory', async () => {
+    const f = await setup();
+    const boundaryPath = path.join(f.directory, 'boundary');
+    const oversizedPath = path.join(f.directory, 'oversized');
+    const boundaryContent = f.publicMarker.padEnd(4096, 'x');
+    const removed = path.join(f.directory, 'known_hosts.old');
+    const added = path.join(f.directory, 'known_hosts');
+    await writeFile(boundaryPath, 'inert private fixture');
+    await writeFile(boundaryPath + '.pub', boundaryContent);
+    await writeFile(oversizedPath, 'inert private fixture');
+    await writeFile(oversizedPath + '.pub', boundaryContent + 'x');
+    await writeFile(removed, 'inert file');
+    await utimes(f.directory, 1, 1);
+    const api = createSshKeyOperations({
+      directory: f.directory, list: listLocalSshKeys, generate: f.generate, load: f.agent,
+      captureAgent: () => () => {
+        unlinkSync(removed);
+        writeFileSync(added, 'unrelated change');
+        throw Error('fake agent offline');
+      },
+    });
+    const listed = await api.list(f.document, f.check);
+    expect(await readFile(added, 'utf8')).toBe('unrelated change');
+    expect(listed.keys.map(key => key.pubkeyPath).sort()).toEqual([boundaryPath + '.pub', f.pub].sort());
+    expect(await api.read(f.document, boundaryPath + '.pub', f.check)).toBe(boundaryContent);
+    expect(() => api.checkPublic(f.document, oversizedPath + '.pub', f.check)).toThrow('PRECONDITION_FAILED');
+  });
+
   it.each(['public file', 'directory', 'private file', 'other document'])('rejects a changed %s before loading the key', async change => {
     const f = await setup();
     expect(await f.api.read(f.document, f.pub, f.check)).toBe(f.publicMarker);
@@ -126,6 +161,31 @@ describe('SSH public key selection and agent admission', () => {
 });
 
 describe('linked SSH resources', () => {
+  it('logs only the failing stage and a safe code when Codex login cannot be read or confirmed', async () => {
+    warn.mockClear();
+    const failure = Object.assign(new Error('private login material'), { code: 'ECONNRESET' });
+    const inspect = vi.fn().mockRejectedValue(new Error('private probe response'));
+    const restart = vi.fn();
+    const actions = sshCodexAuthActions({ id: 'private host', async exec(_command, options) {
+      options?.beforeDispatch?.();
+      throw failure;
+    } }, () => {}, {
+      async select() {
+        return { current() {}, async publish(host) { await host.exec('fixture publish'); } };
+      },
+      inspect, restart,
+    });
+
+    await expect(actions.check()).rejects.toThrow('[SSH_EXEC_FAILED] Could not check the remote Codex login');
+    await expect(actions.sync()).rejects.toThrow('[RESULT_UNKNOWN] The original SSH connection did not confirm the update');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      ['Codex login check failed stage=inspect code=UNKNOWN'],
+      ['Codex login sync failed stage=publish code=ECONNRESET'],
+    ]);
+  });
+
   it.each(['symlink', 'hardlink'])('checks and syncs the shared %s and refuses a replaced binding', async topology => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'fixture-shared-login-'));
     roots.push(root);

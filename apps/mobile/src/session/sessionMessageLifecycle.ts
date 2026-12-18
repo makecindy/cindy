@@ -67,9 +67,10 @@ export function createSessionMessageLifecycleController() {
   };
 
   const schedulePendingReclaim = (sessionId: string): void => {
-    const state = stateFor(sessionId);
+    const state = states.get(sessionId);
     if (
-      state.reclaimScheduled
+      !state
+      || state.reclaimScheduled
       || state.visible
       || state.pendingReclaim === null
       || hasWork(state)
@@ -128,42 +129,38 @@ export function createSessionMessageLifecycleController() {
     },
 
     capture(sessionId: string): SessionMessageAuthority {
-      const state = stateFor(sessionId);
-      return { sessionId, generation: state.generation };
+      return { sessionId, generation: states.get(sessionId)?.generation ?? 0 };
     },
 
     captureUnentered(sessionId: string): SessionMessageUnenteredAuthority {
-      const state = stateFor(sessionId);
-      return { sessionId, generation: state.generation, resetEpoch };
+      return { sessionId, generation: states.get(sessionId)?.generation ?? 0, resetEpoch };
     },
 
     canCommit(authority: SessionMessageAuthority | null | undefined): boolean {
       if (!authority) return false;
-      const state = stateFor(authority.sessionId);
-      return state.visible && state.generation === authority.generation;
+      const state = states.get(authority.sessionId);
+      return state?.visible === true && state.generation === authority.generation;
     },
 
     canCommitUnentered(
       authority: SessionMessageUnenteredAuthority | null | undefined,
     ): boolean {
       if (!authority || authority.resetEpoch !== resetEpoch) return false;
-      const state = stateFor(authority.sessionId);
-      return !state.visible
-        && state.generation === 0
-        && state.generation === authority.generation;
+      const state = states.get(authority.sessionId);
+      return !state?.visible && (state?.generation ?? 0) === 0 && authority.generation === 0;
     },
 
     isVisible(sessionId: string): boolean {
-      return stateFor(sessionId).visible;
+      return states.get(sessionId)?.visible === true;
     },
 
     hasEntered(sessionId: string): boolean {
-      return stateFor(sessionId).generation > 0;
+      return (states.get(sessionId)?.generation ?? 0) > 0;
     },
 
     getSnapshot(sessionId: string): string {
-      const state = stateFor(sessionId);
-      return `${state.generation}:${state.visible ? 1 : 0}`;
+      const state = states.get(sessionId);
+      return `${state?.generation ?? 0}:${state?.visible ? 1 : 0}`;
     },
 
     subscribe(listener: () => void): () => void {
@@ -172,7 +169,8 @@ export function createSessionMessageLifecycleController() {
     },
 
     hasLocalWork(sessionId: string): boolean {
-      return hasWork(stateFor(sessionId));
+      const state = states.get(sessionId);
+      return state !== undefined && hasWork(state);
     },
 
     acquireWork(sessionId: string, active = false): SessionMessageWorkLease {

@@ -1,4 +1,4 @@
-import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
+import type { Cache, Client } from '@larksuiteoapi/node-sdk';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
 export interface FeishuRequestGuard {
@@ -20,10 +20,27 @@ function safeCode(value: unknown): number | undefined {
 
 type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
 
-export function missingCardWritePermission(body?: FeishuFailureBody): boolean {
+export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
-  return body?.code === 99991672 && Array.isArray(violations) &&
-    violations.some(item => item?.subject === 'cardkit:card:write');
+  if (body?.code !== 99991672 || !Array.isArray(violations)) return [];
+  const scopes = new Set<string>();
+  for (const item of violations.slice(0, 64)) {
+    const subject: unknown = item?.subject;
+    if (typeof subject === 'string' && subject.length <= 128 &&
+        /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/.test(subject)) scopes.add(subject);
+  }
+  return [...scopes];
+}
+
+function safeFailureBody(body?: FeishuFailureBody) {
+  const permissions = missingFeishuPermissions(body);
+  return {
+    code: safeCode(body?.code),
+    msg: platformFailure,
+    ...(permissions.length > 0 && {
+      error: { permission_violations: permissions.map(subject => ({ subject })) },
+    }),
+  };
 }
 
 async function redactFailure<R>(request: Promise<R>): Promise<R> {
@@ -48,16 +65,18 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),
-        data: {
-          code: safeCode(response.data?.code), msg: platformFailure,
-          ...(missingCardWritePermission(response.data) && { error: { permission_violations: [{ subject: 'cardkit:card:write' }] } }),
-        },
+        data: safeFailureBody(response.data),
       },
     });
   }
-  if (result && typeof result === 'object' && 'msg' in result) {
+  if (result && typeof result === 'object') {
     const code = 'code' in result ? safeCode(result.code) : undefined;
-    return { ...result, ...('code' in result && { code }), msg: code === 0 ? '' : platformFailure };
+    if (code === 99991672) {
+      return safeFailureBody(result as FeishuFailureBody) as R;
+    }
+    if ('msg' in result) {
+      return { ...result, ...('code' in result && { code }), msg: code === 0 ? '' : platformFailure };
+    }
   }
   return result;
 }
@@ -125,6 +144,7 @@ export function createFeishuRestHttp(
 
 const tenantTokenPath = '/open-apis/auth/v3/tenant_access_token/internal';
 const messagePath = '/open-apis/im/v1/messages';
+const messageDetailPath = /^\/open-apis\/im\/v1\/messages\/[^/]+$/;
 const replyPath = /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/;
 
 function isFeishuTenantTokenRejection(body: unknown): boolean {
@@ -137,6 +157,7 @@ function isFeishuTenantTokenHttpRejection(error: unknown): boolean {
 }
 
 export function createFeishuTenantRest(
+  sdk: Pick<typeof import('@larksuiteoapi/node-sdk'), 'CTenantAccessToken'>,
   createHttp: () => HttpInstance,
   getCurrentToken: () => Promise<string | undefined>,
 ): { cache: Cache; httpInstance: HttpInstance } {
@@ -150,11 +171,11 @@ export function createFeishuTenantRest(
 
   const cache: Cache = {
     async get(key) {
-      if (key !== CTenantAccessToken || !cached) return undefined;
+      if (key !== sdk.CTenantAccessToken || !cached) return undefined;
       return cached.expiresAt === undefined || cached.expiresAt > Date.now() ? cached.value : undefined;
     },
     async set(key, value, expiresAt) {
-      if (key !== CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
+      if (key !== sdk.CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
       cached = { value, expiresAt };
       exchange = undefined;
       return true;
@@ -169,7 +190,8 @@ export function createFeishuTenantRest(
     const method = opts.method?.toUpperCase();
     const history = path === messagePath && method === 'GET';
     const send = method === 'POST' && (path === messagePath || replyPath.test(path));
-    const used = (history || send) && cached && opts.headers?.Authorization === 'Bearer ' + cached.value
+    const detail = method === 'GET' && messageDetailPath.test(path);
+    const used = (history || send || detail) && cached && opts.headers?.Authorization === 'Bearer ' + cached.value
       ? cached : undefined;
 
     async function onRejection<R>(original: () => R): Promise<R> {
@@ -194,7 +216,10 @@ export function createFeishuTenantRest(
   return {
     cache,
     httpInstance: {
-      request: opts => request(opts, true),
+      request: opts => {
+        const { retryHistoryToken, ...requestOpts } = opts as RequestOptions & { retryHistoryToken?: boolean };
+        return request(requestOpts, retryHistoryToken !== false);
+      },
       post: async <T, R = T, D = unknown>(url: string, data?: D, opts?: RequestOptions): Promise<R> => {
         if (!url.endsWith(tenantTokenPath)) return http().post<T, R>(url, data, opts);
         if (exchange) return exchange.result as Promise<R>;

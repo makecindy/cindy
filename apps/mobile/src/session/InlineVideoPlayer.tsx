@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { Play } from 'lucide-react-native';
+import { Maximize2, Play } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { VideoDownloadButton } from './VideoDownloadButton';
 import { NativeVideoPlayer } from './NativeVideoPlayer';
 import { ChatMediaTint } from './ChatMediaTint';
-import { useMessageHistoryActive } from './messageHistoryActivity';
+import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
+import { startMessageMediaOpen, type MessageImageOpen } from './messageImageOpen';
 import { videoCompatForPlatform } from './videoCompat';
 
 export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen }: {
@@ -33,22 +34,43 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const promote = useRef<(() => void) | undefined>(undefined);
+  const timing = useRef<MessageImageOpen | undefined>(undefined);
+  const streaming = useRef(false);
   const releaseSource = useRef<(() => void) | undefined>(undefined);
-  const active = visible && focused && historyActive && foreground;
+  const row = useContext(FullscreenVideoRow);
+  const pin = useContext(PinFullscreenVideo);
+  const [fullscreen, setFullscreen] = useState(false);
+  const covered = useContext(InlinePreviewCovered);
+  const active = (visible || fullscreen) && focused && historyActive && foreground;
+  useLayoutEffect(() => {
+    if (fullscreen && row && source) return pin?.(row);
+  }, [fullscreen, pin, row, source]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    return () => { subscription.remove(); pending.current?.abort(); releaseSource.current?.(); };
+    return () => { subscription.remove(); pending.current?.abort(); timing.current?.record('left'); releaseSource.current?.(); };
   }, []);
   useEffect(() => {
     if (!active) {
       pending.current?.abort(); pending.current = null; setLoading(false);
+      if (!source || started || streaming.current) timing.current?.record('left');
       if (!source) setStarted(false);
+      if (streaming.current && !started) {
+        releaseSource.current?.();
+        releaseSource.current = undefined;
+        streaming.current = false;
+        setSource(null);
+      }
     }
-  }, [active, source]);
+  }, [active, source, started]);
 
-  const prepare = useCallback(async () => {
+  const prepare = useCallback(async (front = false) => {
     if (pending.current) return;
     const controller = new AbortController();
+    const open = startMessageMediaOpen('video', !front);
+    timing.current = open;
+    open.request();
+    promote.current = undefined;
     pending.current = controller;
     setLoading(true);
     try {
@@ -66,8 +88,11 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         const videoCompat = videoCompatForPlatform(url, platform) ?? videoCompatForPlatform(label, platform);
         const media = await resolve(
           { kind: 'video', url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
-          { front: false, signal: controller.signal },
+          { front, prefetch: !front, signal: controller.signal, imageOpen: open,
+            onQueued: moveToFront => { if (!controller.signal.aborted) promote.current = moveToFront; } },
         );
+        if (controller.signal.aborted) return;
+        streaming.current = !!media.isAvailable;
         if (!media.previewable || !media.mimeType.startsWith('video/')) throw new Error('Not video');
         next = media.url;
         nextMime = media.mimeType;
@@ -76,13 +101,14 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       if (!controller.signal.aborted) {
         releaseSource.current?.();
         releaseSource.current = protectLocalFile?.();
+        open.ready();
         setMimeType(nextMime);
         setSource(next);
       }
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (!controller.signal.aborted) { open.record('failed'); setFailed(true); }
     } finally {
-      if (pending.current === controller) { pending.current = null; setLoading(false); }
+      if (pending.current === controller) { promote.current = undefined; pending.current = null; setLoading(false); }
     }
   }, [label, resolve, url]);
   const canPreparePreview = isDirectPreviewableMediaUrl(url) || /^(?:cindy-(?:remote-)?media|xdt-video):\/\//i.test(url);
@@ -97,10 +123,10 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     <View style={[frame, { backgroundColor: colors.surface }]}>
     {source ? <View pointerEvents={started ? 'auto' : 'none'} accessibilityElementsHidden={!started}
       importantForAccessibility={started ? 'auto' : 'no-hide-descendants'}>
-      <NativeVideoPlayer key={source} url={source} visible={active} autoPlay={started} nativeControls={started}
-        onVideoSize={setVideoSize}
+      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} nativeControls={started}
+        onFullscreenChange={setFullscreen} timing={timing.current} onVideoSize={setVideoSize}
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
-        onError={() => { releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
+        onError={() => { setFullscreen(false); timing.current?.record('failed'); releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
     </View> : null}
     {source && !started ? <ChatMediaTint /> : null}
     {!started || !source ? <Pressable accessibilityRole="button"
@@ -108,7 +134,10 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       testID="message.inlineVideoPlay" onPress={() => {
         if (failed) { onOpen?.(); return; }
         setStarted(true);
-        if (!source) void prepare();
+        if (pending.current || source) {
+          timing.current?.record('tap');
+          promote.current?.();
+        } else void prepare(true);
       }} style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', gap: spacing.sm }]}>
       <View style={{ width: 56, height: 56, borderRadius: radius.pill, backgroundColor: colors.mediaPlayBackground, alignItems: 'center', justifyContent: 'center' }}>
         <Play size={iconSize.lg} strokeWidth={iconStroke.regular} color={colors.mediaPlayForeground} fill={colors.mediaPlayForeground} />
@@ -121,6 +150,21 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       </View> : null}
     </Pressable> : null}
     </View>
-    {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active} /> : null}
+    {source || onOpen ? (
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', maxWidth: previewWidth }}>
+        {onOpen ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t('message.attachmentPreview.open')}
+            onPress={onOpen} testID="message.inlineVideoPreview"
+            style={({ pressed }) => ({ minHeight: 44, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center',
+              justifyContent: 'center', gap: spacing.sm, borderRadius: radius.pill, backgroundColor: pressed ? colors.surfaceChip : undefined })}>
+            <Maximize2 size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textPrimary} />
+            <Text style={{ fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, color: colors.textPrimary }}>
+              {t('message.attachmentPreview.open')}
+            </Text>
+          </Pressable>
+        ) : null}
+        {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active} /> : null}
+      </View>
+    ) : null}
   </View>;
 }

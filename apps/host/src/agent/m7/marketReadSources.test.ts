@@ -111,6 +111,8 @@ async function routeFor(t: TestContext, entry: HostIpcEntry, binding: HostIpcBin
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
     assert.equal(typeof ticket, 'string');
+    const target = route.authenticatedDocument(id, doc, owner);
+    assert.ok(target);
     const cancel = new AbortController();
     requestSignal = cancel.signal;
     beforeSend = async () => {

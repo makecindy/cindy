@@ -7,6 +7,10 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 
 const state = vi.hoisted(() => ({
   scope: '',
+  share: () => {},
+  download: vi.fn(),
+  exportUrl: vi.fn(),
+  focused: true,
   listDir: vi.fn(),
   exportRemoteFile: vi.fn(),
   fetchRemoteAbsFileToMedia: vi.fn(),
@@ -40,10 +44,11 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios' },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    FlatList: (props: { data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode }) =>
+    FlatList: (props: { ListHeaderComponent?: ReactNode; data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode }) =>
       createElement(
         'div',
         null,
+        props.ListHeaderComponent,
         props.data.map((item, index) => createElement('div', { key: index }, props.renderItem({ item, index }))),
       ),
   };
@@ -59,7 +64,8 @@ vi.mock('expo-router', () => {
     Stack: { Screen: () => null },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
-    useIsFocused: () => true,
+    useNavigation: () => router,
+    useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
 });
@@ -125,12 +131,12 @@ vi.mock('@/session/remoteAbsFileFetch', () => ({
   fetchRemoteAbsFileToMedia: state.fetchRemoteAbsFileToMedia,
 }));
 vi.mock('@/session/fileBrowserExport', () => ({
-  exportRemoteFileToUrl: () => Promise.resolve(''),
+  exportRemoteFileToUrl: state.exportUrl,
   exportRemoteFile: state.exportRemoteFile,
 }));
 vi.mock('@/session/HtmlFileReader', () => ({ HtmlSnapshotReader: () => null }));
 vi.mock('@/session/HtmlPreviewLoading', () => ({ HtmlPreviewLoading: () => null }));
-vi.mock('@/session/HtmlBrowserChrome', () => ({ HtmlBrowserChrome: () => null }));
+vi.mock('@/session/HtmlBrowserChrome', () => ({ HtmlBrowserChrome: ({ onShare }: any) => { state.share = onShare; return null; } }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({ HtmlWebsiteBrowser: () => null }));
 vi.mock('@/session/mobileHtmlPreview', () => ({ prepareMobileHtmlPreview: () => Promise.resolve(null) }));
 vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({ preview: null, error: null, foreground: true, retry: () => {}, onNavigationStateChange: () => {} }) }));
@@ -158,7 +164,7 @@ vi.mock('@/session/NativeVideoPlayer', () => ({
 }));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn(), retainRemoteFilePreview: vi.fn() }));
+vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: state.download, retainRemoteFilePreview: vi.fn() }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
@@ -178,10 +184,13 @@ beforeEach(() => {
     return 0;
   });
   state.scope += 'av';
+  state.focused = true;
   state.listDir.mockImplementation(() => new Promise(() => {}));
   state.exportRemoteFile.mockReset();
   state.fetchRemoteAbsFileToMedia.mockReset();
   state.nativePlayer = null;
+  state.download.mockReset().mockResolvedValue('file:///shared');
+  state.exportUrl.mockReset().mockResolvedValue('file:///original');
   state.webPlayer = null;
   state.params = { sessionId: 'task', deviceId: 'device', relPath: 'clips/drizzle-cross.webm' };
   host = document.createElement('div');
@@ -345,4 +354,46 @@ describe('AvPreviewPage iOS WebM transcoding and retry lifecycle', () => {
     expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
     expect(state.exportRemoteFile.mock.calls[2]?.[0]).toMatchObject({ skipCache: true });
   });
+});
+
+it('releases adjacent players while a covered file browser retains the selected video', async () => {
+  const release = vi.fn();
+  storeCachedListing(state.scope, '/repo', 'clips', ['drizzle-cross.webm', 'next.webm'].map(name => ({
+    name, relPath: 'clips/' + name, type: 'file', size: 120_000, mtimeMs: 11,
+  })));
+  state.exportRemoteFile.mockImplementation(async () => ({
+    url: 'http://127.0.0.1:41000/stream/' + state.exportRemoteFile.mock.calls.length,
+    mimeType: 'video/mp4', size: 90000, isAvailable: () => true, protectLocalFile: () => release,
+  }));
+  const render = async (focused: boolean) => {
+    state.focused = focused;
+    await act(async () => root.render(<Screen />));
+  };
+  await render(true);
+  expect(state.exportRemoteFile).toHaveBeenCalledTimes(2);
+  await render(false);
+  expect(release).toHaveBeenCalledTimes(1);
+  await render(true);
+  expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
+  await act(async () => root.render(null));
+  expect(release).toHaveBeenCalledTimes(3);
+});
+
+it.each(['mp4', 'webm'])('shares the active video bytes only for an unconverted %s preview', async ext => {
+  const name = 'movie.' + ext;
+  state.params.relPath = 'clips/' + name;
+  storeCachedListing(state.scope, '/repo', 'clips', [
+    { name, relPath: state.params.relPath, type: 'file', size: 100000, mtimeMs: 13 },
+  ]);
+  const release = vi.fn();
+  const stream = 'http://127.0.0.1:41000/playback';
+  state.exportRemoteFile.mockResolvedValue({
+    url: stream, mimeType: 'video/mp4', isAvailable: () => true, protectLocalFile: () => release,
+  });
+  await act(async () => { root.render(<Screen />); });
+  await act(async () => { state.share(); });
+  await vi.waitFor(() => expect(state.download).toHaveBeenCalledOnce());
+  expect(state.download.mock.calls[0][0]).toBe(ext === 'mp4' ? stream : 'file:///original');
+  expect(state.exportUrl).toHaveBeenCalledTimes(ext === 'mp4' ? 0 : 1);
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(ext === 'mp4' ? 1 : 0));
 });

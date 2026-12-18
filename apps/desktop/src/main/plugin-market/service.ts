@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -1789,7 +1790,7 @@ export class PluginMarketService {
       : { entries: [], unavailableSourceNames: [] };
     assertCurrent();
     const isInstalled = (item: PluginMarketItem) => item.installState === 'installed' || item.installState === 'update-available';
-    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.whenToUse ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
     let custom = this.projectCustomItems(discovery.entries, local).filter(item => matches(item) && (!input.excludeInstalled || !isInstalled(item)));
     const items: PluginMarketItem[] = [];
     let counts: PluginMarketCounts | null = null;
@@ -3450,7 +3451,9 @@ export class PluginMarketService {
     includeReadme = false,
   ): Promise<PluginMarketDetail> {
     return this.runForOwner(async (owner) => {
-      const iconProjectionGeneration = this.customIconProjectionGeneration;
+      const iconProjectionGeneration = this.ports.desktopEffects
+        ? this.customIconProjectionGeneration
+        : this.nextCustomIconProjectionGeneration();
       const manager = marketOperation() ? this.readOnlySources(owner) : this.sourceManagerForOwner(owner);
       return manager.withDiscoveredSource(ref.marketName, async (discovered) => {
         if (!discovered.result.ok) {
@@ -4029,6 +4032,7 @@ export class PluginMarketService {
         : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
+    const whenToUse = stripDirectionalControls(plugin.manifest.whenToUse ?? '').trim();
     return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
@@ -4038,6 +4042,7 @@ export class PluginMarketService {
         plugin.manifest.description != null
           ? stripDirectionalControls(plugin.manifest.description)
           : null,
+      ...(whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { whenToUse } : {}),
       author:
         plugin.manifest.author != null ? stripDirectionalControls(plugin.manifest.author) : null,
       scope: 'public',
@@ -4711,6 +4716,7 @@ export class PluginMarketService {
       ...deliveryNamespaceFields(target),
       name: plugin.name,
       description: plugin.description,
+      ...(plugin.whenToUse ? { whenToUse: plugin.whenToUse } : {}),
       author,
       ...(plugin.scope === 'public' && plugin.marketCategory ? { marketCategory: plugin.marketCategory } : {}),
       ...(plugin.scope === 'public' && plugin.publisherKind !== undefined ? { publisherKind: plugin.publisherKind } : {}),

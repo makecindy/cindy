@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => {
       listeners.delete(channel);
     }),
     hasSwitch: vi.fn(() => true),
+    trackIsolatedRenderer: vi.fn(),
   };
 });
 
@@ -77,6 +78,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererEvent: () => true,
   isTrustedAppRendererWindow: () => true,
 }));
+vi.mock('../../lifecycle.js', () => ({ trackIsolatedRenderer: mocks.trackIsolatedRenderer }));
 vi.mock('../../menubar/settingsStore.js', () => ({
   sanitizeMenubarSettingsPatch: (v: unknown) => v,
 }));
@@ -214,6 +216,13 @@ describe('WindowsQuotaPanel anchor pinning', () => {
     mocks.setCursor({ x: 200, y: 150 });
     panel.toggle();
     expect(win.getBounds().x).toBeLessThan(400);
+  });
+
+  it('tracks the quota panel renderer as isolated', () => {
+    panel.prewarm();
+    const win = mocks.getWin()!;
+
+    expect(mocks.trackIsolatedRenderer).toHaveBeenCalledWith(win.webContents, 'Windows quota panel');
   });
 });
 

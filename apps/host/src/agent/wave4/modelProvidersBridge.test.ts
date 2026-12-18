@@ -22,8 +22,16 @@ import { admitHostProfile } from '../handover-admission.js';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { createHostProviderConfig } from '../provider-config.js';
 import { createHostModelProvidersBridge } from './modelProvidersBridge.js';
+import type { OwnerRefreshPorts } from './modelProvidersRefresh.js';
+import type { ModelGroupSwitchOffer } from '../../../../desktop/src/shared/modelGroups.js';
 
-async function fixture(context: TestContext) {
+type SwitchProjection = {
+  readOffer: OwnerRefreshPorts['modelGroups']['handlers']['switchOffer'];
+  projectBinding: OwnerRefreshPorts['modelGroups']['projectBinding'];
+  broadcast: OwnerRefreshPorts['projection']['broadcastSessionPatched'];
+};
+
+async function fixture(context: TestContext, switchProjection?: SwitchProjection) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'provider-bridge-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -88,8 +96,24 @@ async function fixture(context: TestContext) {
     async pick() { return { document: 'a', file, ino: String(stat.ino), dev: String(stat.dev), size: String(stat.size), ctime: String(stat.ctimeNs) }; },
     publish(document) { assert.equal(document, documents.get('a')); notifications++; held = true; generation++; }, window: caller => window(caller.callerDocument === 'a' ? 1 : 2),
     refresh: { modelAccess: model, listProviders: catalog, maker: { refreshAgentLocalModels: unused }, subscription: () => null,
-      fallback: unused, projection: { broadcastSessionPatched: unused, observeControl: unused },
-      modelGroups: { projectBinding: unused, handlers: { switchOffer: async () => { control.onSwitch(); return null; } } },
+      fallback: switchProjection
+        ? async (id, _episode, _token, _requireChange, _isCurrent, _recovery, _reason, _retryClientId, admission) => {
+            assert.ok(admission?.publishProjection);
+            await admission.publishProjection(id);
+            return { outcome: 'switched', session: null };
+          }
+        : unused,
+      projection: {
+        broadcastSessionPatched: switchProjection?.broadcast ?? unused,
+        observeControl: switchProjection ? () => {} : unused,
+      },
+      modelGroups: {
+        projectBinding: switchProjection?.projectBinding ?? unused,
+        handlers: { switchOffer: async (input, assertCurrent) => {
+          control.onSwitch();
+          return switchProjection ? switchProjection.readOffer(input, assertCurrent) : null;
+        } },
+      },
       readRecovery: () => null, refreshProvider: id => control.onRefreshProvider(id), onCodexModels: unused, onClaudeModels: unused },
     oauthStorage: { read: unused, readStrict: unused, write: unused, remove: unused },
     accounts: { current: window, quota: { source: () => 'credential', read: async op => {
@@ -100,7 +124,7 @@ async function fixture(context: TestContext) {
   t.after(bridge.close);
   const request = (callerDocument: string) => bridge.forDocument({ caller: 'local', owner: getActiveDataOwnerPushStamp(),
     callerDocument, signal: new AbortController().signal, assertCallerAuthorized() {}, registerReplyCheck: check => replies.push(check) });
-  return { request, documents, replies, control, bridge, config, profile, catalog, model, notifications: () => notifications,
+  return { request, documents, replies, control, bridge, config, profile, catalog, model, sql: opened.db, notifications: () => notifications,
     hold(value: boolean) { held = value; generation++; } };
 }
 
@@ -196,6 +220,41 @@ test('a later document supersedes login with refresh and logout; quota and switc
   await assert.rejects(f.request('a').refresh('model-groups:apply-switch-offer', offer));
   f.control.afterUsage = () => f.documents.set('b', {});
   await assert.rejects(f.request('b').usage({ providerId: 'xd' }));
+});
+
+test('applying a switch offer publishes and clears the session list binding', async t => {
+  const sessionId = 'fixture-routed-task';
+  const providerId = 'acp-plugin:fixture:fixture';
+  const selection = { type: 'route', id: 'fixture-route' } as const;
+  const offer = {
+    selection, groupName: 'Fixture route', agentKind: 'acp', providerId, model: 'next',
+    modelName: 'Next', sourceName: 'Fixture source', crossEngine: false,
+  } satisfies ModelGroupSwitchOffer;
+  const activeBinding = { selection, routeName: 'Fixture route', autoSwitch: true, pendingSwitch: true } as const;
+  let binding: ReturnType<SwitchProjection['projectBinding']> = activeBinding;
+  const patches: unknown[] = [];
+  const f = await fixture(t, {
+    readOffer: async () => offer,
+    projectBinding(id, target) {
+      assert.equal(id, sessionId);
+      assert.deepEqual(target, { agentKind: 'acp', providerId, model: 'current', agentDeviceId: null, pendingModelChoice: null });
+      return binding;
+    },
+    broadcast(id, patch) {
+      assert.equal(id, sessionId);
+      patches.push(patch);
+    },
+  });
+  f.sql.prepare('INSERT INTO sessions(id, agent_kind, provider_id, model, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)')
+    .run(sessionId, 'acp', providerId, 'current');
+  const request = f.request('a');
+  assert.equal(await request.refresh('model-groups:apply-switch-offer', { sessionId, offer }), 'switched');
+  binding = null;
+  assert.equal(await request.refresh('model-groups:apply-switch-offer', { sessionId, offer }), 'switched');
+  assert.deepEqual(patches, [
+    { modelGroupBinding: activeBinding, modelGroupCurrentBinding: null },
+    { modelGroupBinding: null, modelGroupCurrentBinding: null },
+  ]);
 });
 
 test('revocation after the encrypted temporary write prevents publication and removes the temporary', async t => {

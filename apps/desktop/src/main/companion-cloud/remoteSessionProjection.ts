@@ -11,7 +11,7 @@ function shadowedIds(snapshot: CompanionCloudSnapshot): string {
 
 export function watchCompanionRemoteSessionProjection(
   homes: CompanionHomeRegistry = companionHomes,
-  publish: typeof tapWindowBroadcast = tapWindowBroadcast,
+  publish: (channel: string, payload: unknown) => void = tapWindowBroadcast,
 ): () => void {
   let previous = shadowedIds(homes.snapshot());
   return homes.onChange(snapshot => {

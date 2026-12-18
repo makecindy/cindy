@@ -731,6 +731,24 @@ describe('unifiedModelEntries', () => {
     expect(row?.capabilities.codex?.defaultEffort).toBe('low');
   });
 
+  it('forwards effortsUnknown onto UnifiedAgentCapability while omitting it when undefined', () => {
+    const byom = view({
+      id: 'custom:mine',
+      source: 'user',
+      models: {
+        'claude-code': [
+          m('alias-unknown', { efforts: [], defaultEffort: null, effortsUnknown: true }),
+          m('alias-explicit-none', { efforts: [], defaultEffort: null, effortsUnknown: false }),
+          m('alias-omitted', { efforts: [], defaultEffort: null }),
+        ],
+      },
+    });
+    const entries = unifiedModelEntries({ providers: [byom], isVisible: alwaysVisible });
+    expect(entries.find((e) => e.modelId === 'alias-unknown')?.capabilities['claude-code']?.effortsUnknown).toBe(true);
+    expect(entries.find((e) => e.modelId === 'alias-explicit-none')?.capabilities['claude-code']?.effortsUnknown).toBe(false);
+    expect(entries.find((e) => e.modelId === 'alias-omitted')?.capabilities['claude-code']).not.toHaveProperty('effortsUnknown');
+  });
+
   it('每个候选都有 wire id,且 wire id 必在该引擎目录里真实存在', () => {
     const entries = unifiedModelEntries({ providers, isVisible: alwaysVisible });
     expect(entries.length).toBeGreaterThan(0);

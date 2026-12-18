@@ -36,6 +36,30 @@ describe('notification avatars', () => {
     }
   });
 
+  it('composites transparent and translucent artwork on gray while preserving opaque pixels', async () => {
+    const pixels = Buffer.alloc(144 * 144 * 4);
+    for (let y = 0; y < 144; y++) {
+      for (let x = 0; x < 144; x++) {
+        const radius = Math.hypot(x - 72, y - 72);
+        const alpha = radius < 24 ? 255 : radius < 48 ? 128 : 0;
+        pixels.set([25, 25, 25, alpha], (y * 144 + x) * 4);
+      }
+    }
+    const input = await sharp(pixels, { raw: { width: 144, height: 144, channels: 4 } }).png().toBuffer();
+    readAvatarFile.mockResolvedValueOnce(input);
+    const result = await notificationAvatar(`cindy-media://blobs/${'c'.repeat(64)}.png`);
+    expect(result?.kind).toBe('jpeg');
+    expect(result!.value.length).toBeLessThanOrEqual(2048);
+    const { data, info } = await sharp(Buffer.from(result!.value, 'base64')).raw().toBuffer({ resolveWithObject: true });
+    expect(info).toMatchObject({ width: 72, height: 72, channels: 3 });
+    for (const [x, y, expected] of [[0, 0, 229], [54, 36, 127], [36, 36, 25]]) {
+      const offset = (y * info.width + x) * info.channels;
+      for (const channel of data.subarray(offset, offset + 3)) {
+        expect(Math.abs(channel - expected)).toBeLessThan(10);
+      }
+    }
+  });
+
   it('produces a bounded decodable thumbnail for a detailed uploaded portrait', async () => {
     const pixels = Buffer.alloc(256 * 256 * 3);
     for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 197 + (i >> 5) * 53) % 256;

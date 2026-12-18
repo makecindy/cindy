@@ -7,6 +7,8 @@
  * Starts the browser control service when needed and dispatches requests
  * through the in-process route dispatcher for local Browser tool calls.
  */
+import { assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
+export { createWindowsChromeProxyGuard, assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
 import {
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
@@ -17,6 +19,8 @@ import {
   type BrowserDispatchResponse,
 } from "./routes/dispatcher.js";
 
+import { readRequestedBrowserProfileName } from "./routes/utils.js";
+
 /** Dispatch one browser-control request through the local in-process router. */
 export async function dispatchBrowserControlRequest(
   req: BrowserDispatchRequest,
@@ -25,6 +29,19 @@ export async function dispatchBrowserControlRequest(
   if (!started) {
     throw new Error("browser control disabled");
   }
+  const path = req.path.startsWith("/") ? req.path : "/" + req.path;
+  if (req.method === "GET" && path === "/profiles") {
+    for (const profile of started.profiles.keys()) {
+      await assertManagedChromeProfileOwnership(profile);
+    }
+  } else if (!(req.method === "POST" && (path === "/stop" || path === "/profiles/create"))
+    && !(req.method === "DELETE" && path.startsWith("/profiles/"))) {
+    await assertManagedChromeProfileOwnership(readRequestedBrowserProfileName({
+      query: req.query ?? {},
+      body: req.body,
+    }));
+  }
+
   const dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());
   return await dispatcher.dispatch(req);
 }

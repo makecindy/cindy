@@ -14,7 +14,7 @@ import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.j
 import { retryWorktreeProvisioning } from '../worktreeMaintenanceInputCore.js';
 import type { WorktreeMeta } from '../types.js';
 import type { WorktreeProvisioningSnapshot } from '../../../shared/worktreeProvisioning.js';
-import type { PrepareHandoffWorktreeResult } from '../../maker-ipc/handoffWorktree.js';
+import { prepareHandoffWorktree, type PrepareHandoffWorktreeResult } from '../../maker-ipc/handoffWorktree.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -191,6 +191,8 @@ describe('handoffProvisioning', () => {
       status: 'provisioning',
       name: 'eager-turing',
     });
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task', 's-slow']));
+    expect(h.service.listRunningAndProvisioningSessionIds(['s-slow', 'another-task'])).toEqual(new Set(['s-slow', 'another-task']));
 
     const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing', [
       'Unity Client/Library/ was skipped because the Unity versions differ',
@@ -204,6 +206,7 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-slow')).toBe(false);
     expect(h.service.isBlocked('s-slow')).toBe(false);
     expect(h.service.getSnapshot('s-slow')).toBeNull();
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task']));
     expect(h.changes.at(-1)).toEqual({ sessionId: 's-slow', snapshot: null });
   });
 
@@ -487,6 +490,7 @@ describe('handoffProvisioning', () => {
     const id = 'interrupted';
     const ordinary = 'ordinary';
     const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => false,
       hasPendingInteraction: () => false, getAgentKind: () => null, getSdkSessionId: vi.fn(),
       createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: vi.fn(),
@@ -1113,5 +1117,151 @@ describe('handoffProvisioning', () => {
 
     await h.service.reconcileForCurrentOwner(assertCurrent);
     expect(h.boundWorktrees.get('s-host-race')?.path).toBe(registeredMeta.path);
+  });
+
+  it('aborts in-flight fast-wait provisioning on callerSignal abort and discards late orphan worktree', async () => {
+    vi.useFakeTimers();
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    let worktreeSignal: AbortSignal | undefined;
+    const h = await createHarness({
+      createWorktree: async ({ signal }) => {
+        worktreeSignal = signal;
+        return gate.promise;
+      },
+    });
+
+    const caller = new AbortController();
+    const pending = h.service.beginProvisioning({
+      sessionId: 's-abort-fast',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      callerSignal: caller.signal,
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    caller.abort();
+    const outcome = await pending;
+    expect(outcome).toMatchObject({ state: 'failed', cancelled: true });
+    expect(worktreeSignal?.aborted).toBe(true);
+    expect(h.locks.get('s-abort-fast')).toBe(false);
+    expect(h.service.isBlocked('s-abort-fast')).toBe(false);
+
+    gate.resolve({ ok: true, sessionId: 's-abort-fast', meta: makeMeta('s-abort-fast') });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.discarded).toEqual([
+      { sessionId: 's-abort-fast', path: '/repo/.cindy-worktrees/s-abort-fast' },
+    ]);
+    expect(h.boundWorktrees.has('s-abort-fast')).toBe(false);
+  });
+
+  it('does not cancel background provisioning when callerSignal aborts after provisioning handoff', async () => {
+    vi.useFakeTimers();
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    let worktreeSignal: AbortSignal | undefined;
+    const h = await createHarness({
+      createWorktree: async ({ signal }) => {
+        worktreeSignal = signal;
+        return gate.promise;
+      },
+    });
+
+    const caller = new AbortController();
+    const pending = h.service.beginProvisioning({
+      sessionId: 's-bg-keep',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'origin/main',
+      callerSignal: caller.signal,
+    });
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    const outcome = await pending;
+    expect(outcome.state).toBe('provisioning');
+    expect(worktreeSignal?.aborted).toBe(false);
+
+    caller.abort();
+    expect(worktreeSignal?.aborted).toBe(false);
+    expect(h.service.isBlocked('s-bg-keep')).toBe(true);
+
+    const createdMeta = makeMeta('s-bg-keep');
+    gate.resolve({ ok: true, sessionId: 's-bg-keep', meta: createdMeta });
+    await h.service.whenIdle('s-bg-keep');
+    expect(h.boundWorktrees.get('s-bg-keep')?.path).toBe(createdMeta.path);
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('supports explicit base_ref in async provisioning and rejects invalid base_ref without default fallback', async () => {
+    vi.useFakeTimers();
+    const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main', fetched: true }));
+    const resolveExplicitSource = vi.fn(async (_repo: string, ref: string) =>
+      ref === 'origin/release/2.x'
+        ? { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: true }
+        : { sourceBranch: `refs/remotes/${ref}`, fetched: false, reason: 'not-on-remote' },
+    );
+    const slowCreate = deferred<{ ok: true; meta: WorktreeMeta }>();
+
+    const h = await createHarness({
+      createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
+        prepareHandoffWorktree(
+          {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({
+              gitInstalled: true,
+              isGitRepo: true,
+              isInsideWorktree: false,
+              repoRoot: '/repo',
+              currentBranch: 'main',
+            }),
+            suggestName: async () => `wt-${sessionId}`,
+            listBranches: async () => ({ branches: ['main'], current: 'main' }),
+            resolveCommit: async (_repo, ref) => (ref === 'refs/remotes/origin/release/2.x' ? 'abc123' : null),
+            createId: () => sessionId,
+            resolveFreshSource,
+            resolveExplicitSource,
+            createWorktree: async (req) => {
+              if (req.sourceBranch === 'refs/remotes/origin/release/2.x') {
+                return slowCreate.promise;
+              }
+              return {
+                ok: false,
+                error: { kind: 'unknown', message: `invalid ref: ${req.sourceBranch}` },
+              };
+            },
+          },
+          dispatcherSessionId,
+          workingDir,
+          { sourceRef, signal, onStageChange, onProgress, onNameSelected },
+        ),
+    });
+
+    const invalid = await h.service.beginProvisioning({
+      sessionId: 's-bad-ref',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'origin/does-not-exist',
+    });
+    expect(invalid.state).toBe('failed');
+    if (invalid.state !== 'failed') throw new Error('expected failed');
+    expect(invalid.message).toContain('The remote has no such branch');
+    expect(resolveFreshSource).not.toHaveBeenCalled();
+
+    const slowPending = h.service.beginProvisioning({
+      sessionId: 's-slow-ref',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'origin/release/2.x',
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    const slowOutcome = await slowPending;
+    expect(slowOutcome.state).toBe('provisioning');
+    expect(resolveFreshSource).not.toHaveBeenCalled();
+
+    slowCreate.resolve({
+      ok: true,
+      meta: { ...makeMeta('s-slow-ref'), sourceBranch: 'refs/remotes/origin/release/2.x' },
+    });
+    await h.service.whenIdle('s-slow-ref');
+    expect(h.boundWorktrees.get('s-slow-ref')?.sourceBranch).toBe('refs/remotes/origin/release/2.x');
   });
 });

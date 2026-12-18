@@ -74,7 +74,7 @@ function fixture() {
   return { cleanup, root, account, ownerRoot, state, secrets, change };
 }
 
-function domestic(t: TestContext) {
+function domestic(t: TestContext, delivery?: 'split' | 'legacy') {
   const f = fixture();
   const { account, state, secrets } = f;
   const sql = new Database(path.join(f.ownerRoot, 'wechat.sqlite'));
@@ -112,9 +112,13 @@ function domestic(t: TestContext) {
     account, botFor: () => 'personal',
     authority: { owner: () => state.owner, profileHoldGeneration: account.holdGeneration,
       captureLease: (instance, holder) => ({ ...instance, holder, signal: account.signal, assertCurrent() {
+        if (delivery && state.paused) throw Error('paused');
         if (!state.instance) throw Error('instance retired');
         account.assertRetained();
-      } }) },
+      }, ...(delivery === 'split' ? { assertDeliveryCurrent() {
+        if (!state.instance) throw Error('instance retired');
+        account.assertRetained();
+      } } : {}) }) },
     wechat: { host, getDbClient: () => db, createTransport: () => transport, isCompatibilityDisabled: () => false,
       captureAccountGeneration: () => 1, isAccountGenerationCurrent: n => n === 1 && state.owner === account.owner },
     settings: { withLocks: (_, run) => run(), async botActive() { state.at('lookup'); return true; },
@@ -213,12 +217,19 @@ for (const mode of ['hold', 'account', 'lease', 'retire']) {
   });
 }
 
+function matchesWechatSettings(ownerRoot: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || path.basename(candidate) !== 'wechat-channel.json') return false;
+  const owner = fs.statSync(ownerRoot, { bigint: true });
+  const directory = fs.statSync(path.dirname(candidate), { bigint: true });
+  return directory.dev === owner.dev && directory.ino === owner.ino;
+}
+
 test('hold after WeChat settings rename still delivers the bound companion', async t => {
   const { invoke, state, ownerRoot } = domestic(t);
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: string, to: string) => {
     rename(from, to);
-    if (to === path.join(ownerRoot, 'wechat-channel.json')) state.hold++;
+    if (matchesWechatSettings(ownerRoot, to)) state.hold++;
   });
   const result = await invoke('wechatBot:set-companion', ['bot']);
   assert.equal(state.hold, 1);
@@ -468,7 +479,7 @@ for (const operation of ['reset', 'switch', 'directory']) {
     const before = read(file);
     let failures = 0;
     t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
-      if (args[0] === file && !failures) {
+      if (!failures && matchesWechatSettings(ownerRoot, args[0])) {
         failures++;
         throw Object.assign(Error('read error'), { code: 'EIO' });
       }
@@ -568,3 +579,17 @@ test('Host ESM WeChat media staging decodes SILK voice attachments without __dir
   const { hostRuntimeLayout: packagedLayout } = await import(pathToFileURL(layoutBundle).href);
   assert.equal(packagedLayout().wechatSilkWorker, path.join(releaseRoot, 'bin', 'silk-worker.mjs'));
 });
+
+for (const delivery of ['split', 'legacy'] as const) {
+  test('WeChat uses ' + delivery + ' lease after a committed reset without a follow-up write', async t => {
+    const { invoke, state, ownerRoot } = domestic(t, delivery);
+    writeWechatWorkingDir(ownerRoot, ownerRoot);
+    state.at = point => { if (point === 'published') state.paused = true; };
+    const result = invoke('wechatBot:reset-working-directory', []);
+    if (delivery === 'legacy') await assert.rejects(result, /paused/);
+    else assert.equal((await result as { workingDir: string | null }).workingDir, null);
+    await assert.rejects(invoke('wechatBot:set-companion', ['new']), /paused/);
+    assert.deepEqual(state.events, ['changed']);
+    assert.equal(readWechatChannelSettings(ownerRoot).companionBotId, undefined);
+  });
+}

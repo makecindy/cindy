@@ -14,6 +14,7 @@ import {
   createDiscordIM,
   createDingTalkIM,
   createFeishuIM,
+  createTelegramApiClient,
   createWecomIM,
   type DiscordIMOptions,
   type FeishuIM,
@@ -37,7 +38,7 @@ import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
 import { openDiscordWebSocket } from './discord/gatewaySocket';
-import { createOutboundHttpAgent, guardedOutboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
+import { createOutboundHttpAgent, guardedOutboundFetch, outboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -68,6 +69,7 @@ import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
 import { readPersonalChannelChoice, type PersonalChannel } from './shared/personalChannelStore';
+import { regionalClientGate } from './regionalClientHandoff.js';
 
 const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
   'telegramBot:disconnect': 'telegram',
@@ -161,7 +163,7 @@ const host: IMHost = {
             return result;
           }
         : handler;
-      const routed = routePersonalImCall(channel, wrapped);
+      const routed = routePersonalImCall(channel, (payload: unknown) => regionalClientGate.run(channel, () => wrapped(payload)));
       registerCloudImCall(channel, routed);
       ipcMain.handle(channel, (e, payload) => {
         assertTrustedAppRendererEvent(e);
@@ -221,11 +223,14 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   expiredCardNotice: () => telegramUiText.expiredCardNotice,
   behavior: readTelegramBehavior,
   translate: key => t(key),
+  fetch: outboundFetch,
 });
 export const dingtalkIm = createDingTalkIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('dingtalk'); },
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
 export const wecomIm: WecomIM = createWecomIM(host, {
+  get captureOwnership() { return regionalClientGate.personalOwnership('wecom'); },
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });
@@ -316,11 +321,13 @@ export const wechatIm = new WechatIM({
   isCompatibilityDisabled: () => wechatCompatibilityPolicy.isDisabled(),
 });
 wechatCompatibilityPolicy.subscribe((decision) => {
+  if (!regionalClientGate.admits('wechat')) return;
   void wechatIm.setCompatibilityDisabled(decision.disabled).catch(() => {
     log.warn('failed to apply personal WeChat compatibility policy');
   });
 });
 export const clientModeIm = createIM([wechatIm, dingtalkIm, wecomIm]);
+export const nonRegionalIm = createIM([feishuIm, discordIm, telegramIm]);
 export const im = createIM([
   feishuIm,
   discordIm,
@@ -337,6 +344,7 @@ export const {
   translate: key => t(key),
   resolveImageUrl: resolveManagedImageAbsPath,
   telegramExpired: () => telegramUiText.expiredCardNotice,
+  telegramApi: token => createTelegramApiClient(token, outboundFetch),
   discordExpired: () => discordUiText.expiredCardNotice,
   shouldAnnounceFeishuLifecycle,
   discordGatewayOptions,

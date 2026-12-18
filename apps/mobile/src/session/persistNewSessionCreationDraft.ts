@@ -1,3 +1,5 @@
+import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
+import { buildOrcaEnableOptions, type OrcaWorkerFormValue } from './orcaTeam';
 import type { NewSessionDraft } from './newSession';
 import { creationEditorAttachment } from './newSessionAttachmentUploads';
 import { i18n } from '@/i18n';
@@ -8,6 +10,7 @@ import { durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes, removeRetained
 import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 
 export type NewSessionDraftEdit = Partial<Pick<NewSessionDraft, 'firstMessage' | 'selectedSkill'>> & {
+  collabDraft?: OrcaWorkerFormValue | null;
   removeAttachmentId?: string;
 };
 
@@ -25,16 +28,29 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
         const file = creationEditorAttachment(current, slot);
         return file && file.id !== edit.removeAttachmentId;
       });
-    const firstMessage = edit.firstMessage ?? current.creation!.draft.firstMessage;
+    const creation = current.creation!;
+    const firstMessage = edit.firstMessage ?? creation.draft.firstMessage;
     const uploads = current.uploads.filter(upload => slots.some(({ slot }) => slot === upload.slot));
     removed = { ...current, uploads: current.uploads.filter(upload => !uploads.includes(upload)) };
-    if (!firstMessage.trim() && !slots.length) return null;
+    const collabDraft = edit.collabDraft === undefined ? creation.collabDraft : edit.collabDraft;
+    if (!firstMessage.trim() && !slots.length && !collabDraft) return null;
+    let orcaEnable = creation.orcaEnable;
+    if (orcaEnable && !creation.collabApplied) {
+      const delegateTask = buildDraftWorkerInitialTask(collabDraft?.initialTask, firstMessage);
+      if (edit.collabDraft !== undefined) {
+        orcaEnable = collabDraft ? buildOrcaEnableOptions(collabDraft, delegateTask) : undefined;
+      } else if (collabDraft && edit.firstMessage !== undefined) {
+        orcaEnable = { ...orcaEnable, delegateTask };
+      }
+    }
     return {
       ...current,
       creation: {
-        ...current.creation!,
+        ...creation,
+        collabDraft,
+        orcaEnable,
         draft: {
-          ...current.creation!.draft,
+          ...creation.draft,
           firstMessage,
           ...(edit.selectedSkill !== undefined ? { selectedSkill: edit.selectedSkill } : {}),
         },

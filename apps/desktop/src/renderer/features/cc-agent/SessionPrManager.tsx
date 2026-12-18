@@ -1,4 +1,4 @@
-import { prNumberLabel } from '@cindy/maker-shared';
+import { orderSessionPrs, prNumberLabel } from '@cindy/maker-shared';
 import { remotePrStatuses, prStatusQuery } from '@cindy/maker-shared';
 import { useEffect, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import { GitPullRequest, Menu, Pin, PinOff, RotateCcw, Trash2, X } from 'lucide-react';
@@ -15,10 +15,11 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { PR_STATUS_ICON, prStatusColor } from './gitContextPrVisuals';
 
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
-import { usePrActions } from '@/contexts/PrRefsContext';
+import { usePrActions, usePrStatuses } from '@/contexts/PrRefsContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { extractIpcError } from '@/utils/ipcError';
@@ -26,13 +27,6 @@ import type { Session } from '@/lib/ccAgent.types';
 
 const PR_STATUS_BATCH_SIZE = 10;
 const PR_MANAGER_STATUS_LIMIT = 20;
-
-function statusCandidates(rows: SessionPrRef[]): SessionPrRef[] {
-  return rows
-    .filter((row) => row.removedAt == null && row.associationSource !== 'legacy')
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
-    .slice(0, PR_MANAGER_STATUS_LIMIT);
-}
 
 export function SessionPrManager({
   session,
@@ -49,13 +43,12 @@ export function SessionPrManager({
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
   const { invalidateRemotePrRefs } = usePrActions();
+  const { successfulStatuses } = usePrStatuses(session.id);
   const [rows, setRows] = useState<SessionPrRef[] | null>(null);
   const [statuses, setStatuses] = useState<Map<string, PrStatusResult>>(new Map());
   const requestedStatusIds = useRef(new Map<string, number>());
   const statusSequence = useRef(0);
   const statusQueue = useRef<Promise<void>>(Promise.resolve());
-  const handleElements = useRef(new Map<string, HTMLButtonElement>());
-  const reorderFocus = useRef<string | null>(null);
   const requestBusy = useRef(false);
   const reducedMotion = useReducedMotion();
   const [url, setUrl] = useState('');
@@ -72,7 +65,6 @@ export function SessionPrManager({
     requestedStatusIds.current.clear();
     statusQueue.current = Promise.resolve();
     requestBusy.current = false;
-    reorderFocus.current = null;
     setUrl('');
     setBusy(false);
     setError('');
@@ -89,24 +81,34 @@ export function SessionPrManager({
     }
   }, [busy, rows]);
 
-  useEffect(() => {
-    if (!busy && reorderFocus.current) {
-      const element = handleElements.current.get(reorderFocus.current);
-      reorderFocus.current = null;
-      if (document.activeElement === document.body || document.activeElement === element) {
-        element?.focus();
-      }
-    }
-  }, [rows, busy]);
+  const statusFor = (ref: SessionPrRef) => {
+    const key = prStatusKey(ref);
+    const shared = successfulStatuses?.get(key);
+    const fetched = statuses.get(key);
+    if (!shared?.ok) return fetched ?? shared;
+    if (!fetched?.ok || shared.status === 'merged') return shared;
+    return typeof shared.observedAt === 'number'
+      && typeof fetched.observedAt === 'number'
+      && fetched.observedAt > shared.observedAt
+      ? fetched
+      : shared;
+  };
+
+  const orderActive = (refs: SessionPrRef[]) => orderSessionPrs(
+    refs.filter((ref) => ref.removedAt == null && ref.associationSource !== 'legacy'),
+    (ref) => ref,
+    statusFor,
+  );
 
   const fetchStatuses = async (result: SessionPrRef[], gen: number) => {
     const activeIds = new Set(result.filter((row) => row.removedAt == null && row.associationSource !== 'legacy').map((row) => row.id));
     for (const id of requestedStatusIds.current.keys()) {
       if (!activeIds.has(id)) requestedStatusIds.current.delete(id);
     }
-    const pending = statusCandidates(result).filter(
-      (row) => !requestedStatusIds.current.has(row.id),
-    );
+    const pending = orderActive(result).filter((row) => {
+      const status = statusFor(row);
+      return !(status?.ok && status.status === 'merged');
+    }).slice(0, PR_MANAGER_STATUS_LIMIT).filter((row) => !requestedStatusIds.current.has(row.id));
     if (pending.length === 0) return;
     setStatuses((previous) => {
       const next = new Map(previous);
@@ -234,29 +236,23 @@ export function SessionPrManager({
     }
   };
 
-  const active = rows?.filter((r) => r.removedAt == null && r.associationSource !== 'legacy') ?? [];
-  const statusCandidateIds = new Set(statusCandidates(active).map((row) => row.id));
+  const active = rows ? orderActive(rows) : [];
+  const statusCandidateIds = new Set(active.slice(0, PR_MANAGER_STATUS_LIMIT).map((row) => row.id));
   const removed = rows?.filter((r) => r.removedAt != null) ?? [];
   const legacy = rows?.filter(r => r.removedAt == null && r.associationSource === 'legacy') ?? [];
   const pinned = active.filter((r) => r.pinned).length;
-  const reorder = (ids: string[], focusId?: string) => {
+  const reorder = (ids: string[]) => {
     if (busy || requestBusy.current) return;
-    reorderFocus.current = focusId ?? null;
     void run({ action: 'reorder', ids });
   };
   const renderRow = (ref: SessionPrRef, removed = false) => {
-    const status = statusCandidateIds.has(ref.id) ? statuses.get(prStatusKey(ref)) : undefined;
+    const status = statusCandidateIds.has(ref.id) ? statusFor(ref) : undefined;
     const kind = status?.ok ? status.status : null;
     const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
     const title = status?.ok ? status.title.trim() : '';
     return (
       <div
         key={ref.id}
-        ref={(element) => {
-          const handle = element?.querySelector<HTMLButtonElement>('[data-pr-drag-handle]');
-          if (handle) handleElements.current.set(ref.id, handle);
-          else handleElements.current.delete(ref.id);
-        }}
         className="flex items-center justify-between gap-2 py-1"
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -322,37 +318,19 @@ export function SessionPrManager({
                 >
                   <Trash2 size={14} />
                 </ChromeIconButton>
-                <ChromeIconButton
-                  data-pr-drag-handle=""
-                  disabled={busy}
-                  aria-label={t('ccAgent.gitContext.pr.manage.dragHandle', {
-                    repo: ref.repo,
-                    numberLabel: prNumberLabel(ref),
-                  })}
-                  aria-description={t('ccAgent.gitContext.pr.manage.reorderHint')}
-                  tooltip={t('ccAgent.gitContext.pr.manage.reorderHint')}
-                  className="cursor-grab text-[var(--text-tertiary)] enabled:hover:text-[var(--text-secondary)] focus-visible:text-[var(--text-secondary)] active:cursor-grabbing disabled:cursor-default"
-                  onKeyDown={(event) => {
-                    if (
-                      event.target !== event.currentTarget ||
-                      !event.altKey ||
-                      !['ArrowUp', 'ArrowDown'].includes(event.key)
-                    )
-                      return;
-                    event.preventDefault();
-                    const group = active.filter(
-                      (row) => Boolean(row.pinned) === Boolean(ref.pinned),
-                    );
-                    const index = group.findIndex((row) => row.id === ref.id);
-                    const next = index + (event.key === 'ArrowUp' ? -1 : 1);
-                    if (next < 0 || next >= group.length) return;
-                    const ids = group.map((row) => row.id);
-                    [ids[index], ids[next]] = [ids[next], ids[index]];
-                    reorder(ids, ref.id);
-                  }}
-                >
-                  <Menu size={14} aria-hidden="true" />
-                </ChromeIconButton>
+                <Tip text={t('ccAgent.gitContext.pr.manage.reorderHint')}>
+                  <span
+                    data-pr-drag-handle=""
+                    role="img"
+                    aria-label={t('ccAgent.gitContext.pr.manage.dragHandle', {
+                      repo: ref.repo,
+                      numberLabel: prNumberLabel(ref),
+                    })}
+                    className={`flex h-7 w-7 items-center justify-center text-[var(--text-tertiary)] ${busy ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+                  >
+                    <Menu size={14} aria-hidden="true" />
+                  </span>
+                </Tip>
               </>
             )}
           </div>
@@ -416,8 +394,9 @@ export function SessionPrManager({
                     onReorder={(ids) => reorder(ids)}
                     renderItem={(ref) => renderRow(ref)}
                     disabled={busy}
+                    revertOnSpill
                     handle="[data-pr-drag-handle]"
-                    filter="button:not([data-pr-drag-handle]), input, textarea, select, a, [data-no-drag]"
+                    filter="button, input, textarea, select, a, [data-no-drag]"
                     reducedMotion={reducedMotion}
                   />
                 ))}

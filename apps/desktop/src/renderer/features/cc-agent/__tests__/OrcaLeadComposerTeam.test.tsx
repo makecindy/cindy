@@ -65,8 +65,8 @@ function team(snapshot = roster('applied'), leadSessionId = 'lead') {
 
 describe('Orca Lead composer team entry', () => {
   beforeEach(() => {
-    vi.stubEnv('DEV', true);
-    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', undefined);
     vi.clearAllMocks();
     mocks.runs = [];
     mocks.dialog = null;
@@ -78,7 +78,7 @@ describe('Orca Lead composer team entry', () => {
     vi.unstubAllGlobals();
   });
 
-  it('only offers the chip to an operable Lead with the internal switch on', () => {
+  it('only offers the chip to an operable Lead in a production build with team mode available', () => {
     const lead = { orcaRole: 'lead', status: 'active', remoteHostId: null } as const;
     expect(canShowOrcaLeadComposerTeam(lead, null, true)).toBe(true);
     expect(canShowOrcaLeadComposerTeam({ ...lead, orcaRole: null }, null, true)).toBe(false);
@@ -178,6 +178,45 @@ describe('Orca Lead composer team entry', () => {
     expect(submit([], draft, canvas)).toBe(false);
     mocks.dialog!.teamEnable!.onSubmit([], draft, canvas);
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedTeamId: 'team' }), draft, undefined, expect.any(Object));
+  });
+
+  it('blocks single-worker creation while an archive is pending', async () => {
+    const other = { ...existing, workerId: 'other', sessionId: 'other-session' };
+    const archive = Promise.withResolvers<void>();
+    mocks.refresh.mockResolvedValueOnce({ status: 'applied', workers: [existing, other], hardLimit: 3 })
+      .mockResolvedValueOnce({ status: 'applied', workers: [other], hardLimit: 3 });
+    mocks.archive.mockReturnValueOnce(archive.promise);
+    vi.stubGlobal('electronAPI', { localDb: { orcaWorkflows: { archiveWorker: mocks.archive } } });
+    render(team());
+    fireEvent.click(screen.getByRole('button'));
+    await screen.findByRole('dialog');
+    const member = {
+      id: 'new-worker', displayName: 'tester',
+      form: { role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '' },
+    } as const;
+    const draft = { members: [], pinnedDevices: [], customRoles: [] };
+    const confirm = vi.fn().mockResolvedValue(true);
+
+    let archived!: Promise<void>;
+    await act(async () => { archived = mocks.dialog!.appendMemberArchive!.request('worker', confirm); });
+    expect(mocks.archive).toHaveBeenCalledExactlyOnceWith('lead', 'worker');
+    expect(mocks.dialog?.appendMemberArchive?.pending).toBe(true);
+    expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+
+    await act(async () => {
+      archive.resolve();
+      await archived;
+    });
+    expect(mocks.dialog?.appendTeamLimits).toMatchObject({ activeCount: 1, hardLimit: 3 });
+    mocks.start.mockReturnValueOnce({ id: 'single-run' });
+    await act(async () => {
+      expect(mocks.dialog!.onSingleSubmit!(member, draft)).toBe(true);
+    });
+    expect(mocks.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ expectedTeamId: 'team', members: [member], single: true }),
+      draft, expect.any(Function), expect.objectContaining({ viewId: undefined }),
+    );
   });
 
   it.each(['ended', 'replaced'])('closes the append panel when archiving the last member leaves the team %s', async (outcome) => {

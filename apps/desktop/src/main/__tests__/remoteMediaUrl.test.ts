@@ -12,6 +12,11 @@ import {
   toRemoteMediaPreviewUrl,
   stripRemoteMediaPreview,
   REMOTE_MEDIA_PREVIEW_DEFAULT_WIDTH,
+  REMOTE_MEDIA_RETRY_QUERY,
+  nextRemoteMediaManualRetryToken,
+  parseRemoteMediaManualRetry,
+  toRemoteMediaManualRetryUrl,
+  stripRemoteMediaRetry,
   isRewritableMediaUrl,
   isRemoteMediaUrl,
   rewriteToRemoteMedia,
@@ -231,5 +236,30 @@ describe('remote media preview query helpers', () => {
     expect(toRemoteMediaPreviewUrl(sshPng)).toBe(sshPng);
     expect(toRemoteMediaPreviewUrl(gifUrl)).toBe(gifUrl);
     expect(toRemoteMediaPreviewUrl(videoUrl)).toBe(videoUrl);
+  });
+
+  it('appends, parses, and strips local-only manual retry tokens without breaking preview or origin parsing', () => {
+    const pngUrl = buildRemoteMediaUrl(DEV, `cindy-media://blobs/${'b'.repeat(64)}.png`);
+    const previewUrl = toRemoteMediaPreviewUrl(pngUrl);
+    const t1 = nextRemoteMediaManualRetryToken();
+    const t2 = nextRemoteMediaManualRetryToken();
+    expect(t1).not.toBe(t2);
+
+    const retried = toRemoteMediaManualRetryUrl(previewUrl, t1);
+    expect(retried).toBe(`${previewUrl}&${REMOTE_MEDIA_RETRY_QUERY}=${t1}`);
+    expect(parseRemoteMediaManualRetry(retried)).toBe(t1);
+    expect(parseRemoteMediaPreview(retried)).toEqual({
+      maxWidth: REMOTE_MEDIA_PREVIEW_DEFAULT_WIDTH,
+      format: 'webp',
+    });
+    expect(parseRemoteMediaUrl(retried)).toEqual({
+      origin: DEV,
+      origUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`,
+    });
+    expect(stripRemoteMediaRetry(retried)).toBe(previewUrl);
+    expect(parseRemoteMediaManualRetry(previewUrl)).toBeUndefined();
+    expect(parseRemoteMediaManualRetry(`${pngUrl}?retry=bad%20token`)).toBeUndefined();
+    expect(toRemoteMediaManualRetryUrl('xdt-image://s/a.png', t1)).toBe('xdt-image://s/a.png');
+    expect(toRemoteMediaManualRetryUrl(pngUrl, 'bad token')).toBe(pngUrl);
   });
 });

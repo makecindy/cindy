@@ -655,6 +655,113 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(commitFinal).toHaveBeenCalledWith(expect.objectContaining({ userId: OWNER, text: 'answer', terminal: 'done' }));
   });
 
+  it('stamps telegramDirectReply only on canonical owner-dm turns (including early persist) and delivers bound callbacks', async () => {
+    const id = 'mimi-main';
+    const h = makeSessionHarness(id);
+    harnesses.set(id, h);
+    const stream = streamingHandleStub();
+    mocks.im.startStreamingText.mockResolvedValue(stream);
+
+    const early = await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'delegate task',
+      requesterIsOwner: true,
+    });
+    expect(early).toEqual({ sessionId: id, clientId: 'client-1' });
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: id,
+      source: expect.objectContaining({
+        im: 'telegram',
+        telegramDirectReply: { botContextId: BOT_CONTEXT, companionId: 'bot-mimi', userId: OWNER },
+      }),
+    }));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      userMessageId: 'tg-owner-dm-1',
+      text: 'delegate task',
+      attachments: [],
+      requesterIsOwner: true,
+      prePersistedUserMessage: early!,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: id,
+      existingClientId: 'client-1',
+      source: expect.objectContaining({
+        im: 'telegram',
+        telegramDirectReply: { botContextId: BOT_CONTEXT, companionId: 'bot-mimi', userId: OWNER },
+      }),
+    }));
+    h.emit({ type: 'text', data: { text: 'dispatched', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(1));
+
+    mocks.persistUserMessage.mockClear();
+    await runTurn('g/-100123', 'group message');
+    expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.persistUserMessage.mock.calls[0]?.[0]?.source?.telegramDirectReply).toBeUndefined();
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      userMessageId: 'tg-guest-1',
+      text: 'non-owner turn',
+      attachments: [],
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.persistUserMessage.mock.calls[0]?.[0]?.source?.telegramDirectReply).toBeUndefined();
+    h.emit({ type: 'text', data: { text: 'ok', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(2));
+
+    mocks.im.startStreamingText.mockClear();
+    stream.finalize.mockClear();
+    const request = { sessionId: id, clientId: 'client-1' };
+    let routeValid = true;
+    const finalRouteCurrent = vi.fn(async () => routeValid);
+    runner.attachSessionOutput(h.session, OWNER, {
+      attached: false,
+      finalRouteCurrent,
+      replyInputBound: true,
+      replyRequest: request,
+    }, 'other-task');
+    h.emit({ type: 'text', data: { text: 'worker finished', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(1));
+    expect(finalRouteCurrent).toHaveBeenCalledTimes(1);
+    expect(mocks.im.startStreamingText).toHaveBeenCalledWith(OWNER, undefined, {
+      threadTs: undefined,
+      activeOnly: true,
+    });
+    expect(stream.finalize).toHaveBeenCalledWith('worker finished');
+
+    mocks.im.startStreamingText.mockClear();
+    stream.finalize.mockClear();
+    routeValid = false;
+    runner.attachSessionOutput(h.session, OWNER, {
+      attached: false,
+      finalRouteCurrent,
+      replyInputBound: true,
+      replyRequest: request,
+    }, 'other-task');
+    h.emit({ type: 'text', data: { text: 'stale callback', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(2));
+    expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+    expect(stream.finalize).not.toHaveBeenCalled();
+
+    runner.noteChannelTurnSource(h.session, 'other-task');
+    h.emit({ type: 'text', data: { text: 'desktop initiated callback', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await Promise.resolve();
+    expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
+  });
+
   it.each([
     { userId: OWNER, warm: false },
     { userId: 'g/-100123', warm: false },
@@ -788,6 +895,31 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect.anything(),
     );
     expect(companion.prepareSend).toHaveBeenCalledWith('mimi-main', expect.any(AbortSignal));
+  });
+
+  it.each([false, true])('ends a Feishu companion turn on the inline media budget error without recovery (Smart Routing: %s)', async modelGroupAutoSwitch => {
+    const canSwitchAccount = vi.fn(async () => false);
+    const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards, {
+      companion: companion as unknown as ImCompanionRouteDeps,
+      canSwitchAccount,
+      canUseModelGroupOverloadFallback: async () => modelGroupAutoSwitch,
+      canUseBotRuntimeFallback: async () => true,
+      tryModelGroupOverloadFallback,
+    });
+    await runTurn(OWNER);
+    const session = harnesses.get('mimi-main')!;
+    const message = 'ACP session/prompt failed (-32603): request inline media budget exceeded: request media exceeds limit 25165824';
+    session.emit({ type: 'error', data: {
+      isTerminal: true, message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false,
+    } } as AgentEvent);
+
+    await vi.waitFor(() => expect(mocks.im.sendText).toHaveBeenCalledOnce());
+    expect(mocks.im.sendText).toHaveBeenCalledWith(OWNER, expect.stringContaining(message), expect.anything());
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(canSwitchAccount).not.toHaveBeenCalled();
+    expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
+    expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
   });
 
   it('routes private topic scopes to independent durable companion lanes', async () => {

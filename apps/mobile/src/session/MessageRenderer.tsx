@@ -1,3 +1,8 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
+import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -6,13 +11,13 @@ import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigat
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
-import { resolveAttachmentPreviewSource } from './messagePayload';
+import { resolveAttachmentPreviewSource, toRemoteAttachmentUrl } from './messagePayload';
 import { videoCompatForPlatform } from './videoCompat';
 import {
   PreviewHeader,
   PreviewFooter,
 } from "./PreviewChrome";
-import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { RemoteAttachmentPreview, attachmentDocumentPage } from "./RemoteAttachmentPreview";
 import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
@@ -26,9 +31,9 @@ import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
-import { RichContentContext } from './richContentContext';
+import { RichContentContext, useMessageRichContentLifecycle } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
-import { MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
+import { MessageListItemInViewportContext, MessageListItemViewableContext, MessageListVisibility, MessageListVisibilityContext, useMessageListItemVisible } from './messageListVisibility';
 import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
@@ -55,10 +60,10 @@ import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { BotGroupQuote } from './BotGroupQuote';
 import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionReplyQuote';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
-import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
+import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import {
-  messageReadingPosition,
+  observeMessageReadingPosition,
   shouldRestoreMobileReadingPosition,
   subscribeMessageReadingPositionHydration,
   type MessageReadingPosition,
@@ -257,6 +262,7 @@ import {
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
 import {
+  attachmentSource,
   collectMobileMessageGalleryImages,
   galleryImageIndexForPayload,
   isLightboxMediaKind,
@@ -266,7 +272,7 @@ import {
 } from '@/session/messageGallery';
 import {
   applySentAttachmentThumbOverlay,
-  getSentAttachmentThumbUri,
+  useSentAttachmentThumbUri,
   useSentAttachmentThumbsVersion,
 } from '@/session/sentAttachmentThumbStore';
 import type { GetSentMessageImagePreview, SentMessageImagePreview } from '@/session/sentMessageImagePreviews';
@@ -275,6 +281,7 @@ import {
   copyMessageText,
   formatMessageAbsoluteTime,
   formatMessageRelativeTime,
+  formatModelShortLabel,
   formatMessageTurnCost,
   formatMessageTurnTokens,
   mobileMessageShowsActionBar,
@@ -459,15 +466,19 @@ import {
   findMobileLatestTurnReply,
   findMobileTurnQuestionLead,
   isNearMessageListBottom,
+  measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
+  mobileMessageListEndOffset,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
+  MOBILE_FOLLOW_REPIN_END_TOLERANCE,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
   mobileMessageListBottomPadding,
+  mobileMessageListEffectiveContentHeight,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -494,6 +505,8 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
+import { observeSessionTail } from '@/debug/sessionOpen';
+import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
@@ -501,6 +514,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
+import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -535,9 +549,13 @@ const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
 const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 export const MessageHeavyContentVisibilityContext = createContext(true);
+type HistoryImageFrames = Map<string, AttachmentImageIntrinsicSize | null>;
+const HistoryImageFramesContext = createContext<HistoryImageFrames | null>(null);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
+const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
 const CompanionChatContext = createContext<{ active: boolean; working?: string | null; attention?: string }>({ active: false });
+const TurnTopAnchorReleaseContext = createContext<((expanding: boolean | null, disclosureKey: string) => void) | null>(null);
 
 function useLatestHandler<A extends unknown[], R>(
   handler: ((...args: A) => R) | undefined,
@@ -553,6 +571,8 @@ const STICKY_SHARE_CHECK_THROTTLE_MS = 150;
 const MOBILE_INITIAL_REVEAL_MAX_MS = 300;
 const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting for reading bookmark');
 const noReadingPositionHydration = () => false;
+const noReadingPosition = () => null;
+const noReadingPositionSubscription = () => () => {};
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 const MOBILE_PROGRAMMATIC_ANIMATED_SCROLL_SETTLE_MS = 1400;
 const MAX_INITIAL_HISTORY_AUTOFILL_PAGES = 3;
@@ -586,8 +606,12 @@ function resolveMobileMessageHistoryAnchorOffset(
   state: MobileHistoryAnchorResolveState,
   topOffsetAdjustment: number,
 ): number | null {
+  if (typeof state.positionByKey !== 'function' && typeof state.positionAtIndex !== 'function') {
+    return null;
+  }
   return resolveMobileHistoryAnchorOffset(anchor, {
     ...state,
+    positionByKey: typeof state.positionByKey === 'function' ? state.positionByKey : () => undefined,
     topOffsetAdjustment,
     keyByIdentity: state.data
       ? (identityKey) => mobileMessageHistoryRowKeyByIdentity(
@@ -657,6 +681,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 }
 
 interface MessageActions {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
@@ -731,6 +756,9 @@ function sameMapEntries<V>(
 }
 
 export function MessageRenderer({
+  boundByokLoginEngine,
+  modelProviders,
+  modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
   companion = false,
@@ -750,6 +778,7 @@ export function MessageRenderer({
   items,
   itemsStructureKey,
   readingTail,
+  historyReceipt,
   readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
@@ -807,6 +836,7 @@ export function MessageRenderer({
   focusedRequestKey,
   queueFooter,
   hasPendingInteraction = false,
+  onUserScrollBegin,
   scrollResetKey,
   isReadingPositionActive,
   onCompanionReadThrough,
@@ -815,6 +845,9 @@ export function MessageRenderer({
   devExposeList,
   devRecycleItems = false,
 }: {
+  modelProviders?: readonly TurnModelProvider[];
+  modelCatalogDeviceId?: string | null;
+  boundByokLoginEngine?: MobilePluginEngine | null;
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
@@ -839,12 +872,14 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
   readingTail?: HistoryReadingTail;
+  historyReceipt?: object;
   readingTailFresh?: boolean | (() => boolean);
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
   emptyMessage?: string;
   queueFooter?: ReactNode;
   hasPendingInteraction?: boolean;
+  onUserScrollBegin?: () => void;
   scrollResetKey?: string;
   syncingWhileEmpty?: boolean;
   testID?: string;
@@ -867,6 +902,7 @@ export function MessageRenderer({
     getMarkdownMetrics: typeof getMobileMarkdownRenderMetrics;
   }) => void;
 } & MessageActions) {
+  const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -875,24 +911,35 @@ export function MessageRenderer({
   const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
   const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
+  const imageFrames = useMemo<HistoryImageFrames>(() => new Map(), [historyViewportKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
-  useEffect(() => () => richContent?.clear(), [richContent]);
-  useEffect(() => {
-    if (!historyActive) richContent?.clearPending();
-  }, [historyActive, richContent]);
+  useMessageRichContentLifecycle(richContent, historyActive, companion);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
   ), [historyViewportKey]);
-  const tableDocuments = useTableDocumentList(richContent);
+  const tableDocuments = useTableDocumentList(richContent, Platform.OS === 'android' && !companion);
+  const [fullscreenRow, setFullscreenRow] = useState<{ scope: string; key: string } | null>(null);
+  const pinFullscreen = useCallback((key: string) => {
+    const row = { scope: historyViewportKey, key };
+    setFullscreenRow(row);
+    return () => setFullscreenRow(current => current === row ? null : current);
+  }, [historyViewportKey]);
+  const alwaysRender = useMemo(() => fullscreenRow?.scope === historyViewportKey
+    ? { keys: [...new Set([...(tableDocuments.alwaysRender?.keys ?? []), fullscreenRow.key])] }
+    : tableDocuments.alwaysRender, [fullscreenRow, historyViewportKey, tableDocuments.alwaysRender]);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPosition = useMemo(() => scrollResetKey && bookmarkDeviceId
-    ? messageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
+  const readingPositionStore = useMemo(() => scrollResetKey && bookmarkDeviceId
+    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
+  const readingPosition = useSyncExternalStore(
+    readingPositionStore?.subscribe ?? noReadingPositionSubscription,
+    readingPositionStore?.getSnapshot ?? noReadingPosition, noReadingPosition,
+  );
   const bookmarkHydrating = useSyncExternalStore(
     subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
     noReadingPositionHydration,
@@ -923,8 +970,16 @@ export function MessageRenderer({
     () => findLastUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
   );
+  const focusRunKey = focusedItemKey
+    ? `${focusedRequestKey ?? 'default'}:${focusedItemKey}`
+    : null;
   const focusedItemKeyRef = useRef(focusedItemKey);
-  focusedItemKeyRef.current = focusedItemKey;
+  const focusOwnershipKey = JSON.stringify([historyViewportKey, focusRunKey]);
+  const focusOwnershipKeyRef = useRef(focusOwnershipKey);
+  if (focusOwnershipKeyRef.current !== focusOwnershipKey) {
+    focusOwnershipKeyRef.current = focusOwnershipKey;
+    focusedItemKeyRef.current = focusedItemKey;
+  }
   const listMetricsRef = useRef<LegendListMetrics>({ footerSize: 0, headerSize: 0 });
   const listTopPaddingRef = useRef(0);
   const listBottomPaddingRef = useRef(0);
@@ -940,10 +995,31 @@ export function MessageRenderer({
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
-  if (focusedItemKey) {
+  const disclosureResizePendingRef = useRef(new Map<string, boolean>());
+  const disclosureFollowSuspendedRef = useRef(false);
+  const disclosureViewportRef = useRef<MessageScrollMetrics | null>(null);
+  if (focusedItemKeyRef.current) {
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
   }
+  const releaseTurnTopAnchor = useCallback((expanding: boolean | null = true, disclosureKey = 'default') => {
+    if (expanding === null) {
+      disclosureResizePendingRef.current.delete(disclosureKey);
+      return;
+    }
+    disclosureResizePendingRef.current.set(disclosureKey, expanding);
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
+    if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+      anchoredTurnTopTargetIndexRef.current = null;
+    }
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
+    }
+  }, []);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -996,12 +1072,17 @@ export function MessageRenderer({
     const leading = trailingGapSpace + Math.max(0, getCurrentHistoryTopOffsetAdjustment()
       - listTopPaddingRef.current - listMetricsRef.current.headerSize);
     setProcessLeadingSpace(previous => previous ?? leading);
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     nearBottomRef.current = false;
     tailFollowerRef.current?.reset();
     clearProgrammaticScroll();
     userScrollForOlderRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
+    }
+    if (reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
     }
     setIsAwayFromBottom(true);
   }, () => {
@@ -1021,7 +1102,7 @@ export function MessageRenderer({
     processViewport.inspect(shrinkingBy);
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
-  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number;
+  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top';
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1031,6 +1112,12 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
+  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
+  useEffect(() => {
+    if (historyActive && historyPositioning && listRevealed) {
+      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
+    }
+  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1049,6 +1136,9 @@ export function MessageRenderer({
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
     processViewport.resume();
+    disclosureResizePendingRef.current.clear();
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
@@ -1058,6 +1148,7 @@ export function MessageRenderer({
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
+    pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
@@ -1177,43 +1268,37 @@ export function MessageRenderer({
     setSubagentDetailTarget(null);
   }, [sessionId, remoteDeviceId, accountGeneration]);
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
+  const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
-    setPayload(next);
+    setPayload(asPreviewPayload(next));
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
-      const item = listDataRef.current.find(
-        (item) => item.key === sourceGroupKey,
-      );
-      const entries = item
-        ? collectMobileMessageAttachmentPayloads(
-            item,
-            chatFilePathContext?.workdir,
-            chatFilePathContext?.remoteHostId,
-            chatFilePathContext?.sessionId,
-          )
-        : [];
-      const at = entries.findIndex((entry) =>
-        entry.kind === "media" && next.kind === "media"
-          ? entry.media.url === next.media.url
-          : entry.kind === "file" &&
-            next.kind === "file" &&
-            entry.sourcePath === next.sourcePath,
-      );
-      setAttachmentPayloads(
-        at >= 0 &&
-          entries.some(
-            (entry) =>
-              entry.kind === "file" ||
-              (entry.kind === "media" && entry.media.kind === "audio"),
-          )
-          ? entries
-          : [],
-      );
-      setAttachmentIndex(Math.max(0, at));
-      setPayload(next);
+    const item = listDataRef.current.find(
+      (item) => item.key === sourceGroupKey,
+    );
+    const entries = item
+      ? collectMobileMessageAttachmentPayloads(
+          item,
+          chatFilePathContext?.workdir,
+          chatFilePathContext?.remoteHostId,
+          chatFilePathContext?.sessionId,
+        )
+      : [];
+    const source = attachmentSource(next);
+    const available = entries.filter(entry => !!attachmentSource(entry));
+    const at = source ? available.findIndex(entry => attachmentSource(entry) === source) : -1;
+    const mixed = available.some(entry => entry.kind === 'file' || (entry.kind === 'media' && entry.media.kind === 'audio'));
+    if (at >= 0) available[at] = next;
+    setAttachmentPayloads(at >= 0 && mixed && available.length > 1 ? available : []);
+    setAttachmentIndex(Math.max(0, at));
+    setPayload(asPreviewPayload(next));
   }, [chatFilePathContext]);
   useEffect(() => {
     if (!historyActive) setPayload(null);
@@ -1272,21 +1357,26 @@ export function MessageRenderer({
     setListRevealed(true);
   }, [initialRevealProgress]);
 
+  const normalizeMessageScrollMetrics = useCallback((metrics: MessageScrollMetrics): MessageScrollMetrics => {
+    const listState = listRef.current?.getState();
+    const trailingGap = Platform.OS === 'android' && listState?.data?.length ? spacing.lg : 0;
+    const contentHeight = mobileMessageListEffectiveContentHeight(
+      metrics.contentHeight, listState?.contentLength, trailingGap,
+    );
+    return contentHeight === metrics.contentHeight ? metrics : { ...metrics, contentHeight };
+  }, []);
+
   const getTailFollower = useCallback(() => {
     if (!tailFollowerRef.current) {
       tailFollowerRef.current = createMobileTailFollower({
         read: () => {
-          const nativeMetrics = scrollMetricsRef.current;
-          const listContentLength = listRef.current?.getState()?.contentLength;
-          const metrics = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-            && listContentLength > nativeMetrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-            ? { ...nativeMetrics, contentHeight: listContentLength }
-            : nativeMetrics;
+          const metrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
           return {
             metrics,
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
-            preservingHistory: readingOlderRef.current || !historyPositioningRef.current,
+            preservingHistory: readingOlderRef.current || !historyPositioningRef.current
+              || disclosureResizePendingRef.current.size > 0,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
               ? programmaticScrollSettleAtRef.current : 0,
@@ -1307,13 +1397,16 @@ export function MessageRenderer({
       });
     }
     return tailFollowerRef.current;
-  }, [isUserControllingScroll, markProgrammaticScroll, revealPositionedHistory]);
+  }, [isUserControllingScroll, markProgrammaticScroll, normalizeMessageScrollMetrics, revealPositionedHistory]);
 
   const scrollToEndProgrammatically = useCallback((
     animated: boolean,
     intent: 'follow' | 'explicit' = 'follow',
   ) => {
     if (intent === 'explicit') {
+      disclosureResizePendingRef.current.clear();
+      disclosureFollowSuspendedRef.current = false;
+      disclosureViewportRef.current = null;
       processViewport.resume();
       reopeningAnchorRef.current = null;
       dragStartOffsetYRef.current = null;
@@ -1731,8 +1824,8 @@ export function MessageRenderer({
   useEffect(() => {
     markMobileMvcpSettle();
   }, [itemKeysSignature, markMobileMvcpSettle]);
-  const sentThumbsVersion = useSentAttachmentThumbsVersion();
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
+  const sentThumbsVersion = useSentAttachmentThumbsVersion(imageLightboxOpen);
   const galleryImages = useMemo(
     () =>
       imageLightboxOpen
@@ -1784,9 +1877,13 @@ export function MessageRenderer({
     lightboxImagesRef.current = next;
     return next;
   }, [galleryImages, imageLightboxOpen, listData, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
-  const initialLightboxImage = lightboxImages
+  const attachmentPages = useMemo(() => {
+    if (!historyActive || !payload || !attachmentPayloads.length || !onResolveRemoteMedia) return null;
+    return messageAttachmentPages(attachmentPayloads, lightboxImages ?? [], onResolveRemoteMedia, closePayload);
+  }, [attachmentPayloads, lightboxImages, onResolveRemoteMedia, closePayload, historyActive, payload]);
+  const initialLightboxImage = attachmentPages?.[attachmentIndex] ?? (lightboxImages
     ? lightboxImages[galleryImageIndexForPayload(lightboxImages, payload)]
-    : undefined;
+    : undefined);
   const bottomPadding = mobileMessageListBottomPadding(bottomOverlayHeight, contentBottomInset);
   const topPadding = mobileMessageListTopPadding(topOverlayHeight);
   listBottomPaddingRef.current = bottomPadding;
@@ -1899,6 +1996,7 @@ export function MessageRenderer({
     [companion, companionAttentionLabel, companionWorkingLabel],
   );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
+    boundByokLoginEngine,
     onOpenSubagent: subagentOpenAction,
     companion,
     companionQuoteActions,
@@ -1955,6 +2053,7 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
+    boundByokLoginEngine,
     subagentOpenAction,
     companion,
     companionQuoteActions,
@@ -2021,9 +2120,6 @@ export function MessageRenderer({
     [stableSideChatMessage, selectionQuoteEnabled, commitSelectionQuote],
   );
   const showJumpToLatest = isAwayFromBottom && !hasNewMessages;
-  const focusRunKey = focusedItemKey
-    ? `${focusedRequestKey ?? 'default'}:${focusedItemKey}`
-    : null;
   const viewabilityConfigRef = useRef({
     id: MESSAGE_LIST_VIEWABILITY_CONFIG_ID,
     itemVisiblePercentThreshold: MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD,
@@ -2048,6 +2144,8 @@ export function MessageRenderer({
   const [inlineEditorCount, setInlineEditorCount] = useState(0);
   const keepInlineKeyboard = useCallback(() => {
     inlineEditorCountRef.current++;
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     nearBottomRef.current = false;
     tailFollowerRef.current?.reset();
     setIsAwayFromBottom(true);
@@ -2123,6 +2221,7 @@ export function MessageRenderer({
   }, []);
   const scrollToBottom = useCallback((animated = true) => {
     entryBookmarkRef.current = null;
+    focusedItemKeyRef.current = null;
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
@@ -2138,6 +2237,9 @@ export function MessageRenderer({
     const currentReply = findMobileLatestTurnReply(currentItems);
     explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
     anchoredTurnTopKeyRef.current = null;
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
+    }
     scrollToBottom();
   }, [listData, scrollToBottom]);
 
@@ -2163,6 +2265,9 @@ export function MessageRenderer({
       if (typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
       }
+      if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+        reopeningAnchorRef.current = null;
+      }
       return 'follow-bottom';
     }
     const currentItems = typeof listDataRef !== 'undefined'
@@ -2181,6 +2286,9 @@ export function MessageRenderer({
     );
     const hasPendingQueueInteraction = typeof hasPendingInteractionRef !== 'undefined' && hasPendingInteractionRef.current;
     if (hasTerminalError || hasPendingQueueInteraction) {
+      if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+        reopeningAnchorRef.current = null;
+      }
       if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
         anchoredTurnTopKeyRef.current = null;
         if (
@@ -2198,6 +2306,9 @@ export function MessageRenderer({
     if (!nearBottomRef.current && (typeof anchoredTurnTopKeyRef === 'undefined' || !anchoredTurnTopKeyRef.current)) return 'follow-bottom';
     const reply = findMobileLatestTurnReply(currentItems);
     if (!reply) {
+      if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+        reopeningAnchorRef.current = null;
+      }
       if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
         anchoredTurnTopKeyRef.current = null;
         if (
@@ -2229,23 +2340,33 @@ export function MessageRenderer({
       explicitBottomOverrideKeyRef.current = null;
     }
 
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const effectiveContentHeight = Math.max(
+      contentHeight,
+      typeof listState?.contentLength === 'number' && Number.isFinite(listState.contentLength)
+        ? listState.contentLength
+        : 0,
+    );
     if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
-      replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
+      replyBaselineContentHeightRef.current = { key: reply.key, height: effectiveContentHeight };
     }
-    const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+    const replyGrowthDeltaPx = Math.max(0, effectiveContentHeight - replyBaselineContentHeightRef.current.height);
     const topOverlayInset = typeof topOverlayHeightRef !== 'undefined' && typeof topOverlayHeightRef.current === 'number' && Number.isFinite(topOverlayHeightRef.current)
       ? Math.max(0, topOverlayHeightRef.current)
       : (typeof topOverlayHeight === 'number' && Number.isFinite(topOverlayHeight) ? Math.max(0, topOverlayHeight) : 0);
-    const bottomOverlayInset = typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current) && listBottomPaddingRef.current > 0
-      ? listBottomPaddingRef.current
-      : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
+    const listBottomPaddingValue =
+      typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current)
+        ? Math.max(0, listBottomPaddingRef.current)
+        : 0;
+    const rawBottomOverlayValue =
+      typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
-        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
+    const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
     const unobscuredViewportHeight = Math.max(
       0,
       scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
     );
-    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
       && 'isFoldableBlockExpanded' in expandedBlockMemory
@@ -2254,6 +2375,7 @@ export function MessageRenderer({
         : undefined;
     const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
       isBlockExpanded: readBlockExpanded,
+      knownSizes: listState?.sizes instanceof Map ? listState.sizes : undefined,
       getMeasuredPositionAtIndex:
         listState && typeof listState.positionAtIndex === 'function'
           ? (idx) => listState.positionAtIndex(idx)
@@ -2267,15 +2389,17 @@ export function MessageRenderer({
       });
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
     const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
     const currentAnchoredTargetIndex =
@@ -2287,7 +2411,7 @@ export function MessageRenderer({
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
@@ -2303,16 +2427,39 @@ export function MessageRenderer({
       setIsAwayFromBottom(true);
       tailFollowerRef.current?.reset();
       if (decision.targetIndex !== null) {
+        const desiredViewportOffset = topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX;
+        const targetItem = currentItems[decision.targetIndex];
+        if (targetItem && typeof reopeningAnchorRef !== 'undefined') {
+          const identityKey = typeof mobileMessageHistoryAnchorIdentity === 'function'
+            ? mobileMessageHistoryAnchorIdentity(targetItem)
+            : undefined;
+          reopeningAnchorRef.current = {
+            anchor: {
+              key: targetItem.key,
+              ...(identityKey && identityKey !== targetItem.key ? { identityKey } : {}),
+              viewportOffset: desiredViewportOffset,
+            },
+            expires: Date.now() + 1500,
+            corrections: 0,
+            source: 'turn-top',
+          };
+        }
         scrollToIndexProgrammatically(
           decision.targetIndex,
           0,
-          topOverlayInset + DEFAULT_TURN_TOP_PADDING_PX,
+          desiredViewportOffset,
         );
+        if (typeof reconcileReopeningAnchor === 'function') {
+          reconcileReopeningAnchor();
+        }
       }
       return 'anchor-reply-top';
     }
     if (decision.action === 'hold-reply-top') {
       return 'hold-reply-top';
+    }
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
     }
     if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
       anchoredTurnTopKeyRef.current = null;
@@ -2330,7 +2477,7 @@ export function MessageRenderer({
       }
     }
     return 'follow-bottom';
-  }, [listData, scrollToIndexProgrammatically, setIsAwayFromBottom]);
+  }, [listData, reconcileReopeningAnchor, scrollToIndexProgrammatically, setIsAwayFromBottom]);
   const checkTurnTopAnchorRef = useRef(checkTurnTopAnchor);
   checkTurnTopAnchorRef.current = checkTurnTopAnchor;
   const followedLocalSendKeysRef = useRef(new Set<string>());
@@ -2344,13 +2491,14 @@ export function MessageRenderer({
       if (sentAt === null || now - sentAt >= LOCAL_SEND_FRESH_MS) continue;
       if (followedLocalSendKeysRef.current.has(item.key)) return;
       followedLocalSendKeysRef.current.add(item.key);
+      if (focusedItemKeyRef.current && lastAppliedFocusKeyRef.current !== focusRunKey) return;
       explicitBottomOverrideKeyRef.current = null;
       anchoredTurnTopKeyRef.current = null;
       replyBaselineContentHeightRef.current = null;
       scrollToBottom();
       return;
     }
-  }, [historyActive, listData, scrollToBottom]);
+  }, [focusRunKey, historyActive, listData, scrollToBottom]);
 
   const handleFollowLatestRequest = useCallback((requestKey: unknown) => {
     if (requestKey === null || requestKey === undefined) return;
@@ -2569,6 +2717,7 @@ export function MessageRenderer({
     pendingViewportExpandPreviousHeightRef.current = 0;
     if (!previousViewportHeight || !historyActiveRef.current || nearBottomRef.current
       || readingOlderRef.current
+      || focusedItemKeyRef.current
       || programmaticScrollInFlightRef.current || processViewport.inspecting.current
       || inlineEditorCountRef.current > 0) {
       return;
@@ -2615,6 +2764,31 @@ export function MessageRenderer({
     reopeningAnchorRef.current = null;
   }, []);
 
+  const reconcileDisclosureViewportShrink = useCallback((previous: MessageScrollMetrics, next: MessageScrollMetrics) => {
+    const baseline = disclosureViewportRef.current ?? previous;
+    const metrics = normalizeMessageScrollMetrics(next);
+    if (disclosureResizePendingRef.current.size === 0 || !nearBottomRef.current
+      || inlineEditorCountRef.current > 0 || focusedItemKeyRef.current || readingOlderRef.current
+      || !Number.isFinite(metrics.viewportHeight) || metrics.viewportHeight <= 0) {
+      disclosureViewportRef.current = null;
+      return;
+    }
+    if ((metrics.contentHeight > baseline.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
+      && metrics.contentHeight > baseline.viewportHeight)
+      || isUserControllingScroll()) {
+      disclosureViewportRef.current = metrics.contentHeight <= metrics.viewportHeight ? metrics : baseline;
+      return;
+    }
+    if (!disclosureViewportRef.current && baseline.viewportHeight <= metrics.viewportHeight
+      && metrics.contentHeight > metrics.viewportHeight) return;
+    disclosureViewportRef.current = metrics;
+    if (baseline.viewportHeight <= metrics.viewportHeight || metrics.contentHeight <= metrics.viewportHeight) return;
+    const endOffset = mobileMessageListEndOffset(metrics);
+    if (Math.abs(metrics.offsetY - endOffset) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      scrollToOffsetProgrammatically(endOffset, false);
+    }
+  }, [isUserControllingScroll, normalizeMessageScrollMetrics, scrollToOffsetProgrammatically]);
+
   const handleScroll = useCallback((
     event: NativeSyntheticEvent<NativeScrollEvent>,
     isFinalDragSample = false,
@@ -2633,6 +2807,12 @@ export function MessageRenderer({
     const previous = scrollMetricsRef.current;
     const previousOffsetY = previous.offsetY;
     const previousViewportHeight = previous.viewportHeight;
+    const pendingViewportHeight = pendingViewportExpandPreviousHeightRef.current;
+    if (isDragSample) {
+      disclosureFollowSuspendedRef.current = false;
+      disclosureViewportRef.current = null;
+    }
+    if (!isDragSample) pendingViewportExpandPreviousHeightRef.current = 0;
     if (isDragSample && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight,
@@ -2656,6 +2836,7 @@ export function MessageRenderer({
       }
     }
     if (!historyActiveRef.current) return;
+    if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
     if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
       && Date.now() >= mvcpSettleAtRef.current
       && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
@@ -2695,6 +2876,7 @@ export function MessageRenderer({
     }
     const wasNearBottom = nearBottomRef.current;
     const scrollDelta = metrics.offsetY - previousOffsetY;
+    const effectiveContentHeight = normalizeMessageScrollMetrics(metrics).contentHeight;
     const userDraggedUp = shouldUnpinMobileFollowOnDrag({
       dragging: isDragSample,
       dragStartOffsetY: dragStartOffsetYRef.current,
@@ -2709,7 +2891,11 @@ export function MessageRenderer({
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
     } else {
-      const repinnedByViewportExpand = !nearBottomRef.current
+      const confirmsLayout = pendingViewportHeight > 0
+        && Math.abs(metrics.viewportHeight - previousViewportHeight) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      const viewportBeforeExpansion = confirmsLayout ? pendingViewportHeight : previousViewportHeight;
+      const atExpandedEnd = !nearBottomRef.current
+        && !focusedItemKeyRef.current
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
@@ -2717,11 +2903,21 @@ export function MessageRenderer({
         && !processViewport.inspecting.current
         && inlineEditorCountRef.current === 0
         && shouldRepinMobileFollowOnViewportExpand({
-          previousViewportHeight,
+          previousViewportHeight: viewportBeforeExpansion,
           nextViewportHeight: metrics.viewportHeight,
           contentHeight: metrics.contentHeight,
           offsetY: metrics.offsetY,
         });
+      const repinnedByViewportExpand = atExpandedEnd
+        && (!userScrollForOlderRef.current
+          || effectiveContentHeight - metrics.viewportHeight - metrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE);
+      if (atExpandedEnd && !repinnedByViewportExpand) {
+        pendingViewportExpandPreviousHeightRef.current = viewportBeforeExpansion;
+      }
+      const preserveReopeningAnchor = Boolean(reopening)
+        && !isDragSample
+        && !isMomentumScrollingRef.current
+        && historyTouchStartYRef.current === null;
       const preserveHistoryBrowseIntent = !repinnedByViewportExpand && shouldPreserveMobileHistoryBrowseIntent({
         historyBrowseIntent: (userScrollForOlderRef.current || processViewport.inspecting.current) && !nearBottomRef.current,
         userControllingScroll: isDragSample
@@ -2729,7 +2925,7 @@ export function MessageRenderer({
           || historyTouchStartYRef.current !== null,
       });
       const preserveFollowIntent = nearBottomRef.current && !isMomentumScrollingRef.current;
-      const nearBottom = preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
+      const nearBottom = preserveReopeningAnchor || preserveHistoryBrowseIntent || processViewport.inspecting.current || inlineEditorCountRef.current > 0
         ? false
         : repinnedByViewportExpand || resumedProcessFollow || preserveFollowIntent || resolveMobileNearBottomOnScroll({
           wasNearBottom: nearBottomRef.current,
@@ -2742,6 +2938,7 @@ export function MessageRenderer({
       if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
         if (scrollDelta > 0 && !repinnedByViewportExpand) {
+          focusedItemKeyRef.current = null;
           if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
             const currentItems = typeof listDataRef !== 'undefined'
               ? listDataRef.current
@@ -2757,10 +2954,6 @@ export function MessageRenderer({
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
     }
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? listContentLength : metrics.contentHeight;
     if (nearBottomRef.current && !isDragSample && !isUserControllingScroll()
       && effectiveContentHeight > 0 && metrics.viewportHeight > 0
       && effectiveContentHeight - metrics.viewportHeight - metrics.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
@@ -2772,6 +2965,8 @@ export function MessageRenderer({
     saveCurrentReadingPosition();
   }, [
     isUserControllingScroll,
+    reconcileDisclosureViewportShrink,
+    normalizeMessageScrollMetrics,
     runStickToLatestVerify,
     captureCurrentHistoryAnchor,
     saveCurrentReadingPosition,
@@ -2809,6 +3004,8 @@ export function MessageRenderer({
       || pageY - startY < MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE
     ) return;
     historyTouchTriggeredRef.current = true;
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     userScrollForOlderRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
@@ -2826,6 +3023,7 @@ export function MessageRenderer({
     maybeTriggerHistoryTouch(event.nativeEvent.pageY);
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
+    reconcileDisclosureViewportShrink(scrollMetricsRef.current, scrollMetricsRef.current);
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
@@ -2841,6 +3039,7 @@ export function MessageRenderer({
     runStickToLatestVerify();
   }, [
     maybeTriggerHistoryTouch,
+    reconcileDisclosureViewportShrink,
     runStickToLatestVerify,
     scheduleHistoryPrependUserHandoffSettle,
     scheduleQueuedLoadEarlierFlush,
@@ -2850,6 +3049,7 @@ export function MessageRenderer({
     isDraggingRef.current = false;
     historyTouchStartYRef.current = null;
     historyTouchTriggeredRef.current = false;
+    reconcileDisclosureViewportShrink(scrollMetricsRef.current, scrollMetricsRef.current);
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
@@ -2863,10 +3063,17 @@ export function MessageRenderer({
       }
     }
     runStickToLatestVerify();
-  }, [runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
+  }, [reconcileDisclosureViewportShrink, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
+
+  const onUserScrollBeginRef = useRef(onUserScrollBegin);
+  onUserScrollBeginRef.current = onUserScrollBegin;
 
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    onUserScrollBeginRef.current?.();
     if (!historyPositioningRef.current) return;
+    disclosureResizePendingRef.current.clear();
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     takeOverEntryPosition();
     richContent?.onScroll();
     const nativeMetrics = {
@@ -2996,6 +3203,7 @@ export function MessageRenderer({
     if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return;
     const previous = scrollMetricsRef.current;
     scrollMetricsRef.current = { ...previous, viewportHeight };
+    reconcileDisclosureViewportShrink(previous, scrollMetricsRef.current);
     if (isDraggingRef.current && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
@@ -3008,24 +3216,29 @@ export function MessageRenderer({
     if (
       !nearBottomRef.current
       && !readingOlderRef.current
+      && !focusedItemKeyRef.current
       && !isUserControllingScroll()
       && !programmaticScrollInFlightRef.current
       && !processViewport.inspecting.current
       && inlineEditorCountRef.current === 0
-      && shouldRepinMobileFollowOnViewportExpand({
+    ) {
+      const mayReachEnd = shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight: previous.viewportHeight,
         nextViewportHeight: viewportHeight,
         contentHeight: previous.contentHeight,
         offsetY: previous.offsetY,
-      })
-    ) {
-      nearBottomRef.current = true;
-      userScrollForOlderRef.current = false;
-      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-        anchoredTurnTopKeyRef.current = null;
+      });
+      if (userScrollForOlderRef.current) {
+        if (mayReachEnd) pendingViewportExpandPreviousHeightRef.current = previous.viewportHeight;
+        else if (viewportHeight < previous.viewportHeight) pendingViewportExpandPreviousHeightRef.current = 0;
+      } else if (mayReachEnd) {
+        nearBottomRef.current = true;
+        if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+          anchoredTurnTopKeyRef.current = null;
+        }
+        setIsAwayFromBottom(false);
+        setHasNewMessages(false);
       }
-      setIsAwayFromBottom(false);
-      setHasNewMessages(false);
     }
     const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
       ? checkTurnTopAnchorRef.current
@@ -3049,13 +3262,38 @@ export function MessageRenderer({
     processViewport.inspecting,
     refreshReadingPositionAfterResize,
     runStickToLatestVerify,
+    reconcileDisclosureViewportShrink,
     setHasNewMessages,
     setIsAwayFromBottom,
   ]);
 
   const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
     reconcileReopeningAnchor();
-    if (followingDisclosureKeyRef.current !== itemKey) return;
+    if (followingDisclosureKeyRef.current !== itemKey) {
+      if (
+        !readingOlderRef.current
+        && !processViewport.inspecting.current
+        && disclosureResizePendingRef.current.size === 0
+      ) {
+        const anchorState = listRef.current?.getState?.();
+        const latestHeight = Math.max(
+          scrollMetricsRef.current.contentHeight,
+          typeof anchorState?.contentLength === 'number' && Number.isFinite(anchorState.contentLength)
+            ? anchorState.contentLength
+            : 0,
+        );
+        const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+          ? checkTurnTopAnchorRef.current
+          : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+        if (latestHeight > 0 && typeof anchorChecker === 'function') {
+          const turnTopAction = anchorChecker(latestHeight);
+          if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+            acknowledgeCompanionReadRef.current();
+          }
+        }
+      }
+      return;
+    }
     const state = listRef.current?.getState();
     if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
     if (state.contentLength > state.scrollLength + 1) {
@@ -3093,7 +3331,46 @@ export function MessageRenderer({
     reconcileReopeningAnchor();
     markMobileMvcpSettle();
     const previous = scrollMetricsRef.current;
+    if (pendingViewportExpandPreviousHeightRef.current && !isDraggingRef.current
+      && height - previous.viewportHeight - previous.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      pendingViewportExpandPreviousHeightRef.current = 0;
+    }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
+    if (disclosureResizePendingRef.current.size > 0) {
+      const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
+      const disclosureContentHeight = disclosureMetrics.contentHeight;
+      if (nearBottomRef.current && disclosureContentHeight > 0 && disclosureContentHeight <= previous.viewportHeight) {
+        disclosureViewportRef.current = disclosureMetrics;
+      }
+      const expanding = [...disclosureResizePendingRef.current.values()].some(Boolean);
+      if (!expanding) {
+        disclosureResizePendingRef.current.clear();
+      } else {
+        for (const [key, value] of disclosureResizePendingRef.current) {
+          if (!value) disclosureResizePendingRef.current.delete(key);
+        }
+      }
+      if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0
+        && !focusedItemKeyRef.current && !readingOlderRef.current) {
+        if (disclosureContentHeight <= previous.viewportHeight && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
+          disclosureFollowSuspendedRef.current = false;
+          disclosureViewportRef.current = null;
+          nearBottomRef.current = true;
+          userScrollForOlderRef.current = false;
+          setIsAwayFromBottom(false);
+          setHasNewMessages(false);
+        } else if (expanding && disclosureContentHeight > previous.viewportHeight
+          && (!disclosureViewportRef.current || !nearBottomRef.current
+            || disclosureContentHeight > disclosureViewportRef.current.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE)) {
+          if (nearBottomRef.current) disclosureFollowSuspendedRef.current = true;
+          nearBottomRef.current = false;
+          userScrollForOlderRef.current = true;
+          tailFollowerRef.current?.reset();
+          clearProgrammaticScroll();
+          setIsAwayFromBottom(true);
+        }
+      }
+    }
     if (readingOlderRef.current) {
       const transaction = historyPrependTransactionRef.current;
       if (transaction) {
@@ -3127,6 +3404,11 @@ export function MessageRenderer({
     messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    clearProgrammaticScroll,
+    processViewport.inspecting,
+    setIsAwayFromBottom,
+    setHasNewMessages,
+    normalizeMessageScrollMetrics,
     refreshReadingPositionAfterResize,
     restoreHistoryAnchorOnce,
     scheduleHistoryAnchorRestore,
@@ -3136,21 +3418,25 @@ export function MessageRenderer({
     if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
       saved, canUseReadingTail() ? readingTailRef.current : undefined,
     )) return 'ineligible';
-    const anchor = saved.anchor;
     const rows = listDataRef.current;
-    const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
-    const index = rows.findIndex((item) => item.key === key);
-    if (index < 0) return 'waiting-for-row';
-    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-      anchoredTurnTopKeyRef.current = null;
+    for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
+      const key = candidate.identityKey
+        ? (mobileMessageHistoryRowKeyByIdentity(rows, candidate.identityKey) ?? candidate.key)
+        : candidate.key;
+      const index = rows.findIndex((item) => item.key === key);
+      if (index < 0) continue;
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
+      reopeningAnchorRef.current = { anchor: { ...candidate, key }, expires: Date.now() + 1500, corrections: 0 };
+      nearBottomRef.current = false;
+      setIsAwayFromBottom(true);
+      markProgrammaticScroll(false);
+      void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: candidate.viewportOffset });
+      reconcileReopeningAnchor();
+      return 'applied';
     }
-    reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
-    nearBottomRef.current = false;
-    setIsAwayFromBottom(true);
-    markProgrammaticScroll(false);
-    void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: anchor.viewportOffset });
-    reconcileReopeningAnchor();
-    return 'applied';
+    return 'waiting-for-row';
   }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
 
   useLayoutEffect(() => {
@@ -3259,6 +3545,12 @@ export function MessageRenderer({
       return;
     }
     if (!nearBottomRef.current) {
+      const hadActiveTurnTopAnchor =
+        typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null;
+      if (!hadActiveTurnTopAnchor) {
+        nearBottomRef.current = true;
+        userScrollForOlderRef.current = false;
+      }
       const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
         ? checkTurnTopAnchorRef.current
         : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
@@ -3266,6 +3558,7 @@ export function MessageRenderer({
       if (typeof anchorChecker === 'function') {
         const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
         if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+          nearBottomRef.current = false;
           anchored = true;
         }
       }
@@ -3340,6 +3633,7 @@ export function MessageRenderer({
       lastAppliedFocusKeyRef.current = null;
       return;
     }
+    if (!focusedItemKeyRef.current) return;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -3412,6 +3706,8 @@ export function MessageRenderer({
   ]);
 
   const handleLoadEarlierPress = useCallback(() => {
+    disclosureFollowSuspendedRef.current = false;
+    disclosureViewportRef.current = null;
     userScrollForOlderRef.current = true;
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
@@ -3486,12 +3782,17 @@ export function MessageRenderer({
   return (
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
     <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
+    <TurnTopAnchorReleaseContext.Provider value={releaseTurnTopAnchor}>
     <RichContentContext.Provider value={richContent}>
+    <HistoryImageFramesContext.Provider value={imageFrames}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
+    <InlinePreviewCovered.Provider value={!!payload}>
+    <PinFullscreenVideo.Provider value={pinFullscreen}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
+    <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
@@ -3514,8 +3815,8 @@ export function MessageRenderer({
         keyExtractor={(item) => item.key}
         renderItem={renderMessageItem}
         recycleItems={recycleItems}
-        alwaysRender={tableDocuments.alwaysRender}
-        viewabilityConfigCallbackPairs={Platform.OS === 'android' && !companion ? tableDocuments.viewability : undefined}
+        alwaysRender={alwaysRender}
+        viewabilityConfigCallbackPairs={tableDocuments.viewability}
         estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={!conversationHeader && processLeadingSpace === null}
@@ -3595,24 +3896,21 @@ export function MessageRenderer({
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         <ImageLightbox
           annotation={imageAnnotation}
-                      key={
-                        attachmentPayloads.length > 1
-                          ? attachmentIndex
-                          : undefined
-                      }
-                      images={
-                        attachmentPayloads.length > 1
-                          ? [
-                              {
-                                key: String(attachmentIndex),
-                                title: payload.title,
-                                url: payload.media.url,
-                                payload,
-                              },
-                            ]
-                          : lightboxImages}
+          images={attachmentPages ?? lightboxImages}
+          imageOpen={imageOpen.current}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
+          onClose={closePayload}
+          onReleaseRemoteMedia={onReleaseRemoteMedia}
+          onResolveRemoteMedia={onResolveRemoteMedia}
+          onShareImage={onShareImage}
+        />
+      ) : attachmentPages && initialLightboxImage ? (
+        <ImageLightbox
+          annotation={imageAnnotation}
+          images={attachmentPages}
+          initialImageKey={initialLightboxImage.key}
+          initialUrl={initialLightboxImage.url}
           onClose={closePayload}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
@@ -3633,12 +3931,17 @@ export function MessageRenderer({
               </View>
     </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
+    </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
     </MarkdownRemoteMediaContext.Provider>
     </TableDocumentListContext.Provider>
+    </PinFullscreenVideo.Provider>
+    </InlinePreviewCovered.Provider>
     </MessageListVisibilityContext.Provider>
+    </HistoryImageFramesContext.Provider>
     </RichContentContext.Provider>
+    </TurnTopAnchorReleaseContext.Provider>
     </ProcessDisclosureViewport.Provider>
     </SelectionQuoteContext.Provider>
   );
@@ -3805,6 +4108,7 @@ const RenderItemView = memo(function RenderItemView({
                 selectable pinContentWidth={false}
                 allowIosUITextView={!longMessage || actions.companion === true}
                 boundTextRuns={longMessage && actions.companion === true}
+                onOpenSessionLink={actions.onOpenSessionLink}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             resolveRemoteMedia={actions.onResolveRemoteMedia}
@@ -3875,6 +4179,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
+  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -3885,11 +4190,15 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
+    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
+    <FullscreenVideoRow.Provider value={item.key}>
     <TableDocumentRow rowKey={item.key}>
       <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
+    </FullscreenVideoRow.Provider>
     </GeneratedImagesShownOutsideContext.Provider>
+    </OversizedMarkdownRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>
@@ -4318,6 +4627,9 @@ function MessageBubble({
   const measuredBodyLines =
     measuredBody && measuredBody.body === displayBubbleBody ? measuredBody.lines : null;
   const [longMessageExpanded, setLongMessageExpanded] = useRecyclingState(false);
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    actions.boundByokLoginEngine, item.message.errorReason, item.message.rawError, item.message.errorProviderId,
+  );
   const inspectViewport = useContext(ProcessDisclosureViewport);
   const [collapseLatchBody, setCollapseLatchBody] = useRecyclingState<string | null>(null);
   const collapseLatched = collapseLatchBody === displayBubbleBody;
@@ -4571,14 +4883,14 @@ function MessageBubble({
     >
       {hookSource ? (
         <View style={styles.hookSourceHeader} testID="message.hookSource">
-          {hookSource.im === 'telegram'
+          {hookSource.im === 'telegram' && !hookSource.platformName
             ? (
             <Send color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           ) : (
             <MessageSquare color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
           )}
           <Text numberOfLines={1} style={styles.hookSourceTitle}>
-            {imSourceHeaderTitle(hookSource.im)}
+            {imSourceHeaderTitle(hookSource.im, hookSource)}
           </Text>
           {hookSource.channelName ? (
             <Text numberOfLines={1} style={styles.hookSourceChannel}>
@@ -4617,6 +4929,8 @@ function MessageBubble({
         />
       ) : item.message.kind === 'ask_user' && item.message.askUserCard ? (
         <AskUserHistoryCard
+          sessionId={item.message.source.sessionId}
+          deviceId={actions.remoteDeviceId}
           classification={item.message.askUserCard.classification}
           followUpEntry={
             item.message.askUserCard.requestId
@@ -5008,13 +5322,17 @@ function MessageBubble({
       {dispatchRouteNotice}
       {item.message.failedSamplingAttempt ? <FailedSamplingNotice /> : null}
       {item.message.role === 'error' ? (
-        <ErrorNotice message={showErrorRetry && item.message.rawError
+        <ErrorNotice message={pluginLoginMessage ?? ((showErrorRetry || item.message.errorReason === ACP_ACTION_REQUIRED_REASON) && item.message.rawError
           ? localizeAgentError(item.message.errorReason, null, item.message.rawError, undefined, undefined, {
               providerId: item.message.errorProviderId,
+              actionRequired: item.message.actionRequired,
+              ...(actions.boundByokLoginEngine && (!item.message.errorProviderId
+                || actions.boundByokLoginEngine.providerId === item.message.errorProviderId)
+                ? { pluginEngineName: pluginEngineHarnessName(actions.boundByokLoginEngine) } : {}),
               retry: true,
             }) ?? displayBubbleBody
-          : displayBubbleBody}>
-          {item.message.rawError ? (() => {
+          : displayBubbleBody)}>
+          {!pluginLoginMessage && item.message.rawError ? (() => {
             const explain = resolveMobileErrorExplain(
               {
                 message: item.message.rawError,
@@ -5906,16 +6224,22 @@ function WorkGroupCard({
     explorationSummary,
   ].filter(Boolean).join(' · ');
   const onToggle = item.deferred?.setVisible ? toggleExpanded : (item.deferred?.toggle ?? toggleExpanded);
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const disclosureKey = `work-group:${item.key}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
+  const expandSummaryFromPreview = useCallback(() => {
+    releaseTurnTopAnchor?.(true, disclosureKey);
+    onToggle();
+  }, [disclosureKey, onToggle, releaseTurnTopAnchor]);
   const onActivatePreview = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.(liveHeadless || !detailExpanded, disclosureKey);
     if (!liveHeadless) {
       onToggle();
       return;
     }
     if (!detailExpanded) onToggle();
     onExpandSummary();
-  }, [detailExpanded, inspectViewport, liveHeadless, onExpandSummary, onToggle]);
+  }, [detailExpanded, disclosureKey, liveHeadless, onExpandSummary, onToggle, releaseTurnTopAnchor]);
   const pluginWork = actions.companionPluginWork?.get(item.key);
   const holdLines = expanded && item.deferred?.awaitingDetails === true && !!lines?.length;
   const foldedChildren = useMemo(
@@ -5955,7 +6279,7 @@ function WorkGroupCard({
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
-        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? onToggle : undefined} />
+        ? <WorkGroupCard key={child.key} item={child} actions={childActions} onExpandSummary={isStreaming ? expandSummaryFromPreview : undefined} />
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
@@ -5970,6 +6294,7 @@ function WorkGroupCard({
       {pluginHeader}
       <FoldablePanel
         chevronPosition={header.chevronPosition}
+        disclosureKey={disclosureKey}
         chevronSize={header.chevronSize}
         controlledExpanded={expanded}
         collapsedBody={collapsedBody}
@@ -6137,11 +6462,13 @@ const ExpandedWorkThinkingRow = memo(function ExpandedWorkThinkingRow({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(`work-${item.key}`, false);
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const disclosureKey = `work-thinking:${item.key}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
   const handleToggle = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.(!expanded, disclosureKey);
     toggleExpanded();
-  }, [inspectViewport, toggleExpanded]);
+  }, [disclosureKey, expanded, releaseTurnTopAnchor, toggleExpanded]);
   const [measuredLineCount, setMeasuredLineCount] = useRecyclingState(1);
   const rawContent = item.message.body.trim();
   const canExpand = rawContent.includes('\n') || measuredLineCount > 1;
@@ -6295,6 +6622,7 @@ function FoldBodyReveal({ children, style }: { children: ReactNode; style: Style
 
 function FoldablePanel({
   blockId,
+  disclosureKey: controlledDisclosureKey,
   title,
   subtitle,
   children,
@@ -6314,6 +6642,7 @@ function FoldablePanel({
   chevronPosition = 'leading',
 }: {
   blockId?: string;
+  disclosureKey?: string;
   title: string;
   subtitle?: string;
   children: ReactNode;
@@ -6342,15 +6671,18 @@ function FoldablePanel({
     () => setRecycledLocalExpanded((value) => !value),
     [setRecycledLocalExpanded],
   );
-  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const releaseTurnTopAnchor = useContext(TurnTopAnchorReleaseContext);
+  const instanceKey = useId();
+  const disclosureKey = controlledDisclosureKey ?? `foldable:${blockId ?? instanceKey}`;
+  useEffect(() => () => releaseTurnTopAnchor?.(null, disclosureKey), [disclosureKey, releaseTurnTopAnchor]);
   const expanded = controlledExpanded ?? localExpanded;
   const rawToggleExpanded = onControlledToggle
     ?? (blockId ? toggleRememberedExpanded : toggleLocalExpanded);
   const toggleExpanded = useCallback(() => {
-    inspectViewport?.(0);
+    releaseTurnTopAnchor?.(!expanded, disclosureKey);
     playHaptic('selection');
     rawToggleExpanded();
-  }, [inspectViewport, rawToggleExpanded]);
+  }, [disclosureKey, expanded, rawToggleExpanded, releaseTurnTopAnchor]);
   const headerLayoutStyle = variant === 'plain'
     ? styles.foldHeaderPlain
     : {
@@ -6525,6 +6857,7 @@ function isEnglishSourceHandoff(handoff: string): boolean {
 }
 
 function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
+  const directory = useContext(TurnModelProvidersContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -6543,8 +6876,16 @@ function MobileAgentSwitchCard({ data }: { data?: Record<string, unknown> }) {
   const total = data?.handoffWorkLedgerCount;
   const showWorkLog = typeof total === 'number' && Number.isSafeInteger(total) && total > 0;
   const modelOnly = data?.modelOnly === true;
-  const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` : (formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
-    ?? t('message.renderer.agentSwitchLabel', { from, to }));
+  const sameSource = modelOnly && data.fromProviderId === data.toProviderId
+    && data.fromProviderDeviceId === data.toProviderDeviceId;
+  const shortFrom = sameSource && typeof data.fromModel === 'string' ? formatModelShortLabel(data.fromModel) : '';
+  const shortTo = sameSource ? formatModelShortLabel(rawToModel) : '';
+  const label = !modelOnly
+    ? formatAgentSwitchLocationLabel(data, (key, options) => t(key, options))
+      ?? t('message.renderer.agentSwitchLabel', { from, to })
+    : shortFrom && shortTo && shortFrom !== shortTo
+      ? `${shortFrom} → ${shortTo}`
+      : formatTurnModelChange(data, directory.providers, directory.deviceId);
   const modelLabel = modelOnly ? '' : toModel;
   const historyLabel = !coverageKey && (resumed || data?.nativeHistory === 'fallback')
     ? t(data?.nativeHistory === 'fallback' ? 'message.renderer.sessionFallbackPill' : 'message.renderer.sessionResumedPill')
@@ -6851,6 +7192,23 @@ const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   return <McpAppCard {...props} active={heavyContentVisible} />;
 });
 
+function MarkdownWebViewBlock({ children, shown, kind }: {
+  children: ReactNode;
+  shown: boolean;
+  kind: 'math' | 'mermaid';
+}) {
+  const rowActive = useContext(MessageHeavyContentVisibilityContext);
+  const { ref, onLayout, visible } = useMarkdownBlockViewport(rowActive, shown);
+  if (!ref && kind === 'math') return children;
+  return (
+    <View ref={ref} onLayout={onLayout} testID={kind === 'mermaid' ? 'message.mermaidPreviewButton' : undefined}>
+      <MessageHeavyContentVisibilityContext.Provider value={rowActive || visible}>
+        {children}
+      </MessageHeavyContentVisibilityContext.Provider>
+    </View>
+  );
+}
+
 const ViewabilityGatedMermaidDiagram = memo(function ViewabilityGatedMermaidDiagram({
   source,
   testID,
@@ -6932,6 +7290,7 @@ function CompanionCardMarkdown({ text, actions, messageKey }: { text: string; ac
 }
 
 function MarkdownBodyBase({
+  richNodeVisible = true,
   androidTableSelection = false,
   tableFallbackBackground,
   richStateKey,
@@ -6950,6 +7309,7 @@ function MarkdownBodyBase({
   svgPreview = true,
   text,
 }: {
+  richNodeVisible?: boolean;
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
@@ -7262,7 +7622,7 @@ function MarkdownBodyBase({
       : undefined;
     if (block.type === 'mermaid') {
       return (
-        <View key={block.key} testID="message.mermaidPreviewButton">
+        <MarkdownWebViewBlock key={block.key} kind="mermaid" shown={richNodeVisible}>
           <ViewabilityGatedMermaidDiagram source={block.text} testID="message.mermaidDiagram" />
           {onOpenPayload ? (
             <Pressable
@@ -7273,7 +7633,7 @@ function MarkdownBodyBase({
               testID="message.mermaidPreviewTap"
             />
           ) : null}
-        </View>
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'svg') {
@@ -7287,11 +7647,9 @@ function MarkdownBodyBase({
     }
     if (block.type === 'math') {
       return (
-        <ViewabilityGatedMathFormula
-          key={block.key}
-          source={block.text}
-          testID="message.mathFormula"
-        />
+        <MarkdownWebViewBlock key={block.key} kind="math" shown={richNodeVisible}>
+          <ViewabilityGatedMathFormula source={block.text} testID="message.mathFormula" />
+        </MarkdownWebViewBlock>
       );
     }
     if (block.type === 'code') {
@@ -7439,7 +7797,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, richNodeVisible, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}
@@ -7913,7 +8271,6 @@ export function AttachmentStrip({
   imageRow?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
-  useSentAttachmentThumbsVersion();
   const fileContext = useContext(ChatFilePathContext);
   const { imageAttachments, fileAttachments } = partitionMessageAttachments(attachments.map((attachment) =>
     svgAttachmentForDisplay(attachment, fileContext?.workdir, messageKey, fileContext?.remoteHostId, fileContext?.sessionId),
@@ -8053,7 +8410,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
       if (kind && typeof url === 'string') {
         const media = { kind, url, previewable: false };
         return (
-            <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
+            <MediaPreview key={`${block.id}:${url}`} label={mediaLabel(media)} layout={layout} media={media}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia} variant={kind === 'image' ? 'attachment' : 'card'} />
@@ -8165,11 +8522,14 @@ function MediaPreview({
 }) {
   const styles = useThemedStyles(makeStyles);
   const visible = useContext(MessageHeavyContentVisibilityContext);
+  const inViewport = useContext(MessageListItemInViewportContext);
+  const positioning = useMessageHistoryPositioning();
+  const allowThumbnail = inViewport === null || (positioning && (visible || inViewport));
   const mediaPayload = buildMediaPayload(media, label);
   const preview = summarizeMessagePayloadPreview(mediaPayload);
-  const durableUri = media.kind === 'image' && variant === 'attachment'
-    ? getSentAttachmentThumbUri(localPreview?.sourceRef ?? media.url)
-    : null;
+  const durableUri = useSentAttachmentThumbUri(
+    media.kind === 'image' && variant === 'attachment' ? localPreview?.sourceRef ?? media.url : null,
+  );
   const localCandidate = localPreview?.uri ?? durableUri;
   const [failedLocalUris, setFailedLocalUris] = usePreviewState<readonly string[]>([]);
   const localUri = [localCandidate, durableUri].find((uri) => uri && !failedLocalUris.includes(uri)) ?? null;
@@ -8177,52 +8537,80 @@ function MediaPreview({
   const [resolveState, setResolveState] = usePreviewState<MediaThumbnailResolveState>({ status: 'idle' });
   const resolvedSourceRef = useRef<string | null>(null);
   const intrinsicSizeKey = media.cacheKey ?? media.url;
+  const historyFrames = useContext(HistoryImageFramesContext);
+  const frames = !tileHeight && variant === 'attachment' && media.kind === 'image' ? historyFrames : null;
   const [intrinsicSize, setIntrinsicSize] = usePreviewState<AttachmentImageIntrinsicSize | null>(
-    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
-      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
-      ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
-      ?? null,
+    () => {
+      const reserved = frames?.get(intrinsicSizeKey);
+      if (reserved !== undefined) return reserved;
+      if (frames && !media.cacheKey && !/^cindy-media:\/\/blobs\/[0-9a-f]{64}\./.test(media.url)) return null;
+      return attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
+        ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
+        ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
+        ?? null;
+    },
   );
-  const imageRetryUsedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!frames) return;
+    frames.delete(intrinsicSizeKey);
+    frames.set(intrinsicSizeKey, intrinsicSize);
+    if (frames.size > ATTACHMENT_INTRINSIC_CACHE_MAX) frames.delete(frames.keys().next().value!);
+  }, [frames, intrinsicSizeKey, intrinsicSize]);
+  const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
-  const resolveThumbnail = useCallback((forceRefresh: boolean, signal?: AbortSignal) => {
+  const resolveThumbnail = useCallback((forceRefresh: boolean) => {
     if (!onResolveRemoteMedia) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    thumbnailRequest.current = { controller, forceRefresh };
+    const acceptResult = () => {
+      if (thumbnailRequest.current?.controller !== controller) return false;
+      if (!signal.aborted) return true;
+      thumbnailRequest.current = null;
+      setResolveState({ status: 'idle' });
+      return false;
+    };
     setResolveState({ status: 'loading' });
     void onResolveRemoteMedia(
       { kind: media.kind, url: media.url, previewable: media.previewable, thumbnail: media.kind === 'image' },
       { signal, forceRefresh },
     )
       .then((resolved) => {
-        if (!cancelled && !signal?.aborted) {
+        if (acceptResult()) {
           resolvedSourceRef.current = media.url;
           setResolveState({ status: 'ready', media: resolved });
         }
       })
       .catch((error: unknown) => {
-        if (!cancelled && !signal?.aborted) setResolveState({ status: 'error', error });
+        if (acceptResult()) setResolveState({ status: 'error', error });
       });
-    return () => {
-      cancelled = true;
-    };
   }, [media.kind, media.previewable, media.url, onResolveRemoteMedia]);
 
-  useEffect(() => {
-    if (!autoResolve) return;
-    if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
-    imageRetryUsedRef.current = false;
-    const controller = new AbortController();
-    const cancel = resolveThumbnail(false, controller.signal);
-    return () => {
-      cancel?.();
-      controller.abort();
-    };
+  useEffect(() => () => {
+    thumbnailRequest.current?.controller.abort();
+    thumbnailRequest.current = null;
   }, [autoResolve, resolveThumbnail]);
 
-  const phase = mediaThumbnailPhase(media, resolveState, !!onResolveRemoteMedia);
+  const retryThumbnail = resolveState.status === 'retry' && resolveState.source === media.url;
+  useEffect(() => {
+    if (!autoResolve) return;
+    const request = thumbnailRequest.current;
+    if (!allowThumbnail) {
+      if (request && !request.forceRefresh && resolveState.status === 'loading') request.controller.abort();
+      return;
+    }
+    if (request && !retryThumbnail) return;
+    if (resolveState.status === 'ready' && resolvedSourceRef.current === media.url) return;
+    resolveThumbnail(retryThumbnail);
+  }, [autoResolve, allowThumbnail, resolveThumbnail, resolveState.status, media.url, retryThumbnail]);
+
+  const phase = mediaThumbnailPhase(media,
+    resolveState.status === 'ready' && resolvedSourceRef.current !== media.url ? { status: 'idle' } : resolveState,
+    !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
-    ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
+    ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined, 'thumbnail'))
+    : preview.detail;
   const thumbUri = phase.kind === 'direct' ? media.url : phase.kind === 'resolved' ? phase.uri : null;
 
   const handleImageError = useCallback(() => {
@@ -8231,22 +8619,35 @@ function MediaPreview({
       onImageError?.();
       return;
     }
-    if (imageRetryUsedRef.current) {
+    const refreshed = thumbnailRequest.current?.forceRefresh;
+    if (inViewport !== null) {
+      setResolveState(current => {
+        if (current !== resolveState) return current;
+        return refreshed ? { status: 'error' } : { status: 'retry', source: media.url };
+      });
+      return;
+    }
+    if (refreshed) {
       setResolveState({ status: 'error' });
       return;
     }
-    imageRetryUsedRef.current = true;
     resolveThumbnail(true);
-  }, [media.previewable, onImageError, resolveThumbnail]);
+  }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, resolveState, setResolveState]);
 
   const measuredThumbUri = useRef<string | null>(null);
+  const activeThumb = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeThumb.current = thumbUri;
+    return () => { activeThumb.current = null; };
+  }, [thumbUri]);
   const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize;
     }) => {
-    if (!thumbUri || measuredThumbUri.current === thumbUri || !(width > 0 && height > 0)) return;
+    if (!thumbUri || activeThumb.current !== thumbUri || measuredThumbUri.current === thumbUri
+      || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
     measuredThumbUri.current = thumbUri;
     rememberAttachmentIntrinsicSize({ width, height }, intrinsicSizeKey);
-    setIntrinsicSize({ width, height });
-  }, [intrinsicSizeKey, setIntrinsicSize, thumbUri]);
+    if (!frames) setIntrinsicSize({ width, height });
+  }, [frames, intrinsicSizeKey, setIntrinsicSize, thumbUri]);
 
   if (media.kind === 'audio') {
     const card = (
@@ -8314,7 +8715,7 @@ function MediaPreview({
             </View>
           ) : thumbUri ? (
             <MessageLoadingImage
-              contentFit={tile?.contentFit ?? 'contain'}
+              contentFit={tile?.contentFit ?? (frames ? 'scale-down' : 'contain')}
               contentPosition={tile?.contentPosition}
               recyclingKey={media.cacheKey ?? thumbUri}
               source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
@@ -8581,6 +8982,44 @@ function ToolResultPreview({
       ) : null}
     </MessageContentOpenButton>
   );
+}
+
+function asPreviewPayload(entry: MessagePayload): MessagePayload {
+  if (entry.kind !== 'file' || !entry.sourcePath || attachmentPreviewKind(entry.title) !== 'image') return entry;
+  const url = toRemoteAttachmentUrl(entry.sourcePath);
+  return buildMediaPayload({ kind: 'image', url, previewable: isDirectPreviewableMediaUrl(url) }, entry.title);
+}
+
+export function messageAttachmentPages(
+  entries: readonly MessagePayload[], gallery: readonly MobileMessageGalleryImage[],
+  resolve: ResolveRemoteMediaFn, onClose: () => void,
+) {
+  const visuals = new Map(gallery.map(image => [image.url, image]));
+  return entries.flatMap((sourceEntry, index) => {
+    const entry = asPreviewPayload(sourceEntry);
+    if (entry.kind !== 'file' && entry.kind !== 'media') return [];
+    const key = 'attachment:' + index;
+    if (entry.kind === 'media' && isLightboxMediaKind(entry.media.kind)) {
+      const image = visuals.get(entry.media.url);
+      visuals.delete(entry.media.url);
+      return [image ?? { key, title: entry.title, url: entry.media.url, payload: entry }];
+    }
+    const audio = entry.kind === 'media' && entry.media.kind === 'audio';
+    const source = attachmentSource(entry);
+    if (!source) return [];
+    const kind = attachmentPreviewKind(entry.title);
+    const videoCompat = videoCompatForPlatform(source, Platform.OS) ?? videoCompatForPlatform(entry.title, Platform.OS);
+    return [attachmentDocumentPage(key, {
+      name: entry.title,
+      mediaKind: audio || kind === 'audio' ? 'audio' : kind === 'video' ? 'video' : undefined,
+      onClose,
+      onAudioPhaseChange: entry.onAudioPhaseChange,
+      resolve: (signal, force) => entry.preparedAudioSource && !force
+        ? Promise.resolve(entry.preparedAudioSource)
+        : resolveAttachmentPreviewSource(entry, resolve, signal, force, videoCompat),
+      resolveForShare: videoCompat ? signal => resolveAttachmentPreviewSource(entry, resolve, signal) : undefined,
+    })];
+  });
 }
 
 export function MessagePayloadModal({
@@ -11155,7 +11594,9 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible && visible}>{content}</MessageHeavyContentVisibilityContext.Provider>
   );
   const nativeProps = { ...props, androidTableSelection: false };
-  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  const gallery = useRef(new Map<string, NormalizedToolMedia>());
+  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(
+    <RichAnswerMedia node={node} body={nativeProps} gallery={gallery.current} />, visible);
   const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
   const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
     if (!resolveRemoteMedia) throw new Error('remote media unavailable');
@@ -11173,14 +11614,22 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} richNodeVisible={visible} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>
   );
 }
 
-function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+function RichGalleryItem({ gallery, media }: { gallery: Map<string, NormalizedToolMedia>; media: NormalizedToolMedia }) {
+  const id = useId();
+  useLayoutEffect(() => { gallery.set(id, media); }, [gallery, id, media]);
+  useLayoutEffect(() => () => { gallery.delete(id); }, [gallery, id]);
+  return null;
+}
+
+function RichAnswerMedia({ node, body, gallery }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+  gallery: Map<string, NormalizedToolMedia>;
 }) {
   const styles = useMessageReadingStyles();
   const origin = useContext(ChatFilePathContext);
@@ -11203,6 +11652,9 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
     );
   const label = richString(node, 'alt', node.kind);
   const media: NormalizedToolMedia = { kind: node.kind, url, title: label, previewable: isDirectPreviewableMediaUrl(url) };
+  const open = body.onOpenPayload ? () => body.onOpenPayload!({
+    ...buildMediaPayload(media, label), galleryMedia: [...gallery.values()],
+  }) : undefined;
   const previewKey = JSON.stringify([origin?.deviceId, origin?.sessionId, body.richStateKey ?? body.markdownImageCacheKey, node.id, url]);
   const visual = richVisualStyle(node);
   const imageWidth = typeof visual.width === 'number' || typeof visual.width === 'string'
@@ -11217,15 +11669,18 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
     mediaPreviewWidth: Math.min(body.layout.mediaPreviewWidth, width),
     markdownTableAvailableWidth: Math.min(body.layout.markdownTableAvailableWidth, width) };
   return (
-    <View style={{ minWidth: 0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+    <View style={{ minWidth: 0 }} onLayout={({ nativeEvent: { layout } }) => {
+      if (layout.width > 0 || node.kind !== 'video') setWidth(layout.width);
+    }}>
+    {visible && isLightboxMediaKind(media.kind) ? <RichGalleryItem gallery={gallery} media={media} /> : null}
     {width > 0 && node.kind === 'video' ? (
         <InlineVideoPlayer key={previewKey} url={url} label={label}
       width={width} visible={visible} resolve={resolver}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} />
+      onOpen={open} />
       ) : width > 0 ? (
         <MediaPreview key={previewKey} layout={layout} media={media} label={label} onResolveRemoteMedia={resolver}
       usePreviewState={useState}
-      onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined}
+      onOpen={open}
       onOpenAudioPayload={body.onOpenPayload} />
       ) : null}
   </View>
