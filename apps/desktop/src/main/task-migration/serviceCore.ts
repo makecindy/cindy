@@ -76,7 +76,7 @@ import {
   estimateGitMove,
   snapshotGitMove,
 } from './gitMove';
-import { captureExistingProject, verifyProjectPlacement } from './existingProjectCore.js';
+import { captureExistingProject, verifyActiveProject, verifyProjectPlacement } from './existingProjectCore.js';
 import {
   memoryBudget,
   memoryBudgetDetail,
@@ -1403,7 +1403,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     return withIncomingLock(scope, request.id, async () => {
       let record = incomingRecord(scope, request, peer);
       if (record?.stage === 'active' || record?.stage === 'cancelled') {
-        scheduleArrival(record);
         return view(scope, record);
       }
       record = settleStoppedImport(scope, record);
@@ -1434,13 +1433,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       async () => {
         let record = incomingRecord(scope, request, peer);
         if (record?.stage === 'cancelled') return view(scope, record);
+        if (record?.stage === 'active') {
+          if (record.selectedProject && record.selectedProject.project !== request.targetProject)
+            throw new Error('MIGRATION_ID_CONFLICT');
+          return view(scope, record);
+        }
         const directory = path.join(scope.root, 'incoming', request.id);
         await fs.rm(directory, { recursive: true, force: true });
         scope.assertCurrent();
-        if (record?.stage === 'active') {
-          scheduleArrival(record);
-          return view(scope, record);
-        }
         record = settleStoppedImport(scope, record);
         const committed = await committedImport(scope, request.id, record);
         if (committed) return activate(scope, committed);
@@ -1449,6 +1449,12 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         const selected = request.targetProject
           ? captureExistingProject(scope, request.targetProject, record?.selectedProject)
           : undefined;
+        if (selected) {
+          const target = selfId();
+          if (record?.selectedProject && record.selectedProject.targetDeviceId !== target)
+            throw new Error('MIGRATION_ACCESS_REVOKED');
+          selected.proof.targetDeviceId = target;
+        }
         const knownProjects = await projects(scope);
         if (request.targetProject && !knownProjects.includes(request.targetProject))
           throw new Error('MIGRATION_TARGET_UNKNOWN');
@@ -1603,6 +1609,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             scope.assertCurrent();
           }
           const worktree = placed.worktree;
+          if (worktree) selected?.trackWorktree(worktree.path);
           selected?.check();
           const places = placements(scope, request, workspace.destination);
           const own = previous
@@ -1848,6 +1855,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                   beforeCommit: () => {
                     scope.assertCurrent();
                     selected?.check();
+                    if (selected && selected.proof.targetDeviceId !== selfId())
+                      throw new Error('MIGRATION_ACCESS_REVOKED');
                     record = { ...record!, commitPending: true, commitWriter: importWriter };
                     scope.save(record);
                     importing = true;
@@ -1917,8 +1926,22 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     };
   }
 
+  function checkTarget(scope: Scope, record: IncomingMigration) {
+    scope.assertCurrent();
+    if (!record.selectedProject) return;
+    const settings = readDeviceLinkSettings();
+    if (record.selectedProject.targetDeviceId !== selfId() || !settings.remoteControlEnabled ||
+        settings.revokedControllers.includes(record.sourceDeviceId) || isSharedTaskPeer(record.sourceDeviceId))
+      throw new Error('MIGRATION_ACCESS_REVOKED');
+    verifyActiveProject(scope, record);
+  }
+
   async function activate(scope: Scope, record: IncomingMigration) {
-    verifyProjectPlacement(scope, record.selectedProject);
+    const check = () => {
+      verifyProjectPlacement(scope, record.selectedProject);
+      checkTarget(scope, record);
+    };
+    check();
     if (record.newProject)
       await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
     scope.assertCurrent();
@@ -1938,16 +1961,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       }
       const { bindings } = moveHost;
       const bundle = active.move.bindings;
-      const restored = await withDeviceOperation(scope.assertCurrent, () => bindings.restore(bundle, members));
-      scope.assertCurrent();
-      verifyProjectPlacement(scope, record.selectedProject);
+      const restored = await withDeviceOperation(check, () => bindings.restore(bundle, members));
+      check();
       active = { ...active, move: { ...active.move, restored } };
     }
     scope.save(active);
     emitSessionCreated(active.sessionId);
     for (const worker of active.workers ?? [])
       emitSessionCreated(worker.sessionId, { includeArchived: true });
-    scheduleArrival(active);
     return view(scope, active);
   }
 
@@ -2111,6 +2132,13 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           if (!lock.held) return;
           const current = scope.readIncoming(sessionId);
           if (!current?.move || !arrivalPending(current)) return;
+          let expected = current.selectedProject && JSON.stringify(current);
+          const check = () => {
+            if (current.selectedProject && JSON.stringify(scope.readIncoming(sessionId)) !== expected)
+              throw new Error('MIGRATION_ID_CONFLICT');
+            checkTarget(scope, current);
+          };
+          check();
           const move = { ...current.move };
           if (!move.divided) {
             const divider: TaskMoveDivider = {
@@ -2118,25 +2146,27 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               from: move.sourceDeviceName ?? '',
               to: host.selfName(),
             };
-            await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
+            await withDeviceOperation(check, () => host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
               ...divider,
               ...(move.model ? { model: move.model } : {}),
             }));
             for (const worker of current.workers ?? []) {
-              scope.assertCurrent();
-              await withDeviceOperation(scope.assertCurrent, () => host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider));
+              await withDeviceOperation(check, () => host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider));
             }
-            scope.assertCurrent();
+            check();
             move.divided = true;
             scope.save({ ...current, move });
+            if (expected) expected = JSON.stringify({ ...current, move });
           }
           if (!move.autoContinue || move.continued) return;
-          await host.continueTask(
+          const resume = () => host.continueTask(
             current.sessionId,
             `task-move-continue:${current.id}`,
             continuationPrompt(move, host.selfName(), current.workingDir),
           );
-          scope.assertCurrent();
+          if (current.selectedProject) await withDeviceOperation(check, resume);
+          else await resume();
+          check();
           const members = new Map([
             [current.sourceSessionId, current.sessionId],
             ...(current.workers ?? []).map((worker) => [worker.sourceSessionId, worker.sessionId] as const),
@@ -2149,8 +2179,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             )
             .map((goal) => members.get(goal.sessionId))
             .filter((id): id is string => !!id);
-          if (runningGoals.length) await withDeviceOperation(scope.assertCurrent, () => host.bindings.resumeGoals(runningGoals));
-          scope.assertCurrent();
+          if (runningGoals.length) await withDeviceOperation(check, () => host.bindings.resumeGoals(runningGoals));
+          check();
           scope.save({ ...current, move: { ...move, continued: true } });
         },
       );
@@ -2193,9 +2223,17 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   ): Promise<TaskMigrationView> {
     const request = parseTaskMigrationRequest(raw);
     const scope = captureScope(check, admission);
-    if (!admission) return execute(request, scope);
     const result = await execute(request, scope);
-    scope.assertDelivery();
+    if (admission) scope.assertDelivery();
+    if (result.stage === 'active' &&
+        (request.action === 'receive' || request.action === 'receipt' || request.action === 'cancel-receive')) {
+      const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+      if (!peer) throw new Error('MIGRATION_ACCESS_REVOKED');
+      const record = incomingRecord(scope, request, peer);
+      if (record?.stage !== 'active') throw new Error('MIGRATION_ID_CONFLICT');
+      if (record.selectedProject) checkTarget({ ...scope, assertCurrent: scope.assertDelivery }, record);
+      scheduleArrival(record);
+    }
     return result;
   }
 
@@ -2292,7 +2330,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         return receive(scope, request, peer).catch(logTargetFailure('receive', request.id));
       if (request.action === 'cancel-receive') return cancelReceive(scope, request, peer);
       const record = incomingRecord(scope, request, peer);
-      scheduleArrival(record);
       return view(scope, record);
     }
     if (request.action === 'move-info') return moveInfo(scope, request.sessionId);

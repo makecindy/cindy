@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { prepareMoveContinuation } from '../arrivalDispatchCore';
 import { agentNetMediaDestination } from '../../device-link/agentNetMediaRouting';
 import {
   parseAttachmentOssRef,
@@ -713,6 +714,14 @@ describe('resumable cross-computer copy', () => {
     const db = new Database(path.join(state.root, 'target.db'));
     db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
     db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
+    db.table('sessions', {
+      columns: ['id', 'working_dir', 'remote_host_id', 'agent_device_id', 'status'],
+      rows: function* () {
+        for (const row of state.rows.get('B')!.values()) {
+          yield [row.id, row.workingDir, row.remoteHostId ?? null, row.agentDeviceId ?? null, row.status];
+        }
+      },
+    });
     const target = state.dbs.get('B')!;
     const query = target.query.getMockImplementation()!;
     target.query.mockImplementation(async (sql: string, params: unknown[] = []) =>
@@ -1843,6 +1852,176 @@ describe('resumable cross-computer copy', () => {
       );
       return requestTaskMigration({ action: 'status', sessionId: 'fork' });
     }
+
+    it.each(['unchanged', 'child', 'parent', 'after-divider', 'restore', 'dispatch'] as const)(
+      'explicit project arrival rechecks %s before resuming',
+      async (edge) => {
+        const { db, parent } = await registerProject();
+        try {
+          host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
+          await requestTaskMigration({
+            action: 'start',
+            sessionId: 'fork',
+            targetDeviceId: 'B',
+            targetProject: parent,
+            move: { autoContinue: true },
+          });
+          const target = (await moved()).targetSessionId!;
+          await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledTimes(1));
+          await state.context.run({ device: 'B' }, async () => {
+            const receipt = migrationScope().readIncoming(target)!;
+            expect(receipt.stage).toBe('active');
+            expect(receipt.move?.continued).toBeUndefined();
+            expect(receipt.move?.divided).toBe(true);
+            const child = receipt.workingDir;
+            expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+            const replace = async () => {
+              const dir = edge === 'parent' ? parent : child;
+              await fs.rename(dir, dir + '-old');
+              await fs.mkdir(child, { recursive: true });
+              await fs.writeFile(path.join(child, 'unrelated'), 'different project');
+            };
+            if (edge === 'child' || edge === 'parent') await replace();
+            if (edge === 'after-divider') {
+              migrationScope().save({ ...receipt, move: { ...receipt.move!, divided: undefined } });
+              host.writeDivider.mockImplementationOnce(replace);
+            }
+            const enqueue = vi.fn();
+            const duringResume = edge === 'restore' || edge === 'dispatch';
+            let interrupt = true;
+            host.continueTask.mockClear().mockImplementation(async () => {
+              const swap = interrupt;
+              interrupt = false;
+              const check = await prepareMoveContinuation(async () => {
+                if (edge === 'restore' && swap) await replace();
+              });
+              if (edge === 'dispatch' && swap) await replace();
+              check?.();
+              enqueue();
+            });
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            await recoverTaskMoveArrivals();
+            const continued = migrationScope().readIncoming(target)?.move?.continued;
+            expect(host.continueTask).toHaveBeenCalledTimes(
+              edge === 'unchanged' || duringResume ? 1 : 0,
+            );
+            expect(enqueue).toHaveBeenCalledTimes(edge === 'unchanged' ? 1 : 0);
+            expect(!!continued).toBe(edge === 'unchanged');
+            if (edge !== 'unchanged') {
+              const dir = edge === 'parent' ? parent : child;
+              await fs.rename(dir, dir + '-other');
+              await fs.rename(dir + '-old', dir);
+              expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+              await recoverTaskMoveArrivals();
+              await recoverTaskMoveArrivals();
+              expect(host.continueTask).toHaveBeenCalledTimes(duringResume ? 2 : 1);
+              expect(enqueue).toHaveBeenCalledOnce();
+              expect(migrationScope().readIncoming(target)?.move?.continued).toBe(true);
+            }
+            expect(state.imports).toHaveBeenCalledTimes(1);
+          });
+        } finally {
+          db.close();
+        }
+      },
+    );
+
+    it.each(['unchanged', 'child'] as const)(
+      'explicit project lost receive acknowledgement with %s',
+      async (edge) => {
+        const { db, parent } = await registerProject();
+        try {
+          state.loseReply = 'receive';
+          await requestTaskMigration({
+            action: 'start',
+            sessionId: 'fork',
+            targetDeviceId: 'B',
+            targetProject: parent,
+            move: { autoContinue: false },
+          });
+          const status = await settled();
+          expect(status).toMatchObject({ stage: 'transferring', confirming: true });
+          const target = status.targetSessionId!;
+          const incoming = state.context.run({ device: 'B' }, () =>
+            migrationScope().readIncoming(target)!,
+          );
+          expect(incoming.stage).toBe('active');
+          const child = incoming.workingDir;
+          expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+          if (edge === 'child') {
+            await fs.rename(child, child + '-old');
+            await fs.mkdir(child);
+            await fs.writeFile(path.join(child, 'unrelated'), 'different project');
+            await state.context.run({ device: 'B', peer: 'A' }, async () => {
+              for (const request of [
+                state.lastReceive,
+                { action: 'receipt', id: target, sourceSessionId: 'fork' },
+                { action: 'cancel-receive', id: target, sourceSessionId: 'fork' },
+              ])
+                await expect(requestTaskMigration(request)).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+              expect(migrationScope().readIncoming(target)).toEqual(incoming);
+            });
+            expect(await fs.readFile(path.join(child, 'unrelated'), 'utf8')).toBe('different project');
+          } else {
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
+            for (let index = 0; index < 101; index++) add.run(path.join(parent, String(index)));
+          }
+          await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+          const result = await settled();
+          expect(state.imports).toHaveBeenCalledTimes(1);
+          expect(result.stage).toBe(edge === 'unchanged' ? 'complete' : 'transferring');
+          if (edge === 'child') {
+            expect(host.closeRuntime).not.toHaveBeenCalled();
+            expect(readTaskMoveState('fork')?.state).toBe('moving');
+            await fs.rename(child, child + '-other');
+            await fs.rename(child + '-old', child);
+            await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+            await moved();
+            expect(host.closeRuntime).toHaveBeenCalledTimes(1);
+            expect(state.imports).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          db.close();
+        }
+      },
+    );
+
+    it('explicit project receipt checks registration and every member, including separate worker folders', async () => {
+      const { db, parent } = await registerProject();
+      try {
+        await team();
+        await requestTaskMigration({
+          action: 'start',
+          sessionId: 'fork',
+          targetDeviceId: 'B',
+          targetProject: parent,
+          move: { autoContinue: false },
+        });
+        const id = (await moved()).targetSessionId!;
+        await state.context.run({ device: 'B', peer: 'A' }, async () => {
+          const query = () => requestTaskMigration({ action: 'receipt', id, sourceSessionId: 'fork' });
+          const receipt = migrationScope().readIncoming(id)!;
+          const worker = receipt.workers!.find((member) => member.workingDir !== receipt.workingDir)!;
+          const row = state.rows.get('B')!.get(worker.sessionId)!;
+          row.workingDir = receipt.workingDir;
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          row.workingDir = worker.workingDir;
+          await fs.rename(worker.workingDir, worker.workingDir + '-old');
+          await fs.mkdir(worker.workingDir);
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          await fs.rmdir(worker.workingDir);
+          await fs.rename(worker.workingDir + '-old', worker.workingDir);
+          db.exec('UPDATE recent_workdirs SET rowid = 2');
+          await expect(query()).rejects.toThrow('MIGRATION_TARGET_UNKNOWN');
+          db.exec('UPDATE recent_workdirs SET rowid = 1');
+          await expect(query()).resolves.toMatchObject({ stage: 'active' });
+          expect(state.imports).toHaveBeenCalledOnce();
+        });
+      } finally {
+        db.close();
+      }
+    });
 
     it.each([false, true])('guards explicit project move finalization with replacement=%s', async replace => {
       const { db, parent } = await registerProject();
