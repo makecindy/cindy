@@ -235,6 +235,28 @@ describe('NativeVideoPlayer', () => {
     expect(player.play).toHaveBeenCalledOnce();
   });
 
+  it.each(['inactiveAfterData', 'inactiveBeforeData'])('does not count inactive time against the startup throughput gate (%s)', mode => {
+    const url = 'http://127.0.0.1:5678/' + 'g'.repeat(43);
+    if (mode === 'inactiveBeforeData') h.appState = 'inactive';
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    if (mode === 'inactiveAfterData') {
+      h.appState = 'inactive';
+      h.lifecycle.forEach(listener => listener('inactive'));
+    }
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    act(() => vi.advanceTimersByTime(60000));
+    expect(player.play).not.toHaveBeenCalled();
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
   it('resumes the video startup measurement without counting time in the background', () => {
     const url = 'http://127.0.0.1:5678/' + 'r'.repeat(43);
     const player = render({ url, visible: true, autoPlay: true });

@@ -90,8 +90,10 @@ export function NativeVideoPlayer({
       }
     }) : undefined;
     wait?.sync(AppState.currentState === "active");
+    start?.sync(AppState.currentState === "active");
     const lifecycle = wait ? AppState.addEventListener("change", next => {
       wait.sync(next === "active");
+      start?.sync(next === "active");
       if (next === "active") start?.check();
     }) : undefined;
     const subscription = player.addListener("playingChange", event => {
