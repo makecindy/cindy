@@ -1131,39 +1131,108 @@ describe("remote desktop controls", () => {
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
   });
 
-  it.each([null, "none"])("keeps a protected lease through a missing scene (%s) until confirmed background", async (scene) => {
-    fixture.idleSupported = true;
-    fixture.lockOnExit = true;
-    const foreground = { appState: "background", windowSceneState: "foregroundActive" };
+  const connectReconciledViewer = async () => {
     AppState.currentState = "background";
-    fixture.foregroundSnapshot.mockResolvedValue(foreground);
+    fixture.foregroundSnapshot.mockResolvedValue({
+      appState: "background", windowSceneState: "foregroundActive",
+    });
     await act(async () => {
       await reconcileForegroundStateFromNative("network-path");
     });
     await connect();
+  };
+  const sceneTick = async (windowSceneState?: string) => {
+    fixture.foregroundSnapshot.mockResolvedValueOnce(
+      windowSceneState ? { appState: "active", windowSceneState } : null,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+  };
+  const sceneKey = (sequence: number) => viewerMessage({
+    type: "input", sequence, events: [{ kind: "key", code: "KeyA", down: true }],
+  });
+
+  it.each([null, "none"])("keeps a protected lease through a missing scene (%s) until confirmed background", async (scene) => {
+    fixture.idleSupported = true;
+    fixture.lockOnExit = true;
+    await connectReconciledViewer();
     expect(requests().find((r) => r.op === "start")).toMatchObject({
       idleTimeoutMinutes: 5, lockOnExit: true,
     });
-    fixture.foregroundSnapshot.mockResolvedValueOnce(scene && { appState: "active", windowSceneState: scene });
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await sceneTick(scene ?? undefined);
     expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
     expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(false);
-    const key = { type: "input", events: [{ kind: "key", code: "KeyA", down: true }] };
-    await viewerMessage({ ...key, sequence: 1 });
+    await sceneKey(1);
     expect(requests().filter((r) => r.op === "input")).toHaveLength(0);
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
-    await viewerMessage({ ...key, sequence: 2 });
+    await sceneKey(2);
     expect(requests().filter((r) => r.op === "input")).toHaveLength(1);
     expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
     expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
-    fixture.foregroundSnapshot.mockResolvedValue({ ...foreground, windowSceneState: "background" });
+    fixture.foregroundSnapshot.mockResolvedValue({ appState: "background", windowSceneState: "background" });
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(requests().filter((r) => r.op === "stop")).toEqual([
       { op: "stop", lease: "lease", lockScreen: true },
     ]);
     expect(host.textContent).toContain("remoteDesktop.backgroundDisconnected");
   });
+
+  it("keeps the scene pause through inactive and allows releases until the same lease resumes", async () => {
+    await connectReconciledViewer();
+    expect(button("keyboard").disabled).toBe(false);
+    await sceneTick();
+    await sceneTick("foregroundInactive");
+    await sceneKey(1);
+    expect(requests().filter((r) => r.op === "input")).toEqual([]);
+    expect(button("keyboard").disabled).toBe(true);
+    await viewerMessage({ type: "input", sequence: 2, events: [{ kind: "release" }] });
+    expect(requests().filter((r) => r.op === "input")).toMatchObject([
+      { lease: "lease", events: [{ kind: "release" }] },
+    ]);
+    await sceneTick("foregroundActive");
+    expect(button("keyboard").disabled).toBe(false);
+    await sceneKey(3);
+    expect(requests().filter((r) => r.op === "input")).toHaveLength(2);
+    expect(requests().filter((r) => r.op === "start" || r.op === "stop")).toHaveLength(1);
+  });
+
+  it.each(["success", "failure", "inactive", "background"])(
+    "defers scene input until the current sound setting settles (%s)",
+    async (outcome) => {
+      fixture.systemAudio = true;
+      await connectReconciledViewer();
+      const previousControl = requests().filter((r) => r.op === "control");
+      const playback = Promise.withResolvers<void>();
+      fixture.playback.mockImplementationOnce(() => playback.promise);
+      act(() => button("operations").click());
+      await act(async () => button("sound").click());
+      await sceneTick();
+      await sceneTick("foregroundActive");
+      const controls = () => sent().filter((m) => m.type === "control").map((m) => m.enabled);
+      expect(controls().at(-1)).toBe(false);
+      await sceneKey(1);
+      expect(requests().filter((r) => r.op === "input")).toHaveLength(0);
+      if (outcome === "background") await sceneTick("background");
+      if (outcome === "inactive") await sceneTick("foregroundInactive");
+      await act(async () => {
+        if (outcome === "failure") playback.reject(new Error("playback failed"));
+        else playback.resolve();
+      });
+      if (outcome === "inactive") {
+        expect(controls().at(-1)).toBe(false);
+        await sceneTick("foregroundActive");
+      }
+      expect(controls().at(-1)).toBe(outcome !== "background");
+      expect(requests().filter((r) => r.op === "control")).toEqual(previousControl);
+      if (outcome === "background") {
+        expect(requests().filter((r) => r.op === "stop")).toHaveLength(1);
+      } else {
+        await sceneKey(2);
+        expect(requests().filter((r) => r.op === "input")).toHaveLength(1);
+        expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+      }
+    },
+  );
 
   it("does not resume on touch alone while the native window is backgrounded", async () => {
     await connect();

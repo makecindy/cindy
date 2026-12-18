@@ -430,6 +430,10 @@ export function RemoteDesktopSession({
   const controlInFlight = useRef(false);
   const controlRestoration = useRef<Promise<void> | null>(null);
   const foregroundRestorePending = useRef(false);
+  const sceneInputPaused = useRef(false);
+  const restorePending = () => foregroundRestorePending.current || sceneInputPaused.current;
+  const sceneAllowsInput = (state: ReturnType<typeof getSceneAppState>) =>
+    !sceneInputPaused.current && state !== "unknown";
   const finishBackgroundTransition = useRef<(() => void) | null>(null);
   const recovery = useRef({
     enabled: true,
@@ -552,7 +556,7 @@ export function RemoteDesktopSession({
   inputModeRef.current = inputMode;
   const controlling = Boolean(lease?.controlling) && !viewOnlySelected;
   const mode: Mode = controlling ? inputMode : "pan";
-  const canInput = controlling && frameReady && appState !== "unknown";
+  const canInput = controlling && frameReady && sceneAllowsInput(appState);
   const [operations, setOperations] = useState(false);
   const [controlPage, setControlPage] = useState<
     "controls" | "display" | "security"
@@ -1025,7 +1029,7 @@ export function RemoteDesktopSession({
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
   const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && getSceneAppState() !== "unknown";
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && sceneAllowsInput(getSceneAppState());
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1180,6 +1184,7 @@ export function RemoteDesktopSession({
       actualPresentation.current = false;
       pipPrepared.current = false;
       foregroundRestorePending.current = false;
+      sceneInputPaused.current = false;
       presentationGeneration.current++;
       settingInFlight.current = false;
       pendingPresentation.current?.(false);
@@ -1395,7 +1400,7 @@ export function RemoteDesktopSession({
       .finally(() => {
         if (active.current !== current) return;
         controlInFlight.current = false;
-        if (foregroundRestorePending.current)
+        if (restorePending())
           restoreInlinePresentationRef.current();
       });
     controlRestoration.current = operation;
@@ -1411,9 +1416,6 @@ export function RemoteDesktopSession({
     const canControl = capsRef.current?.value.canControl === true;
     if (
       !current ||
-      ((current.controlling || !canControl) &&
-        !pipPrepared.current &&
-        !foregroundRestorePending.current) ||
       presentation.current ||
       actualPresentation.current ||
       !focusedRef.current ||
@@ -1421,6 +1423,9 @@ export function RemoteDesktopSession({
       getSceneAppState() !== "active"
     )
       return;
+    const restoreHost = (!current.controlling && canControl) ||
+      pipPrepared.current || foregroundRestorePending.current;
+    if (!restoreHost && !sceneInputPaused.current) return;
     if (
       connecting.current ||
       controlInFlight.current ||
@@ -1428,9 +1433,16 @@ export function RemoteDesktopSession({
       settingInFlight.current ||
       pendingHostControl.current === false
     ) {
-      foregroundRestorePending.current = true;
+      if (restoreHost) foregroundRestorePending.current = true;
       return;
     }
+    if (sceneInputPaused.current) {
+      sceneInputPaused.current = false;
+      setLease({ ...current });
+      if (!restoreHost && inputAllowed(current.controlling))
+        send({ type: "control", enabled: true });
+    }
+    if (!restoreHost) return;
     send({
       type: "pipPolicy",
       enabled: pipEnabledRef.current && frameReady,
@@ -1679,7 +1691,7 @@ export function RemoteDesktopSession({
       } finally {
         if (current === generation.current) {
           connecting.current = false;
-          if (foregroundRestorePending.current)
+          if (restorePending())
             restoreInlinePresentationRef.current();
         }
       }
@@ -1877,10 +1889,8 @@ export function RemoteDesktopSession({
 
   useEffect(() => {
     alive.current = true;
-    let awaitingScene = false;
     const subscription = subscribeSceneAppState((state) => {
-      const resumeInput = awaitingScene && state === "active";
-      if (state !== "inactive") awaitingScene = state === "unknown";
+      if (state === "unknown") sceneInputPaused.current = true;
       setAppState(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
       if (state !== "active" && privacyRequired.current && connecting.current) {
@@ -1892,8 +1902,8 @@ export function RemoteDesktopSession({
       if (state === "active") presentationReturnedToActive.current = true;
       if (state === "inactive" || state === "unknown") {
         send({ type: "releaseInput" });
-        if (state === "unknown") {
-          send({ type: "control", enabled: false });
+        if (sceneInputPaused.current) {
+          if (state === "unknown") send({ type: "control", enabled: false });
           return;
         }
         if (
@@ -1914,10 +1924,6 @@ export function RemoteDesktopSession({
         endBackground();
       } else if (state === "active" && active.current) {
         send({ type: "resume" });
-        if (resumeInput && focusedRef.current && !presentation.current &&
-            !actualPresentation.current && !settingInFlight.current &&
-            pendingHostControl.current !== false && inputAllowed(active.current.controlling))
-          send({ type: "control", enabled: true });
         restoreInlinePresentationRef.current();
       } else if (
         state === "active" &&
@@ -2921,10 +2927,11 @@ export function RemoteDesktopSession({
         setSettingBusy(false);
       }
     } finally {
-      settingInFlight.current = false;
-      if (active.current === current && foregroundRestorePending.current)
-        restoreInlinePresentationRef.current();
-      if (alive.current) setSettingsRevision((value) => value + 1);
+      if (active.current === current) {
+        settingInFlight.current = false;
+        if (restorePending()) restoreInlinePresentationRef.current();
+        if (alive.current) setSettingsRevision((value) => value + 1);
+      }
     }
   };
   const changeConnectionRoute = (next: RemoteDesktopConnectionRoute) => {
@@ -3270,7 +3277,7 @@ export function RemoteDesktopSession({
       if (active.current === current) {
         settingInFlight.current = false;
         setSettingBusy(false);
-        if (foregroundRestorePending.current)
+        if (restorePending())
           restoreInlinePresentationRef.current();
         else if (canSwitchDisplay())
           send({ type: "control", enabled: inputAllowed(current.controlling) });
@@ -3424,10 +3431,11 @@ export function RemoteDesktopSession({
         else resolveControlFailure(cause);
       }
     } finally {
-      settingInFlight.current = false;
-      setSettingBusy(false);
-      if (active.current === current && foregroundRestorePending.current)
-        restoreInlinePresentationRef.current();
+      if (active.current === current) {
+        settingInFlight.current = false;
+        setSettingBusy(false);
+        if (restorePending()) restoreInlinePresentationRef.current();
+      }
     }
   };
   const rememberedResolutionLease = useRef<string | null>(null);
