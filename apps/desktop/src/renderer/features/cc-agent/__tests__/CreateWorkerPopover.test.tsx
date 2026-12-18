@@ -3151,9 +3151,19 @@ describe('CreateWorkerPopover', () => {
         session: { permissionMode: 'auto' } };
       const teammate = { ...member, id: 'member-b', sessionId: 'task-b', role: 'reviewer' };
       let rows = [member, teammate];
+      const readStarted = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      let holdNextRead = false;
+      const holdRead = async () => {
+        if (!holdNextRead) return;
+        holdNextRead = false;
+        readStarted.resolve();
+        await releaseRead.promise;
+      };
       const setPermissionMode = vi.fn(async () => {});
       const invoke = vi.fn(async (_device: string, channel: string) => {
         if (channel !== 'local-db:sessions:get') return null;
+        await holdRead();
         return {
           id: executionDevice.remoteSessionId, status: 'active', agentKind: 'codex', model: 'nova', effort: 'low', permissionMode: 'ask',
           orcaRemoteLead: { leadSessionId, leadDeviceId: 'local-demo' },
@@ -3166,10 +3176,13 @@ describe('CreateWorkerPopover', () => {
             getCollaborationSettings: async () => ({ workerHardLimit: 8, workerSoftLimit: 6 }),
           },
           sessions: {
-            get: async (id: string) => ({
-              id, status: 'active', source: 'desktop', orcaRole: 'worker', orcaLeadSessionId: leadSessionId,
-              workingDir: '/demo/project', agentKind: 'codex', model: 'nova', effort: 'low', permissionMode: 'ask',
-            }),
+            get: async (id: string) => {
+              await holdRead();
+              return {
+                id, status: 'active', source: 'desktop', orcaRole: 'worker', orcaLeadSessionId: leadSessionId,
+                workingDir: '/demo/project', agentKind: 'codex', model: 'nova', effort: 'low', permissionMode: 'ask',
+              };
+            },
           },
         },
         maker: { getSessionAgentSwitchIntent: async () => null, setPermissionMode },
@@ -3197,15 +3210,18 @@ describe('CreateWorkerPopover', () => {
         editor.changeRuntime({ ...editor.runtime!, model: 'other-model' });
         editor.changePermission('bypassPermissions');
       });
-      const confirm = Promise.withResolvers<boolean>();
-      const confirming = vi.fn(() => confirm.promise);
-      let save: Promise<void>;
-      act(() => { save = editor.save('permission', confirming); });
-      await waitFor(() => expect(confirming).toHaveBeenCalledOnce());
+      let save: Promise<void> | undefined;
+      if (scenario !== 'archive teammate') {
+        holdNextRead = true;
+        await act(async () => {
+          save = editor.save('permission');
+          await readStarted.promise;
+        });
+      }
       if (crossDevice) {
         rows = [{ ...member, executionDevice: { ...executionDevice, reachable: false } }, teammate];
         await act(async () => { await revalidateWorkersProjection(leadSessionId); });
-        await act(async () => { confirm.resolve(true); await save; });
+        await act(async () => { releaseRead.resolve(); await save; });
         expect(editor.permissionFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
         await act(async () => { await editor.save('runtime'); });
         expect(editor.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
@@ -3214,9 +3230,6 @@ describe('CreateWorkerPopover', () => {
         expect(editor.runtime?.model).toBe('other-model');
         expect(editor.permission).toBe('bypassPermissions');
         expect(editor.runtimeDirty && editor.permissionDirty).toBe(true);
-        const keepDraft = vi.fn(async () => false);
-        await act(async () => { await editor.save('permission', keepDraft); });
-        expect(keepDraft).toHaveBeenCalledOnce();
         expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('maker:set-model');
         expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('maker:set-permission-mode');
         return;
@@ -3229,11 +3242,10 @@ describe('CreateWorkerPopover', () => {
         expect(view!.dialog.appendTeam?.existingMembers.map(item => item.id)).toEqual([member.id]);
         expect(editor.runtime?.model).toBe('other-model');
         expect(editor.permission).toBe('bypassPermissions');
-        await act(async () => { confirm.resolve(false); await save; });
         expect(editor.runtimeDirty).toBe(true);
         expect(editor.permissionDirty).toBe(true);
       } else {
-        await act(async () => { confirm.resolve(true); await save; });
+        await act(async () => { releaseRead.resolve(); await save; });
         expect(editor.runtimeDirty).toBe(false);
         expect(editor.permissionDirty).toBe(false);
         if (scenario === 'change task') await waitFor(() => expect(editor.loaded?.target.sessionId).toBe('new-task-a'));

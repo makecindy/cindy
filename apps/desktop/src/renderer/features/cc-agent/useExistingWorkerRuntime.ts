@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerApiForDevice } from '@/lib/makerTransport';
@@ -73,10 +72,7 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
 
   const update = (patch: Partial<EditorState>) => setState(prev =>
     prev.scope === scope ? { ...prev, ...patch } : prev);
-  const save = async (
-    section: WorkerRuntimeSection,
-    confirm?: () => Promise<boolean>,
-  ) => {
+  const save = async (section: WorkerRuntimeSection) => {
     if (!access || !memberId || !loaded || !runtime || !permission || request.current?.scope === scope
       || (section === 'runtime' ? !runtimeDirty : !permissionDirty)) return;
     const token = { scope };
@@ -96,10 +92,6 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
               || before.effective.providerId !== previous.effective.providerId
               || before.effective.agentDeviceId !== previous.effective.agentDeviceId
               || before.session.permissionMode !== previous.session.permissionMode) throw new Error('[CONFLICT]');
-            if (requiresFullAccessConfirmation(before.session.permissionMode, permission)) {
-              if (!confirm || !await confirm()) return;
-              current();
-            }
             const live = await check();
             const active = workerRuntimeSelection(live);
             if (active.agentKind !== before.effective.agentKind || active.providerId !== before.effective.providerId

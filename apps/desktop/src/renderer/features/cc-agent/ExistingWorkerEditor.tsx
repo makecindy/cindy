@@ -2,7 +2,6 @@ import { useId, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp, LockKeyhole, UserCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
 import { formatWorkerTeamName } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
@@ -21,7 +20,7 @@ function Detail({ label, children }: { label: string; children?: ReactNode }) {
 }
 
 export function ExistingWorkerEditor({
-  member, fields, onChange, onSave, onDiscard, busy, dirty, error, saved, canSave, leadDeviceId, deviceName, headingRef, onReturn, blocked, name, runtimeEditor, confirm, identityReadOnlyReason,
+  member, fields, onChange, onSave, onDiscard, busy, dirty, error, saved, canSave, leadDeviceId, deviceName, headingRef, onReturn, blocked, runtimeEditor, identityReadOnlyReason,
 }: {
   member: WorkerTeamExistingMember;
   fields: Fields | null;
@@ -31,8 +30,6 @@ export function ExistingWorkerEditor({
   busy: boolean;
   blocked: boolean;
   runtimeEditor: ExistingWorkerRuntimeState;
-  name: string;
-  confirm?: (options: ConfirmOptions) => Promise<boolean>;
   identityReadOnlyReason?: string;
   dirty: boolean;
   error?: string;
@@ -106,10 +103,10 @@ export function ExistingWorkerEditor({
         {error && <p role="alert" className="text-12 text-[var(--error-fg)]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           {dirty && <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={blocked} onClick={onDiscard}>{t('orca.teamView.existingEdit.discard')}</Button>}
-          <Button type="button" size="sm" variant="secondary" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.save')}</Button>
+          <Button type="button" size="sm" variant="secondary" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.saveIdentity')}</Button>
         </div>
       </>}
-      <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} controls={controls} name={name} blocked={blocked} leadDeviceId={leadDeviceId} confirm={confirm} />
+      <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} controls={controls} blocked={blocked} leadDeviceId={leadDeviceId} />
       <div className="grid gap-2 border-t border-[var(--border-default)] pt-3">
         <h3 className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
           <LockKeyhole size={13} aria-hidden />{t('orca.teamView.existingEdit.fixed')}
@@ -118,7 +115,6 @@ export function ExistingWorkerEditor({
           <Detail label={t('orca.workerProject.label')}>{member.projectPath ?? member.projectLabel}</Detail>
           <Detail label={t('orca.teamView.existingEdit.worktree')}>{member.worktreeBranch}</Detail>
           <Detail label={t('orca.rolePill.deviceLabel')}>{deviceName}</Detail>
-          <Detail label={t('orca.createWorker.initialTaskLabel')}>{t('orca.teamView.existingEdit.readOnly')}</Detail>
         </dl>
       </div>
     </section>

@@ -1,10 +1,8 @@
-import { TriangleAlert } from 'lucide-react';
+import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import { useTranslation } from 'react-i18next';
-import { FullAccessConfirmContent } from '@/components/new-chat/FullAccessConfirmContent';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
 import { Button } from '@/components/ui/button';
-import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
@@ -123,12 +121,10 @@ export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor:
   };
 }
 
-export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, leadDeviceId, confirm, controls }: {
+export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDeviceId, controls }: {
   member: WorkerTeamExistingMember;
   editor: ExistingWorkerRuntimeState;
-  name: string;
   blocked: boolean;
-  confirm?: (options: ConfirmOptions) => Promise<boolean>;
   leadDeviceId?: string;
   controls: ReturnType<typeof useWorkerRuntimeFields>;
 }) {
@@ -139,17 +135,6 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
     modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
   } = controls;
   const fallbackMode = mode ? getPermissionModeLabel(t, mode, permissionModes ?? [], permissionAgent) : '—';
-
-  const confirmFullAccess = confirm && (() => confirm({
-    title: t('newChat.chatInput.fullAccessConfirmation.title'),
-    description: t(`${baseKey}.fullAccessMember`, { name }),
-    content: <FullAccessConfirmContent />,
-    describeContent: true,
-    maxWidth: 440,
-    confirmText: t('newChat.chatInput.fullAccessConfirmation.confirm'),
-    cancelText: t('newChat.chatInput.fullAccessConfirmation.cancel'),
-    confirmIcon: <TriangleAlert size={14} />,
-  }));
 
   return (
     <>
@@ -232,8 +217,8 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
           </div>}
         </>}
         {(modelEditable || editor.runtimeDirty) && <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="secondary" tone="quiet"
-            disabled={blocked || !editor.runtimeDirty} onClick={editor.discardRuntime}>{t(`${baseKey}.discard`)}</Button>
+          {editor.runtimeDirty && <Button type="button" size="sm" variant="secondary" tone="quiet"
+            disabled={blocked} onClick={editor.discardRuntime}>{t(`${baseKey}.discard`)}</Button>}
           <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'runtime'}
             disabled={blocked || !modelEditable || !editor.runtimeDirty} onClick={() => void editor.save('runtime')}>
             {t(`${baseKey}.saveRuntime`)}
@@ -251,15 +236,18 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
             pluginEngineModes={permissionAgent === 'acp' ? permissionModes : undefined}
             disabled={blocked}
           />
+          {loaded && requiresFullAccessConfirmation(loaded.read.session.permissionMode, editor.permission) && (
+            <p className="text-12 text-[var(--warning-fg)]">{t('orca.teamView.existingEdit.fullAccessInlineHint')}</p>
+          )}
         </> : <>
           <p className="text-13">{fallbackMode}</p>
           <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.${permissionLoading ? 'loading' : readOnlyReason}`)}</p>
         </>}
         {(permissionEditable || editor.permissionDirty) && <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="secondary" tone="quiet"
-            disabled={blocked || !editor.permissionDirty} onClick={editor.discardPermission}>{t(`${baseKey}.discard`)}</Button>
+          {editor.permissionDirty && <Button type="button" size="sm" variant="secondary" tone="quiet"
+            disabled={blocked} onClick={editor.discardPermission}>{t(`${baseKey}.discard`)}</Button>}
           <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'permission'}
-            disabled={blocked || !permissionEditable || !editor.permissionDirty} onClick={() => void editor.save('permission', confirmFullAccess)}>
+            disabled={blocked || !permissionEditable || !editor.permissionDirty} onClick={() => void editor.save('permission')}>
             {t(`${baseKey}.savePermission`)}
           </Button>
         </div>}

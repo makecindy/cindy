@@ -199,28 +199,35 @@ function setupHook(target: WorkerRuntimeTarget = localTarget) {
   return { ...view, observed };
 }
 
-it('preserves an independent model draft when full access is canceled or saved', async () => {
+it('preserves an independent model draft when full access is saved', async () => {
   const { result } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());
   act(() => {
     result.current.changeRuntime({ ...result.current.runtime!, model: 'alternate-model' });
     result.current.changePermission('bypassPermissions');
   });
-  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  await act(() => result.current.save('permission', confirm));
-  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
-  expect(result.current.permissionDirty).toBe(true);
   api.local.setPermissionMode.mockImplementation(async () => {
     api.localSession.mockResolvedValue({ ...settings, permissionMode: 'bypassPermissions' });
   });
-  await act(() => result.current.save('permission', confirm));
+  await act(() => result.current.save('permission'));
   expect(api.local.setPermissionMode).toHaveBeenCalledOnce();
   expect(api.local.setPermissionMode).toHaveBeenCalledWith('worker-task', 'bypassPermissions');
   expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
   expect(result.current.runtimeDirty).toBe(true);
-  await act(() => result.current.save('permission', confirm));
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await act(() => result.current.save('permission'));
+  expect(api.local.setPermissionMode).toHaveBeenCalledOnce();
   expect(api.local.setModel).not.toHaveBeenCalled();
+});
+
+it('requires a fresh permission selection when the host mode changes before saving Full access', async () => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changePermission('bypassPermissions'));
+  api.localSession.mockResolvedValue({ ...settings, permissionMode: 'auto' });
+  await act(() => result.current.save('permission'));
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionDirty).toBe(true);
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
 });
 
 it('saves permissions on the remote task host without requiring relocation capabilities', async () => {
@@ -410,19 +417,20 @@ it('discards one section without clearing the other section’s draft', async ()
   expect(result.current.permissionDirty).toBe(false);
 });
 
-it('ignores late configuration and aborts confirmation after switching the account or member', async () => {
+it('ignores late configuration and aborts a permission write after switching the account or member', async () => {
   const { result, rerender, observed } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());
-  const confirm = Promise.withResolvers<boolean>();
+  const sessionRead = Promise.withResolvers<typeof settings>();
+  api.localSession.mockReturnValueOnce(sessionRead.promise);
   act(() => result.current.changePermission('bypassPermissions'));
   let pending: Promise<void>;
-  act(() => { pending = result.current.save('permission', () => confirm.promise); });
+  act(() => { pending = result.current.save('permission'); });
   await waitFor(() => expect(result.current.saving).toBe('permission'));
   act(() => {
     setDataOwnerGeneration('different-account');
     rerender({ member: 'different-worker' });
   });
-  await act(async () => { confirm.resolve(true); await pending; });
+  await act(async () => { sessionRead.resolve(settings); await pending; });
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
   expect(result.current.permissionDirty).toBe(false);
   expect(getDataOwnerGeneration().dataOwnerId).toBe('different-account');

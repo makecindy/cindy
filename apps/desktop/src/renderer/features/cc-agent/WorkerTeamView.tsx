@@ -19,7 +19,6 @@ import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabiliti
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
-import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from './useExistingWorkerRuntime';
 import { ExistingWorkerEditor } from './ExistingWorkerEditor';
 import { validateWorkerIdentityEdit, workerIdentityFields, type EditWorkerForm } from './workerIdentityEdit';
@@ -102,7 +101,6 @@ export interface WorkerTeamViewProps {
   existingMembers?: readonly WorkerTeamExistingMember[];
   existingTeamId?: string;
   existingMemberRuntime?: WorkerRuntimeAccess;
-  confirmExistingMemberPermission?: (options: ConfirmOptions) => Promise<boolean>;
   identityReadOnlyReason?: string;
   onSaveExistingMember?: (workerId: string, patch: EditWorkerForm) => Promise<true | string | undefined>;
   occupiedLabels?: readonly string[];
@@ -195,7 +193,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, confirmExistingMemberPermission, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberWarning, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -440,6 +438,13 @@ export function WorkerTeamView({
       }
     }
   };
+  const discardExistingAndLeave = () => {
+    setLeaveExisting(null);
+    discardIdentity();
+    runtimeEditor.discard();
+    leaveExisting?.();
+  };
+
   const requestLeaveExisting = (action: () => void) => {
     if (identityRequest.current || runtimeEditor.pending() || archivingExistingMember) return;
     if (identityDirty || settingsDirty) setLeaveExisting(() => action);
@@ -1406,7 +1411,7 @@ export function WorkerTeamView({
                       }} onSave={() => void saveIdentity()} onDiscard={discardIdentity}
                         busy={identitySaving} dirty={identityDirty} error={identityError} saved={identitySaved} canSave={canSaveIdentity}
                         blocked={savingExisting || archivingExistingMember}
-                        runtimeEditor={runtimeEditor} name={existingName} confirm={confirmExistingMemberPermission}
+                        runtimeEditor={runtimeEditor}
                         identityReadOnlyReason={identityReadOnlyReason}
                         leadDeviceId={existingMemberHostId}
                         deviceName={existing.executionDeviceId
@@ -1567,18 +1572,14 @@ export function WorkerTeamView({
         open={Boolean(leaveExisting)}
         onOpenChange={next => { if (!next) setLeaveExisting(null); }}
         title={t('orca.teamView.existingEdit.unsaved')}
-        description={t('orca.teamView.existingEdit.leaveHint', { name: existingName })}
+        description={t(settingsDirty ? 'orca.teamView.existingEdit.leaveSettingsHint' : 'orca.teamView.existingEdit.leaveHint', { name: existingName })}
         cancelText={t('orca.teamView.existingEdit.continue')}
-        tertiaryText={t('orca.teamView.existingEdit.discard')}
-        confirmText={t('orca.teamView.existingEdit.save')}
-        confirmDisabled={!canSaveIdentity || settingsDirty}
-        onTertiary={() => {
-          setLeaveExisting(null);
-          discardIdentity();
-          runtimeEditor.discard();
-          leaveExisting?.();
-        }}
-        onConfirm={() => {
+        tertiaryText={settingsDirty ? undefined : t('orca.teamView.existingEdit.discard')}
+        confirmText={t(settingsDirty ? 'orca.teamView.existingEdit.discard' : 'orca.teamView.existingEdit.saveIdentity')}
+        confirmVariant={settingsDirty ? 'destructive' : undefined}
+        confirmDisabled={!settingsDirty && !canSaveIdentity}
+        onTertiary={discardExistingAndLeave}
+        onConfirm={settingsDirty ? discardExistingAndLeave : () => {
           setLeaveExisting(null);
           void saveIdentity(leaveExisting ?? undefined);
         }}

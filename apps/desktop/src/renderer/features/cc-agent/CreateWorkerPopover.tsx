@@ -2762,7 +2762,6 @@ function CreateWorkerPopoverForm({
           existingTeamId={appendTeam?.id}
           onSaveExistingMember={appendMemberEdit}
           existingMemberRuntime={appendMemberRuntime}
-          confirmExistingMemberPermission={confirmDialog}
           identityReadOnlyReason={appendMemberIdentityReadOnlyReason}
           occupiedLabels={appendTeam?.occupiedLabels}
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
