@@ -84,6 +84,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  readPluginEngineAccountBlocked,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
   refreshPluginEngineAccountForSend,
@@ -162,6 +163,87 @@ describe('plugin engine account pool', () => {
         ...pool, accounts: [{ ...pool.accounts[0]!, lastConfirmedIdentity: previousIdentity, reloginIdentity: previousIdentity }],
       }));
     });
+
+    const sessionId = 'identity-probe';
+    const task = `task:${sessionId}`;
+    const original = { state: 'signed-in', identity: { email: previousIdentity } } as const;
+    const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId, retryStatus: 'default' });
+
+    it.each(['timeout', 'no identity'] as const)('keeps a bound session on its original account after %s', async scenario => {
+      await writePluginEngineBindings(engine, [task], 'default', providerId);
+      const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      if (scenario === 'timeout') probe.mockRejectedValueOnce(new Error('ETIMEDOUT'));
+      else probe.mockResolvedValueOnce({ state: 'signed-in', plan: 'Unknown plan', fingerprint: 'unverified' });
+      const view = (await refresh()).accounts[0]!;
+      expect(view).toMatchObject({ status: 'unavailable', identity: previousIdentity });
+      expect(view.authIssue).toBeUndefined();
+      expect(view.plan).toBeUndefined();
+      expect(view.accountKey).toBeUndefined();
+      expect(readPluginEngineAccountBlocked(engine, 'default', undefined)).toBe(false);
+      probe.mockClear().mockResolvedValueOnce(original);
+      const lease = await acquirePluginEngineAccount(providerId, undefined, [task], { resuming: true });
+      expect(lease?.accountId).toBe('default');
+      expect(probe).toHaveBeenCalledOnce();
+      lease!.assertDispatchable();
+      lease!.release();
+      expect(h.login).not.toHaveBeenCalled();
+    });
+
+    it('waits for identity evidence across network recovery without replacing a guarded account', async () => {
+      await writePluginEngineBindings(engine, [task], 'default', providerId);
+      h.status.set('default', { state: 'signed-in' });
+      await refresh();
+      const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      const check = () => checkBoundPluginAccountForNetworkRecovery(sessionId, { providerId }, Date.now() + 1);
+      probe.mockRejectedValueOnce(new Error('ETIMEDOUT'));
+      expect(await check()).toBe(false);
+      expect(await check()).toBe(false);
+      await expect(acquirePluginEngineAccount(providerId, undefined, [task])).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      h.status.set('default', original);
+      expect(await check()).toBe(true);
+      const lease = await acquirePluginEngineAccount(providerId, undefined, [task]);
+      lease!.assertDispatchable();
+      lease!.release();
+      expect(readPluginEngineBinding(engine, task)?.accountId).toBe('default');
+    });
+
+    it.each(['restored', 'timeout', 'missing', 'different', 'signed-out', 'rebound', 'cancelled', 'closed'] as const)(
+      'rechecks a live send before dispatch: %s', async result => {
+        await writePluginEngineBindings(engine, [task], 'default', providerId);
+        h.status.set('default', original);
+        const send = vi.fn(async () => {});
+        const agent = withPluginEngineAccounts({ kind: 'acp', startSession: async () => ({
+          id: 'native-guarded', send, close: async () => {},
+        }) } as unknown as BaseAgent);
+        const handle = await agent.startSession({ sessionId, providerId, workingDir: '/w' } as StartSessionOptions);
+        h.status.set('default', { state: 'signed-in' });
+        await refresh();
+        const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
+        probe.mockClear().mockReturnValueOnce(pending.promise);
+        const controller = new AbortController();
+        const sent = handle.send({ type: 'user', content: 'hello' }, { signal: controller.signal });
+        expect(send).not.toHaveBeenCalled();
+        if (result === 'cancelled') controller.abort();
+        if (result === 'closed') await handle.close();
+        if (result === 'rebound') await updatePluginEnginePool(engine, pool => ({
+          ...pool, accounts: [{ ...pool.accounts[0]!, reloginIdentity: undefined, lastConfirmedIdentity: signedInIdentity }],
+        }));
+        if (result === 'timeout') pending.reject(new Error('ETIMEDOUT'));
+        else if (result === 'different' || result === 'rebound') pending.resolve({ state: 'signed-in', identity: { email: signedInIdentity } });
+        else if (result === 'missing') pending.resolve({ state: 'signed-in' });
+        else if (result === 'signed-out') pending.resolve({ state: 'signed-out' });
+        else pending.resolve(original);
+        if (result === 'restored') await sent;
+        else if (result === 'cancelled' || result === 'closed') await expect(sent).rejects.toThrow();
+        else await expect(sent).rejects.toThrow(result === 'different' || result === 'signed-out'
+          ? 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' : 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+        expect(probe).toHaveBeenCalledOnce();
+        expect(send).toHaveBeenCalledTimes(result === 'restored' ? 1 : 0);
+        expect(h.login).not.toHaveBeenCalled();
+        if (result !== 'closed') await handle.close();
+      },
+    );
 
     it('requires local settings and two distinct identities on the Google provider', () => {
       expect(() => parseSubscriptionAccountCommand(request, false)).toThrow();
@@ -1138,7 +1220,8 @@ describe('plugin engine account pool', () => {
       return { ok: true };
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'k1', methodId: 'api-key', secret: 'sk-a' }))
-      .rejects.toThrow('account_mismatch');
+      .rejects.toMatchObject({ name: 'AccountServiceUnreachableError', message: 'plugin-unavailable' });
+    expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === A)?.reloginIdentity).toBe('a@example.com');
     const elsewhere = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']);
     expect(elsewhere!.accountId).toBe(B);
     elsewhere!.release();
