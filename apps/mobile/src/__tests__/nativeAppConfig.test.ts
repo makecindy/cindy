@@ -678,6 +678,21 @@ describe('mobile native app config', () => {
     ]);
   });
 
+  it.each(['production', 'testflight', 'production-global', 'testflight-global'])(
+    'keeps %s signing opt-in while offering the corresponding watch build',
+    (name) => {
+      const { build } = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8'));
+      expect(build[name + '-watch']).toEqual({ extends: name, env: { CINDY_MOBILE_WATCH: '1' } });
+      expect(build[build[name].extends].env.CINDY_MOBILE_WATCH).toBeUndefined();
+      process.env.EAS_BUILD_PROFILE = name + '-watch';
+      process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = name.includes('global') ? 'global' : 'cn';
+      const key = name.includes('global') ? 'CINDY_GLOBAL_APP_STORE_ID' : 'CINDY_CN_APP_STORE_ID';
+      delete process.env[key];
+      const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+      expect(() => buildConfig()).toThrow(key);
+    },
+  );
+
   it('keeps the Apple Watch config plugin out of ordinary resolved configs', () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
     const ordinary = buildConfig();

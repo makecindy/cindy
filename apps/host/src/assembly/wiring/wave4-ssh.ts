@@ -1,7 +1,23 @@
+import { bindSshProjectDirectory } from '../ssh-project-directory.js';
+import { createSshReadCore } from '../../agent/wave4/sshReadCore.js';
 import type { SharedWiringServices } from './services.js';
 
-export type Wave4SshServices = Pick<SharedWiringServices, never>;
+export type Wave4SshServices = Pick<SharedWiringServices,
+  'captureWave4' | 'profileDir' | 'admission' | 'taskWriteAdmission' | 'hostSsh'>;
 
-export function wireWave4Ssh(_ports: Wave4SshServices) {
-  return {};
+export function wireWave4Ssh(ports: Wave4SshServices) {
+  let read: ReturnType<typeof createSshReadCore> | undefined;
+  return {
+    wave4SshDirectories: bindSshProjectDirectory(ports),
+    wave4SshOwner: (request: Parameters<Wave4SshServices['captureWave4']>[0]) => ports.captureWave4(request),
+    wave4SshRead(...args: Parameters<ReturnType<typeof createSshReadCore>>) {
+      read ??= createSshReadCore({
+        profileDir: ports.profileDir,
+        admission: () => ports.admission,
+        holdGeneration: () => ports.taskWriteAdmission.profileHoldGeneration(),
+        pool: () => ports.hostSsh?.pool ?? null,
+      });
+      return read(...args);
+    },
+  };
 }

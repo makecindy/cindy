@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { repairStreamingMarkdown } from '../repairStreamingMarkdown';
+import { endsWithLongOpenFence, repairStreamingMarkdown } from '../repairStreamingMarkdown';
+
+it.each(['diff', 'patch', 'mermaid', 'math', 'Carousel', 'carousel title=slides', ''])('does not skip end drain for %j', info => {
+  expect(endsWithLongOpenFence('~~~' + info + '\n' + 'x'.repeat(120), 100)).toBe(false);
+  expect(endsWithLongOpenFence('~~~js\n' + 'x'.repeat(120), 100)).toBe(true);
+});
 
 describe('repairStreamingMarkdown', () => {
   it('完整 markdown 原样返回', () => {

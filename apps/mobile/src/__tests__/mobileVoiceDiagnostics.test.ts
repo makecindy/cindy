@@ -256,7 +256,7 @@ describe('mobile voice diagnostics', () => {
     }
   });
 
-  it('reports the cue before capture and caps the zero-sample scan at two seconds', async () => {
+  it('reports the cue at the first frame and caps the zero-sample scan at two seconds', async () => {
     vi.stubEnv('EXPO_OS', 'ios');
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     vi.mocked(console.info).mockImplementation((_prefix, name) => {
@@ -276,7 +276,7 @@ describe('mobile voice diagnostics', () => {
         onDraftChanged: () => undefined,
       });
       await session.start();
-      expect(onReadyForStartCue).toHaveBeenCalledOnce();
+      expect(onReadyForStartCue).not.toHaveBeenCalled();
       for (const [chunkIndex, sample] of [0, 1000].entries()) {
         const capturedAt = 1_010 + chunkIndex * 2_001;
         receiveChunk({
@@ -285,10 +285,11 @@ describe('mobile voice diagnostics', () => {
           timestampSource: 'hardware',
         });
       }
+      expect(onReadyForStartCue).toHaveBeenCalledOnce();
       await expect(session.stop()).resolves.toBe(SPOKEN);
       const logged = messages();
       expect(logged.find(record => record.args[0] === 'capture start cue ready')?.args[1])
-        .toMatchObject({ elapsedMs: 50, captureLive: false });
+        .toMatchObject({ elapsedMs: 50, captureLive: true });
       expect(logged.filter(record => record.args[0] === 'capture leading digital silence')).toMatchObject([
         { scope: 'voice', args: ['capture leading digital silence', expect.objectContaining({
           leadingZeroPcmMs: 2_000,

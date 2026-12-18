@@ -42,6 +42,7 @@ import {
 } from '../../../shared/providerShareCredentialConsent';
 import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
+import { clearRemoteSendRejection, rememberRemoteSendRejection, type RemoteSendHop } from '../sendDiagnostics';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -235,13 +236,22 @@ export interface SharedLiveQuotaRejection {
 
 export interface SharedReconnectSendEvidence {
   handedToTransport: boolean;
+  captureReopenQuota?: true;
+  onReopenQuotaOfferCaptured?(): void;
+  reopenQuotaRejection?: {
+    error: unknown;
+    offer?: { publish(): void; assertBeforeOpen(token: string | undefined): void };
+  };
   captureLiveQuota?: 'initial' | 'replacement';
   assertBeforeWrite?(): void;
+  onRequestWritten?(): void;
   liveQuotaRejection?: SharedLiveQuotaRejection;
   failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
 }
 
 export interface RemoteHandleDeps {
+  runId?: string;
+  sendDiagnosticHop?: RemoteSendHop;
   runtimeSelectionDeviceId?: string;
   sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
   getExecutorCwd?(): string;
@@ -282,7 +292,7 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
-  onEvent(event: unknown): void;
+  onEvent(event: unknown, runId?: string): void;
   forkReadProjection(): RemoteEventProjection;
   emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
@@ -295,12 +305,59 @@ export interface RemoteAgentHandleController {
   confirm(request: LocalConfirmation, signal?: AbortSignal): Promise<ExecutorConfirmation>;
   readState(): Readonly<Record<string, unknown>>;
   isQuiet(): boolean;
-  onReconnected(started: RemoteStartedInfo): void;
+  onReconnected(started: RemoteStartedInfo, runId?: string): void;
   notifyResumeLost(): void;
+}
+
+function normalizeRunScope(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function scopeRemoteCodexSegmentId(id: string, runScope: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return id;
+  if (trimmed.startsWith('codex-child:')) {
+    return `codex-child:remote-run:${runScope}:${trimmed.slice('codex-child:'.length)}`;
+  }
+  if (trimmed.startsWith('codex:')) {
+    return `codex:remote-run:${runScope}:${trimmed.slice('codex:'.length)}`;
+  }
+  return `remote-run:${runScope}:${trimmed}`;
+}
+
+export function scopeRemoteCodexUsageEvent(event: AgentEvent, runScope: string): AgentEvent {
+  const normalizedScope = normalizeRunScope(runScope);
+  if (!normalizedScope || event.source !== 'codex') return event;
+  const data = event.data as { type?: unknown; usage?: { segments?: unknown } } | null | undefined;
+  if (!data || typeof data !== 'object') return event;
+  const isCodexReceiptEvent =
+    event.type === 'account_usage' && data.type === 'codex/usage_receipt';
+  const carriesCodexUsageSegments =
+    event.type === 'done' || isCodexReceiptEvent || isTerminalAgentErrorEvent(event);
+  if (!carriesCodexUsageSegments) return event;
+  const usage = data.usage;
+  if (!usage || typeof usage !== 'object' || !Array.isArray(usage.segments) || usage.segments.length === 0) {
+    return event;
+  }
+  let changed = false;
+  const segments = usage.segments.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const record = entry as { id?: unknown };
+    if (typeof record.id !== 'string' || !record.id.trim()) return entry;
+    const scopedId = scopeRemoteCodexSegmentId(record.id, normalizedScope);
+    if (scopedId === record.id) return entry;
+    changed = true;
+    return { ...record, id: scopedId };
+  });
+  if (!changed) return event;
+  return { ...event, data: { ...data, usage: { ...usage, segments } } };
 }
 
 export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHandleController {
   const { started } = deps;
+  let runEpoch = 0;
+  let activeRunScope = normalizeRunScope(deps.runId) ?? normalizeRunScope(deps.client?.runId) ?? 'epoch-0';
   let imessageSendContext = started.imessageSendContext === true;
   const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
   const queue = new EventQueue();
@@ -457,6 +514,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let pendingExtraDirs = 0;
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
+    if (method === 'send') clearRemoteSendRejection();
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
     const projectMessage = (wire: typeof wireMessage) => {
@@ -474,6 +532,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     } catch (error) {
       if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
         || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
+      rememberRemoteSendRejection(deps.sendDiagnosticHop, 'link-ensure', error);
       if (evidence) evidence.failure = { kind: 'preparation', error };
       deps.log?.warn('remote agent: connection preparation failed before turn dispatch', { error: String(error) });
       throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -529,7 +588,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           evidence.assertBeforeWrite?.();
           evidence.handedToTransport = true;
           if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
-        }), undefined, evidence?.captureLiveQuota === 'replacement');
+        }), undefined, evidence?.captureLiveQuota === 'replacement',
+        method === 'send' ? evidence?.onRequestWritten : undefined);
       if (method === 'send') {
         terminalOwnership.acceptSend(callId);
         localBackgroundNotice?.consume();
@@ -565,6 +625,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
+            rememberRemoteSendRejection(deps.sendDiagnosticHop, 'peer-rejected', error);
             throw new TurnDispatchRejectedError(error.message, {
               cause: error,
               diagnostic: sharedTurnRejectionDiagnostic(error.message),
@@ -936,10 +997,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       queue.push(event);
     },
     forkReadProjection: () => projection.fork(),
-    onEvent(event) {
+    onEvent(event, runId) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
-      const typed = event as AgentEvent;
+      const typed = scopeRemoteCodexUsageEvent(event as AgentEvent, normalizeRunScope(runId) ?? activeRunScope);
       if (claude && typed.turnScope === 'background') {
         deliverRemoteEvent(typed);
         return;
@@ -976,7 +1037,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       && state.preparing !== true
       && !(Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
       && !(typeof state.pendingWake === 'number' && state.pendingWake > 0),
-    onReconnected(next) {
+    onReconnected(next, runId) {
+      runEpoch += 1;
+      activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
       imessageSendContext = next.imessageSendContext === true;
       const methodsChanged = syncOptionalMethods(next.methods);

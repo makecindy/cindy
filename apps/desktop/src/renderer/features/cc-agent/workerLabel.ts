@@ -1,11 +1,34 @@
 import { createWorkerLabel } from '@cindy/maker-shared/orca-team';
 import type { TFunction } from 'i18next';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { orcaWorkerRolesForLabelSuggestion, type OrcaWorkerLabelSuggestions } from '../../../shared/orcaWorkerLabelSuggestion';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 
 export { createWorkerLabel, shouldShowWorkerLabel } from '@cindy/maker-shared/orca-team';
 
-type WorkerName = Pick<WorkerInfo, 'role' | 'label' | 'bot'>;
+export function requestWorkerLabelSuggestions(roles: readonly string[]): Promise<OrcaWorkerLabelSuggestions> | undefined {
+  const candidates = orcaWorkerRolesForLabelSuggestion(roles);
+  if (!candidates.length || typeof window === 'undefined' || !window.electronAPI?.orcaSuggestWorkerLabels) return undefined;
+  const owner = getDataOwnerGeneration();
+  return (async () => {
+    try {
+      const suggestions = await window.electronAPI.orcaSuggestWorkerLabels(candidates);
+      return isDataOwnerGenerationCurrent(owner) ? suggestions : {};
+    } catch {
+      return {};
+    }
+  })();
+}
+
+export function workerRoleForLabel(role: string, suggestions?: OrcaWorkerLabelSuggestions): string {
+  const label = suggestions?.[role.trim().toLowerCase()];
+  return typeof label === 'string' && label ? label : role;
+}
+
+type WorkerName = Pick<WorkerInfo, 'role' | 'label'> & { bot?: { name: string } };
+export type WorkerIdentity = WorkerName & Pick<WorkerInfo, 'workerId'>;
+type PlannedWorker = Omit<WorkerIdentity, 'label'> & { label?: string | null };
 
 function workerLabelSerial(baseLabel: string, label: string | null): string | null {
   const prefix = `${baseLabel}-`;
@@ -26,6 +49,34 @@ export function formatWorkerTeamName(worker: WorkerName, t: TFunction): string {
   return serial ? `${role} ${serial}` : role;
 }
 
+export function planWorkerTeamNames(
+  workers: readonly PlannedWorker[],
+  existing: readonly WorkerIdentity[],
+  occupiedLabels: readonly string[],
+  t: TFunction,
+) {
+  const occupied = [...occupiedLabels, ...existing.flatMap(({ label }) => label ? [label] : []),
+    ...workers.flatMap(({ label }) => label ? [label] : [])];
+  const planned = workers.map(worker => {
+    if (worker.label) return { ...worker, label: worker.label };
+    const label = createWorkerLabel(worker.role, occupied);
+    occupied.push(label);
+    return { ...worker, label };
+  });
+  const roster = [...existing, ...planned];
+  return {
+    names: planned.map(worker => getWorkerDisplayIdentity(worker, roster, t).name),
+    existingNames: new Map(existing.map(worker => {
+      const identity = getWorkerDisplayIdentity(worker, roster, t);
+      return [worker.workerId, identity.qualifier ? identity.name : formatWorkerTeamName(worker, t)];
+    })),
+  };
+}
+
+export function existingWorkerTeamIdentities(members: readonly { identity?: WorkerIdentity }[] = []): WorkerIdentity[] {
+  return members.flatMap(({ identity }) => identity ? [identity] : []);
+}
+
 function workerRoleName(role: string, t: TFunction): string {
   return BUILTIN_WORKER_ROLES.includes(role) ? t(`orca.createWorker.templates.${role}.name`) : role;
 }
@@ -42,7 +93,7 @@ function getWorkerDisplayNameWithCustomLabel(worker: WorkerName, t: TFunction): 
   return customLabel ? `${displayName} #${customLabel}` : displayName;
 }
 
-export function getWorkerDisplayIdentity(worker: WorkerInfo, workers: readonly WorkerInfo[], t: TFunction) {
+export function getWorkerDisplayIdentity(worker: WorkerIdentity, workers: readonly WorkerIdentity[], t: TFunction) {
   const displayName = getWorkerDisplayName(worker, t);
   const customLabel = getCustomBuiltinWorkerLabel(worker);
   const nameWithCustomLabel = customLabel ? `${displayName} #${customLabel}` : displayName;

@@ -22,7 +22,7 @@ const CACHE_FILE = path.join(__dirname, 'latest.json');
 const UPDATES_DIR = path.join(__dirname, 'updates');
 const BIN_DIR = path.join(PROJECT_ROOT, 'apps', 'ripgrep-bin');
 
-const PLATFORMS = [
+export const PLATFORMS = [
   {
     key: 'darwin-arm64',
     triple: 'aarch64-apple-darwin',
@@ -50,6 +50,12 @@ const PLATFORMS = [
   {
     key: 'win32-x64',
     triple: 'x86_64-pc-windows-msvc',
+    archiveExt: 'zip',
+    binFile: 'rg.exe',
+  },
+  {
+    key: 'win32-arm64',
+    triple: 'aarch64-pc-windows-msvc',
     archiveExt: 'zip',
     binFile: 'rg.exe',
   },
@@ -267,14 +273,19 @@ async function extractTarGz(archivePath, destDir) {
   });
 }
 
-async function extractZip(archivePath, destDir) {
+export async function extractZip(archivePath, destDir) {
   const errors = [];
+  const tarCandidates = process.platform === 'win32'
+    ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), 'tar']
+    : ['tar'];
 
-  try {
-    await runCommand('tar', ['-xf', archivePath, '-C', destDir]);
-    return;
-  } catch (err) {
-    errors.push(`tar: ${err.message}`);
+  for (const tarBin of tarCandidates) {
+    try {
+      await runCommand(tarBin, ['-xf', archivePath, '-C', destDir]);
+      return;
+    } catch (err) {
+      errors.push(`${tarBin}: ${err.message}`);
+    }
   }
 
   if (process.platform === 'win32') {
@@ -284,10 +295,14 @@ async function extractZip(archivePath, destDir) {
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
-        archivePath,
-        destDir,
-      ]);
+        '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:CINDY_RIPGREP_ZIP_SRC -DestinationPath $env:CINDY_RIPGREP_ZIP_DEST -Force',
+      ], {
+        env: {
+          ...process.env,
+          CINDY_RIPGREP_ZIP_SRC: archivePath,
+          CINDY_RIPGREP_ZIP_DEST: destDir,
+        },
+      });
       return;
     } catch (err) {
       errors.push(`powershell Expand-Archive: ${err.message}`);

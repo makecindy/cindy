@@ -1,5 +1,9 @@
+import { randomBytes, verify } from 'node:crypto';
+import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
+import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
+import { REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -9,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
@@ -16,6 +21,7 @@ import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -24,6 +30,8 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+const HOST_SERVER_HEADERS_TIMEOUT_MS = 70_000;
 const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
@@ -83,6 +91,85 @@ function serveWebApp(request, response, deps, urlPath) {
   response.end(body);
 }
 
+function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
+  const approved = new WeakMap();
+  let generation;
+  return {
+    windowSignal, windowKey: key,
+    authorizeOpen(document, { windowBinding, owner, born }) {
+      if (!challenge || windowSignal.aborted || !windowBinding || !owner || typeof document !== 'string') return false;
+      const { version, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
+      if (version !== 1 || !['main', 'secondary'].includes(windowRole) || windowBinding.streamId !== streamId
+        || windowBinding.documentId !== document || ownerStamp?.dataOwnerId !== owner.dataOwnerId
+        || ownerStamp?.ownerGeneration !== owner.ownerGeneration || !Number.isSafeInteger(connectionGeneration)
+        || connectionGeneration < 1 || (generation !== undefined && generation !== connectionGeneration)
+        || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+      const message = JSON.stringify(['cindy-window-open', version, 2, instance, streamId, challenge,
+        connectionGeneration, document, born, owner.dataOwnerId, owner.ownerGeneration, windowRole]);
+      const signature = Buffer.from(proof, 'base64url');
+      if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature)) return false;
+      approved.set(owner, Object.freeze({ windowRole, connectionGeneration }));
+      return true;
+    },
+    takeWindowBinding(owner) {
+      const binding = approved.get(owner);
+      approved.delete(owner);
+      if (binding) generation = binding.connectionGeneration;
+      return binding;
+    },
+  };
+}
+
+function wallpaperWriter(response, stream, owner) {
+  const pending = new Map();
+  let blocked = false;
+  function write({ current, bytes }) {
+    if (!current()) return false;
+    blocked = !response.write(bytes);
+    return true;
+  }
+  function flush() {
+    blocked = false;
+    for (const [registration, downloads] of pending) {
+      for (const [download, item] of downloads) {
+        downloads.delete(download);
+        if (!downloads.size) pending.delete(registration);
+        write(item);
+        if (blocked) return;
+      }
+    }
+  }
+  response.on('drain', flush);
+  stream.signal.addEventListener('abort', () => {
+    response.off('drain', flush);
+    pending.clear();
+  }, { once: true });
+  return (registration, life, active) => {
+    const current = () => {
+      try {
+        life.assertCurrent();
+        return active() && !registration.signal.aborted && registration.document === life.id && stream.current(registration.owner);
+      } catch { return false; }
+    };
+    registration.signal.addEventListener('abort', () => pending.delete(registration), { once: true });
+    return payload => {
+      if (!current()) return false;
+      let bytes;
+      try {
+        const frame = createHostWallpaperProgressFrame({ streamId: stream.id, documentId: life.id,
+          ownerStamp: owner, downloadId: payload.downloadId, progress: payload.progress });
+        bytes = 'data: ' + JSON.stringify(frame) + '\n\n';
+      } catch { return false; }
+      if (!blocked && !response.writableNeedDrain) return write({ current, bytes });
+      const downloads = pending.get(registration) ?? new Map();
+      if (downloads.size >= 128 && !downloads.has(payload.downloadId)) return false;
+      downloads.set(payload.downloadId, { current, bytes });
+      pending.set(registration, downloads);
+      return true;
+    };
+  };
+}
+
 export function createHostServer(input) {
   const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
   const service = input.service ?? createHostService(deps);
@@ -95,6 +182,7 @@ export function createHostServer(input) {
   let stopFlight;
   const ownerRequests = new Set();
   const documentStreams = new Map();
+  const retireStreams = () => { for (const stream of documentStreams.values()) stream.retire(); };
   let logoutFlight;
   let logoutGeneration = 0;
   let authDrain;
@@ -113,6 +201,7 @@ export function createHostServer(input) {
   const logout = () => {
     if (logoutFlight) return logoutFlight;
     ownerDrainGeneration++;
+    retireStreams();
     logoutGeneration++;
     const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
@@ -172,19 +261,46 @@ export function createHostServer(input) {
           if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
             throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
         };
+        const action = url.pathname === '/api/auth/enter-local' ? 'enter-local' : 'exit-local';
         const body = await readJson(request, 512);
         assertLive();
-        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
-            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+        const ticketId = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(value);
+        const shape = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).sort().join(',') : '';
+        const source = body?.source;
+        const issuing = (shape === 'source,window' || shape === 'source,stream,window') && ticketId(body.window)
+          && (body.stream === undefined || ticketId(body.stream)) && !!source && typeof source === 'object'
+          && Object.keys(source).sort().join(',') === 'dataOwnerId,mode,ownerGeneration';
+        const confirming = shape === 'committed,window' && ticketId(body.committed) && ticketId(body.window);
+        if (!issuing && !confirming && (shape !== 'document' || !ticketId(body.document))) {
           send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (confirming) {
+          const state = await deps.localMode.confirm(body.committed, body.window);
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, committed: true, state });
+          return;
         }
         if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
           send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
         }
+        if (issuing) {
+          const owner = deps.readSessionOwnerStamp?.();
+          if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+          const window = owner.dataOwnerId && body.stream !== undefined
+            ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
+          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+            send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+          }
+          const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
+          assertLive();
+          send(response, 200, { instance: deps.instanceId, document: body.window, ticket: ticket.id });
+          return;
+        }
         const document = deps.localMode.captureDocument(body.document);
         const check = () => { assertLive(); document.assertCurrent(); };
         check();
-        const state = url.pathname === '/api/auth/enter-local'
+        document.pin?.();
+        const state = action === 'enter-local'
           ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
         check();
         send(response, 200, { instance: deps.instanceId, document: body.document, state });
@@ -209,7 +325,11 @@ export function createHostServer(input) {
         const startupResume = typeof deps.declareStartupResume === 'function';
         if (startupResume && declared.includes(HOST_STARTUP_RESUME_CAPABILITY)) deps.declareStartupResume();
         const health = await deps.probe();
+        const release = deps.release ?? hostPackagedReleaseIdentity();
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
           capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
@@ -236,8 +356,12 @@ export function createHostServer(input) {
       ].includes(url.pathname);
       const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+      const deletionControl = deps.ipcRoute?.deletionReplies && nativeDocument() && documentStream &&
+        url.pathname === hostIpcPath(DOCUMENT_LIFETIME_CONTROL) && request.method === 'POST';
+      const consent = request.method === 'POST' && isConsentPath(url.pathname) && nativeDocument() && !!deps.nativeWindowPublicKey;
+      const signedOutConsent = consent && deps.isCleanlySignedOutIdle?.() === true;
       if (ownerRequest) {
-        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && !signedOutConsent && deps.isOwnerReady?.() === false))) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -261,6 +385,39 @@ export function createHostServer(input) {
         ownerRequests.add(completion);
         finishOwnerRequest = (() => { const complete = finishOwnerRequest;
           return () => { ownerRequests.delete(completion); complete(); }; })();
+      }
+      if (url.pathname === '/api/im/regional-handover' && deps.regionalHandover) {
+        const document = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+        if (request.method !== 'POST' || !nativeDocument() || !documentStream) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        const endpoint = deps.regionalHandover();
+        if (!endpoint) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
+        const controller = new AbortController();
+        response.once('close', () => controller.abort());
+        let body;
+        try { body = await readJson(request, 8192); } catch {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        const current = () => deps.regionalHandover() === endpoint;
+        const life = !response.destroyed && nativeDocument() && documentStream.current(body?.owner)
+          && deps.ipcRoute?.authenticatedDocument(streamId, document, body.owner);
+        if (!life) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
+        try {
+          if (endpoint.controlV2 !== undefined) {
+            const key = documentStream.windowKey;
+            await runSignedRegionalControl(endpoint, expectedInstance, documentStream, life, key, body, controller.signal,
+              () => current() && key === deps.nativeWindowPublicKey, result => send(response, 200, result));
+            return;
+          }
+          await runRegionalControl(endpoint, expectedInstance, documentStream, life, body, controller.signal, current,
+            result => send(response, 200, { instance: expectedInstance, document, operationId: body.operationId, result }));
+        } catch (error) {
+          if (response.destroyed) return;
+          if (error?.code === 'PERMISSION_DENIED') send(response, 403, { error: 'PERMISSION_DENIED' });
+          else send(response, 409, { error: 'PRECONDITION_FAILED' });
+        }
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/control/platform') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -367,7 +524,14 @@ export function createHostServer(input) {
         if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
-        response.once('finish', () => deps.requestStop());
+        const reason = body?.reason === 'upgrade' || body?.reason === 'uninstall' || body?.reason === 'user'
+          ? body.reason
+          : undefined;
+        const stopOptions = {
+          upgrade: body?.upgrade === true || reason === 'upgrade',
+          ...(reason ? { reason } : {}),
+        };
+        response.once('finish', () => deps.requestStop(stopOptions));
         send(response, 202, { stopping: true });
         return;
       }
@@ -429,6 +593,10 @@ export function createHostServer(input) {
         const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
         const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
           : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
+        if (deletionControl && deps.isOwnerReady?.() === false &&
+            body?.operation !== 'retire' && body?.operation !== 'release') {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
@@ -440,6 +608,12 @@ export function createHostServer(input) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          if (body?.windowRole !== undefined || (body?.windowBinding !== undefined &&
+            (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'open' || !nativeDocument()
+              || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))) {
+            send(response, 403, { error: 'window_proof_denied' });
+            return;
+          }
           const imBindingCall = isNativeImBindingChannel(channel);
           const trustedNativeClient = isTrustedNativeClient();
           const documentFromUntrusted = (imBindingCall || isCompanionCloudChannel(channel) || (expectedInstance !== undefined
@@ -455,19 +629,52 @@ export function createHostServer(input) {
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
+          const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
+            channel === 'auth:account-deletion:confirm';
+          const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
+          const cleanup = () => {
+            for (const release of replyCleanup.splice(0)) release();
+          };
+          const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
+          if (confirming) {
+            controller.signal.addEventListener('abort', () => { excludeSelf(); cleanup(); }, { once: true });
+            documentStream.signal.addEventListener('abort', onAborted, { once: true });
+          }
           try {
+            if (consent) {
+              const key = deps.nativeWindowPublicKey;
+              bindConsentTransport(controller.signal, {
+                key, instance: deps.instanceId, signedOut: signedOutConsent,
+                active: () => !stopping && !ownerPaused && !logoutFlight && ingressOwnerDrain === ownerDrainGeneration &&
+                  !response.destroyed && !response.writableEnded && nativeDocument() && key === deps.nativeWindowPublicKey &&
+                  (signedOutConsent ? deps.isCleanlySignedOutIdle?.() === true : deps.isOwnerReady?.() === true),
+              });
+            }
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY)
+                .requiresDocumentConnection(channel, Array.isArray(body?.args) ? body.args : undefined)) && nativeDocument() && {
                 documentStream,
+                ...((confirming || deletionControl) && { deletionTransport: {
+                  connected: () => nativeDocument() && !response.destroyed && !response.writableEnded &&
+                    !controller.signal.aborted && ingressOwnerDrain === ownerDrainGeneration && documentStream.connected(),
+                  next: () => {
+                    const active = deps.readSessionOwnerStamp?.();
+                    return active?.dataOwnerId === null && active.ownerGeneration === body.owner.ownerGeneration + 1;
+                  },
+                  excludeSelf,
+                } }),
                 assertCallerAuthorized() {
                   if (!nativeDocument() || controller.signal.aborted || !documentStream.current(body.owner))
                     throw createIpcError('PERMISSION_DENIED', 'Window connection changed');
                 },
               }),
               ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
-              onReplyFinished: release => replyCleanup.push(release),
+              onReplyFinished: release => {
+                if (confirming && controller.signal.aborted) release();
+                else replyCleanup.push(release);
+              },
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
@@ -475,17 +682,37 @@ export function createHostServer(input) {
             const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
             if (!response.writableEnded && !response.destroyed) {
               const result = finalizeReply ? finalizeReply() : routed;
-              send(response, result.status, result.body);
+              if (routed.consumeReply && result.body.ok) {
+                const bytes = JSON.stringify(result.body);
+                if (!routed.consumeReply()) send(response, 409, { error: 'owner_runtime_unavailable' });
+                else {
+                  response.writeHead(result.status, JSON_HEADERS);
+                  response.end(bytes);
+                }
+              } else send(response, result.status, result.body);
             }
           } finally {
+            if (confirming) {
+              clearTimeout(timeout);
+              documentStream.signal.removeEventListener('abort', onAborted);
+            }
             request.off('aborted', onAborted);
             response.off('close', onClose);
-            for (const release of replyCleanup) release();
+            cleanup();
           }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
-        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask });
+        const confirmationDocument = (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve')
+          && (request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined || streamId !== undefined);
+        const resolveDocumentConfirmation = confirmationDocument
+          ? (kind, requestId, confirmed, cancel = false) => {
+              const doc = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+              if (!nativeDocument() || !documentStream || typeof doc !== 'string' || !doc) return false;
+              return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel);
+            }
+          : undefined;
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation });
         if (!response.writableEnded && !response.destroyed) {
           const result = routed.finalizeReply?.() ?? routed;
           send(response, result.status, result.body);
@@ -506,11 +733,19 @@ export function createHostServer(input) {
           && String(subscription.ownerGeneration) === request.headers['x-cindy-host-owner-generation']
           && typeof streamId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(streamId);
         if (documentStream) { send(response, 409, { error: 'duplicate_connection' }); return; }
+        const key = deps.nativeWindowPublicKey;
+        const challenge = connected && !ownerRequestUnavailable() && deps.connectController && deps.ipcRoute?.authenticatedDocument
+          && key?.type === 'public' && key.asymmetricKeyType === 'ed25519'
+          && url.searchParams.getAll('protocol').length === 1 && url.searchParams.getAll('confirmations').length === 1
+          ? randomBytes(32).toString('base64url') : undefined;
+        const progressHeaders = hostWallpaperProgressHeaders(url.searchParams, !!challenge);
         response.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store, no-transform',
           'x-accel-buffering': 'no',
           connection: 'keep-alive',
+          ...progressHeaders,
+          ...(challenge && { 'x-cindy-window-challenge': challenge }),
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
@@ -537,7 +772,17 @@ export function createHostServer(input) {
             response.write(`data: ${JSON.stringify({ type: 'project_search', streamId: gitWatchStream, batch })}\n\n`);
             return true;
           }) : undefined;
+        const regionalSlot = Symbol();
+        const pendingRegional = new Map();
         const writeEvent = (event, live = false) => {
+          if (live && event[regionalSlot]) {
+            const pending = pendingRegional.get(event[regionalSlot]);
+            if (pending?.current()) {
+              response.write('id: ' + event.seq + '\ndata: ' + JSON.stringify({ ...pending.frame, seq: event.seq }) + '\n\n');
+              pending.sent = true;
+              return;
+            }
+          }
           const memberStream = event.type === 'orca_worker_changed' && versioned && native
             && request.headers['x-cindy-orca-index'] === '1';
           const memberOwner = memberStream && deps.workerChangeOwner?.(event, {
@@ -567,7 +812,8 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+          const visible = event.type === 'host_wallpaper_progress' || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
+            || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
@@ -631,24 +877,96 @@ export function createHostServer(input) {
           ? deps.connectController?.(confirmationCaller, sendPrompt) : undefined;
         if (connected && disconnectController?.registerDocument && requestedOwner && Number.isSafeInteger(requestedGeneration)) {
           const controller = new AbortController();
+          const windows = new AbortController();
           const owner = { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration };
+          const registeredDocuments = new Map();
           const stream = {
             id: streamId, signal: controller.signal,
+            ...windowOpenProof(key, deps.instanceId, streamId, challenge, AbortSignal.any([controller.signal, windows.signal])),
+            retire() {
+              registeredDocuments.clear();
+              controller.abort();
+            },
+            connected() {
+              return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
+                && !response.destroyed && !response.writableEnded && !stopping && !ownerPaused && !logoutFlight
+                && ingressOwnerDrain === ownerDrainGeneration;
+            },
             current(stamp) {
               const active = deps.readSessionOwnerStamp?.();
-              return documentStreams.get(streamId) === stream && nativeDocument() && !response.destroyed && !response.writableEnded
-                && !ownerRequestUnavailable() && ingressOwnerDrain === ownerDrainGeneration
-                && active?.dataOwnerId === requestedOwner && active.ownerGeneration === requestedGeneration
+              if (active?.dataOwnerId !== requestedOwner || active.ownerGeneration !== requestedGeneration) {
+                windows.abort();
+                return false;
+              }
+              return stream.connected() && !ownerRequestUnavailable()
                 && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
             },
+            resolveConfirmation(document, kind, requestId, confirmed, cancel = false) {
+              if (typeof document !== 'string' || !document || !stream.current(owner)) return false;
+              const handle = registeredDocuments.get(document);
+              if (!handle) return false;
+              return cancel
+                ? (typeof handle.cancel === 'function' ? handle.cancel(kind, requestId) : false)
+                : handle.resolve(kind, requestId, confirmed);
+            },
             registerDocument(document) {
-              return stream.current(owner) && disconnectController.registerDocument(document, event =>
-                stream.current(owner) && sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } }));
+              if (!stream.current(owner)) return false;
+              const deliver = event => stream.current(owner) &&
+                sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+              const life = deps.ipcRoute?.authenticatedDocument?.(streamId, document, owner);
+              if ((challenge || deps.regionalHandover) && !life) return false;
+              if (life?.windowBinding) {
+                deliver.retireWindow = life.retire;
+                deliver.bindWindow = (registration, active) => {
+                  life.assertCurrent();
+                  if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
+                  return Object.freeze({ ...life.windowBinding,
+                    ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
+                };
+              }
+              if (deps.regionalHandover) {
+                deliver.regional = frame => {
+                  const current = () => {
+                    try { life.assertCurrent(); } catch { return false; }
+                    return !!deps.regionalHandover() && frame.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(frame.channel)
+                      && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
+                      && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
+                  };
+                  if (!current()) return false;
+                  const key = Symbol();
+                  const pending = { current, sent: false, frame: { type: frame.type, channel: frame.channel, ownerStamp: owner,
+                    payload: { document, streamId, value: frame.payload } } };
+                  pendingRegional.set(key, pending);
+                  try {
+                    deps.events.publish({ type: 'host_event_hidden', [regionalSlot]: key });
+                    return pending.sent;
+                  } finally { pendingRegional.delete(key); }
+                };
+              }
+              try {
+                const handle = disconnectController.registerDocument(document, deliver);
+                if (!handle) {
+                  deliver.retireWindow?.();
+                  return handle;
+                }
+                registeredDocuments.set(document, handle);
+                const retireOriginal = handle.retire;
+                handle.retire = () => {
+                  if (registeredDocuments.get(document) === handle) registeredDocuments.delete(document);
+                  retireOriginal();
+                };
+                return handle;
+              } catch (error) {
+                deliver.retireWindow?.();
+                throw error;
+              }
             },
           };
+          const progress = progressHeaders['x-cindy-wallpaper-progress'] === '1' && wallpaperWriter(response, stream, owner);
           documentStreams.set(streamId, stream);
           response.once('close', () => {
             if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            registeredDocuments.clear();
             controller.abort();
           });
         }
@@ -677,9 +995,13 @@ export function createHostServer(input) {
         }
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
         send(response, 200, { ...health,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });
@@ -745,6 +1067,8 @@ export function createHostServer(input) {
       if (!activeRequests) finishRequestDrain?.();
     }
   });
+  server.keepAliveTimeout = HOST_SERVER_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = HOST_SERVER_HEADERS_TIMEOUT_MS;
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.headers[migration.header] !== undefined || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
@@ -774,6 +1098,7 @@ export function createHostServer(input) {
   };
   const stopServer = async (nativeHandoff) => {
     stopping = true;
+    retireStreams();
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
@@ -788,6 +1113,7 @@ export function createHostServer(input) {
   const freezeOwnerRequests = () => {
     if (!ownerPaused) ownerDrainGeneration++;
     ownerPaused = true;
+    retireStreams();
     deps.migrationProgress?.finish();
   };
   const pauseOwnerRequests = () => {

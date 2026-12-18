@@ -213,6 +213,8 @@ export interface CatalogModel {
   effortDisplayNames?: Partial<Record<Effort, string>>;
   defaultEffort: Effort | null;
   effortsUnknown?: boolean;
+  reasoningOverride?: 'low-high' | 'low-medium-high' | 'omit';
+  reasoningAutomatic?: 'levels' | 'toggle' | 'unknown' | 'unsupported';
   thinkingToggle?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;

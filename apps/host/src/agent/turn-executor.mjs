@@ -9,12 +9,13 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/ma
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
 import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
+import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
@@ -42,6 +43,7 @@ import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/make
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
@@ -277,7 +279,7 @@ export function createTurnExecutor(deps) {
     if (kind === 'end') {
       if (git.ended) return;
       git.ended = true;
-      void snapshot?.onTurnEnd(sessionId);
+      void snapshot?.onTurnEnd(sessionId, turn.session, turn.generation);
     } else if (kind === 'abort' || kind === 'discard') {
       if (git.ended) return;
       if (kind === 'discard') git.ended = true;
@@ -762,7 +764,7 @@ export function createTurnExecutor(deps) {
         }
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
-      if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
+      if (event.type === 'compact_boundary') wireNotes.compact(sessionId);
       noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
       if (event.type === 'turn_diff') return;
       if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
@@ -841,6 +843,7 @@ export function createTurnExecutor(deps) {
           return;
         }
         silentStop?.supersede(sessionId);
+        deps.recordTurnInboxPolicy?.(sessionId, event.agentMeta?.turnInboxPolicy);
         turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId };
         if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);
@@ -856,17 +859,21 @@ export function createTurnExecutor(deps) {
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
-          if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            const quietArchive = settled.quietArchive;
-            const turnToken = settled.turnToken;
+          const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
-              if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
+              if (deps.isCurrent()) {
+                deps.onQuietSilentTurnArchive(sessionId, quietArchive, turnToken, excludeRunId, quietArchiveAttempt);
+              } else {
+                quietArchiveAttempt?.finish();
+              }
             }, () => {
+              quietArchiveAttempt?.finish();
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
           } else {
+            quietArchiveAttempt?.finish();
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(sessionId);
             }
@@ -967,9 +974,13 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     await historyFor(id).drain();
     deps.assertCurrent();
+    const owner = deps.getOwner?.();
+    const session = deps.getMaker()?.getSession(id);
     const rows = await (deps.readAuthorizationHistory
       ? deps.readAuthorizationHistory(id)
-      : listMessagesForAgentHandoff(id, null, undefined, 'authorization'));
+      : owner && session?.stablePermissionModeState?.mode === 'auto' && !session.remoteHostId && !session.agentDeviceId
+        ? readWorkerAutoReviewHistoryPage(id, owner, null)
+        : readAutoReviewHistoryPage(id, null));
     deps.assertCurrent();
     return rows;
   }
@@ -1242,7 +1253,8 @@ export function createTurnExecutor(deps) {
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
-    planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
+    isMobileClientInvoke: isMobileControllerInvoke,
+    planRepeatableWireNotes: wireNotes.reserve,
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
@@ -1477,7 +1489,8 @@ export function createTurnExecutor(deps) {
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
-    resetWireNotes: id => wireNotes.reset(id),
+    drainHistory(id) { return histories.get(id)?.drain(); },
+    resetWireNotes: wireNotes.reset,
     closeRuntime(id, expected) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
@@ -1713,11 +1726,11 @@ export function createTurnExecutor(deps) {
       return errorReceipts.read(deps.getMaker()?.getSession(id), instance, deps.readOwnerStamp?.()) ??
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
-    persistTerminalSendError(id, message, inputClientId) {
+    persistTerminalSendError(id, message, inputClientId, actionRequired) {
       const history = historyFor(id);
-      const data = {
-        message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
-      };
+      const data = actionRequired
+        ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
+        : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}) };
       const persistId = history.reserveTurnErrorPersistId(id, data);
       const errorInstanceId = persistId ? errorReceipts.observe(history) : undefined;
       if (persistId && errorInstanceId) history.onTurnErrorEvent(id, { ...data, errorInstanceId }, null, persistId);

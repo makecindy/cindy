@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCompanionTranscriptCache, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, searchCompanionRooms, transcriptPageOf } from '../room.js';
+import { createCompanionTranscriptCache, createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, searchCompanionRooms, transcriptPageOf } from '../room.js';
 import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
@@ -128,7 +128,7 @@ describe('searching companion rooms', () => {
   it('does not let a stuck room hold the others up', async () => {
     const { api } = fakeApi((route) => (route.includes('room-a') ? [roomRow('m', 1_000)] : []));
     const stuck = companion('b', () => new Promise<string>(() => {}));
-    const result = await searchCompanionRooms(api, [companion('a'), stuck], 'q', {}, 5);
+    const result = await searchCompanionRooms(api, [companion('a'), stuck], 'q', {}, { timeoutMs: 5 });
     expect(result.hits).toHaveLength(1);
     expect(result.failed).toEqual([{ teammateId: 'bot_b', teammateName: 'b', code: 'TIMEOUT' }]);
   });
@@ -158,5 +158,117 @@ describe('searching companion rooms', () => {
     const stopped = await searchCompanionRooms(endless.api, [companion('a')], 'q', { roles: ['user'] });
     expect(stopped).toMatchObject({ hits: [], failed: [], incomplete: true });
     expect(endless.calls).toHaveLength(10);
+  });
+});
+
+describe('reading companion room history for history tools', () => {
+  const companion = (id: string, room = async () => `room-${id}`) => ({ id: `actor-${id}`, externalId: `bot_${id}`, name: id, room });
+
+  it('reads pages ordered by message time and marks incomplete when hitting maxPages', async () => {
+    const rows = Array.from({ length: 250 }, (_, index) => message(index + 1, 10_000 + index, index % 2 === 0 ? 'human' : 'actor-a'));
+    const { api } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      const older = rows.filter((m) => !before || BigInt(m.seq) < BigInt(before)).reverse();
+      return older.slice(0, 100);
+    });
+
+    const full = await readCompanionRoomHistory(api, companion('a'), { maxPages: 5 });
+    expect(full.failed).toBeNull();
+    expect(full).toMatchObject({ snapshotBefore: '251' });
+    expect(full.incomplete).toBe(false);
+    expect(full.messages).toHaveLength(250);
+    expect(full.messages[0]?.createdAt).toBe(10_000);
+    expect(full.messages.at(-1)?.createdAt).toBe(10_249);
+
+    const capped = await readCompanionRoomHistory(api, companion('a'), { maxPages: 2 });
+    expect(capped.failed).toBeNull();
+    expect(capped.incomplete).toBe(true);
+    expect(capped.messages).toHaveLength(200);
+  });
+
+  it('replays a capped room window below its original highest sequence after newer rows arrive', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => message(index + 1, 10_000 + index));
+    rows.push({ ...message(102, 9_000), content: [] });
+    const { api, calls } = fakeApi(route => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(-100).reverse();
+    });
+    const first = await readCompanionRoomHistory(api, companion('a'), { maxPages: 1 });
+    expect(first).toMatchObject({ failed: null, incomplete: true, snapshotBefore: '103' });
+    expect(first.messages).toHaveLength(99);
+    if (first.failed) throw new Error('Expected the first room window');
+
+    rows.push(message(103, 8_000));
+    const replay = await readCompanionRoomHistory(api, companion('a'), { maxPages: 1, before: first.snapshotBefore });
+    expect(replay).toEqual(first);
+    expect(calls[1]?.route).toContain('before=103');
+  });
+
+  it('reports timeout and API failures without throwing', async () => {
+    const { api } = fakeApi(() => {
+      throw new Error('FORBIDDEN');
+    });
+    const denied = await readCompanionRoomHistory(api, companion('a'));
+    expect(denied).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_a', teammateName: 'a', code: 'FORBIDDEN' },
+    });
+
+    const slow = companion('b', () => new Promise<string>(() => {}));
+    const timedOut = await readCompanionRoomHistory(api, slow, { timeoutMs: 5 });
+    expect(timedOut).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_b', teammateName: 'b', code: 'TIMEOUT' },
+    });
+  });
+
+  it('fails cleanly when the server repeats the same cursor instead of looping forever', async () => {
+    const stuck = Array.from({ length: 100 }, (_, i) => message(500 - i, 500 - i));
+    const { api } = fakeApi(() => stuck);
+    const result = await readCompanionRoomHistory(api, companion('a'), { maxPages: 5 });
+    expect(result).toEqual({
+      messages: [],
+      incomplete: false,
+      failed: { teammateId: 'bot_a', teammateName: 'a', code: 'ROOM_HISTORY_STALLED' },
+    });
+  });
+
+  it('warns once per throttle window for locally generated scan failures', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.fn();
+      const reportFailure = createRoomScanFailureReporter({ warn });
+      const options = { timeoutMs: 5, reportFailure };
+      const apiFailure = fakeApi(() => { throw new Error('TIMEOUT'); });
+      await readCompanionRoomHistory(apiFailure.api, companion('api'), options);
+      expect(warn).not.toHaveBeenCalled();
+
+      const repeated = fakeApi(() => Array.from({ length: 100 }, (_, index) => message(100 - index, index)));
+      await readCompanionRoomHistory(repeated.api, companion('stalled'), options);
+      await readCompanionRoomHistory(repeated.api, companion('stalled'), options);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Companion room scan failed', { operation: 'read', code: 'ROOM_HISTORY_STALLED' });
+
+      const slow = companion('slow', () => new Promise<string>(() => {}));
+      const scans = [
+        readCompanionRoomHistory(repeated.api, slow, options),
+        readCompanionRoomHistory(repeated.api, slow, options),
+        searchCompanionRooms(repeated.api, [slow], 'q', {}, options),
+      ];
+      await vi.advanceTimersByTimeAsync(5);
+      await Promise.all(scans);
+      expect(warn.mock.calls).toEqual([
+        ['Companion room scan failed', { operation: 'read', code: 'ROOM_HISTORY_STALLED' }],
+        ['Companion room scan failed', { operation: 'read', code: 'TIMEOUT' }],
+        ['Companion room scan failed', { operation: 'search', code: 'TIMEOUT' }],
+      ]);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await readCompanionRoomHistory(repeated.api, companion('stalled'), options);
+      expect(warn).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

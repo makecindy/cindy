@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
@@ -16,6 +17,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
@@ -87,6 +89,7 @@ import {
 } from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
+import { MobileVoiceOverlayHost } from '@/session/MobileVoiceOverlayHost';
 import {
   StartupSplashOverlay,
   useStartupSplash,
@@ -342,7 +345,9 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        <OwnedSharedTasksProvider>
+          <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
+        </OwnedSharedTasksProvider>
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
@@ -476,6 +481,7 @@ function DeferredStartupBridges() {
       <CarPlayCompanionBridge />
       <WatchVoiceBridge />
       <RemoteHistoryPrefetchBridge />
+      <CloudComputerEntryPrefetchBridge />
       <UsageWidgetBridge />
       <AgentActivityBridge />
       <ShortcutsRuntimeBridge />
@@ -598,6 +604,7 @@ function RootLayout() {
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />
+                <MobileVoiceOverlayHost />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

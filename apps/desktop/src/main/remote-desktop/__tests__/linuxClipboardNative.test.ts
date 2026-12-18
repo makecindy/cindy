@@ -169,3 +169,137 @@ it('routes GNOME Wayland clipboard reads, writes and cleanup to the GNOME backen
   expect(h.exec).not.toHaveBeenCalled();
   expect(h.spawn).not.toHaveBeenCalled();
 });
+it('attaches allowlisted failure reasons when the Wayland data-control writer fails without leaking raw stderr', async () => {
+  const { spawnWaylandDataControlWriter, getWaylandDataControlErrorReason } = await import(
+    '../linuxWaylandDataControl'
+  );
+  const stderr = new EventEmitter();
+  const stdout = new EventEmitter();
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr: Object.assign(stderr, { resume: vi.fn() }),
+    stdin: {
+      on: vi.fn(),
+      write: vi.fn(() => {
+        stderr.emit('data', Buffer.from('protocol_unavailable\n'));
+        child.emit('exit', 1, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(child);
+  const protocolError = await spawnWaylandDataControlWriter('/bin/writer', { text: 'secret' }).catch(
+    (err: unknown) => err,
+  );
+  expect(protocolError).toBeInstanceOf(Error);
+  expect((protocolError as Error).message).toBe('DESKTOP_CLIPBOARD_WRITE_FAILED');
+  expect(getWaylandDataControlErrorReason(protocolError)).toBe('protocol_unavailable');
+
+  const stderrSecret = new EventEmitter();
+  const child2 = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: Object.assign(stderrSecret, { resume: vi.fn() }),
+    stdin: {
+      on: vi.fn(),
+      write: vi.fn(() => {
+        stderrSecret.emit('data', Buffer.from('some secret clipboard text'));
+        child2.emit('exit', 1, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(child2);
+  const genericError = await spawnWaylandDataControlWriter('/bin/writer', { text: 'secret' }).catch(
+    (err: unknown) => err,
+  );
+  expect((genericError as Error).message).toBe('DESKTOP_CLIPBOARD_WRITE_FAILED');
+  expect(getWaylandDataControlErrorReason(genericError)).toBe('exited');
+
+  const childEnoent = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: Object.assign(new EventEmitter(), { resume: vi.fn() }),
+    stdin: {
+      on: vi.fn(),
+      write: vi.fn(() => {
+        childEnoent.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(childEnoent);
+  const missingError = await spawnWaylandDataControlWriter('/bin/missing', { text: 'secret' }).catch(
+    (err: unknown) => err,
+  );
+  expect(getWaylandDataControlErrorReason(missingError)).toBe('binary_missing');
+
+  vi.useFakeTimers();
+  try {
+    const childTimeout = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: Object.assign(new EventEmitter(), { resume: vi.fn() }),
+      stdin: { on: vi.fn(), write: vi.fn() },
+      kill: vi.fn(),
+    });
+    h.spawn.mockReturnValueOnce(childTimeout);
+    const pending = spawnWaylandDataControlWriter('/bin/hang', { text: 'secret' }).catch(
+      (err: unknown) => err,
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    const timeoutError = await pending;
+    expect(getWaylandDataControlErrorReason(timeoutError)).toBe('timeout');
+    expect(childTimeout.kill).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('writes text via /usr/bin/wl-copy stdin without argv exposure and enforces exit and timeout checks', async () => {
+  const { writeWlCopyText, WL_COPY_EXECUTABLE } = await import('../linuxWaylandDataControl');
+  const endSpy = vi.fn();
+  const okChild = Object.assign(new EventEmitter(), {
+    stdin: {
+      on: vi.fn(),
+      end: vi.fn((text: string, encoding: string) => {
+        endSpy(text, encoding);
+        okChild.emit('exit', 0, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(okChild);
+  await writeWlCopyText('-secret text');
+  expect(h.spawn).toHaveBeenLastCalledWith(
+    WL_COPY_EXECUTABLE,
+    ['--type', 'text/plain;charset=utf-8'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
+  expect(endSpy).toHaveBeenCalledWith('-secret text', 'utf8');
+
+  const failChild = Object.assign(new EventEmitter(), {
+    stdin: {
+      on: vi.fn(),
+      end: vi.fn(() => {
+        failChild.emit('exit', 1, null);
+      }),
+    },
+    kill: vi.fn(),
+  });
+  h.spawn.mockReturnValueOnce(failChild);
+  await expect(writeWlCopyText('fail')).rejects.toThrow('WL_COPY_FAILED');
+
+  vi.useFakeTimers();
+  try {
+    const hangChild = Object.assign(new EventEmitter(), {
+      stdin: { on: vi.fn(), end: vi.fn() },
+      kill: vi.fn(),
+    });
+    h.spawn.mockReturnValueOnce(hangChild);
+    const pending = writeWlCopyText('hang').catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(2000);
+    const err = await pending;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('WL_COPY_TIMEOUT');
+    expect(hangChild.kill).toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { pendingTopicLeaseCountForTest, resetDualDeliveryForTest } from '../dualDelivery.js';
 import { feishuEvents } from '../events.js';
@@ -35,7 +36,6 @@ const mocks = {
   recallOwnMessage: vi.fn(async () => true),
   evictOpenThreadOutcome: vi.fn(),
   pushReplyAnchor: vi.fn(),
-  readGroupTopicThreadId: vi.fn<() => Promise<string | undefined>>(),
   pushPatchableOpener: vi.fn(),
   resolveCardLane: vi.fn<(messageId: string, chatId: string) => string | null>(
     () => null,
@@ -93,7 +93,6 @@ vi.doMock('../outbound.js', () => ({
   recallOwnMessage: mocks.recallOwnMessage,
   evictOpenThreadOutcome: mocks.evictOpenThreadOutcome,
   pushReplyAnchor: mocks.pushReplyAnchor,
-  readGroupTopicThreadId: mocks.readGroupTopicThreadId,
   pushPatchableOpener: mocks.pushPatchableOpener,
   resolveCardLane: mocks.resolveCardLane,
 }));
@@ -174,7 +173,6 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
-  mocks.readGroupTopicThreadId.mockReset().mockResolvedValue(undefined);
   feishuEvents.removeAllListeners('message');
   mocks.firstAllowed.mockReturnValue(OWNER);
   mocks.checkOwner.mockImplementation((id: string) => id === OWNER);
@@ -193,6 +191,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -244,27 +243,19 @@ describe('feishu group thread routing', () => {
     );
 
     expect(mocks.openThread).not.toHaveBeenCalled();
-    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_msg1');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_existing', 'om_msg1', 'om_msg1');
     expect(events[0].senderId).toBe('g/oc_chat1/omt_existing');
     expect(events[0].groupContextLane).toBeUndefined();
   });
 
-  it.each(['native', 'lookup', 'slow lookup'])('双投递只派一次话题轮次（%s）', async evidence => {
+  it('双投递只派一次话题轮次', async () => {
     const events = collectMessages();
     await connect();
-    vi.useFakeTimers();
-    const lookup = Promise.withResolvers<string>();
     const topic = groupTopicMessage('同步回答', 'omt_existing') as {
       message: Record<string, unknown>;
     };
     topic.message.create_time = '1788000000000';
     topic.message.message_id = 'om_topic_copy';
-    if (evidence !== 'native') {
-      delete topic.message.thread_id;
-      topic.message.root_id = 'om_existing_root';
-      topic.message.parent_id = 'om_existing_root';
-      mocks.readGroupTopicThreadId.mockReturnValueOnce(lookup.promise);
-    }
     const flat = groupMainFlowMessage('同步回答', 'om_flat_copy') as {
       message: Record<string, unknown>;
     };
@@ -272,17 +263,11 @@ describe('feishu group thread routing', () => {
 
     const flatHandling = mocks.eventHandlers['im.message.receive_v1'](flat);
     const topicHandling = mocks.eventHandlers['im.message.receive_v1'](topic);
-    if (evidence === 'slow lookup') {
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(events).toHaveLength(0);
-    }
-    lookup.resolve('omt_existing');
     await Promise.all([flatHandling, topicHandling]);
 
     expect(events.map(event => [event.messageId, event.senderId])).toEqual([
       ['om_topic_copy', 'g/oc_chat1/omt_existing'],
     ]);
-    expect(mocks.readGroupTopicThreadId).toHaveBeenCalledTimes(evidence === 'native' ? 0 : 1);
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
@@ -309,6 +294,7 @@ describe('feishu group thread routing', () => {
     expect(mocks.pushReplyAnchor).toHaveBeenCalledTimes(1);
     expect(mocks.pushReplyAnchor).toHaveBeenCalledWith(
       'g/oc_chat1/omt_existing',
+      events[0].messageId,
       events[0].messageId,
     );
   });

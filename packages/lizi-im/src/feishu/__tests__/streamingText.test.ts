@@ -612,8 +612,9 @@ describe('feishu streaming text', () => {
     mocks.resolveGroupTopicReplyAnchor.mockResolvedValueOnce('om_verified');
     const verifyGroupTopic = vi.fn();
     const lane = 'g/oc_chat/omt_topic';
-    const handle = await start(lane, 'working', { verifyGroupTopic }, { resultOnly: true });
-    expect(mocks.resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith(lane, verifyGroupTopic);
+    const readTopicBindingCreatedAt = async () => 1;
+    const handle = await start(lane, 'working', { verifyGroupTopic, readTopicBindingCreatedAt }, { resultOnly: true });
+    expect(mocks.resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith(lane, verifyGroupTopic, readTopicBindingCreatedAt);
     expect(mocks.advanceRoundAnchor).not.toHaveBeenCalled();
     handle.append('draft');
     expect(mocks.sendCardRaw).not.toHaveBeenCalled();

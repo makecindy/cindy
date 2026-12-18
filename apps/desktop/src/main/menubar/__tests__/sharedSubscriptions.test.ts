@@ -22,6 +22,24 @@ function quota(): ProviderShareInsights {
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
+it.each([false, true])('preserves original scope exclusions in cached shared windows after expiry (resolved=%s)', resolved => {
+  const now = Date.now();
+  const value = quota();
+  value.quota!.accounts[0]!.windows = [
+    { kind: 'session', label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+    { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    { kind: 'week', label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000, windowMinutes: 10080 },
+  ];
+  const source = sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now);
+  expect(source?.windows.map(window => window.label)).toEqual(resolved
+    ? ['Account · weekly']
+    : ['Claude and GPT models · weekly', 'Account · weekly']);
+  if (resolved) {
+    value.quota!.accounts[0]!.windows.pop();
+    expect(sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now)).toBeNull();
+  }
+});
+
 it('maps authorized weekly allowance without leaking identities, balances or reset controls', () => {
   expect(sharedSubscription(share, quota(), Date.now())).toMatchObject({
     id: 'share:one', brand: 'Claude', account: null, credits: null,

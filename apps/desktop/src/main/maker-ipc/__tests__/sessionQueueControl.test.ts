@@ -174,7 +174,6 @@ describe('session queue control service', () => {
 
     moveQueuedMessage.mockReturnValueOnce(null);
     getSnapshot.mockResolvedValueOnce({ pendingQueue: [item], consumingClientIds: [] })
-      .mockResolvedValueOnce({ pendingQueue: [item], consumingClientIds: [] })
       .mockResolvedValueOnce({ pendingQueue: [], consumingClientIds: [item.clientId] });
     await expect(service.move({ ...params, position: 0 }))
       .resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_CONSUMING' });
@@ -187,7 +186,7 @@ describe('session queue control service', () => {
     expect(steerQueuedMessage).toHaveBeenCalledOnce();
   });
 
-  it('loads the target queue before clearing its stop point', async () => {
+  it('loads the target queue before resuming paused messages', async () => {
     let restored = false;
     const releaseQueueHold = vi.fn(() => {
       if (!restored) throw new Error('queue is not in memory yet');
@@ -208,6 +207,27 @@ describe('session queue control service', () => {
     expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined });
   });
 
+  it('resumes a single paused message and reports one that already left the queue', async () => {
+    const item = { ...queued(), held: true as const };
+    const releaseQueueHold = vi.fn();
+    const service = createSessionQueueControlService({
+      getSnapshot: async () => ({ pendingQueue: [item], consumingClientIds: ['sending'] }),
+      replaceQueuedMessage: vi.fn(),
+      removeQueuedMessage: vi.fn(),
+      ...noReorder,
+      releaseQueueHold,
+    });
+
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: item.clientId }))
+      .resolves.toEqual({ ok: true, released: true });
+    expect(releaseQueueHold).toHaveBeenCalledWith('s', { assertAuthorized: undefined }, item.clientId);
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: 'sending' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_CONSUMING' });
+    await expect(service.releaseHold({ sessionId: 's', queuedMessageId: 'gone' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'QUEUED_MESSAGE_NOT_FOUND' });
+    expect(releaseQueueHold).toHaveBeenCalledOnce();
+  });
+
   it('waits for an asynchronous release to settle before reporting success', async () => {
     let settled = false;
     const service = createSessionQueueControlService({
@@ -225,7 +245,7 @@ describe('session queue control service', () => {
     expect(settled).toBe(true);
   });
 
-  it('sets and clears the stop point through the same authorize boundary', async () => {
+  it('pauses and resumes through the same authorize boundary', async () => {
     let item = queued();
     const holdQueuedMessage = vi.fn(() => {
       item = { ...item, held: true };

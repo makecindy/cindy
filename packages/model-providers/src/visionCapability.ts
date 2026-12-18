@@ -35,6 +35,8 @@ const EXPLICIT_VISION_MARKER = /(?:^|[-/])(?:vision|vl\d*)(?:[-.]|$)/i;
 const VISION_MODEL_IDS = new Set([
   'deepseek-flash',
   'deepseek/deepseek-flash',
+  'deepseek-v4-flash',
+  'deepseek/deepseek-v4-flash',
   'deepseek-v4.1-flash',
   'deepseek/deepseek-v4.1-flash',
 ]);

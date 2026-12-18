@@ -1,0 +1,55 @@
+import { EventEmitter } from 'node:events';
+import { expect, it, vi } from 'vitest';
+import { createSoftwareCompositingSubscription } from '../../preload/softwareCompositing';
+import { SOFTWARE_COMPOSITING_CHANGED } from '../../shared/windowBackdrop';
+import { registerGpuCompositingBroadcast } from '../gpuCompositingBroadcast';
+
+const mocks = vi.hoisted(() => ({
+  status: vi.fn(), windows: vi.fn(), trusted: vi.fn(),
+}));
+vi.mock('electron', async () => {
+  const { EventEmitter } = await import('node:events');
+  return {
+    app: Object.assign(new EventEmitter(), { getGPUFeatureStatus: mocks.status }),
+    BrowserWindow: { getAllWindows: mocks.windows },
+    ipcRenderer: new EventEmitter(),
+  };
+});
+vi.mock('../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: mocks.trusted }));
+
+it('waits for GPU updates and replays only confirmed changes to trusted windows and late subscribers', async () => {
+  const { app, ipcRenderer } = await import('electron');
+  const send = vi.fn((channel: string, value: boolean) => ipcRenderer.emit(channel, {}, value));
+  const win = { webContents: Object.assign(new EventEmitter(), { send }) };
+  const other = { webContents: { send: vi.fn() } };
+  mocks.windows.mockReturnValue([win, other]);
+  mocks.trusted.mockImplementation(candidate => candidate === win);
+  registerGpuCompositingBroadcast();
+  app.emit('browser-window-created', {}, win);
+  win.webContents.emit('did-finish-load');
+  expect(mocks.status).not.toHaveBeenCalled();
+  const subscribe = createSoftwareCompositingSubscription();
+  const update = (gpu_compositing: string) => {
+    mocks.status.mockReturnValue({ gpu_compositing });
+    app.emit('gpu-info-update');
+  };
+  update('unknown');
+  expect(send).not.toHaveBeenCalled();
+  update('disabled_software');
+  const listener = vi.fn();
+  const off = subscribe(listener);
+  expect(listener.mock.calls).toEqual([[true]]);
+  update('unavailable_software');
+  ipcRenderer.emit(SOFTWARE_COMPOSITING_CHANGED, {}, 'false');
+  expect(send).toHaveBeenCalledTimes(1);
+  update('enabled');
+  expect(listener.mock.calls).toEqual([[true], [false]]);
+  off();
+  update('unavailable_software');
+  expect(listener).toHaveBeenCalledTimes(2);
+  const afterReload = vi.fn();
+  createSoftwareCompositingSubscription()(afterReload);
+  win.webContents.emit('did-finish-load');
+  expect(afterReload.mock.calls).toEqual([[true]]);
+  expect(other.webContents.send).not.toHaveBeenCalled();
+});

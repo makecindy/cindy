@@ -1,3 +1,4 @@
+import { compactOversizedCodexExec } from './cindy/tool-context';
 import { normalizeAgnesResponsesSearch } from './providers/agnes';
 import { mapReasoningEffort, REASONING_EFFORT_OMIT_SENTINEL } from './upstream/reasoning-effort';
 import type { OcxProviderConfig } from './upstream/types/provider';
@@ -103,6 +104,9 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
     }
   }
   if (route.protocol !== 'openai-responses') return next;
+  if (route.harness === 'codex' && (profile?.id === 'openai' || profile?.id === 'openai-apikey')) {
+    next = compactOversizedCodexExec(next) ?? next;
+  }
   if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
   const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
   if (isPlainObject(normalized)) next = normalized;

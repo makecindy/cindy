@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chromium, type Browser, type BrowserContext, type Page, type JSHandle } from 'playwright-core';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
@@ -6,25 +6,30 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import type { SandboxHandle, SandboxHostAdapter } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH } from '../../../desktop/src/main/cindy-brain/runtime/ghostFiles.js';
 import { GHOST_HTML_CSP } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.js';
+import type { Logger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export interface HeadlessPluginSandboxPorts {
+  log?: Pick<Logger, 'info' | 'warn'>;
   executablePath?: string;
   bridgeSource: string;
   ownerKey: () => string;
   isCurrent: (ghost: InstalledGhost, ownerKey: string) => boolean;
   profileHoldMessage?(): string | null;
   pageHandler: (ghost: InstalledGhost, origin: string, current: () => boolean) => (request: Request) => Promise<Response>;
+  ping?: (ghost: InstalledGhost) => Promise<unknown> | unknown;
   send: (ghost: InstalledGhost, payload: unknown) => Promise<unknown>;
 }
 interface Partition {
   key: string;
   id: string;
+  browserId: string;
   origin: string;
   current: () => boolean;
   retire: () => boolean;
   context: BrowserContext;
   installingBindings: Set<Promise<unknown>>;
+  inFlightRequests: Set<Promise<unknown>>;
   handler: (request: Request) => Promise<Response>;
 }
 
@@ -41,7 +46,7 @@ async function waitForBindings(bindings: Iterable<Promise<unknown>>): Promise<vo
 }
 
 export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
-  let browserPromise: Promise<Browser> | undefined;
+  let browserPromise: Promise<{ instance: Browser; browserId: string }> | undefined;
   let closed = false;
   const partitions = new Map<string, Promise<Partition>>();
   const logic = new Map<string, { page: Page; partition: Partition; bridge: JSHandle }>();
@@ -57,8 +62,9 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   function closePartition(partition: Partition) {
     if (!partition.retire()) return;
     const closeContext = () => partition.context.close();
-    trackClose(partition.installingBindings.size
-      ? waitForBindings(partition.installingBindings).then(closeContext)
+    const active = [...partition.installingBindings, ...partition.inFlightRequests];
+    trackClose(active.length
+      ? waitForBindings(active).then(closeContext)
       : closeContext());
   }
   function browser() {
@@ -66,12 +72,14 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
     if (!browserPromise) {
       const pending = chromium.launch({
         headless: true, chromiumSandbox: true, executablePath: ports.executablePath,
-      });
+      }).then(instance => ({ instance, browserId: randomUUID() }));
       browserPromise = pending;
-      void pending.then(instance => {
+      void pending.then(({ instance, browserId }) => {
         instance.once('disconnected', () => {
           if (browserPromise === pending) browserPromise = undefined;
+          ports.log?.[closed ? 'info' : 'warn']('plugin sandbox browser disconnected', { browserId, hostClosing: closed });
         });
+        ports.log?.info('plugin sandbox browser launched', { browserId });
       }, () => {
         if (browserPromise === pending) browserPromise = undefined;
       });
@@ -96,14 +104,18 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
     }
     if (!pending) {
       pending = (async () => {
-        const instance = await browser();
+        const { instance, browserId } = await browser();
         assertNotHeld();
         const context = await instance.newContext({
           acceptDownloads: false, serviceWorkers: 'block', permissions: [],
           bypassCSP: false, ignoreHTTPSErrors: false,
         });
         let retired = false;
-        context.once('close', () => { retired = true; });
+        context.once('close', () => {
+          const closeRequested = retired;
+          retired = true;
+          ports.log?.info('plugin sandbox context closed', { browserId, id, closeRequested });
+        });
         const current = () => !closed && !retired && context.browser()?.isConnected() !== false &&
           ports.ownerKey() === owner && ports.isCurrent(ghost, owner);
         try {
@@ -111,13 +123,14 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           const origin = `https://${createHash('sha256').update(key).digest('hex')}.cindy-ghost.invalid`;
           const handler = ports.pageHandler(ghost, origin, current);
           const partition: Partition = {
-            key, id, origin, current, context, handler,
+            key, id, browserId, origin, current, context, handler,
             retire: () => {
               if (retired) return false;
               retired = true;
               return true;
             },
             installingBindings: new Set(),
+            inFlightRequests: new Set(),
           };
           await context.route('**/*', async route => {
             if (!current()) { await route.abort('blockedbyclient'); return; }
@@ -161,6 +174,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           });
           return partition;
         } catch (error) {
+          retired = true;
           await context.close().catch(() => undefined);
           throw error;
         }
@@ -177,6 +191,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       let destroyed = false;
       let page: Page | undefined;
       let bindingSetup: Promise<unknown> | undefined;
+      const pageRequests = new Set<Promise<unknown>>();
       let stopLoading: (() => void) | undefined;
       let gone: ((details: { reason: string }) => void) | undefined;
       const id = installedGhostStoragePart(ghost);
@@ -188,19 +203,36 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
         page = await partition.context.newPage();
         const livePage = page;
         if (destroyed || !partition.current()) { await page.close(); throw new Error('PLUGIN_PAGE_UNAVAILABLE'); }
-        page.on('crash', () => { if (!destroyed) gone?.({ reason: 'crashed' }); });
-        page.on('close', () => { if (!destroyed) gone?.({ reason: 'closed' }); });
+        const reportGone = (reason: 'crashed' | 'closed') => {
+          if (destroyed) return;
+          ports.log?.info('plugin sandbox page gone', { browserId: partition.browserId, id, reason });
+          gone?.({ reason });
+        };
+        page.on('crash', () => reportGone('crashed'));
+        page.on('close', () => reportGone('closed'));
         const valid = () => !destroyed && partition.current() && !livePage.isClosed();
         const binding = page.exposeBinding('__cindyPluginRequest', async (source, kind, payload) => {
           if (!partition.current() || source.page !== livePage || source.frame !== livePage.mainFrame() ||
               new URL(source.frame.url()).origin !== partition.origin) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
           assertNotHeld();
           if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          if (kind === 'ping') return { ok: true, id };
-          if (kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
-          const result = await ports.send(ghost, payload);
-          if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          return result;
+          if (kind !== 'ping' && kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
+          const run = (async () => {
+            const result = kind === 'ping'
+              ? (ports.ping ? await ports.ping(ghost) : { ok: true, id })
+              : await ports.send(ghost, payload);
+            assertNotHeld();
+            if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
+            return result;
+          })();
+          partition.inFlightRequests.add(run);
+          pageRequests.add(run);
+          try {
+            return await run;
+          } finally {
+            partition.inFlightRequests.delete(run);
+            pageRequests.delete(run);
+          }
         });
         bindingSetup = binding;
         partition.installingBindings.add(binding);
@@ -238,7 +270,8 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           const stoppedPage = page;
           if (!stoppedPage) return;
           const closePage = () => stoppedPage.close();
-          trackClose(bindingSetup ? waitForBindings([bindingSetup]).then(closePage) : closePage());
+          const active = [...(bindingSetup ? [bindingSetup] : []), ...pageRequests];
+          trackClose(active.length ? waitForBindings(active).then(closePage) : closePage());
         },
         crashForTest() {
           if (page) void page.context().newCDPSession(page).then(cdp => cdp.send('Page.crash')).catch(() => undefined);
@@ -298,7 +331,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
         logic.clear();
         await Promise.all(closing);
       } finally {
-        await (await browserPromise?.catch(() => undefined))?.close();
+        await (await browserPromise?.catch(() => undefined))?.instance.close();
       }
     },
   };

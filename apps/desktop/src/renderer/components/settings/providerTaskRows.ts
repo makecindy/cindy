@@ -4,6 +4,8 @@ import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { isPersistentScheduleExecutionBlocker, isScheduleFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
+import type { AutomationScheduleSessionInfo } from '@/features/cc-agent/lib/automationSidebarGrouping';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
@@ -11,6 +13,8 @@ import { findModelGroupRoute, modelGroupSourceKey, type ModelGroupsConfig, type 
 import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { sourceRouteCatalogName } from '@/features/model-groups/sourceRouteProviders';
+import { mergeOrcaLeadAttentionKind, type OrcaLeadWorkerAttentionKind } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 
 export type ProviderTaskStatus = 'running' | 'awaiting' | 'error' | 'idle';
 type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlias'>;
@@ -84,6 +88,7 @@ export interface ProviderTaskRouteIndex {
   shares: readonly { shareId: string; providerId: string; providerLabel?: string }[];
   engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity }[];
   sourceLabels?: ReadonlyMap<string, string>;
+  deviceNames?: ReadonlyMap<string, string>;
   engineIdentities?: ProviderTaskRouteIndex['engines'];
   visible: ReadonlySet<string>;
   foldedInto: ReadonlyMap<string, ListedSourceRef>;
@@ -131,19 +136,23 @@ function hostRoutedTaskModelName(catalog: readonly ProviderView[], provider: Pro
     ?? findCatalogModel(targetProvider, model, 'claude-code')?.name;
 }
 
-function describeProviderTaskTarget(
+export function describeProviderTaskTarget(
   index: ProviderTaskRouteIndex,
-  catalog: readonly ProviderView[],
   deviceId: string | null,
   { providerId, model, agentKind }: { providerId: string | null; model: string; agentKind: string },
 ) {
+  const catalog = deviceId ? index.remote.get(deviceId)?.providers ?? [] : index.local;
   const engine = taskEngine(index, providerId, deviceId);
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
   const provider = catalog.find(item => item.id === (hostProviderId ?? providerId));
-  const modelName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, model))
+  const providerModel = findCatalogModel(provider, model, dbToMakerAgentKind(agentKind));
+  const catalogName = (hostProviderId && hostRoutedTaskModelName(catalog, provider, model))
     ?? engine?.models.find(item => item.id === model)?.displayName
-    ?? findCatalogModel(provider, model, dbToMakerAgentKind(agentKind))?.name
-    ?? displayNameOfStoredModelId(model);
+    ?? providerModel?.name;
+  const fallbackName = deviceId && (!isPluginEngineKind(agentKind) || hostProviderId)
+    && (!catalogName || catalogName === model || catalogName === providerModel?.id)
+    ? sourceRouteCatalogName(model) : undefined;
+  const modelName = fallbackName ?? catalogName ?? displayNameOfStoredModelId(model);
   return { modelName, provider, engine };
 }
 
@@ -255,16 +264,33 @@ function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget
   const agent = dbToMakerAgentKind(route.agentKind);
   const prefix = catalog.find(provider => provider.id === providerId)?.routing?.[agent]?.modelIdRewrite?.stripPrefix;
   const modelKey = unifiedModelKeyId(prefix && route.model.startsWith(prefix) ? route.model.slice(prefix.length) : route.model);
-  return { catalog, share, providerId, modelKey };
+  return { share, providerId, modelKey };
+}
+
+export function recordedProviderTaskSource(
+  index: ProviderTaskRouteIndex,
+  target: { providerId: string; deviceId: string | null; accountId?: string },
+  { provider, engine }: ReturnType<typeof describeProviderTaskTarget>,
+  fallback?: string,
+): string | TaskProviderName | undefined {
+  const { providerId, deviceId, accountId } = target;
+  const key = modelGroupSourceKey({ providerId, agentDeviceId: deviceId ?? undefined, accountId });
+  const label = index.sourceLabels?.get(key);
+  if (label) return label;
+  const location = deviceId ? index.deviceNames?.get(deviceId) : undefined;
+  const name = engine?.name ?? provider?.name ?? providerId;
+  if (location) return `${name} · ${location}`;
+  return fallback ?? (deviceId ? name : accountId ? undefined : engine?.name ?? provider);
 }
 
 function taskRouteChanges(
   index: ProviderTaskRouteIndex,
   current: TaskRouteTarget,
   target: TaskRouteTarget,
+  recordedAlignment: boolean,
 ): ProviderTaskNextTurn | undefined {
   if (!target.model.trim()) return undefined;
-  const { catalog, share, providerId, modelKey } = taskRouteProvider(index, target);
+  const { share, providerId, modelKey } = taskRouteProvider(index, target);
   if (!target.providerId && !share) return undefined;
   const currentProvider = taskRouteProvider(index, current);
   const sourceChanged = target.deviceId !== current.deviceId || providerId !== currentProvider.providerId
@@ -273,13 +299,16 @@ function taskRouteChanges(
   const agentKind = normalizeDbEngineKind(target.agentKind);
   const engineChanged = agentKind !== normalizeDbEngineKind(current.agentKind);
   if (!sourceChanged && !modelChanged && !engineChanged) return undefined;
-  const { modelName, provider, engine } = describeProviderTaskTarget(index, catalog, target.deviceId, { ...target, providerId });
+  const description = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
+  const { modelName, provider, engine } = description;
   const sourceKey = providerId ? modelGroupSourceKey({
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
   const labeledSource = sourceKey && (target.accountId || target.deviceId) ? index.sourceLabels?.get(sourceKey) : undefined;
+  const recordedSource = recordedAlignment && providerId
+    ? recordedProviderTaskSource(index, { ...target, providerId }, description) : undefined;
   const source = sourceChanged
-    ? labeledSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
+    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
     : undefined;
   if (sourceChanged && !source) return undefined;
   return {
@@ -332,18 +361,18 @@ export function resolveProviderTaskNextTurn(
       deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
     : pendingProfile ? { ...pendingProfile,
       deviceId: pendingProfile.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(pendingProfile.agentDeviceId, index) }
-    : alignmentTarget ? { ...alignmentTarget, deviceId: null } : null;
+    : alignmentTarget ? { ...alignmentTarget, deviceId: providerTaskDeviceId(alignmentTarget.agentDeviceId, index) } : null;
   const target = pending && { ...pending, accountId: binding?.pendingAccountId ?? pending.accountId };
   if (binding?.pendingSwitch) {
     const routing = taskRouteSelectionChange(currentTaskRouteSelection(session), binding.selection, index);
     if (routing) {
       const modelName = target?.model.trim()
-        ? describeProviderTaskTarget(index, taskRouteProvider(index, target).catalog, target.deviceId, target).modelName
+        ? describeProviderTaskTarget(index, target.deviceId, target).modelName
         : recordedRouteModel(config, providerTaskPendingLocalRouteSelection(session, index.selfDeviceId), index);
       return modelName ? { kind: 'pendingRoute', modelName, routing } : undefined;
     }
   }
-  return target ? taskRouteChanges(index, currentTarget, target) : undefined;
+  return target ? taskRouteChanges(index, currentTarget, target, !!alignmentTarget) : undefined;
 }
 
 export function rankProviderTasks(
@@ -351,20 +380,43 @@ export function rankProviderTasks(
   runningIds: ReadonlySet<string>,
   activity: ReadonlyMap<string, AgentIslandSessionActivity>,
   attention: ReadonlyMap<string, AttentionKind>,
-  schedules: ReadonlyMap<string, { hasUnreadRun: boolean; hasUnreadFailedRun: boolean }>,
+  schedules: ReadonlyMap<string, Pick<AutomationScheduleSessionInfo, 'hasUnreadRun' | 'hasUnreadFailedRun' | 'latestFailedRun'>>,
   localStatus?: ReadonlyMap<string, { pendingIssueConfirm: boolean; worktreeStatus?: 'creating' | 'failed' | 'done' }>,
+  workerAttention?: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>,
 ): Pick<ProviderTaskRow, 'session' | 'status' | 'activityAt' | 'agentKind'>[] {
   return sessions.map(session => {
     const schedule = schedules.get(session.id);
     const local = localStatus?.get(session.id);
+    const live = activity.get(session.id);
+    const liveActivity = resolvePluginPageListActivity(session, live);
+    const running = runningIds.has(session.id) || liveActivity?.phase === 'running' || live?.currentTurnActive === true;
+    const currentError = liveActivity?.phase === 'error';
+    const failure = schedule?.latestFailedRun;
+    const restartedAfterScheduleFailure = running && !!failure?.finishedAt
+      && (session.activeTurnStartedAt ?? live?.startedAtMs ?? 0) > failure.finishedAt
+      && (!failure.failureKind || failure.failureKind === 'execution')
+      && !failure.preRunBlocked
+      && !/^pre-run hook\b/i.test(failure.errorMsg?.trim() ?? '')
+      && !isPersistentScheduleExecutionBlocker(failure.errorMsg);
+    const scheduleError = schedule?.hasUnreadFailedRun === true
+      && !restartedAfterScheduleFailure
+      && !isScheduleFailureSupersededBySession(failure, { ...session, hasErrorTail: currentError });
+    const ownAttention = attention.get(session.id);
+    const recoveredFromOwnError = ownAttention === 'error' && (running || liveActivity?.phase === 'completed');
+    const attentionKind = mergeOrcaLeadAttentionKind(
+      recoveredFromOwnError ? undefined : ownAttention,
+      workerAttention?.get(session.id),
+    );
     const projected = projectSidebarSessionActivity({
       sessionId: session.id, title: session.title, recordStatus: session.status,
-      interruption: session, liveActivity: resolvePluginPageListActivity(session, activity.get(session.id)),
+      interruption: session, liveActivity,
       pendingIssueConfirm: local?.pendingIssueConfirm,
-      attentionKind: attention.get(session.id),
-      isUrgentFromContext: schedule?.hasUnreadFailedRun === true || local?.worktreeStatus === 'failed',
-      isRunning: runningIds.has(session.id) || local?.worktreeStatus === 'creating',
-      hasAttentionNotification: attention.has(session.id) || schedule?.hasUnreadRun === true,
+      attentionKind,
+      isUrgentFromContext: scheduleError || local?.worktreeStatus === 'failed',
+      isRunning: running || local?.worktreeStatus === 'creating',
+      hasAttentionNotification: currentError
+        ? attentionKind === 'error'
+        : attentionKind !== undefined || schedule?.hasUnreadRun === true,
     });
     const kind = resolveSessionRowRightStatus(projected, false);
     const status: ProviderTaskStatus = kind === 'running' || kind === 'awaiting' || kind === 'error' ? kind : 'idle';

@@ -49,10 +49,95 @@ function extractCommandArguments(text: string, offset = 0): CommandArgument[] {
   return merged.map(({ value, start, end }) => ({ value, start, end }));
 }
 
-const RELATIVE_PATH_TOKEN_RE = /(?:^|[\s=(,>])([^\s'"<>|?*]+[\\/])(?=$|[\s'"<>|])/g;
-
 const EXPLICIT_OUTPUT_RELATIVE_TOKEN_RE =
   /(?:(?:^|\s)(?:-o|--output(?:-file|-document)?|--outfile)(?:\s+|=)|>{1,2}\s*)([^\s'"<>|?*=]+[\\/][^\s'"<>|?*]*)(?=$|[\s'"<>|;&])/g;
+
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0xa0 ||
+    code === 0xfeff ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0x1680
+  );
+}
+
+function isTokenStopChar(code: number): boolean {
+  return (
+    isWhitespaceCode(code) ||
+    code === 0x27 ||
+    code === 0x22 ||
+    code === 0x3c ||
+    code === 0x3e ||
+    code === 0x7c ||
+    code === 0x3f ||
+    code === 0x2a
+  );
+}
+
+function isRelativeTokenTrailingBoundary(code: number): boolean {
+  return (
+    isWhitespaceCode(code) ||
+    code === 0x27 ||
+    code === 0x22 ||
+    code === 0x3c ||
+    code === 0x3e ||
+    code === 0x7c
+  );
+}
+
+function isRelativeTokenLeadingBoundary(code: number): boolean {
+  return (
+    isWhitespaceCode(code) ||
+    code === 0x3d ||
+    code === 0x28 ||
+    code === 0x2c ||
+    code === 0x3e
+  );
+}
+
+function scanRelativePathTokens(
+  command: string,
+  onMatch: (raw: string, start: number, end: number) => void,
+): void {
+  const length = command.length;
+  let cursor = 0;
+  while (cursor < length) {
+    while (cursor < length && isTokenStopChar(command.charCodeAt(cursor))) cursor += 1;
+    const runStart = cursor;
+    while (cursor < length && !isTokenStopChar(command.charCodeAt(cursor))) cursor += 1;
+    const runEnd = cursor;
+    if (runEnd - runStart < 2) continue;
+    const lastCode = command.charCodeAt(runEnd - 1);
+    if (lastCode !== 0x2f && lastCode !== 0x5c) continue;
+    if (runEnd < length && !isRelativeTokenTrailingBoundary(command.charCodeAt(runEnd))) continue;
+    let matchStart = -1;
+    if (runStart === 0 || isRelativeTokenLeadingBoundary(command.charCodeAt(runStart - 1))) {
+      matchStart = runStart;
+    } else {
+      for (let idx = runStart; idx < runEnd - 2; idx += 1) {
+        const ch = command.charCodeAt(idx);
+        if (ch === 0x3d || ch === 0x28 || ch === 0x2c) {
+          matchStart = idx + 1;
+          break;
+        }
+      }
+    }
+    if (matchStart >= 0) {
+      onMatch(command.slice(matchStart, runEnd), matchStart, runEnd);
+    }
+  }
+}
 
 function extractCommandPathTokens(command: string): CommandPathToken[] {
   if (!command) return [];
@@ -114,13 +199,11 @@ function extractCommandPathTokens(command: string): CommandPathToken[] {
     }
   }
   if (hasSep) {
-    for (const m of command.matchAll(RELATIVE_PATH_TOKEN_RE)) {
-      const raw = m[1];
-      const start = (m.index ?? 0) + m[0].length - raw.length;
+    scanRelativePathTokens(command, (raw, start, end) => {
       if (!insideQuotedRange(start) && !/^https?:\/\//i.test(raw)) {
-        push(raw, start, start + raw.length);
+        push(raw, start, end);
       }
-    }
+    });
     for (const m of command.matchAll(EXPLICIT_OUTPUT_RELATIVE_TOKEN_RE)) {
       const raw = m[1] ?? '';
       const start = (m.index ?? 0) + m[0].length - raw.length;
@@ -507,20 +590,29 @@ function isExplicitOutputPath(index: CommandScanIndex, token: CommandPathToken):
   const command = index.command;
   const before = command.slice(Math.max(0, token.start - 240), token.start);
   const after = command.slice(token.end, token.end + 80);
+  const lastBeforeCode = before.length > 0 ? before.charCodeAt(before.length - 1) : 0;
+  const endsWithQuote = lastBeforeCode === 0x27 || lastBeforeCode === 0x22;
+  const hasCommaAndParen = endsWithQuote && before.includes(',') && before.includes('(');
   if (
-    WRITE_CALL_PREFIX_RE.test(before) ||
-    WRITE_CALL_LATER_KEYWORD_PREFIX_RE.test(before) ||
-    OBJECT_FIRST_WRITE_CALL_PREFIX_RE.test(before) ||
-    /^\s*['"]?\s*\)\s*\.\s*write_(?:text|bytes)\s*\(/i.test(after) ||
+    (endsWithQuote && before.includes('(') && WRITE_CALL_PREFIX_RE.test(before)) ||
+    (hasCommaAndParen && WRITE_CALL_LATER_KEYWORD_PREFIX_RE.test(before)) ||
+    (hasCommaAndParen && OBJECT_FIRST_WRITE_CALL_PREFIX_RE.test(before)) ||
+    (after.includes(')') &&
+      after.includes('.') &&
+      /^\s*['"]?\s*\)\s*\.\s*write_(?:text|bytes)\s*\(/i.test(after)) ||
     index.isPowerShellOutputPosition(token.start) ||
-    OUTPUT_OPTION_PREFIX_RE.test(before) ||
-    REDIRECT_PREFIX_RE.test(before) ||
-    SAVE_COMMAND_PREFIX_RE.test(before) ||
-    TEE_COMMAND_PREFIX_RE.test(before)
+    (before.includes('-') && OUTPUT_OPTION_PREFIX_RE.test(before)) ||
+    (before.includes('>') && REDIRECT_PREFIX_RE.test(before)) ||
+    (before.length >= 5 &&
+      (before.includes('s') || before.includes('S')) &&
+      SAVE_COMMAND_PREFIX_RE.test(before)) ||
+    ((before.includes('t') || before.includes('T')) && TEE_COMMAND_PREFIX_RE.test(before))
   ) {
     return true;
   }
   if (
+    endsWithQuote &&
+    before.includes('(') &&
     /\bopen\s*\(\s*(?:[rubf]{0,2})?['"]$/i.test(before) &&
     (/^['"]\s*,\s*['"][wax][bt+]*['"]/i.test(after) ||
       /^['"]\s*,\s*[^();\r\n]*\bmode\s*=\s*['"][wax][bt+]*['"]/i.test(after))
