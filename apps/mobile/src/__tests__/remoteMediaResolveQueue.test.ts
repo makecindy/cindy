@@ -49,6 +49,26 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('keeps adaptive playback out of original exports and evicts both versions together', async () => {
+    const url = 'xdt-video://local/movie.mp4';
+    const resolve = vi.fn(async (media: RemoteMediaRequest) => resolvedMedia(
+      media.adaptivePlayback ? 'preview' : 'original',
+      { mimeType: 'video/mp4', ...(media.adaptivePlayback ? { playbackPreview: 'mobile' as const } : {}) },
+    ));
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url };
+    const adaptive = { ...media, adaptivePlayback: true };
+    const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
+    expect(preview.playbackPreview).toBe('mobile');
+    expect(original.playbackPreview).toBeUndefined();
+    expect(queue.peekFresh(url)).toEqual(original);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    queue.evict(url);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+
   it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
     const { resolve, pending } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });

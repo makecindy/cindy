@@ -651,6 +651,7 @@
     "sendTextUnavailable": "보낼 메시지를 준비할 수 없습니다.",
     "sendFailed": "메시지가 제출되지 않았습니다. 입력한 내용은 유지됩니다.",
     "playVideo": "동영상 재생",
+    "switchToOriginalVideo": "미리보기 · 원본 재생",
     "downloadVideo": "동영상 다운로드",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",

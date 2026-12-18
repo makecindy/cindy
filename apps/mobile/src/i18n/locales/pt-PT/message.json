@@ -653,6 +653,7 @@
     "sendTextUnavailable": "Não foi possível preparar a mensagem para envio.",
     "sendFailed": "A mensagem não foi enviada. O que introduziu continua aqui.",
     "playVideo": "Reproduzir vídeo",
+    "switchToOriginalVideo": "Pré-visualização · Reproduzir original",
     "downloadVideo": "Transferir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",

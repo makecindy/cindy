@@ -651,6 +651,7 @@
     "sendTextUnavailable": "送信するメッセージを作成できませんでした。",
     "sendFailed": "メッセージを送信できませんでした。入力内容は保持されています。",
     "playVideo": "動画を再生",
+    "switchToOriginalVideo": "プレビュー中・元の画質で再生",
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",

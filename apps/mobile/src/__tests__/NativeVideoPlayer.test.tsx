@@ -183,6 +183,18 @@ describe('NativeVideoPlayer', () => {
     expect(events[2]).toMatchObject({ frameBeforeTap: true, elapsedMs: 90 });
   });
 
+  it('records one departure after the first frame if playback never began', () => {
+    const timing = startMessageMediaOpen('video');
+    timing.record('firstFrame');
+    vi.advanceTimersByTime(2300);
+    timing.record('left');
+    timing.record('left');
+    timing.playing();
+    const events = h.log.mock.calls.filter(call => call[2] === 'message video open').map(call => call[3]);
+    expect(events.map(event => event.stage)).toEqual(['tap', 'firstFrame', 'left']);
+    expect(events[2]).toMatchObject({ elapsedMs: 2300 });
+  });
+
   it('times actual playback separately from the prefetched frame, excluding resume', () => {
     const timing = startMessageMediaOpen('video', true);
     render({ visible: true, timing });

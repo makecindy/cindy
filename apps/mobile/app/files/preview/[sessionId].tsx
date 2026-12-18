@@ -939,7 +939,7 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
-    if (!active && !retainPlayer) return null;
+    if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
       <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );

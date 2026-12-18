@@ -11,6 +11,7 @@ export interface DeviceFileResult {
   transferRequired?: boolean;
   playbackBase64?: string;
   playbackOffset?: number;
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
   supportsFileExport?: true;
 }

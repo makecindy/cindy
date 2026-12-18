@@ -651,6 +651,7 @@
     "sendTextUnavailable": "無法產生要傳送的訊息。",
     "sendFailed": "訊息未提交，已保留填寫內容",
     "playVideo": "播放影片",
+    "switchToOriginalVideo": "目前為流暢預覽，播放原畫",
     "downloadVideo": "下載影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",

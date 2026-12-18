@@ -651,6 +651,7 @@
     "sendTextUnavailable": "Die Nachricht konnte nicht zum Senden vorbereitet werden.",
     "sendFailed": "Die Nachricht wurde nicht gesendet. Deine Eingaben sind noch da.",
     "playVideo": "Video abspielen",
+    "switchToOriginalVideo": "Vorschau · Original abspielen",
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",

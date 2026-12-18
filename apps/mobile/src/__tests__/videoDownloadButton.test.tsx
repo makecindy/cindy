@@ -84,3 +84,14 @@ it('shows real transfer progress and allows retry after download failure', async
   expect(h.alert).toHaveBeenCalled(); expect(h.share).not.toHaveBeenCalled();
   await click(); expect(h.share).toHaveBeenCalledOnce();
 });
+
+it('downloads the original while playing a preview and releases the stream on failure', async () => {
+  const release = vi.fn();
+  const resolveOriginal = vi.fn(async () => ({ url: 'http://127.0.0.1/original', release }));
+  act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+  h.download.mockRejectedValueOnce(new Error('unavailable'));
+  await click();
+  expect(h.download).toHaveBeenCalledWith('http://127.0.0.1/original', 'video/mp4', 'video.mp4', expect.any(AbortSignal), expect.any(Function));
+  expect(release).toHaveBeenCalledOnce();
+  expect(h.share).not.toHaveBeenCalled();
+});

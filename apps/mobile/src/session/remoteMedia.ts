@@ -34,6 +34,7 @@ export function mediaLoadFailureKey(
 }
 
 export interface MobileRemoteMediaFetchResult {
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
   cacheDownload?: (downloadUrl: string) => Promise<MobileRemoteMediaFetchResult | null>;
   ossKey: string;
@@ -50,6 +51,7 @@ export interface MobileRemoteMediaPresignResult {
 }
 
 export interface MobileResolvedRemoteMedia {
+  playbackPreview?: 'mobile' | 'compact';
   isAvailable?(): boolean;
   closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
@@ -66,6 +68,7 @@ export interface MobileResolvedRemoteMedia {
 export interface MobileRemoteMediaFetchOptions {
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
+  adaptivePlayback?: boolean;
   originalImage?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
@@ -95,6 +98,7 @@ export interface MobileRemoteMediaResolverDeps {
 }
 
 export interface MobileRemoteMediaResolveOptions {
+  adaptivePlayback?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
@@ -115,6 +119,7 @@ export const REMOTE_MEDIA_NEVER_EXPIRES = "9999-12-31T00:00:00.000Z";
 export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
+    adaptivePlayback?: boolean;
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
   },
@@ -237,7 +242,7 @@ export async function resolveMobileRemoteMedia(
   }
   const fetchOpts = {
     ...(media.kind === 'image' && retainCopy && !opts?.thumbnail && !opts?.preview ? { originalImage: true } : {}),
-    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
+    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: true } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
@@ -268,6 +273,7 @@ export async function resolveMobileRemoteMedia(
   if (playback) {
     let consumers = 0;
     return {
+    ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
     url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
     previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
     isAvailable: () => playback.isOpen(),

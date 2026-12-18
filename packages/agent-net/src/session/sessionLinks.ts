@@ -553,7 +553,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             transfer: { ...outboundPayload.transfer, retired },
           };
         }
-        const backgroundLane = fileBlock || isRemoteAgentUploadChunk(tagged);
+        const playbackDemand = !scoped && options?.diagnosticSource === 'mobile' && options.background === false
+          && isMediaPlaybackRead(tagged);
+        const backgroundLane = (fileBlock && !playbackDemand) || isRemoteAgentUploadChunk(tagged);
         const raw = await this.request(
           dst,
           outboundPayload,

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { AgentNetSessionLinks, agentNetRequestLane } from '../session/sessionLinks.js';
+import { AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -959,5 +959,27 @@ it('admits playback despite blocked background work and leaves space for task re
     await vi.advanceTimersByTimeAsync(0);
   }
   await Promise.all(pending);
+  links.stop();
+});
+
+it('sends only an explicitly demanded mobile playback interval outside the background lane', async () => {
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const payload = { channel: 'device-link:media:fetch', args: [{
+    url: 'xdt-video://cache/clip.mp4', prepareOnly: true, metadataOnly: true,
+    playbackRange: { start: 131072, end: 393215, version: 'd'.repeat(64) },
+  }] };
+  for (const [diagnosticSource, background] of [['mobile', false], ['mobile', undefined], ['mobile', true], [undefined, false]] as const) {
+    const pending = links.invoke('peer', payload, 30_000, { diagnosticSource, background, noResultCache: true });
+    await vi.waitFor(() => expect(requests.length).toBe(1));
+    callee.respond(requests.shift()!, { ok: true, result: { ok: true, result: 'video' } });
+    expect(await pending).toMatchObject({ ok: true, result: 'video' });
+  }
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual(['normal', 'background', 'background', 'background']);
   links.stop();
 });

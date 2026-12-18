@@ -30,6 +30,8 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const [mimeType, setMimeType] = useState<string | undefined>();
   const [source, setSource] = useState<string | null>(null);
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
+  const [preview, setPreview] = useState(false);
+  const original = useRef(false);
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -48,14 +50,15 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       pending.current?.abort(); pending.current = null; setLoading(false);
       if (!source || started || streaming.current) timing.current?.record('left');
       if (!source) setStarted(false);
-      if (streaming.current && !started) {
+      if (streaming.current && (!started || !focused || !historyActive || !foreground)) {
+        setStarted(false);
         releaseSource.current?.();
         releaseSource.current = undefined;
         streaming.current = false;
         setSource(null);
       }
     }
-  }, [active, source, started]);
+  }, [active, source, started, focused, historyActive, foreground]);
 
   const prepare = useCallback(async (front = false) => {
     if (pending.current) return;
@@ -68,6 +71,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     setLoading(true);
     try {
       let next = url;
+      let adapted = false;
       let nextMime: string | undefined;
       let protectLocalFile: (() => () => void) | undefined;
       if (!isDirectPreviewableMediaUrl(url)) {
@@ -80,11 +84,13 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         }
         const videoCompat = videoCompatForPlatform(url, platform) ?? videoCompatForPlatform(label, platform);
         const media = await resolve(
-          { kind: 'video', url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+          { kind: 'video', url, previewable: false, ...(videoCompat ? { videoCompat }
+            : platform === 'ios' && !original.current ? { adaptivePlayback: true } : {}) },
           { front, prefetch: !front, signal: controller.signal, imageOpen: open,
             onQueued: moveToFront => { if (!controller.signal.aborted) promote.current = moveToFront; } },
         );
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) { media.closeUnusedStream?.(); return; }
+        adapted = !!media.playbackPreview;
         streaming.current = !!media.isAvailable;
         if (!media.previewable || !media.mimeType.startsWith('video/')) throw new Error('Not video');
         next = media.url;
@@ -95,6 +101,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         releaseSource.current?.();
         releaseSource.current = protectLocalFile?.();
         open.ready();
+        setPreview(adapted);
         setMimeType(nextMime);
         setSource(next);
       }
@@ -104,6 +111,26 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       if (pending.current === controller) { promote.current = undefined; pending.current = null; setLoading(false); }
     }
   }, [label, resolve, url]);
+  const switchToOriginal = () => {
+    if (!active || pending.current) return;
+    original.current = true;
+    timing.current?.record('left');
+    releaseSource.current?.();
+    releaseSource.current = undefined;
+    streaming.current = false;
+    setSource(null);
+    setPreview(false);
+    void prepare(started);
+  };
+  const resolveOriginal = useCallback(async (signal: AbortSignal) => {
+    if (!resolve) throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+    const file = await resolve({ kind: 'video', url, previewable: false }, { signal, front: true });
+    if (signal.aborted || file.playbackPreview || !file.previewable || !file.mimeType.startsWith('video/')) {
+      file.closeUnusedStream?.();
+      throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+    }
+    return { url: file.url, release: file.protectLocalFile?.() };
+  }, [resolve, url]);
   const canPreparePreview = isDirectPreviewableMediaUrl(url) || /^(?:cindy-(?:remote-)?media|xdt-video):\/\//i.test(url);
   useEffect(() => {
     if (active && canPreparePreview && !source && !failed) void prepare();
@@ -119,7 +146,14 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       <NativeVideoPlayer key={source} url={source} visible={active} autoPlay={started} nativeControls={started}
         timing={timing.current} onVideoSize={setVideoSize}
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
-        onError={() => { timing.current?.record('failed'); releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
+        onError={() => {
+          timing.current?.record('failed');
+          if (preview && active) { switchToOriginal(); return; }
+          releaseSource.current?.();
+          releaseSource.current = undefined;
+          setSource(null);
+          setFailed(true);
+        }} />
     </View> : null}
     {source && !started ? <ChatMediaTint /> : null}
     {!started || !source ? <Pressable accessibilityRole="button"
@@ -143,6 +177,13 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       </View> : null}
     </Pressable> : null}
     </View>
-    {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active} /> : null}
+    {source && preview ? <Pressable accessibilityRole="button" disabled={!active} onPress={switchToOriginal}
+      testID="message.originalQuality" style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: spacing.md }}>
+      <Text style={{ color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall }}>
+        {t('message.richAnswer.switchToOriginalVideo')}
+      </Text>
+    </Pressable> : null}
+    {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active}
+      resolveOriginal={preview ? resolveOriginal : undefined} /> : null}
   </View>;
 }

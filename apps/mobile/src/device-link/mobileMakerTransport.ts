@@ -4,11 +4,12 @@ import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette'
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import {
   tryMobilePeerFile,
-  peerStreamTransport,
+  peerStreamTransport, peerStreamPath, peerStreamRtt,
   peerMediaUri,
   peerMediaPlayback,
   releasePeerMedia,
 } from "./peerFileRegistry";
+import { videoPreviewForRoute } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
 import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
@@ -992,11 +993,11 @@ export function createMobileMakerTransport({
     const { createPeerFileCache } = await import('./peerFileCache');
     return createPeerFileCache(fileCacheOwner);
   };
-  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal): Promise<T> => {
+  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal, background = false): Promise<T> => {
     if (!deviceId)
       return Promise.reject(new Error("remote device id is required"));
-    return cancelWhileQueued
-      ? invoke<T>(deviceId, channel, args, { cancelWhileQueued })
+    return cancelWhileQueued || background
+      ? invoke<T>(deviceId, channel, args, { cancelWhileQueued, ...(background ? { background: true } : {}) })
       : invoke<T>(deviceId, channel, args);
   };
   const fetchComposerPlugins = async (
@@ -1079,18 +1080,23 @@ export function createMobileMakerTransport({
         && peerStreamTransport(deviceId)
         ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache ? 'image' : undefined
         : undefined;
+      const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
+      const playbackPreview = mediaStart === 'video' && opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
+        ? videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId)) : undefined;
       return call<MobileRemoteMediaFetchResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
           url,
           prepareOnly,
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(mediaStart ? { mediaStart } : {}),
+          ...(inlineOriginal ? { inlineOriginal: true } : {}),
+          ...(playbackPreview ? { playbackPreview } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
           ...(thumbnail ? { thumbnail: true } : {}),
           ...(videoCompat ? { videoCompat } : {}),
           ...(reusable && !prepareOnly ? { reusable: true } : {}),
         },
-      ], mediaStart ? opts?.signal : undefined);
+      ], mediaStart ? opts?.signal : undefined, inlineOriginal);
     };
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
@@ -1140,7 +1146,7 @@ export function createMobileMakerTransport({
       mime: result.mimeType,
       transferRequired: result.transferRequired === true,
       inline: typeof result.inlineBase64 === "string",
-      ...(result.playbackBase64 !== undefined ? { playbackPrefix: true } : {}),
+      ...(result.playbackBase64 !== undefined ? { playbackPrefix: true, quality: result.playbackPreview ?? 'original' } : {}),
     });
     if (trace)
       mobileDebugLog("debug", "files", "remote read start", {
@@ -1163,12 +1169,13 @@ export function createMobileMakerTransport({
               return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal, videoCompat);
             const { createPlaybackReader } = await import("./peerMediaRead");
             const current = () => fileIsCurrent() && !opts.signal?.aborted;
-            const reader = createPlaybackReader(deviceId, metadata, trace, current, (playbackRange, signal) =>
+            const reader = createPlaybackReader(deviceId, metadata, trace, current, (playbackRange, signal, background, dispatched) =>
               invoke<DeviceFileResult>(deviceId, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{
-                url, prepareOnly: true, metadataOnly: true, playbackRange, ...(videoCompat ? { videoCompat } : {}),
+                url, prepareOnly: true, metadataOnly: true, playbackRange,
+                ...(metadata.playbackPreview ? { playbackPreview: metadata.playbackPreview } : {}), ...(videoCompat ? { videoCompat } : {}),
               }], {
-                cancelWhileQueued: signal, noResultCache: true,
-                preSend: () => { if (!current()) throw new Error('FILE_PEER_CANCELLED'); },
+                cancelWhileQueued: signal, noResultCache: true, ...(background === false ? { background: false } : {}),
+                preSend: () => { if (!current()) throw new Error('FILE_PEER_CANCELLED'); dispatched?.(); },
               }));
             const { playbackBase64: _data, playbackOffset: _offset, ...file } = metadata;
             let opened = false;
