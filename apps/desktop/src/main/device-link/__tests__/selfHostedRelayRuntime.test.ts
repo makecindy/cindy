@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   deploy: vi.fn(),
   uninstall: vi.fn(),
   startServer: vi.fn(),
+  relayLock: { held: false, acquired: 0 },
   onlyEncrypted: false,
   agentNetEnabled: false,
   invoke: vi.fn(),
@@ -57,7 +58,23 @@ vi.mock('electron', () => ({
   app: { on: vi.fn(), getVersion: () => 'test' },
   ipcMain: { handle: (key: string, fn: never) => h.handlers.set(key, fn) },
 }));
-vi.mock('node:fs', () => ({ default: { existsSync: () => true, rmSync: vi.fn() } }));
+vi.mock('node:fs', () => ({ default: { existsSync: () => true, rmSync: vi.fn(), mkdirSync: vi.fn() } }));
+vi.mock('../ownership.js', () => ({
+  createSqliteExclusiveFileLock: () => {
+    let mine = false;
+    return {
+      tryAcquire: () => {
+        if (mine) return true;
+        if (h.relayLock.held) return false;
+        h.relayLock.held = mine = true;
+        h.relayLock.acquired += 1;
+        return true;
+      },
+      release: () => { if (mine) h.relayLock.held = mine = false; },
+      isHeld: () => mine,
+    };
+  },
+}));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => `${h.owner}:${h.generation}`,
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: h.owner, generation: h.generation }),
@@ -190,7 +207,11 @@ import {
 import { createJoinRequest, createTenantJoinRequest, generateIdentity } from '@cindy/agent-net-relay';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
-import { agentNetSwitchRemoteHandler, getState, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc } from '../selfHostedRelayRuntime';
+import {
+  agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc,
+  resumeSelfHostedRelayHost,
+} from '../selfHostedRelayRuntime';
+import { ensureOwnerAgentNetBootstrap } from '../agentNetRuntime.js';
 
 function emptyConfig(): RelayConfig {
   return { version: 2, active: null, host: { enabled: false, port: 47820, listenAll: false, externalUrl: null, relayId: null }, deployments: [] };
@@ -220,6 +241,7 @@ let disposeRelay: () => Promise<void>;
 
 beforeEach(async () => {
   resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS);
+  h.relayLock = { held: false, acquired: 0 };
   h.onlyEncrypted = false;
   h.agentNetEnabled = false;
   h.switchSettings = {};
@@ -1139,4 +1161,161 @@ it('completes legacy pairing decision when pending poll removes the completed Ag
   expect((await decidingReplaced).error).toBe('FAILED');
   expect(legacyCalls).not.toContain(`approve:${replaced.legacy.requestId}`);
   await command({ type: 'use-official' });
+});
+
+async function isolatedRuntime() {
+  const runtime = await import('../selfHostedRelayRuntime');
+  const agentNetRuntime = await import('../agentNetRuntime.js');
+  runtime.registerSelfHostedRelayIpc();
+  await vi.runAllTimersAsync();
+  return { runtime, agentNetRuntime };
+}
+
+it('keeps the local relay data locked when a start that finishes after its owner leaves cannot confirm its close', async () => {
+  // reset-modules: an unconfirmed relay stop lasts until the Desktop process restarts, so each case starts a fresh process
+  vi.resetModules();
+  const { runtime } = await isolatedRuntime();
+  const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();
+  const close = vi.fn(async () => { throw new Error('close not confirmed'); });
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  h.config.get('account-b')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-b-relay' };
+  h.startServer.mockReturnValueOnce(starting.promise);
+  const pending = command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  await vi.runAllTimersAsync();
+  await switchOwner('account-b');
+  starting.resolve({ port: 47820, close });
+  await expect(pending).rejects.toThrow('OWNER_CHANGED');
+  await vi.runAllTimersAsync();
+  expect(close).toHaveBeenCalledExactlyOnceWith({ retire: false });
+  expect(h.relayLock.held).toBe(true);
+  expect(h.startServer).toHaveBeenCalledOnce();
+  expect(runtime.getState().host.running).toBe(false);
+  expect((await runtime.handOverSelfHostedRelayHost()).status).toBe('unconfirmed');
+  expect(h.relayLock.held).toBe(true);
+});
+
+it('keeps the local relay data locked when a partial Agent-Net start cannot close what it opened', async () => {
+  // reset-modules: an unconfirmed relay stop lasts until the Desktop process restarts, so each case starts a fresh process
+  vi.resetModules();
+  const { agentNetRuntime } = await isolatedRuntime();
+  h.agentNetEnabled = true;
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  const close = vi.fn(async () => { throw new Error('close not confirmed'); });
+  h.startServer.mockResolvedValue({ port: 47820, localUrl: 'http://127.0.0.1:47820', close });
+  vi.mocked(agentNetRuntime.ensureOwnerAgentNetBootstrap).mockImplementationOnce(() => { throw new Error('bootstrap failed'); });
+  const first = await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  expect(first.error).toBe('START_FAILED');
+  expect(close).toHaveBeenCalledOnce();
+  expect(h.relayLock.held).toBe(true);
+  const second = await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  expect(second.error).toBe('START_FAILED');
+  expect(h.startServer).toHaveBeenCalledOnce();
+  expect(second.state.host.running).toBe(false);
+});
+
+it('releases the local relay data after a partial Agent-Net start closes everything it opened', async () => {
+  h.agentNetEnabled = true;
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  const close = vi.fn(async () => {});
+  h.startServer.mockResolvedValue({ port: 47820, localUrl: 'http://127.0.0.1:47820', close });
+  vi.mocked(ensureOwnerAgentNetBootstrap).mockImplementationOnce(() => { throw new Error('bootstrap failed'); });
+  const first = await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  expect(first.error).toBe('START_FAILED');
+  expect(close).toHaveBeenCalledOnce();
+  expect(h.relayLock.held).toBe(false);
+  h.agentNetEnabled = false;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ name: 'Home relay' }))));
+  const second = await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  expect(second.error).toBeUndefined();
+  expect(second.state.host.running).toBe(true);
+  expect(h.relayLock.held).toBe(true);
+  await command({ type: 'disable-host' });
+  expect(h.relayLock.held).toBe(false);
+});
+
+it('hands the local relay over only after a confirmed stop, retires the original window and stays stopped until resumed', async () => {
+  const close = vi.fn(async () => {});
+  h.startServer.mockResolvedValue({ port: 47820, close });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ name: 'Home relay' }))));
+  const starting = deferred<{ port: number; close: typeof close }>();
+  h.startServer.mockReturnValueOnce(starting.promise);
+  const original = command({ type: 'enable-host', port: 47821, listenAll: false, externalUrl: null });
+  await vi.runAllTimersAsync();
+  const handing = handOverSelfHostedRelayHost();
+  starting.resolve({ port: 47821, close });
+  await expect(original).rejects.toThrow('PRECONDITION_FAILED');
+  const proof = await handing;
+  expect(proof).toEqual({ status: 'released', lockFile: 'in-memory-relay-data', releasedAt: expect.any(Number) });
+  expect(close).toHaveBeenCalledWith({ retire: false });
+  expect(h.relayLock.held).toBe(false);
+  expect(getState().host.running).toBe(false);
+  const calls = h.startServer.mock.calls.length;
+  await switchOwner('account-a');
+  await command({ type: 'state' });
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(h.relayLock.held).toBe(false);
+  await resumeSelfHostedRelayHost();
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  expect(getState().host.running).toBe(true);
+  expect(h.relayLock.held).toBe(true);
+  await command({ type: 'disable-host' });
+});
+
+it('refuses to hand the local relay over while its stop is unconfirmed', async () => {
+  // reset-modules: an unconfirmed relay stop lasts until the Desktop process restarts, so each case starts a fresh process
+  vi.resetModules();
+  const { runtime } = await isolatedRuntime();
+  const close = vi.fn(async () => { throw new Error('close not confirmed'); });
+  h.startServer.mockResolvedValue({ port: 47820, close });
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ name: 'Home relay' }))));
+  expect((await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null })).state.host.running).toBe(true);
+  expect(await runtime.handOverSelfHostedRelayHost()).toEqual({ status: 'unconfirmed' });
+  expect(close).toHaveBeenCalledOnce();
+  expect(h.relayLock.held).toBe(true);
+  await runtime.resumeSelfHostedRelayHost();
+  expect(h.startServer).toHaveBeenCalledOnce();
+  expect(runtime.getState().host.running).toBe(false);
+});
+
+it('keeps a handover to its own account and lets another account start its local relay', async () => {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  for (const owner of ['account-a', 'account-b']) h.config.get(owner)!.host = { ...emptyConfig().host, enabled: true, relayId: `${owner}-relay` };
+  await resumeSelfHostedRelayHost();
+  expect(getState().host.running).toBe(true);
+  expect((await handOverSelfHostedRelayHost()).status).toBe('released');
+  const calls = h.startServer.mock.calls.length;
+  await switchOwner('account-b');
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  expect(getState().host.running).toBe(true);
+  await command({ type: 'disable-host' });
+});
+
+it.each(['handover', 'stop'])('rechecks relay ownership when %s follows startup before the result is consumed', async action => {
+  const close = vi.fn(async () => {});
+  const gate = deferred<{ port: number; close: typeof close }>();
+  h.startServer.mockReturnValueOnce(gate.promise);
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  const opening = resumeSelfHostedRelayHost();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(1);
+  gate.resolve({ port: 47820, close });
+  await Promise.resolve();
+  await Promise.resolve();
+  if (action === 'handover') {
+    const [proof] = await Promise.all([handOverSelfHostedRelayHost(), opening]);
+    expect(proof.status).toBe('released');
+  } else {
+    await Promise.all([disposeRelay(), opening]);
+  }
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(h.relayLock.held).toBe(false);
+  const stale = getState().host.running;
+  await resumeSelfHostedRelayHost();
+  const afterResume = { running: getState().host.running, held: h.relayLock.held, calls: h.startServer.mock.calls.length };
+  await disposeRelay();
+  expect({ stale, ...afterResume }).toEqual({ stale: false, running: true, held: true, calls: 2 });
 });

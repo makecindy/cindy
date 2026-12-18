@@ -130,11 +130,13 @@ vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showAction
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', async () => {
   const { createElement, useEffect, useState } = await import('react');
-  return { ImageLightbox: ({ initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+    const entry = images.find((item: any) => item.key === initialImageKey);
     const [url, setUrl] = useState(resolveOpaqueSource ? '' : initialUrl);
     useEffect(() => {
-      if (resolveOpaqueSource) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
+      if (resolveOpaqueSource && !entry?.renderDocument) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
     }, []);
+    if (entry?.renderDocument) return entry.renderDocument();
     return createElement('div', { 'data-testid': 'lightbox', 'data-url': url });
   } };
 });
@@ -179,7 +181,8 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
+import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
@@ -216,6 +219,24 @@ async function renderAttachment(messageId: string) {
   })));
   return host;
 }
+
+it('pages same-name photos, documents and video in order without fetching on open', () => {
+  const photo = buildMediaPayload({ kind: 'image', url: imageUrl, previewable: false }, 'same.png');
+  const video = buildMediaPayload({ kind: 'video', url: 'https://example.invalid/clip.mp4', previewable: true }, 'clip.mp4');
+  const pages = messageAttachmentPages([
+    photo, buildFilePayload('notes.pdf', '/docs/notes.pdf'),
+    buildFilePayload('same.png', '/docs/same.png'), video,
+  ], [], resolveMedia, vi.fn());
+  expect(pages.map(page => page.title)).toEqual(['same.png', 'notes.pdf', 'same.png', 'clip.mp4']);
+  expect(new Set(pages.map(page => page.key)).size).toBe(4);
+  expect(pages[0]).toMatchObject({ url: imageUrl });
+  expect(pages[1]).toMatchObject({ ownsHorizontalPan: true });
+  expect(pages[2]).toMatchObject({ payload: { media: {
+    kind: 'image', url: 'xdt-file://open?path=%2Fdocs%2Fsame.png', previewable: false,
+  } } });
+  expect(pages[3]).toMatchObject({ payload: video });
+  expect(resolveMedia).not.toHaveBeenCalled();
+});
 
 describe('group image attachments outside LegendList (#5278)', () => {
   it.each(['image', 'file'] as const)('opens the message menu from the %s attachment responder while preserving preview taps', async (kind) => {

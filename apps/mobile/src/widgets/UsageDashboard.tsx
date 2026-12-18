@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronRight } from 'lucide-react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import type { MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
+import type { MobileUsageWidgetRoute as Route, MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
 import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
+import { MainWindowOptionButton } from '@/components/MobilePrimitives';
+import { quotaOverviewSources, quotaTabs } from './usageQuota';
 import { UsageQuotaColumns } from './UsageQuotaColumns';
 import { CountUp, useOpeningMotion } from './usageOpeningMotion';
 import { Text } from '@/components/AppText';
@@ -143,7 +145,8 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
   const { colors } = useTheme();
-  const accounts = snapshot?.sources.filter(source => source.kind === 'subscription') ?? [];
+  const accounts = snapshot ? quotaOverviewSources(snapshot).filter(source => source.kind === 'subscription') : [];
+  const activeScope = snapshot?.routing?.scopes.find(scope => scope.id === snapshot.routing?.defaultScope);
   const preview = accounts.slice(0, 4);
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
@@ -153,7 +156,7 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
     <View style={s.between}><Text style={s.section}>{t('devices.usageTitle')}</Text>
       <ChevronRight size={iconSize.md} color={colors.textSecondary} /></View>
     {snapshot && preview.length > 0 ? <View style={s.compactPlans}>
-      <View style={s.between}><Text style={s.meta}>{t('devices.usagePlans')}</Text>
+      <View style={s.between}><Text style={s.meta}>{activeScope?.id === 'routes' ? activeScope.label : t('devices.usagePlans')}</Text>
         <View style={s.legendItem}>
           {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
           {accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
@@ -224,19 +227,61 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
   </View>;
 }
 
+function QuotaBrowser({ snapshot, accounts, stale }: {
+  snapshot: Snapshot; accounts: Snapshot['sources']; stale: boolean;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const s = useThemedStyles(styles);
+  const [selection, setSelection] = useState<{ scope: string; path: string[] }>();
+  const tabs = quotaTabs(snapshot, accounts);
+  const active = tabs.find(tab => tab.id === selection?.scope)
+    ?? tabs.find(tab => tab.id === snapshot.routing?.defaultScope) ?? tabs[0];
+  let rows: Route[] = active?.sources ?? accounts;
+  const path: Route[] = [];
+  if (active && selection?.scope === active.id) {
+    for (const id of selection.path) {
+      const node = rows.find(row => row.id === id);
+      if (!node?.children?.length) break;
+      path.push(node);
+      rows = node.children;
+    }
+  }
+  const parent = path.at(-1);
+  const navigate = (nodes: Route[]) => {
+    if (active) setSelection({ scope: active.id, path: nodes.map(node => node.id) });
+  };
+  return <>
+    {tabs.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabs}>
+      {tabs.map(tab => <MainWindowOptionButton key={tab.id} label={tab.label} accessibilityRole="tab"
+        testID={`usage.quota.${tab.id}`} selected={tab === active}
+        onPress={() => setSelection({ scope: tab.id, path: [] })} />)}
+    </ScrollView>}
+    {parent && <Pressable accessibilityRole="button" testID="usage.quota.back"
+      accessibilityLabel={t('shared.back')} onPress={() => navigate(path.slice(0, -1))} style={s.back}>
+      <ChevronLeft size={iconSize.md} color={colors.textPrimary} />
+      <Text numberOfLines={1} style={s.deviceName}>{parent.title ?? parent.name}</Text>
+      <Text style={s.meta}>{parent.value}{parent.unit}</Text>
+    </Pressable>}
+    <UsageQuotaColumns sources={rows} strings={snapshot.strings} stale={stale}
+      onOpen={node => navigate([...path, node])} />
+  </>;
+}
+
 export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
   const { user } = useAuth();
-  const { sources, strings } = snapshot;
+  const { sources } = snapshot;
   const staleNotice = useStaleNotice(snapshot);
   const accounts = sources.filter(source => source.kind === 'subscription');
+  const hasQuota = accounts.length > 0 || snapshot.routing?.scopes.some(scope =>
+    scope.sources.some(source => source.kind === 'subscription'));
   return <View style={{ gap: spacing.lg }}>
-    {name ? <Text style={s.section}>{name}</Text> : null}
-    {accounts.length > 0 && <View style={s.card}>
+    {hasQuota && <View style={s.card}>
       <View style={s.between}><Text style={s.section}>{t('devices.usagePlans')}</Text>
         {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}</View>
-      <UsageQuotaColumns sources={accounts} strings={strings} stale={!!staleNotice} />
+      <QuotaBrowser snapshot={snapshot} accounts={accounts} stale={!!staleNotice} />
     </View>}
     <UsageTokenCard snapshot={snapshot} name={name} />
     {sources.filter(source => source.kind === 'balance' && (source.value != null || source.label != null)).map(source => (
@@ -284,7 +329,7 @@ export function AllComputersUsageDashboard({
             <Text style={s.deviceName} numberOfLines={1}>{section.deviceName}</Text>
             {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
           </View>
-          <UsageQuotaColumns sources={section.sources} strings={section.snapshot.strings} stale={!!staleNotice} />
+          <QuotaBrowser snapshot={section.snapshot} accounts={section.sources} stale={!!staleNotice} />
         </View>;
       })}
       {(view.outdatedDevices.length > 0 || view.waitingDevices.length > 0) && (
@@ -323,6 +368,8 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
   drawer: { backgroundColor: c.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.lg, gap: spacing.md },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  tabs: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  back: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center', minHeight: 44 },
   scope: { flexShrink: 1, textAlign: 'right' },
   usageStrip: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.xl },
   spark: { flex: 1, paddingBottom: spacing.xs },

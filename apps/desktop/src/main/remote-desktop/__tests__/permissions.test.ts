@@ -3,7 +3,7 @@ import { RemoteDesktopPermissionsService } from '../permissions';
 function harness() {
   const deps = {
     required: true,
-    screen: vi.fn(() => 'missing' as const),
+    screen: vi.fn((): 'missing' | 'granted' => 'missing'),
     accessibility: vi.fn(async () => 'granted' as const),
     request: vi.fn(
       async (_permission: string, _isCurrent: () => boolean, _signal: AbortSignal) => false,
@@ -21,6 +21,18 @@ describe('remote desktop OS permissions', () => {
     expect(deps.request).not.toHaveBeenCalled();
     expect(deps.openSettings).not.toHaveBeenCalled();
     expect(deps.showGuide).not.toHaveBeenCalled();
+  });
+  it('uses the attached service instead of the main app when deciding whether to show the guide', async () => {
+    const { service, deps } = harness();
+    deps.screen.mockReturnValue('granted');
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'missing', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
+    expect(deps.screen).not.toHaveBeenCalled();
+    expect(deps.request).not.toHaveBeenCalled();
+    service.dismiss();
+    await service.showIfNeeded(() => false, async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+    await service.showIfNeeded(() => true, async () => ({ screenRecording: 'granted', accessibility: 'granted' }));
+    expect(deps.showGuide).toHaveBeenCalledOnce();
   });
   it('does not claim a failed probe is granted', async () => {
     const { service, deps } = harness();

@@ -134,12 +134,14 @@ const ACTION_OBJECTS = {
   'result.profileFailure': { field: 'required', maxLength: 'required' },
 } as const;
 
+type HostCompanionCloudSnapshot = Omit<CompanionCloudSnapshot, '__companionCloudStateVersion'>;
+
 const CLOUD_STATE_OBJECTS = {
   result: { enabled: 'required', selfDeviceId: 'required', humanActorId: 'required', actors: 'required',
-    demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly' | 'disabledRemoteHomes'>>,
+    demotedBotIds: 'required' } satisfies ResultFields<Omit<HostCompanionCloudSnapshot, 'localOnly' | 'disabledRemoteHomes'>>,
   'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
     homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
-    profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<CompanionCloudActor>,
+    profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore'>>,
   'result.actors[].homeDevice': { deviceId: 'required', name: 'required', online: 'required',
     remoteControlEnabled: 'optional', isSelf: 'required' } satisfies ResultFields<CompanionCloudHomeDevice>,
 } as const;
@@ -157,7 +159,7 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:state': CLOUD_STATE_OBJECTS,
   'maker:companion-cloud:state:v2': {
     ...CLOUD_STATE_OBJECTS,
-    result: { ...CLOUD_STATE_OBJECTS.result, localOnly: 'optional', disabledRemoteHomes: 'optional' } satisfies ResultFields<CompanionCloudSnapshot>,
+    result: { ...CLOUD_STATE_OBJECTS.result, localOnly: 'optional', disabledRemoteHomes: 'optional' } satisfies ResultFields<HostCompanionCloudSnapshot>,
     'result.localOnly[]': { botId: 'required', clearing: 'optional', cleared: 'optional' },
     'result.disabledRemoteHomes[]': { actorId: 'required', botId: 'required', deviceId: 'required' },
   },

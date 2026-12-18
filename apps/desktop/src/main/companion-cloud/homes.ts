@@ -113,13 +113,18 @@ export function companionSnapshot(input: {
   demotedBotIds?: string[];
   profileFailure?: (botId: string) => CompanionCloudActor['profileFailure'];
   needsModelSetup?: (botId: string) => boolean;
+  localPrunedBefore?: (botId: string) => number | undefined;
   localOnly?: CompanionLocalOnly[];
 }): CompanionCloudSnapshot {
-  const actors: CompanionCloudActor[] = input.actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => ({
-    id: a.id, externalId: a.externalId, name: a.name, avatar: a.avatar ?? null, homeDeviceId: a.homeDeviceId ?? null,
-    ...(input.profileFailure?.(a.externalId) ? { profileFailure: input.profileFailure(a.externalId) } : {}),
-    ...(input.needsModelSetup?.(a.externalId) ? { needsModelSetup: true } : {}),
-  }));
+  const actors: CompanionCloudActor[] = input.actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => {
+    const prunedBefore = input.localPrunedBefore?.(a.externalId);
+    return {
+      id: a.id, externalId: a.externalId, name: a.name, avatar: a.avatar ?? null, homeDeviceId: a.homeDeviceId ?? null,
+      ...(input.profileFailure?.(a.externalId) ? { profileFailure: input.profileFailure(a.externalId) } : {}),
+      ...(input.needsModelSetup?.(a.externalId) ? { needsModelSetup: true } : {}),
+      ...(prunedBefore !== undefined ? { localPrunedBefore: prunedBefore } : {}),
+    };
+  });
   const disabledRemoteHomes = input.enabled && input.selfDeviceId ? input.actors.flatMap(actor =>
     actor.kind === 'bot' && actor.disabled && actor.id && actor.externalId && actor.homeDeviceId && actor.homeDeviceId !== input.selfDeviceId
       ? [{ actorId: actor.id, botId: actor.externalId, deviceId: actor.homeDeviceId }] : []) : [];

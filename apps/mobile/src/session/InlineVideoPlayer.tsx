@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { Play } from 'lucide-react-native';
+import { Maximize2, Play } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { VideoDownloadButton } from './VideoDownloadButton';
 import { NativeVideoPlayer } from './NativeVideoPlayer';
 import { ChatMediaTint } from './ChatMediaTint';
-import { useMessageHistoryActive } from './messageHistoryActivity';
+import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
 import { startMessageMediaOpen, type MessageImageOpen } from './messageImageOpen';
 import { videoCompatForPlatform } from './videoCompat';
@@ -38,7 +38,14 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const timing = useRef<MessageImageOpen | undefined>(undefined);
   const streaming = useRef(false);
   const releaseSource = useRef<(() => void) | undefined>(undefined);
-  const active = visible && focused && historyActive && foreground;
+  const row = useContext(FullscreenVideoRow);
+  const pin = useContext(PinFullscreenVideo);
+  const [fullscreen, setFullscreen] = useState(false);
+  const covered = useContext(InlinePreviewCovered);
+  const active = (visible || fullscreen) && focused && historyActive && foreground;
+  useLayoutEffect(() => {
+    if (fullscreen && row && source) return pin?.(row);
+  }, [fullscreen, pin, row, source]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
     return () => { subscription.remove(); pending.current?.abort(); timing.current?.record('left'); releaseSource.current?.(); };
@@ -116,10 +123,10 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     <View style={[frame, { backgroundColor: colors.surface }]}>
     {source ? <View pointerEvents={started ? 'auto' : 'none'} accessibilityElementsHidden={!started}
       importantForAccessibility={started ? 'auto' : 'no-hide-descendants'}>
-      <NativeVideoPlayer key={source} url={source} visible={active} autoPlay={started} nativeControls={started}
-        timing={timing.current} onVideoSize={setVideoSize}
+      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} nativeControls={started}
+        onFullscreenChange={setFullscreen} timing={timing.current} onVideoSize={setVideoSize}
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
-        onError={() => { timing.current?.record('failed'); releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
+        onError={() => { setFullscreen(false); timing.current?.record('failed'); releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
     </View> : null}
     {source && !started ? <ChatMediaTint /> : null}
     {!started || !source ? <Pressable accessibilityRole="button"
@@ -143,6 +150,21 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       </View> : null}
     </Pressable> : null}
     </View>
-    {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active} /> : null}
+    {source || onOpen ? (
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', maxWidth: previewWidth }}>
+        {onOpen ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t('message.attachmentPreview.open')}
+            onPress={onOpen} testID="message.inlineVideoPreview"
+            style={({ pressed }) => ({ minHeight: 44, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center',
+              justifyContent: 'center', gap: spacing.sm, borderRadius: radius.pill, backgroundColor: pressed ? colors.surfaceChip : undefined })}>
+            <Maximize2 size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textPrimary} />
+            <Text style={{ fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, color: colors.textPrimary }}>
+              {t('message.attachmentPreview.open')}
+            </Text>
+          </Pressable>
+        ) : null}
+        {source ? <VideoDownloadButton source={source} mimeType={mimeType} active={active} /> : null}
+      </View>
+    ) : null}
   </View>;
 }
