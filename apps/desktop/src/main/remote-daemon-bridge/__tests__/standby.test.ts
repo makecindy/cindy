@@ -9,18 +9,22 @@ import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../re
 import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
 const hooks = vi.hoisted(() => ({
-  taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+  migrate: vi.fn(), matches: false, taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
-  uninstallPlatformService: hooks.uninstall,
+  uninstallPlatformService: hooks.uninstall, runServiceCommand: vi.fn(),
+}));
+vi.mock('../../../../../remote-daemon/src/service/macStandby.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../remote-daemon/src/service/macStandby.js')>(),
+  migrateMacStandby: hooks.migrate,
 }));
 vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
   windowsStandbyRemoved: hooks.taskRemoved,
   rememberWindowsStandby: vi.fn(),
 }));
 vi.mock('../index.desktop.js', () => {
-  const client = { isDesktopStandby: true, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
+  const client = { isDesktopStandby: true, get matchesDesktopVersion() { return hooks.matches; }, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
   return {
     getActiveRemoteDaemonBridge: () => hooks.attached ? client : null,
     syncSettingsToRemoteDaemon: vi.fn(),
@@ -189,5 +193,44 @@ it('consumes only the original profile stop request after client isolation', asy
   } finally {
     resetAttachedClientDataForTest();
     fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
+});
+
+it('checks macOS permissions once after an idle migration and skips repeated checks while attached', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-migration-'));
+  vi.stubGlobal('process', { ...process, platform: 'darwin', getuid: () => 501 });
+  vi.useFakeTimers();
+  const ready = vi.fn();
+  hooks.attached = true;
+  hooks.matches = false;
+  hooks.migrate.mockResolvedValueOnce('retry').mockImplementationOnce(async () => {
+    hooks.attached = false;
+    return 'restarted';
+  }).mockResolvedValue('current');
+  hooks.taskRemoved.mockResolvedValue(false);
+  hooks.attach.mockImplementation(async () => { hooks.attached = true; return true; });
+  const stop = startDesktopStandby({
+    profile, installDir: profile, serviceName: 'cindycn', scope: () => 'a',
+    settings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    config: async () => null, loadIce: async () => ({ kind: 'stun' }), onActivity: vi.fn(),
+    onMacStandbyReady: ready, onChange: () => () => {},
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hooks.migrate).not.toHaveBeenCalled();
+    hooks.matches = true;
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(hooks.migrate).toHaveBeenCalledTimes(2);
+    expect(ready).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(90000);
+    expect(hooks.migrate).toHaveBeenCalledTimes(3);
+    expect(ready).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+    hooks.matches = false;
+    hooks.attached = false;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    fs.rmSync(profile, { recursive: true, force: true });
   }
 });
