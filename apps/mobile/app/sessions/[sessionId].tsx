@@ -4544,15 +4544,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       const needsAck = (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) === null;
       const subscribed = () => (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null) !== null;
-      const turnStarted = storedSessionAtStart?.activeTurnStartedAt;
-      if (isReopen && needsAck && turnStarted && !subscriptionRetryIsStale() && messageAuthorityCurrent()) {
+      const refreshIfNewer = (newest: number) => {
+        if (earlyPage || !Number.isFinite(newest) || newest <= 0 || subscriptionRetryIsStale() || !messageAuthorityCurrent()) return;
         const snapshot = historyView.view.getSnapshot();
         if (snapshot.ready && snapshot.stale && !snapshot.loading && !snapshot.error && historyView.view.isActive()
-          && turnStarted > historyViewEndMs(snapshot)) {
+          && newest > historyViewEndMs(snapshot)) {
           earlyPage = historyView.view.refreshLatest();
         }
-      }
-      await waitForCachedSubscription(syncRun, isReopen && needsAck, sessionsReady, subscribed);
+      };
+      if (isReopen && needsAck) refreshIfNewer(storedSessionAtStart?.activeTurnStartedAt ?? 0);
+      await waitForCachedSubscription(syncRun, isReopen && needsAck, sessionsReady, subscribed,
+        () => refreshIfNewer(Date.parse(storedSessionAtStart?.userSendAt ?? '')));
     };
     const retryRead = <T,>(read: () => Promise<T>): Promise<T> => {
       let failedAtVersion: number | null = null;
@@ -8593,7 +8595,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
-  const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
+  const pendingImagePreview = useComposerPendingImagePreview(
+    { attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId },
+    { resolveRemoteMedia },
+  );
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
   const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
@@ -14360,7 +14365,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         {pendingImagePreview.host}
           <ComposerAttachmentPreview
             attachments={attachments}
-            images={composerGalleryImages}
+            images={composerGalleryImages} temporary={pendingImagePreview.temporary}
             selectedId={composerPreviewAttachmentId}
             annotation={composerAnnotations.trayAnnotation}
             resolveRemoteMedia={resolveRemoteMedia}

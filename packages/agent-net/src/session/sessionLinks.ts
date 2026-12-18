@@ -149,6 +149,13 @@ function roughBytes(value: unknown, budget = { nodes: 20_000 }): number {
   return total;
 }
 
+interface SessionWait {
+  promise: Promise<void>;
+  kind: 'route' | 'dial' | 'budget';
+  release(): void;
+  until(ms: number): void;
+}
+
 type Attempt = { result: InvokeResultPayload; retry?: 'remaining-budget' } | { retry: 'full-timeout'; error: unknown };
 
 export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMethod | PeerLinkMergedMethod> {
@@ -169,7 +176,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly deltaBases = new InvokeDeltaBases();
   private readonly messageReuse = new SessionMessageReuse();
   private readonly historyViewDelta = new HistoryViewDeltaCache();
-  private readonly sessionWaits = new Map<string, { promise: Promise<void>; dialing?: boolean; release(): void; until(ms: number): void }>();
+  private readonly sessionWaits = new Map<string, Set<SessionWait>>();
   private readonly sessionCapablePeers = new Set<string>();
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
@@ -245,7 +252,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (this.stopped || this.available(deviceId)) return null;
     if (isScopedPeer(deviceId)) return this.options.agentNetPeer?.(deviceId) ? this.prepareSession(deviceId) : null;
     const pendingMs = this.sessionPendingMs(deviceId);
-    if (pendingMs > 0) return this.awaitSession(deviceId, pendingMs);
+    if (pendingMs > 0) return this.routeWait(deviceId, pendingMs).promise;
     if (this.options.connectedAt?.(deviceId) != null) return null;
     return this.options.agentNetPeer?.(deviceId) === 'online' && this.options.connect ? this.connectFirst(deviceId) : null;
   }
@@ -310,12 +317,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       ? RELAY_SESSION_GRACE_MAX_MS
       : SESSION_GRACE_MAX_MS;
     const deadline = performance.now() + initialGraceMs;
-    const wait = this.awaitSession(deviceId, initialGraceMs);
-    const current = this.sessionWaits.get(deviceId)!;
-    if (current.dialing) return wait;
-    current.dialing = true;
+    const current = this.routeWait(deviceId, initialGraceMs);
+    if (current.kind === 'dial') return current.promise;
+    current.kind = 'dial';
     void this.options.connect!(deviceId).then((connected) => {
-      if (this.sessionWaits.get(deviceId) !== current) return;
+      if (!this.sessionWaits.get(deviceId)?.has(current)) return;
       if (!connected || this.available(deviceId)) {
         current.release();
         return;
@@ -324,7 +330,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       const pending = Math.min(this.sessionPendingMs(deviceId), Math.max(0, deadline - performance.now()));
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
-    return wait;
+    return current.promise;
   }
 
   async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
@@ -348,26 +354,41 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   awaitSession(deviceId: string, timeoutMs: number): Promise<void> {
-    const existing = this.sessionWaits.get(deviceId);
-    if (existing) return existing.promise;
+    return this.createSessionWait(deviceId, timeoutMs, 'budget').promise;
+  }
+
+  private routeWait(deviceId: string, timeoutMs: number): SessionWait {
+    const waits = this.sessionWaits.get(deviceId);
+    if (waits) for (const wait of waits) if (wait.kind !== 'budget') return wait;
+    return this.createSessionWait(deviceId, timeoutMs, 'route');
+  }
+
+  private createSessionWait(deviceId: string, timeoutMs: number, kind: SessionWait['kind']): SessionWait {
+    const waits = this.sessionWaits.get(deviceId) ?? new Set<SessionWait>();
     let resolve!: () => void;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const promise = new Promise<void>((done) => { resolve = done; });
     const wait = {
-      promise,
-      release: () => { clearTimeout(timer); if (this.sessionWaits.get(deviceId) === wait) this.sessionWaits.delete(deviceId); resolve(); },
+      promise, kind,
+      release: () => {
+        if (!waits.delete(wait)) return;
+        clearTimeout(timer);
+        if (!waits.size) this.sessionWaits.delete(deviceId);
+        resolve();
+      },
       until: (ms: number) => { clearTimeout(timer); timer = setTimeout(wait.release, Math.ceil(Math.max(0, ms))); },
     };
     wait.until(timeoutMs);
-    this.sessionWaits.set(deviceId, wait);
-    return promise;
+    waits.add(wait);
+    this.sessionWaits.set(deviceId, waits);
+    return wait;
   }
 
   handlers(deviceId: string): SessionHandlers {
     this.sessionCapablePeers.add(deviceId);
     this.options.log.info(`agent-net session ready peer=${shortDeviceRef(deviceId)}`);
     const waiting = this.sessionWaits.get(deviceId);
-    if (waiting) queueMicrotask(waiting.release);
+    if (waiting) for (const wait of waiting) queueMicrotask(wait.release);
     const lost = this.peers.get(deviceId);
     if (lost?.outboundLost && lost.outbound === 'idle' && this.options.reopenLink) {
       queueMicrotask(() => {
@@ -508,7 +529,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
-      cancelWhileQueued?: AbortSignal; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+      cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -553,7 +574,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             transfer: { ...outboundPayload.transfer, retired },
           };
         }
-        const backgroundLane = fileBlock || isRemoteAgentUploadChunk(tagged);
+        const playbackDemand = !scoped && options?.diagnosticSource === 'mobile' && isMediaPlaybackRead(tagged)
+          && (options.background === false || (options.background === undefined && options.playbackDemand?.()));
+        const backgroundLane = (fileBlock && !playbackDemand) || isRemoteAgentUploadChunk(tagged);
         const raw = await this.request(
           dst,
           outboundPayload,
@@ -758,7 +781,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   stop(options?: { retainResultCache?: boolean }): void {
     this.stopped = true;
     this.stallDiagnostics.flush();
-    for (const wait of [...this.sessionWaits.values()]) wait.release();
+    for (const waits of this.sessionWaits.values()) for (const wait of waits) wait.release();
     const stoppedError = new DeviceLinkError('NOT_CONNECTED', 'Agent-Net sessions stopped');
     this.listingReadCoalescer.clear(stoppedError);
     this.retiredReadInvokes.clear();

@@ -25,6 +25,7 @@ import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skil
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { registerLiveProjection, restoreHiddenProjectionSource } from './live-projection-window.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
@@ -800,6 +801,8 @@ import {
 } from './remote-desktop/linuxClipboardNative';
 import { initHeartbeatService } from './heartbeatService';
 import { markStartupMilestone } from './startupTimeline';
+import { launchUnattendedAssistant } from './unattendedAssistant.js';
+import { usesDefaultDesktop } from './unattendedHostCore.js';
 import { getInstanceConfig } from './instance-runtime/config.js';
 import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from './instance-runtime/host.js';
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
@@ -1450,7 +1453,7 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
-import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
 import { registerChatDisplayCacheIpc } from './maker-ipc/chatDisplayCacheIpc.js';
 import { registerClientDesktopCommands } from './commands/clientIpc.js';
@@ -1688,6 +1691,11 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+const serviceAttached = hostClientMode && getActiveAttachedClientData()?.unattendedService === true;
+const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefaultDesktop({
+  packaged: app.isPackaged, customInstance: !!getInstanceConfig(), platform: process.platform,
+  region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
+}));
 announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeHost: LocalModeHost & {
@@ -2764,13 +2772,13 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if ((isHostGhostMirrorPush(channel) || ((channel.startsWith('ghosts:') || channel === 'plugin-publisher:progress') && ownerStamp !== undefined))
+      if ((isHostGhostMirrorPush(channel) || (channel.startsWith('ghosts:') && ownerStamp !== undefined))
         && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
       if (channel === 'ghosts:changed') {
         void ghostsSync?.refresh().catch(() => undefined);
       }
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
-        'ghosts:ui-prompts-changed', 'plugin-publisher:progress',
+        'ghosts:ui-prompts-changed',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
@@ -4700,6 +4708,8 @@ const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
 let mainWindowBackgroundThrottlingAllowed = true;
 let mainWindowHasRunningTurn = false;
 let mainWindowHasVoiceCall = false;
+let mainWindowHasLiveProjection = false;
+let projectionVisibilityRestorePending = false;
 const isUpdateRelaunchCandidate =
   process.platform === 'darwin' && isMacOSUpdateRelaunch(process.argv);
 let updatePresentationRecoveryInitialized = false;
@@ -5357,6 +5367,10 @@ function applyMainWindowBackgroundThrottling(): void {
   const win = mainWindowRef;
   if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
   win.webContents.setBackgroundThrottling(mainWindowBackgroundThrottlingAllowed);
+  if (mainWindowBackgroundThrottlingAllowed && projectionVisibilityRestorePending) {
+    projectionVisibilityRestorePending = false;
+    restoreHiddenProjectionSource(win);
+  }
 }
 
 function setMainWindowBackgroundThrottlingForActiveTurn(hasRunningTurn: boolean): void {
@@ -5370,7 +5384,7 @@ function setMainWindowBackgroundThrottlingForVoiceCall(active: boolean): void {
 }
 
 function syncMainWindowBackgroundThrottling(): void {
-  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall;
+  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;
   if (mainWindowBackgroundThrottlingAllowed === nextAllowed) return;
   mainWindowBackgroundThrottlingAllowed = nextAllowed;
   applyMainWindowBackgroundThrottling();
@@ -5733,6 +5747,8 @@ const createWindow = () => {
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
         ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
+        ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
       ],
       spellcheck: false,
       backgroundThrottling: true,
@@ -5751,6 +5767,9 @@ const createWindow = () => {
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
   hostWindowRoles.replaceMain();
   mainWindowRef = mainWindow;
+  mainWindowHasLiveProjection = false;
+  projectionVisibilityRestorePending = false;
+  syncMainWindowBackgroundThrottling();
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
@@ -6004,7 +6023,20 @@ const createWindow = () => {
       shell.openExternal(url);
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  const liveProjection = registerLiveProjection(
+    mainWindow,
+    () => mainWindowRef === mainWindow && isTrustedAppRendererWindow(mainWindow),
+    active => {
+      if (mainWindowRef !== mainWindow) return;
+      mainWindowHasLiveProjection = active;
+      projectionVisibilityRestorePending = !active;
+      syncMainWindowBackgroundThrottling();
+    },
+  );
+  mainWindow.webContents.setWindowOpenHandler(details => {
+    const projection = liveProjection(details);
+    if (projection) return projection;
+    const { url } = details;
     if (isInternalUrl(url)) return { action: 'allow' };
     const parsed = new URL(url);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -7366,6 +7398,13 @@ const registerIpcHandlers = () => {
       wc.stopFindInPage(action);
     },
   );
+
+  ipcMain.handle('window:open-unattended-assistant', event => {
+    assertTrustedAppRendererEvent(event);
+    if (!serviceSetupAvailable || !mainWindowRef?.isFocused() || event.sender !== mainWindowRef.webContents ||
+        event.senderFrame !== event.sender.mainFrame) return 'unavailable';
+    return launchUnattendedAssistant(CURRENT_CINDY_REGION, app.getVersion(), serviceAttached);
+  });
 
   ipcMain.handle('get-device-id', () => authManager.getDeviceId());
 

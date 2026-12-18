@@ -11,6 +11,7 @@
   "widgetGuideDismiss": "閉じる",
   "usageOther": "その他",
   "usageTitle": "使用量",
+  "usageAutomatic": "自動",
   "usageAllComputers": "すべてのコンピュータ",
   "usageAllWaitingNotice": "未同期：{{names}}",
   "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",

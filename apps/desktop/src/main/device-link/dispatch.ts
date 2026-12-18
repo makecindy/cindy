@@ -1918,6 +1918,12 @@ function hasInFlightRemoteInvokes(): boolean {
   return inFlightRemoteInvokeCount > 0;
 }
 
+function maintenanceActiveCount(): number {
+  return Math.max(actualInboundExecutions.size, inFlightRemoteInvokeResults.size)
+    + remoteInvokeResultOutbox.size
+    + pendingSharedTaskOpens.size;
+}
+
 function notifyRemoteInvokeBusyChanged(busy: boolean): void {
   try {
     onRemoteInvokeBusyChanged?.(busy);
@@ -8252,6 +8258,7 @@ const __testing = {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   controllerSupports: subscriptions.controllerSupports,
   optionalControllerCapabilities,
   sendInvokeResultSafe,
@@ -8385,6 +8392,7 @@ return {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   publishHostTaskActivity,
   pushSessionActivityToController,
   pushToTopicSubscribers,

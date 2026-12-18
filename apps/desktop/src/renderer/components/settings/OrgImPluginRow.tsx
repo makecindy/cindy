@@ -10,29 +10,39 @@ import type { InstalledGhost } from '../../../shared/ghost';
 import type { PluginMarketSnapshot } from '../../../shared/pluginMarket';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
-export const OFFICIAL_WECOM_PLUGIN_GHOST_ID = 'wecom';
+export type OrgImPluginProvider = 'wecom' | 'dingtalk';
 
-export function isOfficialWecomPlugin(ghost: InstalledGhost): boolean {
-  return ghost.manifest.id === OFFICIAL_WECOM_PLUGIN_GHOST_ID && (ghost.namespace ?? null) === null &&
+export const OFFICIAL_ORG_IM_PLUGIN_GHOST_ID: Readonly<Record<OrgImPluginProvider, string>> = {
+  wecom: 'wecom',
+  dingtalk: 'dingtalk',
+};
+
+export function isOfficialOrgImPlugin(ghost: InstalledGhost, provider: OrgImPluginProvider): boolean {
+  return ghost.manifest.id === OFFICIAL_ORG_IM_PLUGIN_GHOST_ID[provider] && (ghost.namespace ?? null) === null &&
     (ghost.publishingSource?.kind === 'public-market' || ghost.trust?.level === 'cindy-official');
 }
 
-export function findOfficialWecomPlugin(ghosts: readonly InstalledGhost[]): InstalledGhost | null {
-  const candidates = ghosts.filter(isOfficialWecomPlugin);
+export function findOfficialOrgImPlugin(
+  ghosts: readonly InstalledGhost[],
+  provider: OrgImPluginProvider,
+): InstalledGhost | null {
+  const candidates = ghosts.filter((ghost) => isOfficialOrgImPlugin(ghost, provider));
   return candidates.find((ghost) => ghost.enabled) ?? candidates[0] ?? null;
 }
 
-export function officialWecomPluginRoute(ghost: InstalledGhost): string {
+export function officialOrgImPluginRoute(ghost: InstalledGhost): string {
   return pluginLoginSettingsPath(installedGhostStoragePart(ghost), Boolean(ghost.manifest.settingsHtml));
 }
 
-export async function officialWecomMarketRoute(
+export async function officialOrgImMarketRoute(
   lookup: (ghostIds: string[]) => Promise<PluginMarketSnapshot>,
+  provider: OrgImPluginProvider,
 ): Promise<string> {
+  const ghostId = OFFICIAL_ORG_IM_PLUGIN_GHOST_ID[provider];
   try {
-    const market = await lookup([OFFICIAL_WECOM_PLUGIN_GHOST_ID]);
+    const market = await lookup([ghostId]);
     const item = market.items.find((candidate) =>
-      candidate.ghostId === OFFICIAL_WECOM_PLUGIN_GHOST_ID && (candidate.namespace ?? null) === null &&
+      candidate.ghostId === ghostId && (candidate.namespace ?? null) === null &&
       candidate.scope === 'public' && candidate.sourceType === 'server');
     return item ? `/plugins?market=${encodeURIComponent(item.pluginId)}` : '/plugins';
   } catch {
@@ -40,10 +50,10 @@ export async function officialWecomMarketRoute(
   }
 }
 
-export function WecomOrgPluginRow() {
+export function OrgImPluginRow({ provider }: { provider: OrgImPluginProvider }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const plugin = findOfficialWecomPlugin(useInstalledGhosts());
+  const plugin = findOfficialOrgImPlugin(useInstalledGhosts(), provider);
   const [opening, setOpening] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -55,13 +65,13 @@ export function WecomOrgPluginRow() {
 
   const open = async () => {
     if (plugin) {
-      navigate(officialWecomPluginRoute(plugin));
+      navigate(officialOrgImPluginRoute(plugin));
       return;
     }
     const owner = getDataOwnerGeneration();
     setOpening(true);
     try {
-      const route = await officialWecomMarketRoute(window.electronAPI.pluginMarket.lookup);
+      const route = await officialOrgImMarketRoute(window.electronAPI.pluginMarket.lookup, provider);
       if (mounted.current && isDataOwnerGenerationCurrent(owner)) navigate(route);
     } finally {
       if (mounted.current) setOpening(false);
@@ -72,9 +82,9 @@ export function WecomOrgPluginRow() {
     <div
       className="flex min-w-0 items-center justify-between gap-3 border-t border-[var(--border-default)] pt-3 text-12 leading-[1.45] text-[var(--text-secondary)]"
     >
-      <span className="min-w-0 break-words">{t('settings.remoteControl.hook.wecom.pluginLabel')}</span>
+      <span className="min-w-0 break-words">{t(`settings.remoteControl.hook.${provider}.pluginLabel`)}</span>
       <Button
-        data-settings-search-action="Open the official WeCom plugin for documents and calendar"
+        data-settings-search-action="Open the official organization IM plugin for documents and calendar"
         variant="secondary"
         size="xs"
         compact
@@ -83,7 +93,7 @@ export function WecomOrgPluginRow() {
         disabled={opening}
         onClick={() => void open()}
       >
-        {t('settings.remoteControl.hook.wecom.pluginOpen')}
+        {t(`settings.remoteControl.hook.${provider}.pluginOpen`)}
       </Button>
     </div>
   );

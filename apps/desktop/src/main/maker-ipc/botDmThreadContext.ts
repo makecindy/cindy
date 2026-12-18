@@ -1,8 +1,9 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { privateMessageParts, type PrivateChatContext } from './privateChatContext.js';
-import { botSessionLinks, messages } from '../localDb/schema.js';
+import { botDmThreadAnchorVisibleSql } from '../localDb/botDmThreadAuthorityCore.js';
+import { botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
 
 const ROOT_TEXT_LIMIT = 4_000;
@@ -20,11 +21,12 @@ export async function readBotDmThreadContextNote(sessionId: string): Promise<Pri
   const root = parseBotDmThreadRouteKey(link.routeKey);
   if (!root) return null;
   const [row] = await db
-    .select({ role: messages.role, content: messages.content, rewindAt: messages.rewindAt })
-    .from(messages)
-    .where(and(eq(messages.sessionId, root.rootSessionId), eq(messages.clientId, root.rootClientId)))
+    .select({ role: messages.role, content: messages.content })
+    .from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+    .where(and(eq(messages.sessionId, root.rootSessionId), eq(messages.clientId, root.rootClientId),
+      sql.raw(botDmThreadAnchorVisibleSql('messages')), sql`(${sessions.clearedAt} IS NULL OR ${messages.createdAt} > ${sessions.clearedAt})`))
     .limit(1);
-  const parts = row && row.rewindAt === null ? privateMessageParts(row.content, row.role) : null;
+  const parts = row ? privateMessageParts(row.content, row.role) : null;
   const text = [parts?.text, ...(parts?.attachments ?? [])].filter(Boolean).join('\n') || null;
   return {
     owner,

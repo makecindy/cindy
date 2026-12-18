@@ -2,6 +2,8 @@ import { useMemo, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Stack } from "expo-router";
 import { SystemNavigationBack, useSystemNavigationBack } from "@/platform/chrome/SystemNavigationBack";
 import { View } from "react-native";
+import { GlassView } from "expo-glass-effect";
+import { useLiquidGlassAvailable } from "./useLiquidGlassAvailable";
 import { Host } from "@expo/ui";
 import {
   Button,
@@ -136,6 +138,8 @@ export function NativePreviewLoadingPill({
 }
 
 export function NativePreviewHeader({
+  accessory,
+  pageTitle,
   name,
   onClose,
   closeLabel,
@@ -147,6 +151,8 @@ export function NativePreviewHeader({
 }: NativePreviewHeaderProps) {
   const host = useHostProps();
   const groupStyle = useNativeGlassGroupStyle();
+  const glass = useLiquidGlassAvailable();
+  const { colors, mode } = useTheme();
   const circleStyle = useNativeGlassButtonStyle({ shape: "circle" });
   const rail = useSystemNavigationBack() && !standalone;
   const currentActions = useRef(actions);
@@ -174,8 +180,14 @@ export function NativePreviewHeader({
         disabled={closeDisabled}
         testID={closeTestID}
       /> : null}
-      <View pointerEvents="none" style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
-        {name === undefined ? null : (
+      <View pointerEvents={pageTitle ? "box-none" : "none"} style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
+        {pageTitle ? (
+          <View style={{ maxWidth: "100%", borderRadius: SIZE / 2, overflow: "hidden", backgroundColor: glass ? undefined : colors.surfaceElevated }}>
+            {glass && <GlassView pointerEvents="none" colorScheme={mode} glassEffectStyle="regular" tintColor={colors.surfaceTranslucent}
+              style={{ position: "absolute", inset: 0, borderRadius: SIZE / 2 }} />}
+            {pageTitle}
+          </View>
+        ) : name === undefined ? null : (
           <Host {...host} style={{ width: "100%", maxWidth: MAX_TITLE_WIDTH, height: SIZE }}>
             <NativeText
               testID="preview.title"
@@ -195,6 +207,7 @@ export function NativePreviewHeader({
           </Host>
         )}
       </View>
+      {accessory}
       {!rail ? <Host {...host} style={{ width: SIZE, height: SIZE }}>
         <Menu
           testID="preview.more"
