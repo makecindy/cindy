@@ -100,7 +100,8 @@ await listen(server);
 const baseUrl = `http://127.0.0.1:${port(server)}`;
 
 const controlToken = randomBytes(24).toString('hex');
-const actionTable: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
+type ControlAction = (body: Record<string, unknown>) => Promise<unknown>;
+const actions = {
   async schedule(body) {
     let receiptId: string | null = null;
     const status = await requestWorkspaceMove(ownerRoot, String(body.botId), String(body.target), () => {}, undefined,
@@ -150,8 +151,7 @@ const actionTable: Record<string, (body: Record<string, unknown>) => Promise<unk
     await bootstrap.supervised!.commitRestart(String(body.receiptId), String(body.ticket));
     return { accepted: true };
   },
-};
-const actions = new Map(Object.entries(actionTable));
+} satisfies Record<string, ControlAction>;
 const control = http.createServer((req, res) => {
   const reply = (status: number, payload: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -161,20 +161,29 @@ const control = http.createServer((req, res) => {
     reply(403, { error: 'forbidden' });
     return;
   }
-  const action = actions.get((req.url ?? '').replace(/^\/test\//, ''));
-  if (!action) {
-    reply(404, { error: 'not_found' });
-    return;
+  const handle = (action: ControlAction) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {};
+      action(body).then(
+        result => reply(200, result),
+        (error: unknown) => reply(409, { error: error instanceof Error ? error.message : String(error) }),
+      );
+    });
+  };
+  switch (req.url) {
+    case '/test/schedule': return handle(actions.schedule);
+    case '/test/cancel': return handle(actions.cancel);
+    case '/test/status': return handle(actions.status);
+    case '/test/busy': return handle(actions.busy);
+    case '/test/restart': return handle(actions.restart);
+    case '/test/prepare': return handle(actions.prepare);
+    case '/test/commit': return handle(actions.commit);
+    case '/test/accepting': return handle(actions.accepting);
+    case '/test/replayCommit': return handle(actions.replayCommit);
+    default: reply(404, { error: 'not_found' });
   }
-  const chunks: Buffer[] = [];
-  req.on('data', chunk => chunks.push(chunk));
-  req.on('end', () => {
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {};
-    action(body).then(
-      result => reply(200, result),
-      (error: unknown) => reply(409, { error: error instanceof Error ? error.message : String(error) }),
-    );
-  });
 });
 await listen(control);
 

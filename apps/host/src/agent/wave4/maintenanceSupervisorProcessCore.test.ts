@@ -178,6 +178,9 @@ test('supervisor boots a minimal Host child through the bootstrap handshake and 
     },
     { supervised: true, maintenanceControl: true, observer: true, instance: true, pid: true, running: true, generation: 1, bound: [], ready: true },
   );
+  assert.equal((await call({ ...marker, controlToken: 'invalid' }, 'accepting')).status, 403);
+  assert.deepEqual(await call(marker, 'unknown'), { status: 404, body: { error: 'not_found' } });
+  assert.deepEqual(await call(marker, 'accepting'), { status: 200, body: { closed: false, accepting: true } });
   await h.dispose();
   assert.equal(alive(host.pid), false);
 });
