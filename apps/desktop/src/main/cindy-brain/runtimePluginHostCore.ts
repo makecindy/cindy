@@ -96,7 +96,7 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
   onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
-  readRemoteSessionForSwitch: (sessionId: string) => Promise<RemoteSessionSwitchRow | null>;
+  readRemoteSessionForSwitch: (sessionId: string, deviceId?: string) => Promise<RemoteSessionSwitchRow | null>;
 }
 
 export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
@@ -115,13 +115,14 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   async function isGhostEligibleSession(
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
+    expectedDeviceId?: string,
   ): Promise<
     | { outcome: 'eligible'; agentKind?: string; workdir?: string; deviceId?: string }
     | { outcome: 'ineligible'; prPublishFallbackEligible?: boolean; agentKind?: string }
     | { outcome: 'retry' }
   > {
     try {
-      const rows = await getDbClient()
+      const rows = scope === 'session-switch' && expectedDeviceId ? [] : await getDbClient()
         .drizzle.select({
           source: localDbSchema.sessions.source,
           orcaRole: localDbSchema.sessions.orcaRole,
@@ -134,8 +135,8 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
       const row = rows[0];
       if (!row) {
         if (scope === 'session-switch') {
-          const remoteRow = await ports.readRemoteSessionForSwitch(sessionId);
-          if (remoteRow) {
+          const remoteRow = await ports.readRemoteSessionForSwitch(sessionId, expectedDeviceId);
+          if (remoteRow && (!expectedDeviceId || remoteRow.deviceId === expectedDeviceId)) {
             if (isGhostSessionSwitchEligibleRow(remoteRow)) {
               return {
                 outcome: 'eligible',

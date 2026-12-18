@@ -320,6 +320,7 @@ describe('did-session-switched primary session resolution', () => {
     ).resolves.toEqual({ sessionId: 'remote-lead', deviceId: 'dev-new' });
     await expect(
       resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        localDeviceId: () => 'dev-local',
         readLocalSession: readTargetLocalSession,
         resolveLocalWorkerLead,
         readRemoteSession,
@@ -327,6 +328,7 @@ describe('did-session-switched primary session resolution', () => {
     ).resolves.toEqual({ sessionId: 'local-lead' });
     await expect(
       resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        localDeviceId: () => 'dev-local',
         readLocalSession,
         resolveLocalWorkerLead,
         readRemoteSession,
@@ -339,6 +341,31 @@ describe('did-session-switched primary session resolution', () => {
         readRemoteSession,
       }),
     ).resolves.toBeNull();
+  });
+
+  it('pins worker leads to their verified origin even when other devices have a newer focus or a local copy', async () => {
+    const lead = { id: 'lead', orcaRole: 'lead', source: 'desktop', orcaLeadSessionId: null, activityAt: 1 };
+    const entries = [
+      { deviceId: 'b', entries: [lead] },
+      { deviceId: 'c', entries: [{ ...lead, focusedAt: 99 }] },
+    ];
+    const devices = [{ deviceId: 'b', deviceName: 'B', sessions: [
+      { id: 'same', orcaRole: 'worker', orcaLeadSessionId: 'lead' },
+      { id: 'cross', orcaRole: 'worker', orcaRemoteLead: {
+        leadDeviceId: 'c', leadSessionId: 'lead', workerLabel: 'w',
+      } },
+    ] }];
+    const deps = {
+      readLocalSession: async (id: string) => id === 'lead' ? { orcaRole: 'lead' } : null,
+      localDeviceId: () => 'local',
+      resolveLocalWorkerLead: async () => null,
+      readRemoteSession: async (id: string, deviceId?: string) =>
+        findBestRemoteSessionSwitchRow(entries, devices, id, deviceId),
+    };
+    await expect(resolveGhostFocusPrimaryTarget('same', deps)).resolves.toEqual({ sessionId: 'lead', deviceId: 'b' });
+    await expect(resolveGhostFocusPrimaryTarget('cross', deps)).resolves.toEqual({ sessionId: 'lead', deviceId: 'c' });
+    entries.pop();
+    await expect(resolveGhostFocusPrimaryTarget('cross', deps)).resolves.toBeNull();
   });
 
   it('resolves older remote sessions and workers from peer-verified switch-index outside truncated session-list', async () => {
@@ -437,6 +464,7 @@ describe('did-session-switched primary session resolution', () => {
     const readRemoteSession = (id: string) =>
       readRemoteSessionSwitchSnapshot(
         id,
+        undefined,
         async () => truncatedSessionList,
         async () => switchIndex,
       );
@@ -646,6 +674,12 @@ describe('did-session-switched primary session resolution', () => {
         outcome: 'ineligible',
       });
       expect(readRemoteSessionForSwitch).not.toHaveBeenCalled();
+      await expect(host.isGhostEligibleSession('local-bot', 'session-switch', 'dev-b')).resolves.toMatchObject({
+        outcome: 'eligible', deviceId: 'dev-b',
+      });
+      await expect(host.isGhostEligibleSession('remote-lead', 'session-switch', 'dev-c')).resolves.toEqual({
+        outcome: 'retry',
+      });
 
       await expect(host.isGhostEligibleSession('remote-ok', 'session-switch')).resolves.toEqual({
         outcome: 'eligible',

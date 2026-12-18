@@ -788,7 +788,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       publish(channel, payload, stamp);
     },
     warmNodeWorker: ghost => node.warmOnDemand(ghost),
-    readRemoteSessionForSwitch: sessionId => readRemoteSessionSwitchSnapshot(sessionId),
+    readRemoteSessionForSwitch: readRemoteSessionSwitchSnapshot,
     modelRouteSources: options.modelRouteSources,
     log,
   });

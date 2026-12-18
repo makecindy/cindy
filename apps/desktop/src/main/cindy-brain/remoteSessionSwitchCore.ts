@@ -13,6 +13,7 @@ export interface RemoteSessionSwitchRow {
   source: string | null;
   orcaRole: string | null;
   orcaLeadSessionId: string | null;
+  orcaLeadDeviceId?: string;
   agentKind?: string;
 }
 
@@ -34,16 +35,18 @@ function collectSessionListMatchesByDevice(
       const activity = sessionListActivityTime(session);
       const prev = byDevice.get(device.deviceId);
       if (prev && activity <= prev.activity) continue;
+      const remoteLead = parseOrcaRemoteLead(session.orcaRemoteLead);
       const orcaLeadSessionId =
         typeof session.orcaLeadSessionId === 'string' && session.orcaLeadSessionId.length > 0
           ? session.orcaLeadSessionId
-          : (parseOrcaRemoteLead(session.orcaRemoteLead)?.leadSessionId ?? null);
+          : (remoteLead?.leadSessionId ?? null);
       byDevice.set(device.deviceId, {
         row: {
           deviceId: device.deviceId,
           source: typeof session.source === 'string' ? session.source : null,
           orcaRole: typeof session.orcaRole === 'string' ? session.orcaRole : null,
           orcaLeadSessionId,
+          ...(remoteLead && remoteLead.leadSessionId === orcaLeadSessionId ? { orcaLeadDeviceId: remoteLead.leadDeviceId } : {}),
           ...(typeof session.agentKind === 'string' && session.agentKind.length > 0
             ? { agentKind: session.agentKind }
             : {}),
@@ -79,6 +82,7 @@ function collectSwitchIndexMatchesByDevice(
           source: entry.source,
           orcaRole: entry.orcaRole,
           orcaLeadSessionId: entry.orcaLeadSessionId,
+          ...(entry.orcaLeadDeviceId ? { orcaLeadDeviceId: entry.orcaLeadDeviceId } : {}),
           ...(typeof entry.agentKind === 'string' && entry.agentKind.length > 0
             ? { agentKind: entry.agentKind }
             : {}),
@@ -114,8 +118,10 @@ function mergeDeviceCandidate(
     secondary.orcaLeadSessionId !== null
       ? secondary.orcaLeadSessionId
       : primary.orcaLeadSessionId;
+  const orcaLeadDeviceId = primary.orcaLeadDeviceId ??
+    (secondary.orcaLeadSessionId === orcaLeadSessionId ? secondary.orcaLeadDeviceId : undefined);
   return {
-    row: { ...primary, orcaLeadSessionId },
+    row: { ...primary, orcaLeadSessionId, ...(orcaLeadDeviceId ? { orcaLeadDeviceId } : {}) },
     activity: Math.max(fromSwitchIndex.activity, fromSessionList.activity),
     focusedAt: fromSwitchIndex.focusedAt,
   };
@@ -132,9 +138,13 @@ export function findBestRemoteSessionSwitchRow(
   switchIndex: readonly CachedDeviceSwitchIndex[],
   devices: readonly CachedDeviceSessions[],
   sessionId: string,
+  targetDeviceId?: string,
 ): RemoteSessionSwitchRow | null {
   const switchByDevice = collectSwitchIndexMatchesByDevice(switchIndex, sessionId);
   const listByDevice = collectSessionListMatchesByDevice(devices, sessionId);
+  if (targetDeviceId !== undefined) {
+    return mergeDeviceCandidate(switchByDevice.get(targetDeviceId), listByDevice.get(targetDeviceId))?.row ?? null;
+  }
   const allDevices = new Set([...switchByDevice.keys(), ...listByDevice.keys()]);
   if (allDevices.size === 0) return null;
   const candidates: DeviceSwitchCandidate[] = [];
@@ -160,6 +170,7 @@ export function findBestRemoteSessionSwitchRow(
 
 export async function readRemoteSessionSwitchSnapshot(
   sessionId: string,
+  targetDeviceId?: string,
   readDevices?: () => Promise<readonly CachedDeviceSessions[]>,
   readSwitchIndex?: () => Promise<readonly CachedDeviceSwitchIndex[]>,
 ): Promise<RemoteSessionSwitchRow | null> {
@@ -171,7 +182,7 @@ export async function readRemoteSessionSwitchSnapshot(
       (readDevices ?? (useDefaultCache ? () => getMirrorCache().readSessionList() : async () => []))()
         .catch(() => [] as readonly CachedDeviceSessions[]),
     ]);
-    return findBestRemoteSessionSwitchRow(switchIndex, devices, sessionId);
+    return findBestRemoteSessionSwitchRow(switchIndex, devices, sessionId, targetDeviceId);
   } catch {
     return null;
   }
@@ -182,7 +193,8 @@ export async function resolveGhostFocusPrimaryTarget(
   deps: {
     readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null } | null>;
     resolveLocalWorkerLead: (workerSessionId: string) => Promise<string | null>;
-    readRemoteSession: (sessionId: string) => Promise<RemoteSessionSwitchRow | null>;
+    localDeviceId?: () => string | null;
+    readRemoteSession: (sessionId: string, targetDeviceId?: string) => Promise<RemoteSessionSwitchRow | null>;
   },
 ): Promise<{ sessionId: string; deviceId?: string } | null> {
   const state: { remoteRow: RemoteSessionSwitchRow | null; resolvedLocally: boolean } = {
@@ -213,6 +225,15 @@ export async function resolveGhostFocusPrimaryTarget(
           sessionId: primarySessionId,
           ...(state.remoteRow?.deviceId ? { deviceId: state.remoteRow.deviceId } : {}),
         };
+  }
+  if (state.remoteRow) {
+    const deviceId = state.remoteRow.orcaLeadDeviceId ?? state.remoteRow.deviceId;
+    if (isScopedPeer(deviceId)) return null;
+    if (state.remoteRow.orcaLeadDeviceId && deviceId === deps.localDeviceId?.()) {
+      return await deps.readLocalSession(primarySessionId) ? { sessionId: primarySessionId } : null;
+    }
+    const lead = await deps.readRemoteSession(primarySessionId, deviceId);
+    return lead?.deviceId === deviceId ? { sessionId: primarySessionId, deviceId } : null;
   }
   const localLead = await deps.readLocalSession(primarySessionId);
   if (localLead) return { sessionId: primarySessionId };

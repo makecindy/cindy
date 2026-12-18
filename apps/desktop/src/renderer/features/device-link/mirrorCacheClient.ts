@@ -311,6 +311,7 @@ function setWorkerLead(deviceId: string, workerId: string, leadId: string | null
 function seedWorkerLeadsFromDevices(
   devices: readonly CachedDeviceSessionsSnapshot[],
   allowedByDevice?: Readonly<Record<string, readonly string[]>>,
+  indexed?: Readonly<Record<string, Readonly<Record<string, string>>>>,
 ): Array<readonly [string, string]> {
   const added: Array<readonly [string, string]> = [];
   for (const device of devices) {
@@ -320,6 +321,8 @@ function seedWorkerLeadsFromDevices(
     for (const session of device.sessions) {
       if (typeof session?.id !== 'string' || !session.id) continue;
       if (allowed && !allowed.has(session.id)) continue;
+      const authoritativeLead = indexed?.[trimmedDeviceId]?.[session.id];
+      if (typeof authoritativeLead === 'string' && authoritativeLead.length > 0) continue;
       const raw = session as unknown as {
         orcaRole?: unknown;
         orcaLeadSessionId?: unknown;
@@ -414,7 +417,7 @@ function replacePersistedSessionList(
       }
     }
   }
-  newlyLinkedWorkers.push(...seedWorkerLeadsFromDevices(devices));
+  newlyLinkedWorkers.push(...seedWorkerLeadsFromDevices(devices, undefined, switchIndexWorkerLeads));
   persistedSessionIdsByDevice.clear();
   for (const device of devices) {
     if (!device.deviceId || isScopedPeer(device.deviceId)) continue;

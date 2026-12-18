@@ -3752,7 +3752,7 @@ const runtimePluginHost = createDesktopRuntimePluginHost({
   isGhostOwnerStampCurrent, findGhostForInstanceId,
   onRuntimeControlApplied: (id, sessionId) => recordAcceptedPluginUsage(id, 'control-point', 'automatic', sessionId),
   warmNodeWorker: (ghost) => getGhostNodeRuntimeBroker().warmOnDemand(ghost),
-  readRemoteSessionForSwitch: (sessionId) => readRemoteSessionSwitchSnapshot(sessionId),
+  readRemoteSessionForSwitch: readRemoteSessionSwitchSnapshot,
   remoteSources: () => ({
     locations: listGhostAgentLocations,
     remoteViews: readGhostAgentRemoteViews,
@@ -4334,6 +4334,7 @@ export function notifyGhostSessionEvent(
       const info = await isGhostEligibleSession(
         data.sessionId,
         kind === 'switched' ? 'session-switch' : 'default',
+        data.deviceId,
       );
       if (info.outcome !== 'eligible') {
         if (info.outcome === 'retry') onRetry();
@@ -4365,10 +4366,11 @@ const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
       readLocalSession: getSessionRowSnapshot,
       resolveLocalWorkerLead: async (workerSessionId) =>
         (await getTeamByWorkerSession(workerSessionId))?.leadSessionId ?? null,
+      localDeviceId: getDeviceId,
       readRemoteSession: readRemoteSessionSwitchSnapshot,
     }),
-  (sessionId, claim, releaseRaw) =>
-    notifyGhostSessionEvent('switched', { sessionId }, claim, releaseRaw),
+  (sessionId, claim, releaseRaw, _isCurrent, deviceId) =>
+    notifyGhostSessionEvent('switched', { sessionId, ...(deviceId ? { deviceId } : {}) }, claim, releaseRaw),
 );
 const ghostSessionFocusTracker = createGhostSessionFocusTracker(() => {});
 export function noteGhostSessionFocused(sessionId: string | null): void {

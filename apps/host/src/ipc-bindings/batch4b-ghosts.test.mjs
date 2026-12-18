@@ -827,8 +827,8 @@ test('session focus queued before a profile hold cannot publish after resume', a
 
 test('ghosts:session-focused dispatches did-session-switched for same-account remote sessions and normalizes remote workers', async (t) => {
   const fx = createFixture(t, {
-    isGhostEligibleSession: async (sessionId) => {
-      const remote = await readRemoteSessionSwitchSnapshot(sessionId);
+    isGhostEligibleSession: async (sessionId, _scope, deviceId) => {
+      const remote = await readRemoteSessionSwitchSnapshot(sessionId, deviceId);
       if (!remote) return { outcome: 'retry' };
       return isGhostSessionSwitchEligibleRow(remote)
         ? { outcome: 'eligible', agentKind: remote.agentKind, deviceId: remote.deviceId }
@@ -893,8 +893,8 @@ test('ghosts:session-focused dispatches did-session-switched for same-account re
 
 test('ghosts:session-focused dispatches did-session-switched for older remote sessions present only in switch-index', async (t) => {
   const fx = createFixture(t, {
-    isGhostEligibleSession: async (sessionId) => {
-      const remote = await readRemoteSessionSwitchSnapshot(sessionId);
+    isGhostEligibleSession: async (sessionId, _scope, deviceId) => {
+      const remote = await readRemoteSessionSwitchSnapshot(sessionId, deviceId);
       if (!remote) return { outcome: 'retry' };
       return isGhostSessionSwitchEligibleRow(remote)
         ? { outcome: 'eligible', agentKind: remote.agentKind, deviceId: remote.deviceId }
@@ -980,6 +980,12 @@ test('ghosts:session-focused dispatches did-session-switched for older remote se
   await mirrorCache.upsertRemoteSessionSwitchEntries(
     'peer-c',
     [
+      {
+        id: 'lead-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'lead',
+      },
       {
         id: 'dup-remote',
         status: 'active',

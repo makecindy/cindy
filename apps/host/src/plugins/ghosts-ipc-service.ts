@@ -130,6 +130,7 @@ export interface GhostMirrorsSnapshot {
 }
 
 export interface HostGhostsIpcServiceDeps {
+  localDeviceId?: () => string | null;
   getPlugins(): PluginRuntime | null;
   getMaker(): { getSession(id: string): { isTurnRunning(): boolean } | undefined | null } | null;
   getOwnerId(): string | null;
@@ -202,9 +203,10 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           readLocalSession: id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
           resolveLocalWorkerLead: async workerId => current() && isLatest()
             ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
-          readRemoteSession: async id => {
+          localDeviceId: deps.localDeviceId,
+          readRemoteSession: async (id, deviceId) => {
             if (!current() || !isLatest()) return null;
-            const row = await readRemoteSessionSwitchSnapshot(id);
+            const row = await readRemoteSessionSwitchSnapshot(id, deviceId);
             return current() && isLatest() ? row : null;
           },
         })
@@ -224,7 +226,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           await claim();
           return;
         }
-        const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
+        const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch', expectedDeviceId);
         if (!mayDeliver()) return;
         if (info.outcome !== 'eligible') {
           if (info.outcome === 'retry') releaseRaw();

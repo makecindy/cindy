@@ -2197,6 +2197,18 @@ describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引
     ).toEqual({ written: false, persistedIds: [], changedIds: [] });
   });
 
+  it('keeps a cross-device lead identity through index reload and partial focus updates', async () => {
+    const cache = rawCache(() => root);
+    const ctx = await cache.captureRemoteSessionSwitchWriteContext('dev-a');
+    const worker = { id: 'worker', status: 'active', source: 'desktop', orcaRole: 'worker' };
+    await cache.upsertRemoteSessionSwitchEntries('dev-a', [{
+      ...worker, orcaRemoteLead: { leadDeviceId: 'dev-b', leadSessionId: 'lead', workerLabel: 'w' },
+    }], ctx!, 'list');
+    await cache.upsertRemoteSessionSwitchEntries('dev-a', [worker], ctx!, 'focus');
+    const index = await cache.readRemoteSessionSwitchIndex();
+    expect(index[0]?.entries[0]).toMatchObject({ orcaLeadDeviceId: 'dev-b', orcaLeadSessionId: 'lead' });
+  });
+
   it('detail/focus 写入保留列表派生的 worker orcaLeadSessionId、仅 focus 刷新 focusedAt，并支持按 worker 查询补齐 lead', async () => {
     const c = rawCache(() => root);
     const ctx = await c.captureRemoteSessionSwitchWriteContext('dev-a');

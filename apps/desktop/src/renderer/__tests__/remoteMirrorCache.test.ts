@@ -2054,6 +2054,30 @@ describe('列表快照的采集口径', () => {
     expect(switchIndexListeners.size).toBe(0);
   });
 
+  it('keeps the verified worker mapping when a debounced session list still names the previous lead', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const unsubscribe = subscribeVerifiedRemoteSessions(vi.fn());
+    try {
+      getSessionList.mockResolvedValueOnce({
+        devices: [{ deviceId: 'dev-a', deviceName: 'A', sessions: [
+          { id: 'worker', orcaRole: 'worker', orcaLeadSessionId: 'old' },
+        ] }] as never[],
+        ownerToken: cachedOwnerToken,
+        accountCounter: cachedAccountCounter,
+        switchIndexWorkerLeads: { 'dev-a': { worker: 'new' } },
+      });
+      await readCachedSessionList();
+      emitSwitchIndexChanged({ deviceId: 'dev-a', upsertedIds: ['old'], changedIds: ['old'] });
+      expect(remoteSessionVerifiedVersion('worker')).toBe(0);
+      emitSwitchIndexChanged({ deviceId: 'dev-a', upsertedIds: ['new'], changedIds: ['new'] });
+      expect(remoteSessionVerifiedVersion('worker')).toBeGreaterThan(0);
+    } finally {
+      unsubscribe();
+      clearMirrorCacheAccountState();
+    }
+  });
+
   it('bumps dependent remote worker verified versions when their resolved lead arrives on another device', async () => {
     setDataOwnerGeneration('owner-a', 1);
     clearMirrorCacheAccountState();

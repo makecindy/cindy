@@ -72,6 +72,7 @@ export interface CachedRemoteSessionSwitchEntry {
   source: string | null;
   orcaRole: string | null;
   orcaLeadSessionId: string | null;
+  orcaLeadDeviceId?: string;
   agentKind?: string;
   activityAt: number;
   focusedAt?: number;
@@ -157,15 +158,21 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
     input.orcaLeadSessionId.length <= MAX_SWITCH_INDEX_ID_CHARS
   ) {
     orcaLeadSessionId = input.orcaLeadSessionId;
-  } else if (
+  }
+  let orcaLeadDeviceId: string | undefined;
+  if (
     (typeof input.orcaRemoteLead === 'string' &&
       input.orcaRemoteLead.length <= MAX_SWITCH_INDEX_REMOTE_LEAD_CHARS) ||
     isRecord(input.orcaRemoteLead)
   ) {
-    const parsedLead = parseOrcaRemoteLead(input.orcaRemoteLead)?.leadSessionId;
-    if (typeof parsedLead === 'string' && parsedLead.length > 0 && parsedLead.length <= MAX_SWITCH_INDEX_ID_CHARS) {
-      orcaLeadSessionId = parsedLead;
+    const lead = parseOrcaRemoteLead(input.orcaRemoteLead);
+    if (lead && (!orcaLeadSessionId || lead.leadSessionId === orcaLeadSessionId)) {
+      orcaLeadSessionId = lead.leadSessionId;
+      orcaLeadDeviceId = lead.leadDeviceId;
     }
+  } else if (orcaLeadSessionId && typeof input.orcaLeadDeviceId === 'string' &&
+    input.orcaLeadDeviceId.length <= MAX_SWITCH_INDEX_ID_CHARS) {
+    orcaLeadDeviceId = input.orcaLeadDeviceId;
   }
   const agentKind =
     typeof input.agentKind === 'string' &&
@@ -186,6 +193,7 @@ export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitc
     source,
     orcaRole,
     orcaLeadSessionId,
+    ...(orcaLeadDeviceId ? { orcaLeadDeviceId } : {}),
     ...(agentKind !== undefined ? { agentKind } : {}),
     activityAt,
     ...(focusedAt !== undefined ? { focusedAt } : {}),
@@ -201,6 +209,7 @@ function sameSwitchIndexMetadata(
     left.source === right.source &&
     left.orcaRole === right.orcaRole &&
     left.orcaLeadSessionId === right.orcaLeadSessionId &&
+    left.orcaLeadDeviceId === right.orcaLeadDeviceId &&
     left.agentKind === right.agentKind &&
     left.focusedAt === right.focusedAt
   );
@@ -297,6 +306,7 @@ function mergeSwitchIndexEntries(
       nextEntry = {
         ...prevStored,
         orcaLeadSessionId: hydratedLead,
+        ...(hydratedLead !== prevStored.orcaLeadSessionId && entry.orcaLeadDeviceId ? { orcaLeadDeviceId: entry.orcaLeadDeviceId } : {}),
         ...(nextFocusedAt !== undefined ? { focusedAt: nextFocusedAt } : {}),
       };
     } else {
@@ -317,6 +327,7 @@ function mergeSwitchIndexEntries(
       nextEntry = {
         ...entry,
         orcaLeadSessionId: preservedLead,
+        ...(preservedLead !== entry.orcaLeadSessionId && prevStored?.orcaLeadDeviceId ? { orcaLeadDeviceId: prevStored.orcaLeadDeviceId } : {}),
         ...(resolvedFocusedAt !== undefined ? { focusedAt: resolvedFocusedAt } : {}),
       };
       updatedSeqIds.add(entry.id);
@@ -1575,6 +1586,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         }
         const updated = [...existing];
         updated[idx] = { ...current, orcaLeadSessionId: leadId };
+        delete updated[idx].orcaLeadDeviceId;
         const fitted = fitSwitchIndexPayload(id, updated);
         const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
         await ensureDir(dir);
