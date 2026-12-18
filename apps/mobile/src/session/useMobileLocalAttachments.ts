@@ -78,7 +78,8 @@ async function deletePickerCacheCopies(uris: readonly string[], directory: 'Docu
 
 export interface UseMobileLocalAttachmentsResult {
   getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
-  beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
+  captureUploadSelection: () => ReadonlySet<string>;
+  beginOutboxAttachmentHandoff: (selection?: ReadonlySet<string>) => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
   getUploadedAttachmentId: (localId: string) => string | undefined;
@@ -99,7 +100,7 @@ export interface UseMobileLocalAttachmentsResult {
   retryPendingUpload: (localId: string) => void;
   discardAllPendingUploads: () => void;
   discardAllPendingUploadsForScopeChange: () => void;
-  waitForPendingUploads: () => Promise<{ failedCount: number; abandoned: boolean }>;
+  waitForPendingUploads: (selection?: ReadonlySet<string>) => Promise<{ failedCount: number; abandoned: boolean }>;
   claimActiveUploads: () => ReturnType<MobileLocalAttachmentUploadController['claimableTasks']>;
   releaseClaimedUploads: (localIds: readonly string[]) => void;
   waitForPastePlaceholdersSettled: () => Promise<void>;
@@ -126,9 +127,9 @@ export function useMobileLocalAttachments(
   };
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
-  const pastePlaceholderBatchesRef = useRef<number[]>([]);
+  const pastePlaceholderBatchesRef = useRef<{ count: number; includeIn?: Set<string> }[]>([]);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
+  const pastePlaceholderWaitersRef = useRef(new Map<() => void, ReadonlySet<string> | undefined>());
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const attachmentScopeGenerationRef = useRef(0);
@@ -140,12 +141,15 @@ export function useMobileLocalAttachments(
   );
 
   const getPastePlaceholderTotal = () =>
-    pastePlaceholderBatchesRef.current.reduce((sum, n) => sum + n, 0);
+    pastePlaceholderBatchesRef.current.reduce((sum, batch) => sum + batch.count, 0);
 
-  const flushPastePlaceholderWaiters = () => {
+  const flushPastePlaceholderWaiters = (completed?: ReadonlySet<string>) => {
     const waiters = pastePlaceholderWaitersRef.current;
-    pastePlaceholderWaitersRef.current = [];
-    for (const resolve of waiters) resolve();
+    for (const [resolve, selection] of waiters) {
+      if (completed && completed !== selection) continue;
+      waiters.delete(resolve);
+      resolve();
+    }
   };
 
   const syncPastePlaceholders = () => {
@@ -168,23 +172,27 @@ export function useMobileLocalAttachments(
     }
   };
 
-  const waitForPastePlaceholders = (): Promise<void> => {
-    if (getPastePlaceholderTotal() === 0) return Promise.resolve();
+  const waitForPastePlaceholders = (selection?: ReadonlySet<string>): Promise<void> => {
+    const first = pastePlaceholderBatchesRef.current[0];
+    if (!first || (selection && first.includeIn !== selection)) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      pastePlaceholderWaitersRef.current.push(resolve);
+      pastePlaceholderWaitersRef.current.set(resolve, selection);
     });
   };
 
   const beginPastePlaceholders = (count: number) => {
     if (count <= 0 || !isAttachmentScopeActive()) return;
-    pastePlaceholderBatchesRef.current.push(count);
+    pastePlaceholderBatchesRef.current.push({ count });
     setImageSelectionRevision((revision) => revision + 1);
     syncPastePlaceholders();
   };
 
   const shiftPastePlaceholderBatch = () => {
     if (pastePlaceholderBatchesRef.current.length === 0) return;
-    pastePlaceholderBatchesRef.current.shift();
+    const selection = pastePlaceholderBatchesRef.current.shift()?.includeIn;
+    if (selection && selection !== pastePlaceholderBatchesRef.current[0]?.includeIn) {
+      flushPastePlaceholderWaiters(selection);
+    }
     syncPastePlaceholders();
   };
 
@@ -289,9 +297,7 @@ export function useMobileLocalAttachments(
       clearTimeout(pastePlaceholderTimerRef.current);
       pastePlaceholderTimerRef.current = null;
     }
-    const waiters = pastePlaceholderWaitersRef.current;
-    pastePlaceholderWaitersRef.current = [];
-    for (const resolve of waiters) resolve();
+    flushPastePlaceholderWaiters();
   }, [controller]);
 
   const discardAllPendingUploadsForScopeChange = useCallback(() => {
@@ -304,7 +310,7 @@ export function useMobileLocalAttachments(
 
   const enqueueUploads = (
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
-    opts: { token: string | Promise<string | null> },
+    opts: { token: string | Promise<string | null>; includeIn?: Set<string> },
     replacesPastePlaceholder = false,
   ) => {
     if (!isAttachmentScopeActive()) {
@@ -349,11 +355,11 @@ export function useMobileLocalAttachments(
     flushPastePlaceholderWaiters();
   }, [controller]);
 
-  const waitForPendingUploadsInScope = async (): Promise<{ failedCount: number }> => {
+  const waitForPendingUploadsInScope = async (selection?: ReadonlySet<string>): Promise<{ failedCount: number }> => {
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
-    await waitForPastePlaceholders();
+    await waitForPastePlaceholders(selection);
     if (!isAttachmentScopeActive()) return { failedCount: 0 };
-    const result = await controller.waitForIdle();
+    const result = await controller.waitForIdle(selection);
     return isAttachmentScopeActive() ? result : { failedCount: 0 };
   };
 
@@ -538,6 +544,7 @@ export function useMobileLocalAttachments(
       return;
     }
     for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
+    const includeIn = pastePlaceholderBatchesRef.current[0]?.includeIn;
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
     shiftPastePlaceholderBatch();
     const claimed = claimAttachmentSlots();
@@ -567,7 +574,7 @@ export function useMobileLocalAttachments(
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,
         };
-      }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
+      }), { token: optionsRef.current.getAccessToken(), includeIn }, replacesPastePlaceholder);
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
     }
@@ -575,10 +582,15 @@ export function useMobileLocalAttachments(
 
   return {
     getUploadPreview: controller.claimableTasks,
-    beginOutboxAttachmentHandoff: async () => {
+    captureUploadSelection: () => {
+      const selection = new Set(controller.claimableTasks().map(task => task.localId));
+      for (const batch of pastePlaceholderBatchesRef.current) batch.includeIn = selection;
+      return selection;
+    },
+    beginOutboxAttachmentHandoff: async (selection) => {
       for (;;) {
-        await controller.waitForDelivering();
-        try { return controller.beginHandoff(); }
+        await controller.waitForDelivering(selection);
+        try { return controller.beginHandoff(selection); }
         catch (error) {
           if (!(error instanceof Error) || error.message !== 'ATTACHMENT_DELIVERING') throw error;
         }
@@ -630,8 +642,8 @@ export function useMobileLocalAttachments(
     },
     discardAllPendingUploads,
     discardAllPendingUploadsForScopeChange,
-    waitForPendingUploads: async () => ({
-      ...await waitForPendingUploadsInScope(),
+    waitForPendingUploads: async (selection) => ({
+      ...await waitForPendingUploadsInScope(selection),
       abandoned: disposedRef.current,
     }),
     claimActiveUploads: () => {

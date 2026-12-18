@@ -86,17 +86,17 @@ export interface MobileAttachmentHandoff {
 }
 
 export interface MobileLocalAttachmentUploadController {
-  beginHandoff(): MobileAttachmentHandoff;
+  beginHandoff(selection?: ReadonlySet<string>): MobileAttachmentHandoff;
   isRetainingUri(uri: string): boolean;
-  waitForDelivering(): Promise<void>;
+  waitForDelivering(selection?: ReadonlySet<string>): Promise<void>;
   enqueue(
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
-    opts: { token: string | Promise<string | null> },
+    opts: { token: string | Promise<string | null>; includeIn?: Set<string> },
   ): void;
   remove(localId: string): void;
   retry(localId: string, opts: { token: string | Promise<string | null> }): void;
   removeAll(): void;
-  waitForIdle(): Promise<{ failedCount: number }>;
+  waitForIdle(selection?: ReadonlySet<string>): Promise<{ failedCount: number }>;
   hasPending(): boolean;
   pendingCount(): number;
   claim(localIds: readonly string[]): void;
@@ -399,16 +399,20 @@ export function createMobileLocalAttachmentUploadController(
     }
   }
 
+  const selectedTasks = (selection?: ReadonlySet<string>) =>
+    [...tasks.values()].filter(task => !selection || selection.has(task.localId));
+
   return {
-    async waitForDelivering() {
-      await Promise.all([...tasks.values()].filter((task) => task.delivering).map((task) => task.outcome));
+    async waitForDelivering(selection) {
+      await Promise.all(selectedTasks(selection).filter((task) => task.delivering).map((task) => task.outcome));
     },
     isRetainingUri(uri) {
       return [...tasks.values()].some((task) => (task.handoff || task.adopted) && task.localUris.has(uri));
     },
-    beginHandoff() {
-      if ([...tasks.values()].some((task) => task.delivering)) throw new Error('ATTACHMENT_DELIVERING');
-      const captured = [...tasks.values()].filter((task) => !task.discarded && !task.claimed && !task.delivering);
+    beginHandoff(selection) {
+      const selected = selectedTasks(selection);
+      if (selected.some((task) => task.delivering)) throw new Error('ATTACHMENT_DELIVERING');
+      const captured = selected.filter((task) => !task.discarded && !task.claimed);
       for (const task of captured) {
         if (task.handoff) throw new Error('ATTACHMENT_HANDOFF_BUSY');
         let resolve!: () => void;
@@ -501,6 +505,7 @@ export function createMobileLocalAttachmentUploadController(
       for (const candidate of candidates) {
         seq += 1;
         const localId = `local-attachment-upload-${seq}`;
+        opts.includeIn?.add(localId);
         tasks.set(localId, {
           localId,
           candidate,
@@ -547,18 +552,11 @@ export function createMobileLocalAttachmentUploadController(
       notifyPending();
     },
 
-    async waitForIdle() {
+    async waitForIdle(selection) {
       for (;;) {
-        const snapshot = [...tasks.values()]
-          .filter((task) => !task.discarded && !task.claimed && task.state !== 'failed')
-          .map((task) => task.outcome);
-        if (snapshot.length === 0) {
-          let failedCount = 0;
-          for (const task of tasks.values()) {
-            if (!task.discarded && !task.claimed && task.state === 'failed') failedCount += 1;
-          }
-          return { failedCount };
-        }
+        const selected = selectedTasks(selection).filter(task => !task.discarded && !task.claimed);
+        const snapshot = selected.filter(task => task.state !== 'failed').map(task => task.outcome);
+        if (snapshot.length === 0) return { failedCount: selected.length };
         await Promise.all(snapshot);
       }
     },

@@ -430,6 +430,51 @@ describe('recent photos added together', () => {
   const photo = (name: string) => ({ id: name, uri: `ph://${name}`, filename: `${name}.jpg` }) as never;
   const finish = (name: string) => runtime.uploads.find((upload) => upload.name === `${name}.jpg`)!.resolve();
 
+  it('hands off only the uploads in the submitted group draft', async () => {
+    const harness = mount('group');
+    let handoff!: Awaited<ReturnType<UseMobileLocalAttachmentsResult['beginOutboxAttachmentHandoff']>>;
+    await act(async () => {
+      harness.first.enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' });
+      const selection = harness.first.captureUploadSelection();
+      const pending = harness.first.beginOutboxAttachmentHandoff(selection);
+      harness.first.enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' });
+      handoff = await pending;
+    });
+    expect((await handoff.prepare()).map(item => item.source.name)).toEqual(['first.png']);
+    act(() => handoff.release(true));
+    await act(async () => {
+      runtime.uploads.forEach(item => item.resolve());
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(vi.mocked(harness.options.onUploaded).mock.calls.map(([attachment]) => attachment.name)).toEqual(['next.png']);
+  });
+
+  it('waits for the submitted paste but not a later photo or a second paste', async () => {
+    const harness = mount('group');
+    act(() => harness.first.beginPastePlaceholders(1));
+    const selection = harness.first.captureUploadSelection();
+    const waiting = harness.first.waitForPendingUploads(selection);
+    await act(async () => {
+      harness.first.enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' });
+      harness.first.beginPastePlaceholders(1);
+      await harness.first.addPastedImages(['file:///cache/cindy-composer-paste-first.png']);
+      await flush();
+    });
+    const [, firstPaste] = harness.latest().pendingUploads;
+    expect([...selection]).toEqual([firstPaste.localId]);
+    await act(async () => {
+      runtime.uploads.find(item => item.name === firstPaste.name)!.resolve();
+      expect(await waiting).toEqual({ failedCount: 0, abandoned: false });
+    });
+    expect(harness.latest().pendingUploads.map(item => item.name)).toEqual(['next.png']);
+    expect(harness.latest().pastePlaceholderCount).toBe(1);
+    await act(async () => {
+      await harness.first.addPastedImages(['file:///cache/cindy-composer-paste-next.png']);
+      await flush();
+    });
+    expect([...selection]).toEqual([firstPaste.localId]);
+  });
+
   it('return to the picked order in the task and new-task composers', async () => {
     const harness = mount('session-a');
     let attachments: RemoteSerializedAttachment[] = [];

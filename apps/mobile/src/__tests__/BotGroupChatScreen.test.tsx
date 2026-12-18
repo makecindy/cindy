@@ -441,10 +441,20 @@ vi.mock('@/session/MobileComposerInputRow', () => ({
 vi.mock('@/session/useMobileLocalAttachments', () => ({
   useMobileLocalAttachments: (options: any) => {
     const [pendingUploads, setPending] = useState<any[]>([]);
-    h.local.options = options;
+    const uploadedIds = useRef(new Map<string, string>());
+    h.local.options = {
+      ...options,
+      onUploaded: (attachment: { id: string }, candidate: unknown, localId: string) => {
+        uploadedIds.current.set(localId, attachment.id);
+        options.onUploaded(attachment, candidate, localId);
+      },
+    };
     h.local.setPending = setPending;
     return {
       pendingUploads, pastePlaceholderCount: 0,
+      captureUploadSelection: () => new Set(pendingUploads.map(item => item.localId)),
+      hasPastePlaceholders: () => false,
+      getUploadedAttachmentId: (id: string) => uploadedIds.current.get(id),
       addImages: h.local.addImages, addDocument: h.local.addDocument, addPastedImages: h.local.addPastedImages,
       beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), enqueueUploads: h.local.enqueueUploads,
       removePendingUpload: h.local.removePendingUpload, retryPendingUpload: vi.fn(),
@@ -2705,6 +2715,35 @@ describe('group attachments', () => {
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
     expect(h.discarded).toEqual([]);
+  });
+
+  it('keeps a photo added after send with the next draft when it uploads first', async () => {
+    const first = uploaded('att-1', 'a.jpg');
+    const next = uploaded('att-2', 'b.jpg');
+    let finish!: () => void;
+    h.local.wait.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ failedCount: 0 });
+    }));
+    await render(group({ openPlan: null, supportsAttachments: true }));
+    await focusComposer();
+    await act(async () => {
+      h.row.onChangeText('First');
+      h.local.setPending([{ localId: 'l1', kind: 'image', previewUri: 'file:///a.jpg', name: 'a.jpg', size: 10 }]);
+    });
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+    await focusComposer();
+    await act(async () => {
+      h.row.onChangeText('Next');
+      h.local.options.onUploaded(next, { kind: 'image', uri: 'file:///b.jpg' }, 'l2');
+    });
+    await finishUpload(first);
+    await act(async () => finish());
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'First', attachments: [first] }));
+    expect(h.local.release).toHaveBeenCalledWith([first.id]);
+    expect(h.row.value).toBe('Next');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Next', attachments: [next] }));
   });
 
   it.each([false, true])('sends attachments without text and keeps them when the send fails (topic=%s)', async topic => {

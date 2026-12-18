@@ -380,6 +380,7 @@ export function BotGroupComposer({
       if (draftComposerOpen) setTopicComposerOpen(true);
       setTracked(draftTracked);
     };
+    const selection = tray.captureSendSelection();
     let release: (() => void) | null = null;
     let handoff: MobileAttachmentHandoff | null = null;
     let handoffCommitted = false;
@@ -387,26 +388,26 @@ export function BotGroupComposer({
       const canHandoffPendingUploads = supportsOutboxUploadHandoff
         && attachmentsSupported
         && typeof tray.beginOutboxAttachmentHandoff === 'function'
-        && tray.pastePlaceholderCount === 0
-        && tray.pendingUploads.length > 0
+        && !selection.hasPendingPaste
+        && selection.pending.size > 0
         && !tray.pendingUploads.some((item) => item.failed);
       let pendingUploads: PreparedOutboxAttachment[] = [];
       let attachments: RemoteSerializedAttachment[] = [];
       if (canHandoffPendingUploads) {
         setWaitingUploads(true);
-        handoff = await tray.beginOutboxAttachmentHandoff();
+        handoff = await tray.beginOutboxAttachmentHandoff(selection.pending);
         pendingUploads = await handoff.prepare();
         const discarded = await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) return;
-        attachments = [...tray.attachmentsRef.current];
+        attachments = selection.attachments();
       } else {
         setWaitingUploads(true);
-        const { failedCount, abandoned } = await tray.waitForPendingUploads();
+        const { failedCount, abandoned } = await tray.waitForPendingUploads(selection.pending);
         const discarded = abandoned || await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) return;
-        attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
+        attachments = attachmentsSupported ? selection.attachments() : [];
         if (failedCount > 0 || (!draftText && attachments.length === 0)) {
           restoreDraft();
           return;

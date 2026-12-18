@@ -73,6 +73,22 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     forget([id]);
   }, [forget]);
 
+  const captureSendSelection = () => {
+    const pending = local.captureUploadSelection();
+    const uploaded = new Set(attachmentsRef.current.map(item => item.id));
+    return {
+      pending,
+      hasPendingPaste: local.hasPastePlaceholders(),
+      attachments: () => {
+        for (const localId of pending) {
+          const id = local.getUploadedAttachmentId(localId);
+          if (id) uploaded.add(id);
+        }
+        return attachmentsRef.current.filter(item => uploaded.has(item.id));
+      },
+    };
+  };
+
   const clearSent = useCallback((ids: readonly string[]) => forget(ids), [forget]);
 
   const holdForSend = useCallback((ids: readonly string[]) => {
@@ -143,6 +159,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
   return {
     attachments,
     attachmentsRef,
+    captureSendSelection,
     previews,
     pendingUploads,
     pastePlaceholderCount: local.pastePlaceholderCount,
