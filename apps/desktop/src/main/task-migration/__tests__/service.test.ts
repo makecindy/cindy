@@ -1902,10 +1902,66 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
+    it('keeps cancellation busy only for the committing record until the source lock returns', async () => {
+      state.boundaryBusy = true;
+      const waiting = await startMove({ autoContinue: false });
+      const journal = migrationScope();
+      const file = path.join(journal.root, 'source-fork.lock');
+      const status = () => requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const rename = fs.rename;
+      const hold = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (from === file && String(to).startsWith(file + '.release-')) {
+          entered.resolve();
+          await finish.promise;
+        }
+        return rename(from, to);
+      });
+      try {
+        host.hasInputSince.mockResolvedValue(true);
+        state.boundaryBusy = false;
+        idle('fork');
+        await entered.promise;
+        expect(syncFs.existsSync(file)).toBe(true);
+        const old = journal.read('fork')!;
+        expect(old).toMatchObject({ stage: 'cancelled', id: waiting.targetSessionId });
+        const projected = await status();
+        await expect(requestTaskMigration({ action: 'retry', sessionId: 'fork' })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        await expect(startMove({ autoContinue: false })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        expect(journal.read('fork')).toEqual(old);
+        await state.context.run({ device: 'C' }, async () => {
+          migrationScope().save(old);
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        });
+        const original = state.dbs.get('A')!;
+        state.dbs.set('A', state.dbs.get('C')!);
+        try {
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        } finally { state.dbs.set('A', original); }
+        expect(projected).toMatchObject({ stage: 'cancelled', running: true });
+        expect(projected.cancellable).toBeUndefined();
+      } finally {
+        finish.resolve();
+        hold.mockRestore();
+        await vi.waitFor(() => expect(syncFs.existsSync(file)).toBe(false));
+      }
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
+      host.hasInputSince.mockResolvedValue(false);
+      const next = await startMove({ autoContinue: false });
+      expect(next.targetSessionId).not.toBe(waiting.targetSessionId);
+      expect(await moved()).toMatchObject({ targetSessionId: next.targetSessionId });
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
     it('keeps the task here when the user writes to it before the turn ends', async () => {
       state.boundaryBusy = true;
       await startMove({ autoContinue: true });
       host.hasInputSince.mockResolvedValue(true);
+      let duringCommit: ReturnType<typeof requestTaskMigration> | undefined;
+      host.patched.mockImplementationOnce(() => {
+        duringCommit = requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      });
       state.boundaryBusy = false;
       idle('fork');
       await vi.waitFor(async () =>
@@ -1913,6 +1969,8 @@ describe('resumable cross-computer copy', () => {
           { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
         ),
       );
+      expect(await duringCommit).toMatchObject({ stage: 'cancelled', running: true });
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
       expect(host.hasInputSince).toHaveBeenCalledWith(['fork'], expect.any(Number));
       expect(state.snapshot).not.toHaveBeenCalled();
       expect(readTaskMoveState('fork')).toBeNull();
