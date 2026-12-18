@@ -6,6 +6,9 @@ import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission } from '../../../../../packages/maker-core/src/handover-gate.js';
 import { Session } from '../../../../../packages/maker-core/src/session.js';
+import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { readPluginTaskConfig, writePluginTaskConfig } from '../../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { tx } from '../../../../desktop/src/main/localDb/worker/opHandlers/tx.js';
 import { PluginWriteAccessGate } from '../../../../desktop/src/main/maker-ipc/pluginWriteAccessGate.js';
 import { withSessionPermissionChange } from '../../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -23,7 +26,7 @@ function barrier() {
   return { waiting, release };
 }
 
-async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex') {
+async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex', observe = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm7-recovery-')));
   const occupancy = await acquireHostAdmission(root, {
     async verifyRetirement(profile) { assert.equal(profile, root); },
@@ -36,11 +39,12 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, permission_mode TEXT, status TEXT, plan_mode_enabled INTEGER,
     updated_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, source TEXT,
     remote_host_id TEXT, orca_role TEXT, agent_kind TEXT);
-    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT, revision INTEGER,
+      request_key TEXT, fingerprint TEXT, target_id TEXT, created_at INTEGER);
     CREATE TABLE messages(session_id TEXT, role TEXT);
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     INSERT INTO sessions VALUES ('task','ask','active',0,1,NULL,NULL,'plugin',NULL,NULL,'codex');
-    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1)`);
+    INSERT INTO plugin_task_requests VALUES ('task','plugin','create','{}',1,'key','fp','target',1)`);
   const saved = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
   const configFile = path.join(root, 'plugin-settings.json');
   fs.writeFileSync(configFile, JSON.stringify({ mode: 'ask', revision: 'cfg' }));
@@ -153,6 +157,7 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
     }
   };
   const call = (channel: typeof get | typeof retry) => invoke(channel, ['task'], context);
+  if (observe) assert.equal((await call(get)).available, true);
   return { db, reads: () => reads, state, runtime, saved, call, effects, change, session, checks, gate, key, identity };
 }
 
@@ -350,7 +355,7 @@ test('a later generation with an identical permission is not the original grant'
 
 for (const agent of ['claude-code', 'codex', 'pi', 'acp'] as const) {
   test('matches the live engine with its stored name for ' + agent, async t => {
-    const f = await fixture(t, agent);
+    const f = await fixture(t, agent, false);
     f.db.prepare('UPDATE sessions SET agent_kind = ?').run(agent === 'claude-code' ? 'cc' : agent);
     assert.equal((await f.call(get)).available, true);
     assert.equal((await f.call(retry)).granted, true);
@@ -395,3 +400,79 @@ for (const reason of ['navigation', 'retire', 'abort', 'caller', 'hold', 'instal
     assert.equal(f.effects.published, 0);
   });
 }
+
+for (const change of ['no observation', 'document', 'client', 'runtime', 'hold', 'receipt', 'session revision', 'permission generation']) {
+  test('cannot replay a previous window observation after ' + change, async t => {
+    const f = await fixture(t, 'codex', false);
+    if (change !== 'no observation') assert.equal((await f.call(get)).available, true);
+    if (change === 'document') f.change('navigation');
+    if (change === 'client' || change === 'runtime') f.change(change);
+    if (change === 'hold') f.change('hold');
+    if (change === 'receipt') f.db.exec("UPDATE plugin_task_requests SET fingerprint = 'replacement'");
+    if (change === 'session revision') f.change('revision');
+    if (change === 'permission generation') await f.session.setPermissionMode('ask');
+    await assert.rejects(f.call(retry), /Task permission request changed/);
+    assert.equal(f.effects.confirms, 0);
+    assert.deepEqual(f.effects.writes, []);
+    assert.equal(f.saved(), 'ask');
+  });
+}
+
+for (const field of ['fingerprint', 'payload', 'target_id', 'created_at', 'request_key']) {
+  test('same revision receipt substitution during confirmation rejects ' + field, async t => {
+    const f = await fixture(t);
+    f.state.atConfirm = async () => { f.db.prepare('UPDATE plugin_task_requests SET ' + field + ' = ?').run(field === 'created_at' ? 2 : '{"new":1}'); };
+    await assert.rejects(f.call(retry));
+    assert.equal(f.effects.confirms, 1);
+    assert.deepEqual(f.effects.dispatch, []);
+    assert.deepEqual(f.effects.writes, []);
+  });
+}
+
+test('lost delivery after a durable permission and preference grant cannot repeat either write', async t => {
+  const f = await fixture(t, 'codex', false);
+  configureUserDataDir(f.state.profile);
+  commitVolatileAppSession('cloud', 'A', true);
+  const file = ownerScopedUserDataPath('ghost-errand-prefs.json');
+  assert.ok(file.startsWith(f.state.profile + path.sep));
+  writePluginTaskConfig('plugin', { permissionMode: 'ask', model: 'fixture' });
+  const read = (id: string) => readPluginTaskConfig(id, { allowMigrate: false });
+  f.runtime.configuration = id => {
+    const config = read(id);
+    return { mode: config.permissionMode ?? 'ask', revision: JSON.stringify(config) };
+  };
+  const waits: number[] = [];
+  let writing = false;
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const wait = Atomics.wait;
+    t.mock.method(Atomics, 'wait', (array: Int32Array, index: number, value: number, timeout?: number) => {
+      const trace = writing && new Error().stack;
+      const before = performance.now();
+      const result = wait(array, index, value, timeout);
+      if (trace && trace.includes('test-slow-fs.ts') && trace.includes('override-settings-file.ts') && result === 'timed-out')
+        waits.push(performance.now() - before);
+      return result;
+    });
+  }
+  f.runtime.updateConfiguration = (id, mode, check) => {
+    const current = read(id);
+    check();
+    writing = true;
+    try { writePluginTaskConfig(id, { ...current, permissionMode: mode }); }
+    finally { writing = false; }
+    f.effects.configs++;
+  };
+  assert.equal((await f.call(get)).available, true);
+  f.state.afterPublish = () => f.change('caller');
+  await assert.rejects(f.call(retry));
+  assert.equal(f.checks.every(check => check()), false);
+  f.state.authorized = true;
+  assert.deepEqual(await f.call(retry), { granted: false, available: false });
+  assert.equal(f.saved(), 'acceptEdits');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).errand.plugin, { model: 'fixture', permissionMode: 'acceptEdits' });
+  assert.deepEqual(f.effects, { dispatch: ['acceptEdits'], writes: ['acceptEdits'], configs: 1, published: 1, confirms: 1 });
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    t.diagnostic(JSON.stringify({ op: 'plugin-pref', pid: process.pid, seed: process.env.CINDY_TEST_SLOW_FS_SEED, waits }));
+    if (Number(process.env.CINDY_TEST_SLOW_FS_MIN_MS) > 0) assert.ok(waits.some(ms => ms > 0));
+  }
+});

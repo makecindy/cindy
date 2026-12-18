@@ -8811,26 +8811,33 @@ export function registerMakerDocuments(writeMemory: typeof setProviderModelMemor
       typeof groupId === 'string' ? groupId : undefined, () => execute(botGroupChatServiceHolder?.chatServer));
   }
   function taskWindow(event: IpcMainInvokeEvent) {
-    const { assertCurrent } = capture(event);
+    const { assertCurrent } = capture(event, true);
+    const document = documents.get(event.sender);
     const prompt = getDeepLinkMainWindow();
     const target = prompt && documents.get(prompt.webContents);
-    return () => {
+    if (!document || !target || !prompt) throwIpcError('PERMISSION_DENIED', 'Task window unavailable');
+    return Object.assign(() => {
       assertCurrent();
-      if (!target || !prompt || prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
+      if (prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
         throwIpcError('PERMISSION_DENIED', 'Task window changed');
-    };
+    }, { document, target });
   }
   return { capture, room, taskWindow };
 }
 
-type RecoveryGuard = (() => void) & { verifyReceipt?: (revision: number) => Promise<void> };
+type RecoveryGuard = (() => void) & {
+  verifyReceipt?: (revision: number) => Promise<void>;
+  beforeRequest?: () => void;
+  confirmWindow?: BrowserWindow;
+};
 
 export function registerTaskWriteRecovery(
   documents: ReturnType<typeof registerMakerDocuments>, pluginWriteAccessGate: PluginWriteAccessGate,
   pluginWriteAccessIdentity: (id: string) => string, pluginTaskServiceForCurrentOwner: () => Pick<PluginTaskService, 'get'>,
   handlePluginTask: (plugin: string, request: PluginTaskRequest, explicit: boolean, check: RecoveryGuard) => Promise<unknown>,
 ) {
-  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean, checkWindow?: () => void) => {
+  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean,
+    checkWindow: ReturnType<typeof documents.taskWindow>) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
     assertTrustedAppRendererEvent(event);
     if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
@@ -8838,7 +8845,7 @@ export function registerTaskWriteRecovery(
     if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
     const frame = event.senderFrame;
     const assertCallerCurrent = () => {
-      checkWindow?.();
+      checkWindow();
       if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
       assertTrustedAppRendererEvent(event);
     };
@@ -8867,10 +8874,14 @@ export function registerTaskWriteRecovery(
       };
       await verifyReceipt(task.revision);
       check();
-      const mode = pluginWriteAccessGate.recoverable(JSON.stringify([receipt.pluginId, taskId]), identity);
-      if (!retry || !mode) return { granted: false, available: !!mode };
+      const recovery = pluginWriteAccessGate.windowRecovery(JSON.stringify([receipt.pluginId, taskId]), identity, {
+        document: checkWindow.document, bindings: [owner, checkWindow.target], receipt: original,
+        revision: task.revision, generation: [task.permissionMode, task.status, Number(task.planModeEnabled)],
+      }, retry);
+      if (!retry || !recovery) return { granted: false, available: !!recovery };
+      const { mode, beforeRequest } = recovery;
       const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
-        true, Object.assign(check, { verifyReceipt })) as {granted: boolean};
+        true, Object.assign(check, { verifyReceipt, beforeRequest, confirmWindow: checkWindow.document.win })) as {granted: boolean};
       check();
       return { granted: result.granted, available: !result.granted, mode };
     } catch {
@@ -19405,6 +19416,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         try {
           await withSessionRestartLock(task.taskId, assertIdle);
           assertRequestCurrent();
+          if (explicitWriteAccess) assertCallerCurrent.beforeRequest?.();
           return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
           assertRequestCurrent();
           const copy = mode === 'bypassPermissions'
@@ -19420,7 +19432,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 allow: t('pluginTaskWriteAccess.allow'),
                 cancel: t('pluginTaskWriteAccess.cancel'),
               })
-            : await confirmInWindow(getDeepLinkMainWindow(), {
+            : await confirmInWindow(assertCallerCurrent.confirmWindow ?? getDeepLinkMainWindow(), {
                 title: t(copy.title),
                 message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
                 detail: t(copy.detail),
