@@ -3010,6 +3010,62 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it.each(['saved', 'archived', 'closed', 'owner changed'] as const)('scopes append identity replies to the live roster (%s)', async (scenario) => {
+    const leadSessionId = 'identity-lead';
+    const member: WorkerInfo = {
+      workerId: 'identity-worker', sessionId: 'identity-task', teamId: 'team', leadSessionId,
+      role: 'developer', label: 'developer', agent: 'codex', model: 'nova-pro', effort: 'low',
+      status: 'running', focused: false, idleSince: null,
+    };
+    const teammate: WorkerInfo = { ...member, workerId: 'teammate', sessionId: 'teammate-task', role: 'tester', label: 'tester' };
+    const reply = Promise.withResolvers<{ ok: true; workerId: string; role: string; label: string }>();
+    const updateWorker = vi.fn(() => reply.promise);
+    (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { orcaWorkflows: { updateWorker } } };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [member, teammate], hardLimit: 8 }))
+      .mockResolvedValueOnce({ status: 'applied', workers: [member, teammate], hardLimit: 8 })
+      .mockResolvedValueOnce({
+        status: 'applied',
+        workers: scenario === 'archived' ? [teammate] : [{ ...member, role: 'release', label: 'layout' }, teammate],
+        hardLimit: 8,
+      });
+    let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      return null;
+    }
+    const rendered = render(<Harness />);
+    await act(async () => { await view.openCreate('team'); });
+    expect(view!.dialog.appendTeam?.occupiedLabels).toEqual(['developer', 'tester']);
+    let pending: Promise<unknown>;
+    act(() => { pending = view!.dialog.appendMemberEdit!('identity-worker', { role: 'release', label: 'layout' }); });
+    expect(updateWorker).toHaveBeenCalledExactlyOnceWith({ leadSessionId, workerId: 'identity-worker', role: 'release', label: 'layout' });
+
+    if (scenario === 'closed') act(() => view!.dialog.onClose());
+    if (scenario === 'owner changed') {
+      setDataOwnerGeneration('identity-other-owner');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      rendered.rerender(<Harness />);
+    }
+    await act(async () => {
+      reply.resolve({ ok: true, workerId: 'identity-worker', role: 'release', label: 'layout' });
+      expect(await pending!).toBe(scenario === 'saved' ? true : undefined);
+    });
+    if (scenario === 'saved') {
+      expect(view!.dialog.appendTeam?.occupiedLabels).toEqual(['layout', 'tester']);
+      expect(view!.dialog.appendTeam?.existingMembers[0]?.identity).toMatchObject({ role: 'release', label: 'layout' });
+      expect(view!.dialog.appendTeam?.id).toBe('team');
+    } else if (scenario === 'archived') {
+      expect(view!.dialog.appendTeam?.existingMembers.map(worker => worker.id)).toEqual(['teammate']);
+      expect(view!.dialog.appendTeam?.occupiedLabels).not.toContain('layout');
+    } else {
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(view!.dialog.appendTeam).toBeUndefined();
+    }
+  });
+
   it('shows a refusal when the single-member queue cannot start without bypassing it', async () => {
     const onCreate = vi.fn();
     const onSingleSubmit = vi.fn(() => false);
@@ -5990,13 +6046,13 @@ describe('CreateWorkerPopover', () => {
     />);
 
     await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
-    const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
-    expect(append.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' }).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.appendMembers' })).toBeNull();
     const existing = screen.getByText('Existing member').closest('[data-existing-team-member]') as HTMLElement;
     expect(within(existing).getByText('Catalog model · effortLevels.high')).toBeTruthy();
     expect(within(existing).getByText('repo').title).toBe('/projects/repo');
     expect(screen.getByText('unknown-model')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Existing member' })).toBeNull();
+    expect(within(existing).getByRole('button', { name: 'Existing member' }).getAttribute('aria-pressed')).toBe('false');
     await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
     if (!inherited) {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
@@ -6007,6 +6063,7 @@ describe('CreateWorkerPopover', () => {
       await user.click(selector);
       expect(selector.dataset.mode).toBe('bypassPermissions');
     }
+    const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
     await waitFor(() => expect(append.disabled).toBe(false));
     await user.click(append);
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());

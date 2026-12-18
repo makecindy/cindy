@@ -16,6 +16,7 @@ import {
   useLayoutEffect,
   useCallback,
   type ReactNode,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   type WheelEvent,
 } from 'react';
@@ -755,7 +756,7 @@ export interface RolePillDropdownProps {
   activeWorkerCount: number;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  onEditWorker?: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   clearAttentionWhenVisible?: boolean;
   className?: string;
 }
@@ -845,7 +846,7 @@ function WorkerLayoutMenu({
   selectedWorkerId: string | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  onEditWorker?: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
@@ -1119,6 +1120,7 @@ function WorkerTab({
   onOpenChange,
   onSelect,
   onArchive,
+  onEdit,
 }: {
   worker: WorkerInfo;
   workers: readonly WorkerInfo[];
@@ -1130,11 +1132,14 @@ function WorkerTab({
   onOpenChange: (open: boolean) => void;
   onSelect: () => void;
   onArchive: () => void;
+  onEdit?: (restoreFocus: () => void) => void;
 }) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const archiveRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const copyRef = useRef<HTMLButtonElement>(null);
   const openTimer = useRef<number | null>(null);
   const closeTimer = useRef<number | null>(null);
   const triggerHovered = useRef(false);
@@ -1145,6 +1150,7 @@ function WorkerTab({
   const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
     ? worker.label : null;
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
+  const editLabel = t('orca.rolePill.editWorkerAria', { name: identity.name });
   const copyLabel = t('orca.rolePill.copyIdentifier');
   const isError = attentionKind === 'error';
   const unreachable = worker.executionDevice?.reachable === false;
@@ -1181,14 +1187,30 @@ function WorkerTab({
     onOpenChange(false);
   }
 
+  function focusTrigger() {
+    returningFocus.current = true;
+    triggerRef.current?.focus({ preventScroll: true });
+    returningFocus.current = false;
+  }
+
   function closeDetailsOnEscape(event: KeyboardEvent) {
     event.preventDefault();
-    if (cardRef.current?.contains(document.activeElement)) {
-      returningFocus.current = true;
-      triggerRef.current?.focus();
-      returningFocus.current = false;
-    }
+    if (cardRef.current?.contains(document.activeElement)) focusTrigger();
     closeDetails();
+  }
+
+  function leaveDetailsOnTab(event: ReactKeyboardEvent<HTMLButtonElement>, next: HTMLButtonElement | null) {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (next) {
+      next.focus();
+    } else if (event.shiftKey) {
+      focusTrigger();
+    } else {
+      archiveRef.current?.focus();
+      closeDetails();
+    }
   }
 
   return (
@@ -1238,10 +1260,10 @@ function WorkerTab({
             }}
             onBlur={scheduleClose}
             onKeyDown={(event) => {
-              const copy = cardRef.current?.querySelector<HTMLButtonElement>('button');
-              if (event.key === 'Tab' && !event.shiftKey && copy) {
+              const firstAction = editRef.current ?? copyRef.current;
+              if (event.key === 'Tab' && !event.shiftKey && firstAction) {
                 event.preventDefault();
-                copy.focus();
+                firstAction.focus();
               }
             }}
             onClick={onSelect}
@@ -1304,19 +1326,24 @@ function WorkerTab({
           scheduleClose();
         }}
         onBlur={scheduleClose}
-        onKeyDown={(event) => {
-          if (event.key !== 'Tab' || !(event.target instanceof HTMLButtonElement)) return;
-          event.preventDefault();
-          if (event.shiftKey) triggerRef.current?.focus();
-          else {
-            archiveRef.current?.focus();
-            closeDetails();
-          }
-        }}
       >
         <div className="flex min-w-0 items-center gap-1.5 text-12 leading-[1.45] text-[var(--text-secondary)]">
           <WorkerAvatar worker={worker} isError={isError && !unreachable} statusLabel={status} />
           <WorkerAttentionDot kind={attentionKind} />
+          {onEdit && <Tip text={t('orca.teamView.existingEdit.editAction')} contentClassName={WORKER_ACTION_TIP_CLASS}
+            onEscapeKeyDown={closeDetailsOnEscape}>
+            <Button type="button" size="sm" variant="secondary" tone="quiet" className="-my-1.5 ms-auto size-7 shrink-0 px-0"
+              ref={editRef}
+              aria-label={editLabel}
+              onKeyDown={(event) => leaveDetailsOnTab(event, event.shiftKey ? null : copyRef.current)}
+              onClick={() => {
+                focusTrigger();
+                closeDetails();
+                onEdit(focusTrigger);
+              }}>
+              <Pencil size={14} aria-hidden />
+            </Button>
+          </Tip>}
         </div>
         <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
           {identity.name}
@@ -1337,7 +1364,9 @@ function WorkerTab({
                     size="sm"
                     tone="quiet"
                     className="-my-[5px] w-7 px-0"
+                    ref={copyRef}
                     aria-label={copyLabel}
+                    onKeyDown={(event) => leaveDetailsOnTab(event, event.shiftKey ? editRef.current : null)}
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(label);
@@ -1365,6 +1394,7 @@ function WorkerTabsList({
   selectedWorkerId,
   onSwitchFocus,
   onArchiveWorker,
+  onEditWorker,
   onReorder,
   clearAttentionWhenVisible = true,
 }: {
@@ -1373,6 +1403,7 @@ function WorkerTabsList({
   selectedWorkerId: string | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
@@ -1519,6 +1550,7 @@ function WorkerTabsList({
                 )}
                 onSelect={() => onSwitchFocus(worker.workerId)}
                 onArchive={() => void requestArchiveWorker(worker)}
+                onEdit={onEditWorker && (restoreFocus => onEditWorker(worker.workerId, restoreFocus))}
               />
             );
           }}
@@ -1677,6 +1709,7 @@ function WorkerListToolbarContent({
             selectedWorkerId={selectedWorkerId}
             onSwitchFocus={onSwitchFocus}
             onArchiveWorker={onArchiveWorker}
+            onEditWorker={onEditWorker}
             clearAttentionWhenVisible={clearAttentionWhenVisible}
           />
         </>
