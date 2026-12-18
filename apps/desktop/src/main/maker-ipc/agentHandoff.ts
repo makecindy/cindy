@@ -329,7 +329,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
   return name ? { kind, name } : null;
 }
 
-function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
+export function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
   const record = asRecord(parseJsonObjectString(content));
   if (!record) return '';
   const images = Array.isArray(record.images) ? record.images.map(item => attachmentRef(item, 'image')) : [];
@@ -1378,6 +1378,15 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
 }
 
+function latestDirectAttachmentOnlyIndex(entries: ReplayEntry[]): number {
+  const index = entries.findLastIndex(entry => {
+    const source = entry.record?.budgetClass;
+    return isUserReplayRole(entry.role) && source !== undefined && source !== 'background';
+  });
+  const record = entries[index]?.record;
+  return record?.marker && !record.text ? index : -1;
+}
+
 function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
   const latest = new Map<string, number>();
   const repeats = new Map<number, number>();
@@ -1507,7 +1516,18 @@ function selectReplay(
   for (const [index, entry] of entries.entries()) {
     if (isUserReplayRole(entry.role)) users.push(index);
   }
+  const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+  const attachmentRecord = entries[attachmentIndex]?.record;
+  const resetUserSelection = () => {
+    selected.fill(undefined);
+    remChars = emptyChars;
+    remUnits = emptyUnits;
+    remBytes = emptyBytes;
+    if (attachmentRecord) keep(attachmentIndex, replayLine(attachmentRecord));
+  };
+  resetUserSelection();
   for (const index of users) {
+    if (selected[index] !== undefined) continue;
     const record = entries[index]!.record!;
     keep(index, replayLine(record, record.text, false));
   }
@@ -1516,10 +1536,7 @@ function selectReplay(
   let recentToolReserveUnits = 0;
   let recentToolReserveBytes = 0;
   if (userOverflow) {
-    selected.fill(undefined);
-    remChars = emptyChars;
-    remUnits = emptyUnits;
-    remBytes = emptyBytes;
+    resetUserSelection();
     const newestFirst = [...users].reverse();
     if (prioritizeSources) {
       let priority: { index: number; text: string; scoped: boolean } | undefined;
@@ -1532,16 +1549,14 @@ function selectReplay(
         if (!priority || report === undefined) continue;
         const record = entries[priority.index]!.record!;
         const scoped = priority.scoped;
-        const line = replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
+        const line = selected[priority.index]?.line
+          ?? replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
         const latest = entries[report]!.record!;
         const retained = latest.reportReference ? keep(report, replayLine(latest, latest.reportReference, false)) : keepExcerpt(report, 24);
         if (retained && keep(priority.index, line)) {
           if (scoped) scopedExcerpt = priority.index;
         } else {
-          selected[report] = undefined;
-          remChars = emptyChars;
-          remUnits = emptyUnits;
-          remBytes = emptyBytes;
+          resetUserSelection();
         }
         break;
       }
@@ -1594,6 +1609,9 @@ function selectReplay(
     recentToolReserveUnits = Math.floor(outcomeReserveUnits * 0.75);
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
+
+  const keptAttachment = attachmentRecord !== undefined && selected[attachmentIndex] !== undefined
+    && keep(attachmentIndex, replayLine(attachmentRecord));
 
   for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
 
@@ -1659,7 +1677,7 @@ function selectReplay(
       const marker = entries[index]?.record?.marker;
       if (marker) {
         markerPositions.set(index, lines.length);
-        markers.push({ index: lines.length, marker });
+        if (!keptAttachment || index !== attachmentIndex) markers.push({ index: lines.length, marker });
       }
       lines.push(entry.line);
     } else if (!inGap) {
@@ -1916,17 +1934,14 @@ function buildHandoffJointBudget(
           unitLimit - tokenUnits(base),
           byteLimit - utf8Bytes(base),
         );
-        const withMarkers = render(lines, sqlTruncated || !markersAllFit);
-        if (fitsAll(withMarkers)) {
+        const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+        if (!sqlTruncated || attachmentIndex < 0 || lines[attachmentIndex]!.endsWith(entries[attachmentIndex]!.record!.marker!)) {
+          const withMarkers = render(lines, sqlTruncated || !markersAllFit);
           return {
-            handoff: withMarkers,
+            handoff: fitsAll(withMarkers) ? withMarkers : render(lines, sqlTruncated),
             handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
           };
         }
-        return {
-          handoff: render(lines, sqlTruncated),
-          handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
-        };
       }
     }
   }
