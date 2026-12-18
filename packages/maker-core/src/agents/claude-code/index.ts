@@ -901,6 +901,7 @@ const CAPABILITIES: Capabilities = {
 export class ClaudeCodeAgent extends BaseAgent {
   readonly kind = 'claude-code' as const;
   readonly capabilities: Capabilities;
+  private readonly checkoutProcessExits = new WeakMap<NonNullable<StartSessionOptions['imProjectQuery']>, Set<Promise<void>>>();
 
   constructor(deps: AgentDeps) {
     super(deps);
@@ -2973,8 +2974,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     let replayableUserInput: SdkUserInput | null = null;
     let lastSendTitle: string | undefined;
     let closed = false;
-    const waitForCheckoutProcessExit = Boolean(imQuery?.snapshot && !opts.remoteHostId);
-    const checkoutProcessExits = new Set<Promise<void>>();
+    const checkoutQuery = imQuery?.snapshot && !opts.remoteHostId ? imQuery : undefined;
+    const checkoutProcessExits = (checkoutQuery && this.checkoutProcessExits.get(checkoutQuery)) ?? new Set<Promise<void>>();
+    if (checkoutQuery) this.checkoutProcessExits.set(checkoutQuery, checkoutProcessExits);
     async function waitForLocalCheckoutProcesses(): Promise<void> {
       if (checkoutProcessExits.size === 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4050,11 +4052,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           env: appliedMidConversationSystemFallback
             ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
             : env,
-          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || waitForCheckoutProcessExit
+          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || checkoutQuery
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
-                  if (waitForCheckoutProcessExit && closed) throw new Error('Claude checkout session is closed');
-                  const checkoutExit = waitForCheckoutProcessExit ? Promise.withResolvers<void>() : undefined;
+                  if (checkoutQuery && closed) throw new Error('Claude checkout session is closed');
+                  const checkoutExit = checkoutQuery ? Promise.withResolvers<void>() : undefined;
                   if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
                     recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
                   }
