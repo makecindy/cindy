@@ -34,13 +34,16 @@ vi.mock('lucide-react-native', async () => {
   return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({ os: 'ios', invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
 vi.mock("react-native", () => {
   const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
     createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
   return {
     View,
     KeyboardAvoidingView: View,
+    ScrollView: ({ children, style, keyboardShouldPersistTaps }: {
+      children?: ReactNode; style?: { flexGrow?: number }; keyboardShouldPersistTaps?: string;
+    }) => createElement("div", { 'data-keyboard-taps': keyboardShouldPersistTaps, 'data-grow': style?.flexGrow }, children),
     ActivityIndicator: () => createElement("span", { role: "progressbar" }),
     Pressable: ({
       children,
@@ -78,7 +81,7 @@ vi.mock("react-native", () => {
       children?: ReactNode;
       visible: boolean;
     }) => (visible ? createElement("div", {}, children) : null),
-    Platform: { OS: "ios" },
+    Platform: { get OS() { return h.os; } },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1, absoluteFill: {} },
     AppState: {
@@ -150,6 +153,7 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   vi.useRealTimers();
+  h.os = 'ios';
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
@@ -158,6 +162,42 @@ afterEach(() => {
 });
 it('shows desktop card text as plain text without its Markdown escapes', () => {
   expect(pluginCardPlainText('\\#7290 feat\\(mobile\\): a\\_b \\*c\\* 5\\.5\ncindy\\-demo/web \\\\ \\[x\\]')).toBe('#7290 feat(mobile): a_b *c* 5.5\ncindy-demo/web \\ [x]');
+});
+
+it.each(['android', 'ios'])('keeps multiline plugin prompts and actions together on %s', async os => {
+  h.os = os;
+  h.invoke.mockResolvedValue({ result: { pageId: 'page', confirms: [] } });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const open = () => container.querySelector<HTMLButtonElement>('[aria-label="Add a note"]')!.click();
+  const action = (label: string) => [...container.querySelectorAll('button')].find(button => button.textContent === label)!;
+  const writes = () => h.invoke.mock.calls.map(call => call[2][0]).filter(request => request.collectionId === 'plugin-results');
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 'session', callId: 'note', text: 'Notes',
+    data: { pluginId: 'notes', revision: '1', items: [{ id: 'note', label: 'Add a note', prompt: 'Note', disabled: false }] },
+  })));
+  await act(async () => open());
+  expect(action('plugins.confirm').disabled).toBe(true);
+  await act(async () => action('plugins.cancel').click());
+  expect(container.querySelector('textarea')).toBeNull();
+  expect(writes()).toEqual([]);
+  await act(async () => open());
+  const field = container.querySelector('textarea')!;
+  const note = '一行笔记\n'.repeat(12).trim();
+  await act(async () => {
+    field.value = note;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const viewport = field.closest('[data-keyboard-taps]');
+  if (os === 'android') {
+    expect(viewport?.getAttribute('data-keyboard-taps')).toBe('handled');
+    expect(viewport?.getAttribute('data-grow')).toBe('0');
+    expect(viewport?.contains(action('plugins.cancel'))).toBe(true);
+    expect(viewport?.contains(action('plugins.confirm'))).toBe(true);
+  } else expect(viewport).toBeNull();
+  await act(async () => action('plugins.confirm').click());
+  expect(writes()).toMatchObject([{ actionId: 'note', input: { prompt: note } }]);
+  expect(container.querySelector('textarea')).toBeNull();
 });
 
 describe("rich plugin card hints", () => {

@@ -30,6 +30,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   View,
@@ -857,6 +858,8 @@ function CardControls({
       {subject ? <Text numberOfLines={1} style={[styles.note, styles.deletedSubject]}>· {subject}</Text> : null}
     </View>;
   }
+  const scrollPrompt = Platform.OS === "android" && !!prompt && !confirm;
+  const Dialog = scrollPrompt ? ScrollView : View;
   return (
     <View style={[styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
@@ -1443,7 +1446,11 @@ function CardControls({
           behavior={Platform.OS === "ios" ? "padding" : undefined}
           style={styles.scrim}
         >
-          <View style={styles.dialog} accessibilityViewIsModal>
+          <Dialog
+            accessibilityViewIsModal
+            style={scrollPrompt ? styles.dialogScroll : styles.dialog}
+            {...(scrollPrompt ? { contentContainerStyle: styles.dialog, keyboardShouldPersistTaps: "handled" as const } : {})}
+          >
             <Text style={styles.title}>{confirm?.title ?? prompt?.label}</Text>
             {confirm ? (
               <Text style={styles.body}>{confirm.body}</Text>
@@ -1493,7 +1500,7 @@ function CardControls({
                 );
               })()}
             </View>
-          </View>
+          </Dialog>
         </KeyboardAvoidingView>
       </Modal>
     </View>
@@ -1820,6 +1827,14 @@ const makeStyles = (c: ThemeColors) =>
       justifyContent: "center",
       padding: spacing.lg,
       backgroundColor: c.overlay,
+    },
+    dialogScroll: {
+      width: "100%",
+      maxWidth: 420,
+      maxHeight: "100%",
+      flexGrow: 0,
+      flexShrink: 1,
+      borderRadius: radius.container,
     },
     dialog: {
       backgroundColor: c.surfaceElevated,
