@@ -196,8 +196,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
-  // 右组不参与边组停放：伙伴核验期间若右组仍有可用的全局 mainView 页签，
-  // 继续把右栏标记为可用；是否展开仍由 MainLayout 的收起状态决定，不会打开已收起的右栏。
-  return globalViewGroups.has('right') ||
-    (companionVerificationPending && mainViewGroups.has('right'));
+  const retainRightMainViewDuringVerification =
+    companionVerificationPending && mainViewGroups.has('right');
+  return globalViewGroups.has('right') || retainRightMainViewDuringVerification;
 }

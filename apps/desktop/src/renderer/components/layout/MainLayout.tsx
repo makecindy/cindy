@@ -1270,7 +1270,6 @@ function MainLayoutContent() {
     isPartnerSession:
       rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
   });
-  // 伙伴核验期间会话登记会临时注销；保留核验前右栏的作用域，避免保留显示时宽度跳变。
   const retainedRightTabsWidthScopeRef = useRef(liveRightTabsWidthScope);
   if (rightSidebarSessionId !== null) {
     retainedRightTabsWidthScopeRef.current = liveRightTabsWidthScope;
