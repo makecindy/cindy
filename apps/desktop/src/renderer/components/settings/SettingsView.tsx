@@ -477,6 +477,8 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    unattendedService: window.electronAPI?.unattendedService
+      ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,
     officialWecomVisible,
     officialDingtalkVisible,
