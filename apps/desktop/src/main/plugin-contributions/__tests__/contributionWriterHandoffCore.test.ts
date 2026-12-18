@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { contributionHandoffMessage, contributionJournalDigest, type ContributionHandoffReceipt } from '../contributionHandoffProofCore';
 import { createContributionWriterHandoff, type ContributionHandoffWindow } from '../contributionWriterHandoffCore';
 
@@ -109,4 +109,70 @@ it('releases after a Host exit only for the receipt instance, and an unreadable 
   expect(corrupt.handback({ version: 1, handoffId: 'handoff-1', instance: 'host-1', drained: true })).toBe(false);
   expect(corrupt.hostExited()).toBe(true);
   corrupt.enter()();
+});
+
+it.each([
+  ['the receipt Host exits', 'host-1'],
+  ['an unnamed Host exit arrives', undefined],
+])('%s while an accepted write drains: the late seal never persists', async (_label, exited) => {
+  const handoff = createContributionWriterHandoff(ports());
+  const leave = handoff.enter();
+  const sealing = handoff.seal(window(), account, challenge).then(() => 'sealed', (error: Error) => error.message);
+  expect(handoff.hostExited(exited)).toBe(true);
+  expect(() => handoff.enter()).toThrow('Contribution writes moved to the execution Host');
+  leave();
+  expect(await sealing).toMatch(/The execution Host exited before the writer handoff$/);
+  expect(fs.existsSync(ports().markerFile())).toBe(false);
+  expect(handoff.current()).toEqual({ state: 'open', receipt: null });
+  expect(createContributionWriterHandoff(ports()).current().state).toBe('open');
+  handoff.enter()();
+  const successor = await handoff.seal(window(), account, challenge);
+  expect(handoff.current()).toEqual({ state: 'sealed', receipt: successor });
+});
+
+it('another Host exiting during the drain leaves the seal to the receipt Host', async () => {
+  const handoff = createContributionWriterHandoff(ports());
+  const leave = handoff.enter();
+  const sealing = handoff.seal(window(), account, challenge);
+  expect(handoff.hostExited('host-2')).toBe(false);
+  leave();
+  const receipt = await sealing;
+  expect(createContributionWriterHandoff(ports()).current()).toEqual({ state: 'sealed', receipt });
+});
+
+it('flushes the journal through a write-capable handle to the same file without creating or truncating it', async () => {
+  writeJournal([{ operationId: 'accepted' }]);
+  const file = ports().journalFile();
+  const before = fs.readFileSync(file);
+  const opened: Array<{ target: string; flags: unknown }> = [];
+  const open = fs.openSync;
+  const spy = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode) => {
+    opened.push({ target: String(target), flags });
+    return open(target, flags ?? 'r', mode);
+  }) as typeof fs.openSync);
+  try {
+    await createContributionWriterHandoff(ports()).seal(window(), account, challenge);
+  } finally { spy.mockRestore(); }
+  const journal = opened.find(entry => entry.target === file)!;
+  expect(typeof journal.flags).toBe('number');
+  expect((journal.flags as number) & (fs.constants.O_RDWR | fs.constants.O_WRONLY)).not.toBe(0);
+  expect((journal.flags as number) & (fs.constants.O_CREAT | fs.constants.O_TRUNC)).toBe(0);
+  expect(fs.readFileSync(file).equals(before)).toBe(true);
+});
+
+it('refuses to seal over a journal that is not a regular file, and over a failed journal flush', async () => {
+  const file = ports().journalFile();
+  fs.mkdirSync(file, { recursive: true });
+  const handoff = createContributionWriterHandoff(ports());
+  await expect(handoff.seal(window(), account, challenge)).rejects.toThrow('Invalid journal');
+  fs.rmSync(file, { recursive: true });
+  writeJournal([{ operationId: 'accepted' }]);
+  const spy = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('flush failed'), { code: 'EIO' });
+  });
+  try {
+    await expect(handoff.seal(window(), account, challenge)).rejects.toThrow('flush failed');
+  } finally { spy.mockRestore(); }
+  expect(fs.existsSync(ports().markerFile())).toBe(false);
+  expect(handoff.current().state).toBe('open');
 });

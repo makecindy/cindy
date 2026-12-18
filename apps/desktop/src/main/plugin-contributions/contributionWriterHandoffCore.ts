@@ -37,6 +37,7 @@ export interface ContributionWriterGate {
 export function createContributionWriterHandoff(ports: ContributionWriterHandoffPorts) {
   let state: ContributionWriterState | undefined;
   let receipt: ContributionHandoffReceipt | null = null;
+  let sealing: { instance: string; exited: boolean } | null = null;
   const active = new Set<Promise<void>>();
 
   function restore(): ContributionWriterState {
@@ -82,8 +83,11 @@ export function createContributionWriterHandoff(ports: ContributionWriterHandoff
     window.assertCurrent();
     const bound = contributionHandoffBindingSchema.parse({ ...window.binding(), ...account });
     state = 'sealing';
+    const attempt = { instance: bound.instance, exited: false };
+    sealing = attempt;
     try {
       while (active.size > 0) await Promise.all([...active]);
+      if (attempt.exited) throwIpcError('PRECONDITION_FAILED', 'The execution Host exited before the writer handoff');
       window.assertCurrent();
       const journal = ports.journalFile();
       flushContributionJournal(journal);
@@ -98,6 +102,8 @@ export function createContributionWriterHandoff(ports: ContributionWriterHandoff
     } catch (error) {
       if (state === 'sealing') state = 'open';
       throw error;
+    } finally {
+      if (sealing === attempt) sealing = null;
     }
   }
 
@@ -116,7 +122,13 @@ export function createContributionWriterHandoff(ports: ContributionWriterHandoff
   }
 
   function hostExited(instance?: string): boolean {
-    if (restore() !== 'sealed') return false;
+    const current = restore();
+    if (current === 'sealing') {
+      if (!sealing || (instance !== undefined && instance !== sealing.instance)) return false;
+      sealing.exited = true;
+      return true;
+    }
+    if (current !== 'sealed') return false;
     if (instance !== undefined && receipt?.instance !== instance) return false;
     release();
     return true;

@@ -52,7 +52,7 @@ export function contributionAccountDigest(accountKey: string): string {
 export function contributionJournalDigest(file: string): string {
   let bytes: Buffer;
   try {
-    const named = fs.lstatSync(file);
+    const named = fs.lstatSync(file, { bigint: true });
     if (!named.isFile()) throw Object.assign(new Error('Invalid journal'), { code: 'EINVAL' });
     bytes = fs.readFileSync(file);
   } catch (error) {
@@ -62,25 +62,41 @@ export function contributionJournalDigest(file: string): string {
   return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
-function fsyncPath(target: string, directory: boolean): void {
+function invalidJournal(): never {
+  throw Object.assign(new Error('Invalid journal'), { code: 'EINVAL' });
+}
+
+function fsyncDirectory(target: string): void {
   let fd: number;
   try {
-    fd = fs.openSync(target, directory ? 'r' : fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(target, 'r');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || (directory && process.platform === 'win32')) return;
+    if (code === 'ENOENT' || process.platform === 'win32') return;
     throw error;
   }
   try { fs.fsyncSync(fd); }
   catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (!directory || (code !== 'EINVAL' && code !== 'EPERM' && code !== 'EISDIR')) throw error;
+    if (code !== 'EINVAL' && code !== 'EPERM' && code !== 'EISDIR') throw error;
+  } finally { fs.closeSync(fd); }
+}
+
+function fsyncExistingFile(file: string): void {
+  const named = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!named) return;
+  if (!named.isFile()) invalidJournal();
+  const fd = fs.openSync(file, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== named.dev || opened.ino !== named.ino) invalidJournal();
+    fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
 }
 
 export function flushContributionJournal(file: string): void {
-  fsyncPath(file, false);
-  fsyncPath(path.dirname(file), true);
+  fsyncExistingFile(file);
+  fsyncDirectory(path.dirname(file));
 }
 
 export function writeHandoffMarker(file: string, text: string): void {
@@ -96,12 +112,12 @@ export function writeHandoffMarker(file: string, text: string): void {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
-  fsyncPath(path.dirname(file), true);
+  fsyncDirectory(path.dirname(file));
 }
 
 export function readHandoffMarker(file: string): string | null {
   try {
-    const named = fs.lstatSync(file);
+    const named = fs.lstatSync(file, { bigint: true });
     if (!named.isFile()) return '';
     return fs.readFileSync(file, 'utf8');
   } catch (error) {
@@ -112,5 +128,5 @@ export function readHandoffMarker(file: string): string | null {
 
 export function clearHandoffMarker(file: string): void {
   fs.rmSync(file, { force: true });
-  fsyncPath(path.dirname(file), true);
+  fsyncDirectory(path.dirname(file));
 }
