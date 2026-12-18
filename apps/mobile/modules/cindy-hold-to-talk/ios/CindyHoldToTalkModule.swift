@@ -258,9 +258,9 @@ final class CindyHoldToTalkTarget: ExpoView {
   @objc private func handle(_ gesture: HoldToTalkGesture) {
     guard #available(iOS 18.0, *) else { return }
     let point = gesture.location(in: nil)
-    if window == nil {
-      if gesture.state == .ended { HoldToTalkDriver.shared.interrupt(owner: self) }
-      if gesture.state == .changed || gesture.state == .ended { return }
+    if window == nil, gesture.state == .ended {
+      HoldToTalkDriver.shared.interrupt(owner: self)
+      return
     }
     switch gesture.state {
     case .began:
