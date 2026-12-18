@@ -331,6 +331,37 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       })).resolves.toEqual({ hits: [{ ...hit, sessionId: 'bot-a-main' }], failed: [], incomplete: false });
     });
 
+    it('deduplicates a partially uploaded attachment cloud hit in explicit search without flagging incomplete', async () => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text: 'Agenda', images: [{ url: 'local-map', originalName: 'map.png' }],
+        files: [{ path: '/notes.pdf', name: 'notes.pdf', size: 28 * 1024 * 1024 }],
+      });
+      insertLocalMessage({ id: 'trip', sessionId: 'bot-a-main', role: 'user', text: 'Agenda', content, createdAt: 8_000 });
+      const room = { id: 'actor-a', externalId: 'bot-a', name: 'Cindy', room: async () => 'room-a' };
+      const { api } = fakeApi(() => [{
+        id: 'trip-copy', seq: '1', authorId: 'human', createdAt: new Date(8_000).toISOString(),
+        content: [
+          { type: 'text', text: 'Agenda\n[附件: notes.pdf]' },
+          { type: 'media', mediaId: 'm1', caption: 'map.png' },
+        ],
+      }]);
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn((_id, query, filter) => searchCompanionRooms(api, [room], query, filter)),
+      });
+      const search = {
+        query: 'Agenda', localCandidateIds: ['trip'], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user'] as Array<'user'>, fromMs: null, toMs: null,
+      };
+      await expect(callbacks.searchCompanionRooms(search)).resolves.toEqual({ hits: [], failed: [], incomplete: false });
+      const cloudOnly = await callbacks.searchCompanionRooms({ ...search, localCandidateIds: [] });
+      expect(cloudOnly?.hits).toEqual([{
+        teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'trip-copy', role: 'user',
+        text: 'Agenda\n[附件: notes.pdf]', createdAt: 8_000, sessionId: 'bot-a-main',
+      }]);
+    });
+
     it('resolves mirrored local messages in an explicit selection without flagging own-room search incomplete', async () => {
       linkPreviousSession('deleted');
       insertLocalMessage({ id: 'u1', sessionId: 'bot-a-main', role: 'user', text: '蓝色灯塔', createdAt: 5_000 });
