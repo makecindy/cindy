@@ -2464,6 +2464,50 @@ describe('provider catalog realm reload', () => {
     expect(JSON.parse(result).name).toBe('阿里云百炼 Model Studio（国际）');
   });
 
+  it.each(['limit', 'overflow', 'aborted'] as const)('handles a catalog response at %s', async (scenario) => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      end: vi.fn(() => request.emit('response', response)),
+      abort: vi.fn(() => response.emit('error', new Error('cancelled'))),
+    });
+    h.request.mockReturnValueOnce(request);
+    vi.useFakeTimers();
+    try {
+      const result = h.catalogIo!.fetchText!('https://catalog.example.test?token=private', 100);
+      if (scenario === 'aborted') {
+        response.emit('data', Buffer.from('partial'));
+        response.emit('aborted');
+      } else {
+        const chunk = Buffer.alloc(1024 * 1024, 'é');
+        for (let index = 0; index < 16; index++) response.emit('data', chunk);
+        if (scenario === 'overflow') response.emit('data', Buffer.from('!'));
+        else response.emit('end');
+      }
+      const pendingTimers = vi.getTimerCount();
+      const aborts = request.abort.mock.calls.length;
+      response.emit('data', Buffer.from('late'));
+      response.emit('end');
+      response.emit('aborted');
+      if (scenario === 'limit') {
+        expect(Buffer.byteLength(await result)).toBe(16 * 1024 * 1024);
+      } else {
+        const reason = scenario === 'overflow' ? 'catalog response too large' : 'catalog response aborted';
+        await expect(result).rejects.toThrow(new Error(reason));
+      }
+      expect(pendingTimers).toBe(0);
+      expect(aborts).toBe(scenario === 'limit' ? 0 : 1);
+      expect(request.abort).toHaveBeenCalledTimes(aborts);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('aborts a non-200 catalog body before dropping its timeout', async () => {
     if (!h.catalogIo) {
       const loading = ensureActiveCatalogLoaded();
@@ -2502,6 +2546,9 @@ describe('provider catalog realm reload', () => {
         ifNoneMatch: '"v1-etag"',
       }),
     ).resolves.toEqual({ status: 'not-modified', etag: '"v1-etag"' });
+    expect(response.emit('data', Buffer.from('ignored'))).toBe(true);
+    response.emit('aborted');
+    response.emit('close');
     expect(request.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
     expect(request.setHeader).toHaveBeenCalledWith('If-None-Match', '"v1-etag"');
     expect(request.abort).not.toHaveBeenCalled();
