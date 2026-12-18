@@ -313,15 +313,15 @@ function PluginDirectory() {
     const timer = setTimeout(() => setSettingsNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [settingsNotice]);
-  const pageBack = useRef<(() => void) | null>(null);
-  const registerBack = useCallback((handler: (() => void) | null) => {
+  const pageBack = useRef<(() => boolean) | null>(null);
+  const registerBack = useCallback((handler: (() => boolean) | null) => {
     pageBack.current = handler;
   }, []);
   const goBack = useCallback(() => {
     if (readmeOpen) setReadmeOpen(false);
     else if (settingsOpen) setSettingsOpen(false);
     else if (detailOpen && selected?.surface) setDetailOpen(false);
-    else if (selected?.surface && pageBack.current) pageBack.current();
+    else if (selected?.surface && pageBack.current?.()) return;
     else if (selected && !wide) {
       detailGeneration.current += 1;
       setSelected(undefined);
