@@ -291,4 +291,123 @@ describe("DingTalkApiClient", () => {
     );
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    ["direct", { kind: "direct", id: "owner-1" }, true],
+    ["group", { kind: "group", id: "cid-1" }, false],
+  ] as const)("creates and delivers a %s card", async (_, target, callback) => {
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      String(input) === "https://api.dingtalk.com/v1.0/oauth2/accessToken"
+        ? jsonResponse({ accessToken: "api-token", expireIn: 7200 })
+        : jsonResponse({ success: true, result: { deliverResults: [{ success: true }] } }));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await api.createAndDeliverCard(
+      { ...target, sessionWebhook: null, sessionWebhookExpiresAt: null },
+      { templateId: "tpl.schema", outTrackId: "track-1", params: { a: "1" }, callback },
+    );
+    const [url, init] = fetcher.mock.calls[1]!;
+    expect(String(url)).toBe("https://api.dingtalk.com/v1.0/card/instances/createAndDeliver");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("x-acs-dingtalk-access-token")).toBe("api-token");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
+      cardTemplateId: "tpl.schema",
+      outTrackId: "track-1",
+      cardData: { cardParamMap: { a: "1" } },
+      userIdType: 1,
+    });
+    if (target.kind === "direct") {
+      expect(body).toMatchObject({
+        callbackType: "STREAM",
+        openSpaceId: "dtv1.card//IM_ROBOT.owner-1",
+        imRobotOpenSpaceModel: { supportForward: false },
+        imRobotOpenDeliverModel: { spaceType: "IM_ROBOT", robotCode: "app-key", extension: { dynamicSummary: "true" } },
+      });
+    } else {
+      expect(body).not.toHaveProperty("callbackType");
+      expect(body).toMatchObject({
+        openSpaceId: "dtv1.card//IM_GROUP.cid-1",
+        imGroupOpenSpaceModel: { supportForward: true },
+        imGroupOpenDeliverModel: { robotCode: "app-key", extension: { dynamicSummary: "true" } },
+      });
+    }
+  });
+
+  it.each([
+    { success: false },
+    { result: { deliverResults: [{ success: false, errorMsg: "robot not in chat" }] } },
+  ])("treats a rejected card delivery as a failure %#", async (response) => {
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      String(input) === "https://api.dingtalk.com/v1.0/oauth2/accessToken"
+        ? jsonResponse({ accessToken: "api-token", expireIn: 7200 })
+        : jsonResponse(response));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await expect(api.createAndDeliverCard(
+      { kind: "direct", id: "owner-1", sessionWebhook: null, sessionWebhookExpiresAt: null },
+      { templateId: "tpl.schema", outTrackId: "track-1", params: {}, callback: false },
+    )).rejects.toThrow("dingtalk card delivery was rejected");
+  });
+
+  it("updates card data by key and streams full content", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      String(input) === "https://api.dingtalk.com/v1.0/oauth2/accessToken"
+        ? jsonResponse({ accessToken: "api-token", expireIn: 7200 })
+        : jsonResponse({ success: true }));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await api.updateCard("track-1", { flowStatus: "3" });
+    await api.streamCard("track-1", "msgContent", "hello", true);
+    const [updateUrl, updateInit] = fetcher.mock.calls[1]!;
+    expect(String(updateUrl)).toBe("https://api.dingtalk.com/v1.0/card/instances");
+    expect(updateInit?.method).toBe("PUT");
+    expect(JSON.parse(String(updateInit?.body))).toEqual({
+      outTrackId: "track-1",
+      cardData: { cardParamMap: { flowStatus: "3" } },
+      cardUpdateOptions: { updateCardDataByKey: true },
+    });
+    const [streamUrl, streamInit] = fetcher.mock.calls[2]!;
+    expect(String(streamUrl)).toBe("https://api.dingtalk.com/v1.0/card/streaming");
+    expect(streamInit?.method).toBe("PUT");
+    expect(JSON.parse(String(streamInit?.body))).toEqual({
+      outTrackId: "track-1",
+      guid: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      key: "msgContent",
+      content: "hello",
+      isFull: true,
+      isFinalize: true,
+      isError: false,
+    });
+  });
+
+  it("uploads typed media and enforces the voice size limit before any request", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) =>
+      String(input).startsWith("https://oapi.dingtalk.com/gettoken")
+        ? jsonResponse({ errcode: 0, access_token: "oapi-token", expires_in: 7200 })
+        : jsonResponse({ errcode: 0, media_id: "@file-1" }));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await expect(api.uploadMedia("file", Uint8Array.from([1, 2]), "a.pdf", "application/pdf")).resolves.toBe("@file-1");
+    const uploadUrl = new URL(String(fetcher.mock.calls[1]![0]));
+    expect(uploadUrl.origin + uploadUrl.pathname).toBe("https://oapi.dingtalk.com/media/upload");
+    expect(uploadUrl.searchParams.get("type")).toBe("file");
+    const form = fetcher.mock.calls[1]![1]?.body as FormData;
+    expect((form.get("media") as File).name).toBe("a.pdf");
+    fetcher.mockClear();
+    await expect(api.uploadMedia("voice", new Uint8Array(2 * 1024 * 1024 + 1), "a.amr", "audio/amr"))
+      .rejects.toThrow("invalid size");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("downloads inbound files through the guarded fetcher with the file limit", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ accessToken: "token", expireIn: 7200 }))
+      .mockResolvedValueOnce(jsonResponse({ downloadUrl: "https://files.example-cdn.net/signed" }));
+    const guarded = vi.fn(async () => ({ buffer: Uint8Array.from([7, 8]), mimeType: "application/pdf" }));
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await expect(api.downloadFile("code-1", 1024, guarded)).resolves.toEqual(Uint8Array.from([7, 8]));
+    expect(JSON.parse(String(fetcher.mock.calls[1]![1]?.body))).toEqual({ downloadCode: "code-1", robotCode: "app-key" });
+    expect(guarded).toHaveBeenCalledWith("https://files.example-cdn.net/signed", 1024);
+    guarded.mockResolvedValueOnce({ buffer: new Uint8Array(), mimeType: "application/pdf" });
+    fetcher
+      .mockResolvedValueOnce(jsonResponse({ downloadUrl: "https://files.example-cdn.net/empty" }));
+    await expect(api.downloadFile("code-2", 1024, guarded)).rejects.toThrow("invalid file size");
+  });
 });

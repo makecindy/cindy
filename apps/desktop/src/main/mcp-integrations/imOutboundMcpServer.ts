@@ -103,12 +103,12 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
       'WeCom supports basic Markdown (bold, links, quotes, inline code, headings) but does not reliably render GFM tables. Use bullet lists or aligned code blocks for tabular data.',
   },
   dingtalk: {
-    format: 'plain_text',
+    format: 'dingtalk_markdown',
     supports_tables: false,
-    max_chars_per_message: 4000,
-    max_file_mb: 0,
+    max_chars_per_message: 3500,
+    max_file_mb: 20,
     guidance:
-      'Personal DingTalk sends plain text only (no Markdown rendering or file uploads). Write clean, readable plain text.',
+      'Personal DingTalk renders basic Markdown (headings, bold, links, lists, quotes, fenced code blocks); put a blank line between paragraphs. Tables are not reliably rendered; use bullet lists instead. Use format "plain" for literal text. Files up to 20 MB are sent as attachments (images inline).',
   },
   wechat: {
     format: 'plain_text',

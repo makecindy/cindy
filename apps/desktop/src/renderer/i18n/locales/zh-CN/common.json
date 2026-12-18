@@ -16373,6 +16373,10 @@
           "filePreparing": "[📎 {{name}} · 准备发送…]"
         },
         "dingtalk": {
+          "choiceHint": "回复序号或选项文字来选择。",
+          "formDone": "已处理",
+          "formSubmit": "提交",
+          "thinking": "思考中…",
           "uploadedImageAlt": "图片"
         },
         "common": {

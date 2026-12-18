@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 const ACCESS_TOKEN_URL = "https://api.dingtalk.com/v1.0/oauth2/accessToken";
 const OAPI_ACCESS_TOKEN_URL = "https://oapi.dingtalk.com/gettoken";
 const OAPI_MEDIA_UPLOAD_URL = "https://oapi.dingtalk.com/media/upload";
@@ -6,7 +8,13 @@ const DOWNLOAD_URL =
 const DIRECT_SEND_URL =
   "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
 const GROUP_SEND_URL = "https://api.dingtalk.com/v1.0/robot/groupMessages/send";
+const CARD_CREATE_AND_DELIVER_URL =
+  "https://api.dingtalk.com/v1.0/card/instances/createAndDeliver";
+const CARD_INSTANCES_URL = "https://api.dingtalk.com/v1.0/card/instances";
+const CARD_STREAMING_URL = "https://api.dingtalk.com/v1.0/card/streaming";
 export const MAX_DINGTALK_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_DINGTALK_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_DINGTALK_VOICE_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;
 
@@ -27,6 +35,15 @@ export interface DingTalkOutboundTarget {
   id: string;
   sessionWebhook: string | null;
   sessionWebhookExpiresAt: number | null;
+}
+
+export type DingTalkMediaKind = "image" | "file" | "video" | "voice";
+
+export interface DingTalkCardSpec {
+  templateId: string;
+  outTrackId: string;
+  params: Record<string, string>;
+  callback: boolean;
 }
 
 function markdownTitle(text: string): string {
@@ -84,13 +101,14 @@ export class DingTalkApiClient {
     );
   }
 
-  async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
+  async sendMarkdown(target: DingTalkOutboundTarget, text: string, assertCurrent?: () => void): Promise<void> {
     const markdown = { title: markdownTitle(text), text };
     await this.sendReply(
       target,
       { msgtype: "markdown", markdown },
       "sampleMarkdown",
       markdown,
+      assertCurrent,
     );
   }
 
@@ -143,37 +161,131 @@ export class DingTalkApiClient {
     }
     const mimeType = detectImageMime(bytes);
     if (!mimeType) throw new Error("dingtalk outbound media is not an image");
-    return this.uploadImageBytes(
+    const rawMediaId = await this.uploadMedia(
+      "image",
       bytes,
-      mimeType,
       filename || `image.${extensionForMime(mimeType)}`,
+      mimeType,
     );
+    return rawMediaId.startsWith("@") ? rawMediaId.slice(1) : rawMediaId;
   }
 
   async sendUploadedImage(
     target: DingTalkOutboundTarget,
     mediaId: string,
   ): Promise<void> {
+    await this.sendMessage(target, "sampleImageMsg", { photoURL: `@${mediaId}` });
+  }
+
+  async sendMessage(
+    target: DingTalkOutboundTarget,
+    msgKey: string,
+    msgParam: Record<string, unknown>,
+    assertCurrent?: () => void,
+  ): Promise<void> {
+    assertCurrent?.();
     const token = await this.getAccessToken();
-    const body =
-      target.kind === "group"
-        ? {
-            robotCode: this.appKey,
-            openConversationId: target.id,
-            msgKey: "sampleImageMsg",
-            msgParam: JSON.stringify({ photoURL: `@${mediaId}` }),
-          }
-        : {
-            robotCode: this.appKey,
-            userIds: [target.id],
-            msgKey: "sampleImageMsg",
-            msgParam: JSON.stringify({ photoURL: `@${mediaId}` }),
-          };
+    assertCurrent?.();
+    const recipient = target.kind === "group"
+      ? { openConversationId: target.id }
+      : { userIds: [target.id] };
     await this.postJson(
       target.kind === "group" ? GROUP_SEND_URL : DIRECT_SEND_URL,
-      body,
+      {
+        robotCode: this.appKey,
+        ...recipient,
+        msgKey,
+        msgParam: JSON.stringify(msgParam),
+      },
       token,
     );
+  }
+
+  async createAndDeliverCard(
+    target: DingTalkOutboundTarget,
+    card: DingTalkCardSpec,
+  ): Promise<void> {
+    const token = await this.getAccessToken();
+    const extension = { dynamicSummary: "true" };
+    const space = target.kind === "group"
+      ? {
+          openSpaceId: `dtv1.card//IM_GROUP.${target.id}`,
+          imGroupOpenSpaceModel: { supportForward: !card.callback },
+          imGroupOpenDeliverModel: { robotCode: this.appKey, extension },
+        }
+      : {
+          openSpaceId: `dtv1.card//IM_ROBOT.${target.id}`,
+          imRobotOpenSpaceModel: { supportForward: !card.callback },
+          imRobotOpenDeliverModel: {
+            spaceType: "IM_ROBOT",
+            robotCode: this.appKey,
+            extension,
+          },
+        };
+    const response = await this.postJson(
+      CARD_CREATE_AND_DELIVER_URL,
+      {
+        cardTemplateId: card.templateId,
+        outTrackId: card.outTrackId,
+        cardData: { cardParamMap: card.params },
+        ...(card.callback ? { callbackType: "STREAM" } : {}),
+        userIdType: 1,
+        ...space,
+      },
+      token,
+    );
+    const result = isRecord(response) && isRecord(response.result) ? response.result : null;
+    const deliveries = Array.isArray(result?.deliverResults) ? result.deliverResults : [];
+    if (
+      (isRecord(response) && response.success === false) ||
+      result?.success === false ||
+      deliveries.some((item) => isRecord(item) && item.success === false)
+    ) {
+      throw new Error("dingtalk card delivery was rejected");
+    }
+  }
+
+  async updateCard(outTrackId: string, params: Record<string, string>): Promise<void> {
+    const token = await this.getAccessToken();
+    const response = await this.requestJson(
+      "PUT",
+      CARD_INSTANCES_URL,
+      {
+        outTrackId,
+        cardData: { cardParamMap: params },
+        cardUpdateOptions: { updateCardDataByKey: true },
+      },
+      token,
+    );
+    if (isRecord(response) && response.success === false) {
+      throw new Error("dingtalk card update was rejected");
+    }
+  }
+
+  async streamCard(
+    outTrackId: string,
+    key: string,
+    content: string,
+    finalize: boolean,
+  ): Promise<void> {
+    const token = await this.getAccessToken();
+    const response = await this.requestJson(
+      "PUT",
+      CARD_STREAMING_URL,
+      {
+        outTrackId,
+        guid: randomUUID(),
+        key,
+        content,
+        isFull: true,
+        isFinalize: finalize,
+        isError: false,
+      },
+      token,
+    );
+    if (isRecord(response) && response.success === false) {
+      throw new Error("dingtalk card streaming was rejected");
+    }
   }
 
   async downloadImage(
@@ -212,6 +324,44 @@ export class DingTalkApiClient {
     return validateDownloadedImage(
       await readBodyLimited(res, MAX_DINGTALK_IMAGE_BYTES),
     );
+  }
+
+  async downloadFile(
+    downloadCode: string,
+    maxBytes: number,
+    guardedMediaFetcher?: DingTalkMediaFetcher,
+  ): Promise<Uint8Array> {
+    const token = await this.getAccessToken();
+    const response = await this.postJson(
+      DOWNLOAD_URL,
+      { downloadCode, robotCode: this.appKey },
+      token,
+    );
+    const downloadUrl = stringField(response, "downloadUrl");
+    if (!downloadUrl)
+      throw new Error("dingtalk media response missing downloadUrl");
+    const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
+    let bytes: Uint8Array;
+    if (guardedMediaFetcher) {
+      try {
+        bytes = (await guardedMediaFetcher(normalizedDownloadUrl, maxBytes)).buffer;
+      } catch {
+        throw new Error("dingtalk guarded media download failed");
+      }
+    } else {
+      const res = await this.fetchTrustedMedia(normalizedDownloadUrl);
+      if (!res.ok)
+        throw new Error(`dingtalk media download failed: HTTP ${res.status}`);
+      if (Number(res.headers.get("content-length") ?? 0) > maxBytes) {
+        await res.body?.cancel();
+        throw new Error("dingtalk media exceeds the file size limit");
+      }
+      bytes = await readBodyLimited(res, maxBytes);
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+      throw new Error("dingtalk media has an invalid file size");
+    }
+    return bytes;
   }
 
   private async fetchTrustedMedia(downloadUrl: string): Promise<Response> {
@@ -305,15 +455,20 @@ export class DingTalkApiClient {
     return value;
   }
 
-  private async uploadImageBytes(
+  async uploadMedia(
+    kind: DingTalkMediaKind,
     bytes: Uint8Array,
-    mimeType: string,
     filename: string,
+    mimeType: string,
   ): Promise<string> {
+    const limit = kind === "voice" ? MAX_DINGTALK_VOICE_BYTES : MAX_DINGTALK_FILE_BYTES;
+    if (bytes.byteLength === 0 || bytes.byteLength > limit) {
+      throw new Error("dingtalk outbound media has an invalid size");
+    }
     const token = await this.getOapiAccessToken();
     const url = new URL(OAPI_MEDIA_UPLOAD_URL);
     url.searchParams.set("access_token", token);
-    url.searchParams.set("type", "image");
+    url.searchParams.set("type", kind);
     const form = new FormData();
     const arrayBuffer = new Uint8Array(bytes).buffer;
     form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
@@ -330,16 +485,25 @@ export class DingTalkApiClient {
     if (!rawMediaId || (errorCode !== null && errorCode !== 0)) {
       throw new Error("dingtalk media upload response is invalid");
     }
-    return rawMediaId.startsWith("@") ? rawMediaId.slice(1) : rawMediaId;
+    return rawMediaId;
   }
 
-  private async postJson(
+  private postJson(
+    url: string,
+    body: Record<string, unknown>,
+    accessToken?: string,
+  ): Promise<unknown> {
+    return this.requestJson("POST", url, body, accessToken);
+  }
+
+  private async requestJson(
+    method: "POST" | "PUT",
     url: string,
     body: Record<string, unknown>,
     accessToken?: string,
   ): Promise<unknown> {
     const res = await this.fetchWithTimeout(url, {
-      method: "POST",
+      method,
       redirect: "error",
       headers: {
         "Content-Type": "application/json",
@@ -470,7 +634,7 @@ async function readBodyLimited(
   return output;
 }
 
-function detectImageMime(bytes: Uint8Array): string | null {
+export function detectImageMime(bytes: Uint8Array): string | null {
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&

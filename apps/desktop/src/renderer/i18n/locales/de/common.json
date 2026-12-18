@@ -16456,6 +16456,10 @@
           "filePreparing": "[📎 {{name}} · Wird zum Senden vorbereitet…]"
         },
         "dingtalk": {
+          "choiceHint": "Antworte mit der Nummer oder dem Text einer Option, um sie zu wählen.",
+          "formDone": "Erledigt",
+          "formSubmit": "Antwort senden",
+          "thinking": "Denke nach…",
           "uploadedImageAlt": "Bild"
         },
         "common": {

@@ -16373,6 +16373,10 @@
           "filePreparing": "[📎 {{name}} · 보낼 준비 중…]"
         },
         "dingtalk": {
+          "choiceHint": "번호나 선택지 텍스트로 답장해 선택하세요.",
+          "formDone": "처리됨",
+          "formSubmit": "답변 보내기",
+          "thinking": "생각 중…",
           "uploadedImageAlt": "이미지"
         },
         "common": {

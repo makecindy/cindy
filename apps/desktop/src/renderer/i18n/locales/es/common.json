@@ -16604,6 +16604,10 @@
           "filePreparing": "[📎 {{name}} · Preparando el envío…]"
         },
         "dingtalk": {
+          "choiceHint": "Responde con el número o el texto de la opción para elegir.",
+          "formDone": "Listo",
+          "formSubmit": "Enviar respuesta",
+          "thinking": "Pensando…",
           "uploadedImageAlt": "Imagen"
         },
         "common": {

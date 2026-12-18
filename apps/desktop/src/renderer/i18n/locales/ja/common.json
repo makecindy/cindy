@@ -16373,6 +16373,10 @@
           "filePreparing": "[📎 {{name}} · 送信準備中…]"
         },
         "dingtalk": {
+          "choiceHint": "番号または選択肢のテキストを返信して選んでください。",
+          "formDone": "処理済み",
+          "formSubmit": "回答を送信",
+          "thinking": "考え中…",
           "uploadedImageAlt": "画像"
         },
         "common": {

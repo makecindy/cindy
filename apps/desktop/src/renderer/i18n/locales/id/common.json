@@ -16436,6 +16436,10 @@
           "filePreparing": "[📎 {{name}} · Menyiapkan pengiriman…]"
         },
         "dingtalk": {
+          "choiceHint": "Balas dengan nomor atau teks opsi untuk memilih.",
+          "formDone": "Selesai",
+          "formSubmit": "Kirim jawaban",
+          "thinking": "Sedang berpikir…",
           "uploadedImageAlt": "Gambar"
         },
         "common": {

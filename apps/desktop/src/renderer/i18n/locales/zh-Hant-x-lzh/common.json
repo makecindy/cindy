@@ -16373,6 +16373,10 @@
           "filePreparing": "[📎 {{name}} · 方備遣…]"
         },
         "dingtalk": {
+          "choiceHint": "復以序號或選項之文以擇。",
+          "formDone": "已理",
+          "formSubmit": "呈",
+          "thinking": "思索中…",
           "uploadedImageAlt": "圖"
         },
         "common": {
