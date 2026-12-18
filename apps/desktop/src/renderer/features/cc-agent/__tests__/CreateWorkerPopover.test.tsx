@@ -66,7 +66,7 @@ import {
 } from '../CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
-import { isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
+import { isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
 import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
@@ -3358,7 +3358,7 @@ describe('CreateWorkerPopover', () => {
       };
       const progress = useOrcaTeamCanvasProgress(viewing?.run, {
         appending: true, onBackground: vi.fn(), onClose: vi.fn(), onEscape: vi.fn(),
-        onDone: () => { orcaTeamEnableRuns.background('member-view'); setShowSidebar(true); },
+        onDone: () => { orcaTeamEnableRuns.background('member-view'); setShowSidebar(true); return true; },
         onSwitchToSingle: vi.fn(),
       });
       const selected = roster[roster.length - 1];
@@ -3596,6 +3596,78 @@ describe('CreateWorkerPopover', () => {
     }
   });
 
+  it.each(['close', 'escape', 'switch run', 'switch owner', 'unmount', 'success', 'retry'] as const)(
+    'only opens soft-limit settings for a current, successful completion (%s)', async (action) => {
+      const leadSessionId = 'settings-lead';
+      const member = { id: 'first', displayName: 'Reviewer', form: {
+        role: 'reviewer', agent: 'codex' as const, model: 'gpt-5.5', initialTask: '', providerId: null,
+      } };
+      const draft: WorkerTeamDraft = { members: [{ id: 'first', values: createWorkerDraft(false) }], pinnedDevices: [], customRoles: [] };
+      const makeRun = (id: string): TeamEnableRun => ({
+        id, sourceSessionId: id, draft, members: [member],
+        queue: {
+          subscribe: () => () => {},
+          getSnapshot: () => snapshot,
+          canRetry: () => false,
+        } as unknown as TeamEnableRun['queue'],
+      });
+      const snapshot = {
+        status: 'finished', leadSessionId,
+        members: [{ id: 'first', label: 'reviewer', progress: {
+          status: 'created', workerId: 'first', workerSessionId: 'worker-session', softLimitExceeded: true,
+        } }],
+      };
+      const run = makeRun(leadSessionId);
+      const receipt = Promise.withResolvers<boolean>();
+      const onDone = vi.fn(() => receipt.promise);
+      const navigate = vi.fn();
+      function Harness({ current }: { current: TeamEnableRun }) {
+        const [shown, setShown] = useState(true);
+        const close = () => setShown(false);
+        const progress = useOrcaTeamCanvasProgress(shown ? current : undefined, {
+          onBackground: close, onClose: close, onEscape: close, onSwitchToSingle: close,
+          onDone: async () => {
+            const completed = await onDone();
+            if (completed && (action === 'success' || action === 'retry')) close();
+            return completed;
+          },
+        });
+        return progress && <><button onClick={progress.onClose}>Close progress</button>
+          <button onClick={progress.onEscape}>Escape progress</button>
+          {progress.details(navigate)}{progress.actions}</>;
+      }
+      const view = render(<Harness current={run} />);
+      const settings = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.rolePill.settingsCollaboration' });
+      const done = screen.getByRole('button', { name: 'orca.teamProgress.done' });
+      act(() => {
+        fireEvent.click(settings());
+        fireEvent.click(done);
+      });
+      expect(onDone).toHaveBeenCalledOnce();
+      expect(settings().disabled).toBe(true);
+      if (action === 'retry') {
+        await act(async () => receipt.reject(new Error('Host check failed')));
+        expect(settings().disabled).toBe(false);
+        expect(navigate).not.toHaveBeenCalled();
+        onDone.mockResolvedValueOnce(true);
+        await act(async () => fireEvent.click(settings()));
+        expect(onDone).toHaveBeenCalledTimes(2);
+        expect(navigate).toHaveBeenCalledOnce();
+        return;
+      }
+      if (action === 'close') fireEvent.click(screen.getByRole('button', { name: 'Close progress' }));
+      if (action === 'escape') fireEvent.click(screen.getByRole('button', { name: 'Escape progress' }));
+      if (action === 'switch run') view.rerender(<Harness current={makeRun('another-lead')} />);
+      if (action === 'switch owner') {
+        setDataOwnerGeneration('other-settings-owner');
+        onTestFinished(() => setDataOwnerGeneration(null));
+      }
+      if (action === 'unmount') view.unmount();
+      await act(async () => receipt.resolve(action !== 'close' && action !== 'escape'));
+      expect(navigate).toHaveBeenCalledTimes(action === 'success' ? 1 : 0);
+    },
+  );
+
   it('uses the snapshot names and companion models, and separates dismissing from awaiting completion', async () => {
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
@@ -3648,7 +3720,7 @@ describe('CreateWorkerPopover', () => {
         onBackground: () => { orcaTeamEnableRuns.continueInBackground(run, 'soft-limit-view'); setShown(false); },
         onClose: () => { onClose(); setShown(false); },
         onEscape: () => { onEscape(); setShown(false); },
-        onDone: async () => { await onDone(); setShown(false); },
+        onDone: async () => { await onDone(); setShown(false); return true; },
         onSwitchToSingle,
       });
       return <>
