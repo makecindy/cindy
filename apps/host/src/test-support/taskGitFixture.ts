@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { devNull } from 'node:os';
-import { lstatSync, readFileSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { taskGitStamp } from '../../../desktop/src/main/task-migration/taskGitCore.js';
 
+const isolation = mkdtempSync(path.join(tmpdir(), 'task-git-fixture-'));
+const hooks = path.join(isolation, 'hooks');
+const config = path.join(isolation, 'config');
+mkdirSync(hooks);
+writeFileSync(config, '');
+process.once('exit', () => rmSync(isolation, { recursive: true, force: true }));
+
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid',
-    '-c', 'core.hooksPath=' + devNull, '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '1' } }).trimEnd();
+    '-c', 'core.hooksPath=' + hooks, '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8',
+    env: { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '', GIT_OPTIONAL_LOCKS: '1' } }).trimEnd();
 }
 
 export function setupLocalTaskGit(dir: string, restrictedHistory = false) {
@@ -87,4 +94,10 @@ export function replaceStagedEntry(dir: string, change: 'mode' | 'content') {
   git(dir, 'update-index', '--cacheinfo', mode, blob, 'tracked');
   assert.equal(git(dir, 'ls-files', '--stage', 'tracked'), mode + ' ' + blob + ' 0\ttracked');
   return () => writeFileSync(file, original);
+}
+
+export function packTaskRefs(dir: string) {
+  git(dir, 'branch', 'local2', 'HEAD~1');
+  git(dir, 'tag', '-a', '-m', 'release', 'v1', 'HEAD~1');
+  git(dir, 'pack-refs', '--all', '--prune');
 }

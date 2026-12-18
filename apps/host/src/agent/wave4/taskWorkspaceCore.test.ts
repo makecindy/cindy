@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import {
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import { taskGitRecoveryStamp, taskGitStamp } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import {
-  captureTaskWorkspace, createFreshTaskDirectory, openTaskProject, restoreTaskWorkspace, trackTaskDirectory,
+  captureTaskWorkspace, createFreshTaskDirectory, openTaskProject, readOwned, restoreTaskWorkspace, trackTaskDirectory,
 } from './taskWorkspaceCore.js';
 
 const none = () => {};
@@ -176,4 +177,37 @@ test('a receiving folder that is taken, a stop mid-way and a forged or missing r
   await assert.rejects(send(root, source), /TASK_UNSUPPORTED/);
   const slowFs = (globalThis as Record<symbol, unknown>)[Symbol.for('cindy.testSlowFs')];
   if (slowFs) t.diagnostic('slow-fs ' + JSON.stringify(slowFs));
+});
+
+test('a peer manifest with a reserved name at any depth is refused before anything is written', { timeout: 60000 }, async t => {
+  const { root, source } = await setup(t);
+  const sent = await send(root, source);
+  const manifest = JSON.parse(sent.manifest.toString('utf8'));
+  assert.equal(manifest.archive.files.notes.kind, 'directory');
+  for (const name of ['notes/.ssh', 'notes/.env.local', 'notes/deep/.cindy-worktrees', 'notes/__proto__']) {
+    const forged = structuredClone(manifest);
+    forged.archive.files[name] = structuredClone(manifest.archive.files.notes);
+    assert.throws(() => readPeerWorkspace(Buffer.from(JSON.stringify(forged)), true, sent.id), /INVALID_MANIFEST/, name);
+  }
+  const nested = structuredClone(manifest);
+  nested.archive.files['notes/kept'] = structuredClone(manifest.archive.files.notes);
+  assert.ok(readPeerWorkspace(Buffer.from(JSON.stringify(nested)), true, sent.id));
+});
+
+test('an owned read refuses a file replaced by a FIFO instead of waiting on it', { timeout: 20000, skip: process.platform === 'win32' }, async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'task-owned-read-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'workspace.bin');
+  await fs.writeFile(file, 'archive');
+  assert.equal((await readOwned(file, 64, none)).toString(), 'archive');
+  t.after(() => {
+    if (existsSync(file)) closeSync(openSync(file, constants.O_RDWR | constants.O_NONBLOCK));
+  });
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    await fs.rm(file);
+    execFileSync('mkfifo', [file]);
+    return open(...args);
+  });
+  await assert.rejects(readOwned(file, 64, none), /WORKSPACE_CHANGED/);
 });

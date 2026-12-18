@@ -1,6 +1,5 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
-import { devNull } from 'node:os';
 import path from 'node:path';
 import { pinTransferEntry } from '../../../../desktop/src/main/device-link/remoteAttachmentCore.js';
 import { gitExec } from '../../../../desktop/src/main/worktree/gitExec.js';
@@ -9,6 +8,7 @@ import {
 } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 
 type Check = () => void;
+const maxPackedRefs = 4 * 1024 ** 2;
 type ReadFile = (file: string, limit: number, check: Check) => Promise<Buffer>;
 function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
 function changed(): never { throw new Error('MIGRATION_WORKSPACE_CHANGED'); }
@@ -34,16 +34,24 @@ async function isolatedGit(stage: string, check: Check) {
   if (Object.keys(process.env).some(key =>
     /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|INDEX_FILE|CONFIG_PARAMETERS|EXEC_PATH|TEMPLATE_DIR)$/i.test(key))) unsupported();
   const cwd = path.join(stage, 'local');
+  const hooks = path.join(stage, 'local-hooks');
+  const config = path.join(stage, 'local-config');
   check();
   await fs.mkdir(cwd, { mode: 0o700 });
-  const pin = pinTransferEntry(cwd, true);
-  const current = () => { check(); pin(); };
+  await fs.mkdir(hooks, { mode: 0o700 });
+  await fs.writeFile(config, '', { flag: 'wx', mode: 0o600 });
+  const pins = [pinTransferEntry(cwd, true), pinTransferEntry(hooks, true), pinTransferEntry(config)];
+  const current = () => {
+    check();
+    for (const pin of pins) pin();
+    if (readdirSync(hooks).length || lstatSync(config, { bigint: true }).size) changed();
+  };
   async function run(args: string[], input?: Buffer) {
     current();
-    const { stdout } = await gitExec(['-c', 'core.hooksPath=' + devNull, '-c', 'commit.gpgSign=false', ...args], cwd, {
+    const { stdout } = await gitExec(['-c', 'core.hooksPath=' + hooks, '-c', 'commit.gpgSign=false', ...args], cwd, {
       input, disableAutoMaintenance: true, repairSafeDirectory: false, disableFsMonitor: true, assertBeforeSpawn: current,
       extraEnv: {
-        GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0',
+        GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '0',
         GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1',
         GIT_TERMINAL_PROMPT: '0', GIT_DEFAULT_HASH: 'sha1', GIT_DEFAULT_REF_FORMAT: 'files',
         GIT_AUTHOR_NAME: 'Cindy', GIT_COMMITTER_NAME: 'Cindy',
@@ -70,11 +78,18 @@ export async function captureRepository(
   const original = (await read(path.join(source, 'HEAD'), 256, current)).toString().trimEnd();
   const headRef = original.startsWith('ref: ') ? original.slice(5) : null;
   const ref = 'refs/cindy/migration/' + id;
-  const head = headRef ? (await read(path.join(source, headRefSafe(headRef)), 64, current)).toString().trimEnd() : original;
+  const head = headRef ? await readBranch(headRef) : original;
   checkGitDescription({ ref, head, headRef, indexTree: head }, id);
-  function headRefSafe(name: string) {
+  async function readBranch(name: string) {
     if (!/^refs\/heads\/[\w.-]+(?:\/[\w.-]+)*$/.test(name) || name.includes('..')) unsupported();
-    return name;
+    const loose = path.join(source, name);
+    if (lstatSync(loose, { bigint: true, throwIfNoEntry: false })) return (await read(loose, 64, current)).toString().trimEnd();
+    const packed = path.join(source, 'packed-refs');
+    if (!lstatSync(packed, { bigint: true, throwIfNoEntry: false })) unsupported();
+    const lines = (await read(packed, maxPackedRefs, current)).toString().split('\n')
+      .filter(line => /^[0-9a-f]{40} /.test(line) && line.slice(41) === name);
+    if (lines.length !== 1) unsupported();
+    return lines[0].slice(0, 40);
   }
   let remaining = maxRepository;
   async function copy(name: string) {

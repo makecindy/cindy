@@ -55,11 +55,11 @@ export async function readOwned(file: string, limit: number, check: Check) {
   check();
   const before = revision(file);
   if (before.directory || before.size > limit) unsupported();
-  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     check();
     const s = await handle.stat({ bigint: true });
-    if (s.ino !== before.ino || s.dev !== before.dev || s.nlink !== 1n || s.size !== before.size) changed();
+    if (!s.isFile() || s.ino !== before.ino || s.dev !== before.dev || s.nlink !== 1n || s.size !== before.size) changed();
     const data = await handle.readFile();
     check();
     if (!isDeepStrictEqual(before, revision(file)) || data.length !== Number(s.size)) changed();

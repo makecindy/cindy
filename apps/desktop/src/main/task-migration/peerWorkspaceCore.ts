@@ -10,7 +10,7 @@ import { pinTransferEntry } from '../device-link/remoteAttachmentCore.js';
 import { inventoryWorktree, sameWorktreeFiles } from '../worktree/recoveryArchiveIO.js';
 import { selectPortableEntries } from './portableEntries.js';
 import { assertMemoryCapacity } from './resources.js';
-import { checkGitDescription } from './taskGitCore.js';
+import { checkGitDescription, reservedTaskPath } from './taskGitCore.js';
 import type { PortableWorkspace } from './workspace.js';
 
 function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
@@ -35,7 +35,7 @@ export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: st
       workspace.unpackedBytes > 64 * 1024 ** 2 || !archive.files ||
       typeof archive.files !== 'object' || Array.isArray(archive.files)) invalid();
   const entries = Object.entries(archive.files);
-  if (entries.length > 4096 || entries.some(([name, entry]) => name === '__proto__' || entry?.kind === 'link') ||
+  if (entries.length > 4096 || entries.some(([name, entry]) => name.split('/').some(reservedTaskPath) || entry?.kind === 'link') ||
       selectPortableEntries(archive.files, [], '/').skipped.length) invalid();
   return workspace;
 }
