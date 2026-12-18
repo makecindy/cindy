@@ -24950,6 +24950,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Modifier un membre existant",
+        "details": "Détails du membre",
+        "unsaved": "Non enregistré",
+        "readOnly": "Lecture seule",
+        "readOnlyHint": "L’ordinateur du membre est introuvable ou sa version de Cindy ne permet pas la modification.",
+        "companionHint": "Les changements concernent la fiche d’équipe. Le nom de profil et la conversation principale du Ami restent inchangés.",
+        "finishBeforeAdding": "Enregistrez ou annulez les modifications de {{name}} avant d’ajouter des membres.",
+        "leaveHint": "Que faire des modifications non enregistrées de {{name}} ?",
+        "continue": "Continuer la modification",
+        "discard": "Annuler les modifications",
+        "save": "Enregistrer les modifications",
+        "fixed": "Fixe après la création",
+        "worktree": "Worktree",
+        "pending": "À ajouter",
+        "editAction": "Modifier le membre"
+      },
       "returnToCanvas": "Revenir au canevas",
       "appendTitle": "Ajouter des membres à l’équipe",
       "alreadyOnTeam": "Déjà dans l’équipe",

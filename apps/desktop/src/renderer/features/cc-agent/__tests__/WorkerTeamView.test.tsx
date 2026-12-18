@@ -115,7 +115,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -130,6 +130,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   initiallyEmpty?: boolean;
   initialMembers?: WorkerMemberDraft[];
   existingMembers?: readonly WorkerTeamExistingMember[];
+  onSaveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember'];
   onArchiveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onArchiveExistingMember'];
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
@@ -171,6 +172,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
         lead={{ name: leadName, computer: leadComputer }}
         draft={draft}
         existingMembers={existingMembers}
+        onSaveExistingMember={onSaveExistingMember}
         onArchiveExistingMember={onArchiveExistingMember}
         submitHint={submitHint}
         onDraftChange={setDraft}
@@ -398,6 +400,73 @@ it.each([
     fireEvent.pointerLeave(button.parentElement!);
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   }
+});
+
+const editingMember: WorkerTeamExistingMember = {
+  id: 'existing',
+  name: 'Demo companion',
+  identity: { workerId: 'existing', role: 'developer', label: 'developer-3', bot: { name: 'Demo companion' } },
+  executionDeviceId: null,
+  modelId: 'nova-pro',
+  effort: 'high',
+  status: 'running',
+  worktreeBranch: 'demo-worktree',
+};
+
+it('keeps a running companion edit and the append draft separate, including a duplicate label error', async () => {
+  const onSave = vi.fn<NonNullable<React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember']>>()
+    .mockResolvedValueOnce('DUPLICATE_LABEL').mockResolvedValueOnce(true);
+  const submit = vi.fn();
+  render(<Planner onSubmit={submit} limits={limitsWithRoom} existingMembers={[editingMember]} onSaveExistingMember={onSave} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = screen.getByRole('group', { name: 'Demo companion' });
+  fireEvent.click(within(card).getByRole('button', { name: 'Demo companion' }));
+  expect(within(card).getByRole('button', { name: 'Demo companion' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByText(/orca.rolePill.status.running/)).toBeTruthy();
+  expect(screen.getByText('orca.teamView.existingEdit.companionHint')).toBeTruthy();
+  const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.existingEdit.save' });
+  const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  fireEvent.change(label, { target: { value: '' } });
+  expect(save.disabled).toBe(true);
+  expect(append.disabled).toBe(true);
+  fireEvent.change(label, { target: { value: 'DEMO-NEXT' } });
+  fireEvent.click(save);
+  expect((await screen.findByRole('alert')).textContent).toBe('DUPLICATE_LABEL');
+  expect(label.value).toBe('DEMO-NEXT');
+  expect(onSave).toHaveBeenLastCalledWith('existing', { label: 'demo-next' });
+
+  fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+  const confirm = within(screen.getByRole('alertdialog'));
+  fireEvent.click(confirm.getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+  expect(label.value).toBe('DEMO-NEXT');
+  fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+  fireEvent.click(save);
+  await waitFor(() => expect(append.disabled).toBe(false));
+  fireEvent.click(append);
+  expect(submit.mock.calls[0]?.[0].map((member: WorkerMemberDraft) => member.values.initialTask)).toEqual(['Draft: ', 'Check the patch.']);
+});
+
+it('shows a read-only member with a separately focusable archive action and clears a removed selection', () => {
+  const archive = vi.fn();
+  const planner = (members: WorkerTeamExistingMember[]) => <Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+    existingMembers={members} onArchiveExistingMember={archive} />;
+  const view = render(planner([editingMember]));
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = within(screen.getByRole('group', { name: 'Demo companion' }));
+  const select = card.getByRole('button', { name: 'Demo companion' });
+  const archiveButton = card.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+  expect(select.parentElement).toBe(archiveButton.parentElement);
+  fireEvent.click(select);
+  expect(screen.getByText('orca.teamView.existingEdit.details')).toBeTruthy();
+  expect(screen.getByText('demo-worktree')).toBeTruthy();
+  expect(screen.queryByRole('textbox', { name: 'orca.editWorker.labelLabel' })).toBeNull();
+  fireEvent.click(archiveButton);
+  expect(archive).toHaveBeenCalledWith('existing');
+  view.rerender(planner([]));
+  expect(screen.queryByText('orca.teamView.existingEdit.details')).toBeNull();
 });
 
 it('shows permission icons only on existing members with a known effective mode', () => {
@@ -675,6 +744,38 @@ describe('narrow team planner navigation', () => {
     expect(scrollTo).toHaveBeenCalledTimes(3);
   });
 
+  it('scrolls the narrow existing editor into view and returns focus with edits intact', async () => {
+    vi.stubGlobal('innerWidth', 640);
+    const user = userEvent.setup();
+    render(<AppearanceMotionContext.Provider value>
+      <Planner onSubmit={vi.fn()} limits={limitsWithRoom} onSaveExistingMember={async () => true}
+        existingMembers={[{ id: 'existing', name: 'Existing reviewer', executionDeviceId: null,
+          identity: { workerId: 'existing', role: 'reviewer', label: 'reviewer' } }]} />
+    </AppearanceMotionContext.Provider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const scrollArea = screen.getByTestId('worker-team-canvas').parentElement!;
+    const scrollTo = vi.fn();
+    Object.defineProperties(scrollArea, { scrollTo: { value: scrollTo }, clientHeight: { value: 400 } });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.tagName === 'INPUT') return new DOMRect(0, 540, 300, 36);
+      if (this.querySelector(':scope > div > button[aria-label="orca.teamView.returnToCanvas"]')) return new DOMRect(0, 500, 300, 24);
+      if (this.dataset.teamMemberId === 'existing') return new DOMRect(0, -100, 300, 60);
+      return new DOMRect(0, 0, 300, 400);
+    });
+    const reviewer = 'orca.createWorker.templates.reviewer.name';
+    const card = within(screen.getByRole('group', { name: reviewer })).getByRole('button', { name: reviewer });
+    card.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 484, behavior: 'instant' }));
+    const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
+    fireEvent.change(label, { target: { value: 'review-layout' } });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.returnToCanvas' }));
+    expect(document.activeElement).toBe(card);
+    expect(card.getAttribute('aria-pressed')).toBe('true');
+    expect(label.value).toBe('review-layout');
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: -100, behavior: 'instant' });
+  });
+
   it('preserves both append counts when the lead name has too little room', () => {
     const observers = new Map<Element, () => void>();
     vi.stubGlobal('ResizeObserver', class {
@@ -816,7 +917,7 @@ describe('team planner device layout', () => {
     const selectMember = device.getByRole('button', { name: selectionName });
     const archiveMember = device.getByRole('button', { name: archiveName });
     const submit = () => dialog.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 1' });
-    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(selectMember.getAttribute('aria-describedby')).toBe('draft-pending');
     expect(submit().disabled).toBe(false);
 
     view.rerender(planner('first', false, 'Reviewer'));
@@ -824,7 +925,7 @@ describe('team planner device layout', () => {
     expect(device.getByText('Reviewer')).toBeTruthy();
     expect(device.getByRole('button', { name: selectionName })).toBe(selectMember);
     expect(device.getByRole('button', { name: archiveName })).toBe(archiveMember);
-    expect(selectMember.getAttribute('aria-describedby')).toBeNull();
+    expect(selectMember.getAttribute('aria-describedby')).toBe('draft-pending');
     expect(submit().disabled).toBe(true);
     fireEvent.click(selectMember);
     expect(selectMember.getAttribute('aria-pressed')).toBe('true');
@@ -833,7 +934,7 @@ describe('team planner device layout', () => {
 
     view.rerender(planner('first', true, 'Reviewer', false));
     const offlineMember = dialog.getByRole('button', { name: selectionName });
-    expect(offlineMember.getAttribute('aria-describedby')).toBe('draft-error');
+    expect(offlineMember.getAttribute('aria-describedby')).toBe('draft-pending draft-error');
     expect(dialog.getAllByText('orca.teamView.invalidMember').length).toBeGreaterThan(0);
     expect(submit().disabled).toBe(true);
 
@@ -1035,7 +1136,7 @@ describe('team planner device layout', () => {
     const grid = within(screen.getByTestId('worker-team-local-device'));
     expect(settings.getByText('orca.teamView.addMemberToEdit')).toBeTruthy();
     expect(settings.queryByText('orca.teamView.selectMember')).toBeNull();
-    expect(grid.queryByRole('button', { name: 'Existing reviewer' })).toBeNull();
+    expect(grid.getByRole('button', { name: 'Existing reviewer' }).getAttribute('aria-pressed')).toBe('false');
 
     const shortcut = settings.getByRole('button', { name: 'orca.teamView.addMember' });
     await user.click(shortcut);

@@ -24631,6 +24631,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Edit anggota yang ada",
+        "details": "Detail anggota",
+        "unsaved": "Belum disimpan",
+        "readOnly": "Hanya baca",
+        "readOnlyHint": "Komputer anggota tidak dapat dikenali atau versi Cindy di komputer tersebut belum mendukung pengeditan.",
+        "companionHint": "Perubahan berlaku pada catatan tim. Nama profil dan percakapan utama rekan tetap sama.",
+        "finishBeforeAdding": "Simpan atau buang perubahan pada {{name}} sebelum menambah anggota baru.",
+        "leaveHint": "Apa yang ingin Anda lakukan dengan perubahan pada {{name}} yang belum disimpan?",
+        "continue": "Lanjutkan pengeditan",
+        "discard": "Buang perubahan",
+        "save": "Simpan perubahan",
+        "fixed": "Tetap setelah dibuat",
+        "worktree": "Worktree",
+        "pending": "Akan ditambahkan",
+        "editAction": "Edit anggota"
+      },
       "returnToCanvas": "Kembali ke kanvas",
       "appendTitle": "Tambahkan anggota tim",
       "alreadyOnTeam": "Sudah di tim",

@@ -24673,6 +24673,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Vorhandenes Mitglied bearbeiten",
+        "details": "Mitgliedsdetails",
+        "unsaved": "Ungespeichert",
+        "readOnly": "Schreibgeschützt",
+        "readOnlyHint": "Der Computer des Mitglieds ist unbekannt oder seine Cindy-Version unterstützt keine Bearbeitung.",
+        "companionHint": "Die Änderungen gelten für den Teameintrag. Profilname und Hauptunterhaltung des Freundes bleiben unverändert.",
+        "finishBeforeAdding": "Speichere oder verwirf die Änderungen an {{name}}, bevor du Mitglieder hinzufügst.",
+        "leaveHint": "Was soll mit den ungespeicherten Änderungen an {{name}} geschehen?",
+        "continue": "Weiter bearbeiten",
+        "discard": "Änderungen verwerfen",
+        "save": "Änderungen speichern",
+        "fixed": "Nach Erstellung unveränderlich",
+        "worktree": "Worktree",
+        "pending": "Hinzuzufügen",
+        "editAction": "Mitglied bearbeiten"
+      },
       "returnToCanvas": "Zurück zur Teamübersicht",
       "appendTitle": "Mitglieder hinzufügen",
       "alreadyOnTeam": "Bereits im Team",

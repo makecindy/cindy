@@ -16,7 +16,7 @@ export default {
     'append-composer-permission': { about: 'Append explicit Full access from the Lead composer without confirmation' },
     'append-hard-limit': { about: 'Explain why teams that exceed the available slots are disabled' },
     'append-clear': { about: 'Clear the pending append roster and restore the previous draft explicitly' },
-    'append-plan': { about: 'Plan additions beside existing read-only members of an active team' },
+    'append-plan': { about: 'Plan additions beside existing members of an active team' },
     'append-creating': { about: 'Show running append progress with the mode switch disabled' },
     'append-partial': { about: 'Keep the active roster visible while offering retry for a failed addition' },
     'append-partial-reopen': { about: 'Reopen a partial append and submit only the remaining member' },
@@ -60,7 +60,7 @@ export default {
       await button.click();
       await roster.last().waitFor();
       assert.equal(await roster.count(), 2);
-      assert.equal(await roster.getByRole('button').count(), 2);
+      assert.equal(await roster.getByRole('button').count(), ui.role === 'before' ? 2 : 4);
       assert.equal(await dialog.getByRole('button', {
         name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true,
       }).isDisabled(), true);
@@ -138,9 +138,9 @@ export default {
       const existing = canvas.locator('[data-existing-team-member]');
       const allCards = canvas.locator('[data-existing-team-member], button[data-team-action][aria-pressed]');
       const existingLabel = await ui.t('orca.teamView.alreadyOnTeam');
+      const membershipIcons = existing.getByRole('img', { name: existingLabel, exact: true });
       const existingBadges = ui.role === 'before'
-        ? existing.getByText(existingLabel, { exact: true })
-        : existing.getByRole('img', { name: existingLabel, exact: true });
+        ? membershipIcons.or(existing.getByText(existingLabel, { exact: true })) : membershipIcons;
       await existingBadges.first().waitFor();
       assert.equal(await existingBadges.count(), 2);
       assert.equal(await existing.count(), 2);
@@ -148,7 +148,7 @@ export default {
       const existingNameNodes = existing.locator('span.text-13 span[title]');
       const existingNames = await existingNameNodes.allTextContents();
       assert.deepEqual(existingNames, ['开发', '调研']);
-      assert.equal(await existing.getByRole('button').count(), 2);
+      assert.equal(await existing.getByRole('button').count(), ui.role === 'before' ? 2 : 4);
       assert.equal(await dialog.getByRole('dialog', { name: await ui.t('orca.teamView.addMember') }).count(), 0);
       assert.equal(await canvas.getByRole('button', { name: '开发 2', exact: true }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: templateLabel, exact: true }).getAttribute('aria-pressed'), 'false');

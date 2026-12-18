@@ -24531,6 +24531,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "修旧成员",
+        "details": "成员详情",
+        "unsaved": "未存",
+        "readOnly": "可阅",
+        "readOnlyHint": "未得成员所在之机，或其机 Cindy 尚不能修。",
+        "companionHint": "此仅修团队之录，同伴档名与主谈仍旧。",
+        "finishBeforeAdding": "请先存或弃「{{name}}」之更改，再添新员。",
+        "leaveHint": "「{{name}}」之更改未存，何以处之？",
+        "continue": "续修",
+        "discard": "弃改",
+        "save": "保存更改",
+        "fixed": "既立不可更改",
+        "worktree": "Worktree",
+        "pending": "待添",
+        "editAction": "修成员"
+      },
       "returnToCanvas": "返回画布",
       "appendTitle": "为团队增员",
       "alreadyOnTeam": "已在团队",

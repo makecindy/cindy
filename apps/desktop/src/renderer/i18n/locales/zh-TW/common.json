@@ -24531,6 +24531,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "編輯既有成員",
+        "details": "成員詳細資料",
+        "unsaved": "未儲存",
+        "readOnly": "唯讀",
+        "readOnlyHint": "找不到成員所屬的電腦，或該電腦的 Cindy 版本暫不支援編輯。",
+        "companionHint": "這裡只會修改團隊記錄，夥伴檔案名稱和主要對話維持原樣。",
+        "finishBeforeAdding": "請先儲存或放棄對「{{name}}」的修改，再新增成員。",
+        "leaveHint": "要如何處理對「{{name}}」尚未儲存的修改？",
+        "continue": "繼續編輯",
+        "discard": "放棄修改",
+        "save": "儲存變更",
+        "fixed": "建立後無法修改",
+        "worktree": "Worktree",
+        "pending": "待新增",
+        "editAction": "編輯成員"
+      },
       "returnToCanvas": "返回畫布",
       "appendTitle": "新增團隊成員",
       "alreadyOnTeam": "已在團隊",

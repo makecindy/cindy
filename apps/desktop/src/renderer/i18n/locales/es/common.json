@@ -24950,6 +24950,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Editar miembro existente",
+        "details": "Detalles del miembro",
+        "unsaved": "Sin guardar",
+        "readOnly": "Solo lectura",
+        "readOnlyHint": "No se pudo identificar el equipo del miembro o su versión de Cindy no admite la edición.",
+        "companionHint": "Los cambios se aplican al registro del equipo. El nombre de perfil y la conversación principal del Amigo se mantienen.",
+        "finishBeforeAdding": "Guarda o descarta los cambios en {{name}} antes de añadir miembros.",
+        "leaveHint": "¿Qué quieres hacer con los cambios sin guardar en {{name}}?",
+        "continue": "Seguir editando",
+        "discard": "Descartar cambios",
+        "save": "Guardar cambios",
+        "fixed": "Fijo tras la creación",
+        "worktree": "Worktree",
+        "pending": "Por añadir",
+        "editAction": "Editar miembro"
+      },
       "returnToCanvas": "Volver al lienzo",
       "appendTitle": "Añadir miembros al equipo",
       "alreadyOnTeam": "Ya está en el equipo",

@@ -24531,6 +24531,23 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "编辑已有成员",
+        "details": "成员详情",
+        "unsaved": "未保存",
+        "readOnly": "只读",
+        "readOnlyHint": "找不到成员所属电脑，或该电脑上的 Cindy 版本暂不支持编辑。",
+        "companionHint": "这里只修改团队记录，伙伴档案名和主对话保持原样。",
+        "finishBeforeAdding": "请先保存或放弃对「{{name}}」的修改，再添加新成员。",
+        "leaveHint": "要如何处理对「{{name}}」的未保存修改？",
+        "continue": "继续编辑",
+        "discard": "放弃修改",
+        "save": "保存更改",
+        "fixed": "创建后不可修改",
+        "worktree": "Worktree",
+        "pending": "待添加",
+        "editAction": "编辑成员"
+      },
       "returnToCanvas": "返回画布",
       "appendTitle": "添加团队成员",
       "existingCount_one": "已有 {{count}} 人",

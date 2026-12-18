@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'orca-edit-existing-member-identity',
+  entry: './fixture.tsx',
+  viewport: { width: 1240, height: 720 },
+  real: 'WorkerTeamView, existing member identity editor and WorkerListToolbar details',
+  notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
+  cases: {
+    default: { about: 'Existing member selected, identity dirty, append action blocked' },
+    'read-only': { about: 'Older execution host only shows member details' },
+    pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
+  },
+  async check(page, ui) {
+    if (ui.case === 'pencil') {
+      const pill = page.getByRole('button', { name: '开发 5', exact: true });
+      await pill.hover();
+      const details = page.getByRole('dialog', { name: '开发 5', exact: true });
+      await details.waitFor();
+      if (ui.role === 'after') {
+        await details.getByRole('button', { name: await ui.t('orca.rolePill.editWorkerAria', { name: '开发 5' }) }).waitFor();
+      }
+      await ui.capture('comparison');
+      if (ui.role === 'after') {
+        await pill.focus();
+        await page.keyboard.press('Tab');
+        const edit = details.getByRole('button', { name: await ui.t('orca.rolePill.editWorkerAria', { name: '开发 5' }) });
+        assert.ok(await edit.evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), await ui.t('orca.rolePill.copyIdentifier'));
+        await page.keyboard.press('Shift+Tab');
+        assert.ok(await edit.evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Enter');
+        await page.getByRole('dialog', { name: await ui.t('orca.editWorker.title') }).waitFor();
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.activeElement?.hasAttribute('data-worker-tab'));
+      }
+      return;
+    }
+
+    const target = page.getByRole('group', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true });
+    await target.waitFor();
+    if (ui.role === 'after') {
+      await target.getByRole('button', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true }).click();
+      const archive = await target.locator('.lucide-archive').boundingBox();
+      const alreadyOnTeam = await target.locator('.lucide-user-check').boundingBox();
+      assert.ok(Math.abs(archive.x + archive.width / 2 - alreadyOnTeam.x - alreadyOnTeam.width / 2) <= 0.5);
+      if (ui.case === 'read-only') {
+        await page.getByText(await ui.t('orca.teamView.existingEdit.readOnlyHint'), { exact: true }).waitFor();
+      } else {
+        await page.getByRole('textbox', { name: await ui.t('orca.editWorker.labelLabel') }).fill('developer-layout');
+        assert.ok(await page.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 1 }), exact: true }).isDisabled());
+      }
+    }
+    await ui.capture('comparison');
+  },
+};

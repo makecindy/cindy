@@ -387,6 +387,47 @@ describe('RolePillDropdown worker on another computer', () => {
     expect(screen.queryByText('orca.rolePill.unknownDevice')).toBeNull();
     expect(screen.getAllByText('Opus 5.5').length).toBeGreaterThan(0);
   });
+  it('navigates the detail pencil and copy action before returning to the stable capsule', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const member = worker({ role: 'developer', label: 'developer-2' });
+    const onEdit = vi.fn(() => expect(document.activeElement).toBe(tab));
+    const toolbar = (canEdit: boolean) => <WorkerListToolbar worker={member} workers={[member]}
+      selectedWorkerId={member.workerId} activeWorkerCount={1} softLimit={4} hardLimit={8}
+      onSwitchFocus={vi.fn()} onOpenCreate={vi.fn()} onArchiveWorker={vi.fn()} onEditWorker={canEdit ? onEdit : undefined} />;
+    const view = render(toolbar(true));
+    const tab = screen.getByRole('button', { name: '开发 2' });
+    const hover = () => {
+      vi.useFakeTimers();
+      try {
+        fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+        act(() => vi.advanceTimersByTime(250));
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    hover();
+    const dialog = within(screen.getByRole('dialog', { name: '开发 2' }));
+    const edit = dialog.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    const copy = dialog.getByRole('button', { name: 'orca.rolePill.copyIdentifier' });
+    fireEvent.keyDown(tab, { key: 'Tab' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'Tab' });
+    expect(document.activeElement).toBe(copy);
+    fireEvent.keyDown(copy, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'Escape' });
+    expect(document.activeElement).toBe(tab);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    hover();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' }));
+    expect(onEdit).toHaveBeenCalledWith(member.workerId);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(toolbar(false));
+    hover();
+    expect(screen.queryByRole('button', { name: 'orca.rolePill.editWorkerAria' })).toBeNull();
+  });
+
 });
 
 describe('Worker project badge device boundary', () => {
