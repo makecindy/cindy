@@ -62,9 +62,11 @@ function watchReturn(handoverId: string) {
 }
 
 async function start() {
-  const result = await runner.start('desktop', (_check, _signal, adopt) => {
-    handover.admitStart();
-    return launch(adopt);
+  const result = await runner.start('desktop', async (_check, _signal, adopt) => {
+    const consumeHandover = handover.admitStart();
+    const server = await launch(adopt);
+    consumeHandover();
+    return server;
   });
   if (result.status === 'running') {
     send({ event: 'running', port: result.server.port });

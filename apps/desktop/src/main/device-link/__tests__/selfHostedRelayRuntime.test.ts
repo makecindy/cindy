@@ -1234,9 +1234,9 @@ it('completes legacy pairing decision when pending poll removes the completed Ag
 async function isolatedRuntime() {
   const runtime = await import('../selfHostedRelayRuntime');
   const agentNetRuntime = await import('../agentNetRuntime.js');
-  runtime.registerSelfHostedRelayIpc();
+  const dispose = runtime.registerSelfHostedRelayIpc();
   await vi.runAllTimersAsync();
-  return { runtime, agentNetRuntime };
+  return { runtime, agentNetRuntime, dispose };
 }
 
 it('keeps the local relay data locked when a start that finishes after its owner leaves cannot confirm its close', async () => {
@@ -1519,7 +1519,7 @@ async function restartDuringHandover(phase: RelayHandoverRecord['phase']) {
   await vi.runAllTimersAsync();
   expect(h.startServer).toHaveBeenCalledTimes(calls);
   expect(rebooted.runtime.getState().host.running).toBe(false);
-  return { proof, calls, runtime: rebooted.runtime };
+  return { proof, calls, runtime: rebooted.runtime, dispose: rebooted.dispose };
 }
 
 it('a Desktop restarted while Host holds the relay waits for its own handover to return and the lock to free, resumes once, and stops waiting for another account', async () => {
@@ -1894,3 +1894,78 @@ it('a return watch started by a relay settings command still resumes the relay o
     .toEqual({ starts: 1, phase: 'none', watching: 0, locked: true });
   await command({ type: 'disable-host' });
 });
+
+const takenReturnOrders = ['session settles after the old start returns', 'session settles before the old start returns'] as const;
+const takenReturnOutcomes = ['same account resumes once', 'Desktop exits', 'another account signs in', 'new handover', 'Host holds the lock again'] as const;
+
+it.each(takenReturnOrders.flatMap(order => takenReturnOutcomes
+  .filter(outcome => outcome !== 'Host holds the lock again' || order === 'session settles after the old start returns')
+  .map(outcome => [order, outcome] as const)))(
+  'a restarted Desktop whose same-account start took the returned relay is cut off before its server starts, %s: %s', async (order, outcome) => {
+    const { calls, runtime, dispose } = await restartDuringHandover('host-running');
+    const late = deferred<{ port: number; close: () => Promise<void> }>();
+    const lateClose = vi.fn(async () => {});
+    h.startServer.mockReturnValueOnce(late.promise);
+    h.beforeHostStart = () => {
+      hostReturns();
+      h.relayLock.held = false;
+      handoverChanged();
+    };
+    h.generation += 1;
+    h.authChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect({ attempts: h.startServer.mock.calls.length - calls, locked: h.relayLock.held }).toEqual({ attempts: 1, locked: true });
+    h.boundaryPending = true;
+    h.invalidated();
+    let exiting: Promise<void> | null = null;
+    const settle = () => {
+      if (outcome === 'Desktop exits') exiting = dispose();
+      if (outcome === 'another account signs in') {
+        h.owner = 'account-b';
+        h.generation += 1;
+        h.authChanged();
+      }
+      if (outcome === 'new handover') hostRecord('account-a', { handoverId: 'a-newer-handover', phase: 'host-running' });
+      if (outcome === 'Host holds the lock again') h.relayLock.held = true;
+      sessionStable();
+    };
+    if (order === 'session settles before the old start returns') settle();
+    late.resolve({ port: 47820, close: lateClose });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lateClose).toHaveBeenCalledTimes(1);
+    if (order === 'session settles after the old start returns') settle();
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (exiting) await exiting;
+
+    if (outcome === 'same account resumes once') {
+      sessionStable();
+      handoverChanged();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect({ attempts: h.startServer.mock.calls.length - calls, running: runtime.getState().host.running, locked: h.relayLock.held,
+        phase: handoverPhase(), watching: h.watchers.size }).toEqual({ attempts: 2, running: true, locked: true, phase: 'none', watching: 0 });
+      await command({ type: 'disable-host' });
+      return;
+    }
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    expect(runtime.getState().host.running).toBe(false);
+    if (outcome === 'Desktop exits') {
+      expect({ stable: h.stable.size, watching: h.watchers.size, phase: handoverPhase(), locked: h.relayLock.held })
+        .toEqual({ stable: 0, watching: 0, phase: 'returned', locked: false });
+      return;
+    }
+    if (outcome === 'new handover') {
+      expect({ phase: handoverPhase(), locked: h.relayLock.held }).toEqual({ phase: 'host-running', locked: false });
+      return;
+    }
+    if (outcome === 'another account signs in') {
+      expect(h.watchers.size).toBe(0);
+      await switchOwner('account-a');
+    } else {
+      expect(handoverPhase()).toBe('returned');
+      h.relayLock.held = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 2);
+    expect({ phase: handoverPhase(), locked: h.relayLock.held }).toEqual({ phase: 'none', locked: true });
+    await command({ type: 'disable-host' });
+  });

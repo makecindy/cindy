@@ -192,14 +192,18 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return record.phase === 'stopping' && (record.desktopInstance !== ports.instance || record.handoverId === resumeId);
   }
 
-  function admitStart(): void {
+  function admitStart(): () => void {
     const file = ports.file();
     const read = readRelayHandover(file);
-    if (read.status === 'none') return;
+    if (read.status === 'none') return () => {};
     if (read.status === 'record' && settledForDesktop(read.record, ports.owner())) {
-      removeRelayHandover(file);
-      resumeId = null;
-      return;
+      const admitted = read.record;
+      return () => {
+        const current = readRelayHandover(file);
+        if (current.status !== 'record' || current.record.handoverId !== admitted.handoverId || current.record.phase !== admitted.phase) return;
+        removeRelayHandover(file);
+        resumeId = null;
+      };
     }
     throw new RelayHandoverError('RELAY_HANDED_OVER', 'The local relay is handed over to Host');
   }

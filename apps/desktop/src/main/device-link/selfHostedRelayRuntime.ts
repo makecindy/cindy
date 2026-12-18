@@ -397,7 +397,7 @@ async function startHost(config: RelayConfig): Promise<void> {
   const dataDir = relayDataPath('host');
   try {
     const result = await hostRunner.start(key, async (check, _signal, adopt) => {
-      relayHandover.admitStart();
+      const consumeHandover = relayHandover.admitStart();
       await prepareHostData(dataDir, config);
       assertOwner();
       check();
@@ -434,6 +434,7 @@ async function startHost(config: RelayConfig): Promise<void> {
       }
       assertOwner();
       check();
+      consumeHandover();
       return started;
     });
     if (result.status === 'failed' && result.error instanceof RelayHandoverError) {
