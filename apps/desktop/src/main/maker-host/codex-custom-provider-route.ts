@@ -140,7 +140,8 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
         const inherited = { ...frozenRouting };
         delete inherited.requestPath;
         if (
-          model.route.wireProtocol === 'openai-responses'
+          provider.source === 'user'
+          && model.route.wireProtocol === 'openai-responses'
           && frozenRouting.authStrategy !== 'oauth-passthrough'
           && inherited.supportsResponsesCustomTools === undefined
         ) {

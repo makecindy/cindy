@@ -411,6 +411,15 @@ describe('Codex custom Provider identity', () => {
     provider.routing.codex!.supportsResponsesCustomTools = true;
     const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
     expect(explicitRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(true);
+
+    const orgProvider = {
+      ...provider,
+      id: 'byok-org-imagegen',
+      source: 'organization' as const,
+      routing: { ...provider.routing, codex: { ...provider.routing.codex!, supportsResponsesCustomTools: undefined } },
+    };
+    const orgRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [orgProvider] });
+    expect(orgRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBeUndefined();
   });
 });
 

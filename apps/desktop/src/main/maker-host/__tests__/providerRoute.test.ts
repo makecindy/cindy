@@ -200,8 +200,6 @@ describe('Codex per-model custom-tool capability', () => {
     { capability: true, authStrategy: 'api-key-header', source: 'user', expected: true },
     { capability: false, authStrategy: 'api-key-header', source: 'user', expected: false },
     { capability: undefined, authStrategy: 'oauth-passthrough', source: 'user', expected: undefined },
-    { capability: undefined, authStrategy: 'api-key-header', source: 'organization', expected: false },
-    { capability: true, authStrategy: 'api-key-header', source: 'organization', expected: true },
     { capability: undefined, authStrategy: 'api-key-header', source: 'builtin', expected: undefined },
   ] as const)('keeps $source / $authStrategy / $capability scoped to the effective protocol', ({ capability, authStrategy, source, expected }) => {
     const provider = buildUserProvider({ id: 'protocol-override', name: 'Protocol override', runtimes: { codex: {

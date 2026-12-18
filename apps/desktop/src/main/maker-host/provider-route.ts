@@ -478,7 +478,7 @@ export function providerRoutingForModel(
 
   const inherited = { ...routing };
   delete inherited.requestPath;
-  if (agent === 'codex' && isCustomRoutedProvider(provider)
+  if (agent === 'codex' && provider.source === 'user'
     && modelRoute?.wireProtocol === 'openai-responses'
     && routing.authStrategy !== 'oauth-passthrough'
     && inherited.supportsResponsesCustomTools === undefined) {
