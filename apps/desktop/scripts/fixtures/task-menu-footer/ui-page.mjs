@@ -43,6 +43,11 @@ export default {
         await page.waitForFunction(() => window.__buddyAssignLog.length === 1);
         const log = await page.evaluate(() => window.__buddyAssignLog);
         assert.deepEqual(log, [['fixture-task', 'buddy-1']]);
+        await trigger.click();
+        await menu.waitFor();
+        await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.assignToBuddy'), exact: true }).focus();
+        await page.keyboard.press('ArrowRight');
+        await page.getByRole('menu').nth(1).waitFor();
       }
       return;
     }
