@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
+import { isClaudeSubagentToolName } from '@cindy/maker-shared/agent-task';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   extractProviderSafetyRefusalCategory,
@@ -513,6 +514,8 @@ export class AcpUpdateTranslator {
       : tool.rawInput === undefined ? {} : { value: tool.rawInput };
     const mcp = this.mountedMcpTool(tool);
     const toolName = acpToolDisplayName(tool);
+    const needsAcpMarker = !mcp && tool.locations === undefined && isClaudeSubagentToolName(toolName);
+    const acpKind = tool.kind ?? (needsAcpMarker ? 'other' : undefined);
     events.push({
       type: 'tool_use',
       data: {
@@ -523,7 +526,7 @@ export class AcpUpdateTranslator {
         }),
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
-        ...(tool.kind ? { acpKind: tool.kind } : {}),
+        ...(acpKind ? { acpKind } : {}),
         ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
       },

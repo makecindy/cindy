@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -4634,6 +4635,31 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
       _xdt_actions: actions,
+    });
+  });
+
+  it.each(['Task', 'Agent'])('keeps an ordinary ACP %s without optional metadata out of subagent cards', (title) => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'ordinary' });
+    const toolCallId = 'plain';
+    const output = '<tool_use_error>example output from ACP</tool_use_error>';
+    const initial = translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, title });
+    const patch = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId, rawInput: { description: 'Check build results' },
+    });
+    const completed = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: output } }],
+    });
+    expect(patch[0]?.data).toMatchObject({ acpInputPatch: true });
+    for (const [event] of [initial, patch]) {
+      expect(event?.type).toBe('tool_use');
+      const call = parseMessageToolUse({ role: 'tool_use', content: event?.data });
+      expect(call.toolName).toBe(title);
+      expect(isAgentTaskToolCall(title, call)).toBe(false);
+      expect(isAgentTaskToolCall(title, call, { taskId: 'child', provider: 'acp', status: 'running' })).toBe(true);
+    }
+    expect(completed).toContainEqual({
+      type: 'tool_result_full', data: { toolUseId: toolCallId, fullText: output, isError: false },
     });
   });
 
