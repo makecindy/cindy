@@ -42,7 +42,7 @@ import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
-import { errorReasonI18nKey, localizeReconnectStall } from './errorReasonI18n';
+import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
@@ -172,9 +172,7 @@ export function ErrorMessageCard({
   if (extractIpcError(new Error(message))?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
     fallbackText = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
   } else if (isProviderSafetyRefusal) {
-    fallbackText = externalProviderName
-      ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.providerSafetyRefusal');
+    fallbackText = localizeSafetyRefusal(t, decoded, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
   } else if (isResponsesLiteParallelToolCallsError(decoded)) {
     fallbackText = t('chat.errorBanner.requestFormatError');

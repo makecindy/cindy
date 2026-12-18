@@ -19,6 +19,7 @@ import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
+import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
 import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection } from './codexSourceReselection.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
 import { isSubscriptionProvider, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
@@ -257,6 +258,7 @@ function wrapHandle(
   const modelForEngine = (id: string) => lease.apiConnectionId && agent ? apiKeyEngineModel(id, agent) : id;
   return new Proxy(handle, {
     get(target, property) {
+      if (property === 'revalidateCodexAccountReadRetry') return lease.revalidateCodexAccountReadRetry;
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
@@ -539,7 +541,9 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
+          const retryIdentity = codexAccountReadRetryAttempt.getStore()?.identity;
           const startLegacy = async () => {
+            if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();
             const provider = await providerFor(target, options, auth, true);
             assertOwnerCurrent(owner);
@@ -715,6 +719,14 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               );
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               assertReselection?.();
+              if (retryIdentity) {
+                try {
+                  if (!current.assertCodexAccountReadRetryStartup) throw codexAccountReadRetryIdentityChanged();
+                  current.assertCodexAccountReadRetryStartup();
+                } catch (error) {
+                  throw new AgentStartupStoppedError(error);
+                }
+              }
               handle = await target.startSession(startOptions);
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               const nativeKey = `native:${handle.id}`;
