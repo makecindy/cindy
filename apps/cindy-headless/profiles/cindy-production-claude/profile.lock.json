@@ -6,9 +6,9 @@
     "cindy-production-cc"
   ],
   "profileFile": "profile.example.json",
-  "profileFileSha256": "1f76c61ffb625d1358288a07f9b06483bf7377e888a526cca69aa2188a27e94a",
-  "profileDigest": "4b90870f15a853699b6e09af36818c6fc4ab99558921689aae1e7a0d49894c90",
+  "profileFileSha256": "fe5640452b940a581d77006a2391bd49c2ffac0cb0163c6c14ede1428c129063",
+  "profileDigest": "0cbcad3bc565fc59c3b079d6983f5824258eb378eb227d0461690a7376344d0b",
   "systemPromptDigest": "34b3d36f7a301358ac77fa65c6a1e22ba8e1eeaaa99710a92814c7f671de4cb1",
-  "agentBinaryVersion": "2.1.346",
+  "agentBinaryVersion": "2.1.351",
   "cindyUpstreamCommit": "fa3fc88d37d205ea993a67d85612fa9a5436fae5"
 }

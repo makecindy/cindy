@@ -7,6 +7,7 @@ import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-pr
 import { getRestorableAutoStashSha, getRestorableSnapshotSha } from '../../../desktop/src/main/worktree/dirty.js';
 import type { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
 import { assertReadOnlyGitReady, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { InvalidRecycleRecordError, readRecycleRecordFrom, type WorktreeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import {
@@ -16,7 +17,8 @@ import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import { normalizeWorktreeRegistry } from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
-  isWithinPhysicalRoot, ownsWorktreeMeta, resolveOwnedDirectory, type OwnerStampLike, type OwnerWorktreeScope,
+  isWithinPhysicalRoot, ownsWorktreeMeta, resolveBoundWorktreeBase, resolveOwnedDirectory,
+  type OwnerStampLike, type OwnerWorktreeScope, type SessionDirectoryRow,
 } from './worktree-read-scope.js';
 
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
@@ -49,7 +51,7 @@ function boundProbe<T>(candidate: string, budget: ReadOnlyGitBudget, run: () => 
   return runBoundedWorkdirOperation(candidate, Symbol('restore-status'), Math.min(5000, remaining), run);
 }
 
-async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
+export async function readWorktreeRegistryForScope(profile: string): Promise<Record<string, WorktreeMeta>> {
   for (const name of ['worktrees.json', 'worktrees.json.bak']) {
     const file = path.join(profile, name);
     try {
@@ -64,14 +66,18 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid worktree registry');
       const settings = value as Record<string, unknown>;
       const worktrees = Object.hasOwn(settings, 'worktrees') ? settings.worktrees : {};
-      return Object.values(normalizeWorktreeRegistry(worktrees)).filter(meta => meta !== null);
+      return normalizeWorktreeRegistry(worktrees);
     } catch (error) {
       if (isMissing(error)) continue;
       if ((error as NodeJS.ErrnoException).code === 'ELOOP') denied();
       throw error;
     }
   }
-  return [];
+  return {};
+}
+
+function registryEntries(entries: Record<string, WorktreeMeta>): WorktreeMeta[] {
+  return Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object');
 }
 
 export async function readHostWorktreeRecycleRecords(profile: string, checkoutKey: string, sessionId?: string) {
@@ -119,6 +125,32 @@ async function readJournal(profile: string, checkoutKey: string, sessionId?: str
   return (await readHostWorktreeRecycleRecords(profile, checkoutKey, sessionId)).record;
 }
 
+export interface BoundWorktreeRegistry {
+  entries: Record<string, WorktreeMeta>;
+  registry: WorktreeMeta[];
+}
+
+export async function resolveBoundWorktreeBaseForSession(
+  profile: string,
+  { entries, registry }: BoundWorktreeRegistry,
+  row: SessionDirectoryRow,
+  owner: OwnerStampLike,
+): Promise<string | null> {
+  const registered = registry.find(meta => meta.sessionId === row.id) ?? null;
+  if (registered) return entries[row.id] === registered ? resolveBoundWorktreeBase(registered, row, owner) : null;
+  if (Object.hasOwn(entries, row.id) || registry.some(meta => meta.sessionId === row.id)) return null;
+  if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) return null;
+  let current: WorktreeRecycleRecord | null;
+  try {
+    current = await readJournal(profile, await physicalWorktreeKey(row.worktreePath), row.id);
+  } catch {
+    return null;
+  }
+  if (!current || !['removed', 'removing', 'restoring'].includes(current.phase)) return null;
+  if (current.phase !== 'removed' && !hasRecordedRecovery(current)) return null;
+  return resolveBoundWorktreeBase(current.meta, row, owner);
+}
+
 interface RestoreReadScope {
   scope: OwnerWorktreeScope;
   owner: OwnerStampLike;
@@ -133,13 +165,15 @@ export async function readHostWorktreeRestorePlan(
   const row = scope.sessions.get(sessionId);
   if (!row) return { status: { state: 'no-worktree' } };
   const profile = await boundProbe(profileDir, budget, () => realpath(profileDir));
-  let registry: WorktreeMeta[];
+  let bound: BoundWorktreeRegistry;
   try {
-    registry = await boundProbe(profile, budget, () => readRestoreRegistry(profile));
+    const entries = await boundProbe(profile, budget, () => readWorktreeRegistryForScope(profile));
+    bound = { entries, registry: registryEntries(entries) };
   } catch (error) {
     if (isIpcError(error)) throw error;
     return { status: { state: 'no-worktree' } };
   }
+  const { entries, registry } = bound;
   if (access === 'write' && registry.some(meta => meta.sessionId === sessionId && !ownsWorktreeMeta(meta, scope, owner))) denied();
   const registered = registry.find(meta => meta.sessionId === sessionId && ownsWorktreeMeta(meta, scope, owner)) ?? null;
   const worktree = registered?.path ?? row.worktreePath;
@@ -148,7 +182,14 @@ export async function readHostWorktreeRestorePlan(
   const parsed = parseManagedWorktreePath(normalized);
   if (!parsed) return { status: { state: 'no-worktree' } };
 
-  const ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
+  let ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
+  if (!ownedRepo) {
+    ownedRepo = await boundProbe(parsed.baseRepo, budget, () =>
+      resolveBoundWorktreeBaseForSession(profile, bound, row, owner)).catch(() => {
+      budget.signal?.throwIfAborted();
+      return null;
+    });
+  }
   if (!ownedRepo) {
     if (!row.projectDir || !path.isAbsolute(row.projectDir)) denied();
     const boundProject = path.resolve(row.projectDir);

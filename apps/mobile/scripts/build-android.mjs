@@ -166,13 +166,17 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
   run(gradlew, tasks, { cwd: androidDir, env: javaEnv });
 
   const artifacts = {};
+  const mappings = {};
   if (artifactKinds.includes('apk')) {
+    const apkVariant = region.authRegion === 'global' ? 'websiteRelease' : 'release';
     artifacts.apk = findSingleArtifact(
       join(androidDir, region.authRegion === 'global'
         ? 'app/build/outputs/apk/website/release' : 'app/build/outputs/apk/release'),
       '.apk',
       region.authRegion === 'global' ? 'assembleWebsiteRelease' : 'assembleRelease',
     );
+    const apkMapping = join(androidDir, 'app/build/outputs/mapping', apkVariant, 'mapping.txt');
+    if (existsSync(apkMapping)) mappings[apkVariant] = apkMapping;
   }
   if (artifactKinds.includes('aab')) {
     artifacts.aab = findSingleArtifact(
@@ -180,8 +184,10 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
       '.aab',
       'bundlePlayRelease',
     );
+    const aabMapping = join(androidDir, 'app/build/outputs/mapping/playRelease/mapping.txt');
+    if (existsSync(aabMapping)) mappings.playRelease = aabMapping;
   }
-  return { androidDir, artifacts, javaEnv };
+  return { androidDir, artifacts, mappings, javaEnv };
 }
 
 function locateAapt2() {
@@ -437,6 +443,7 @@ async function main() {
   if (region.authRegion === 'global') validateDistributionPermissions(built.artifacts);
 
   const finalArtifacts = { ...built.artifacts };
+  const finalMappings = { ...built.mappings };
   if (typeof args.out === 'string' && args.out) {
     androidBuildFailureStage = ANDROID_BUILD_FAILURE_STAGE.output;
     const outDir = resolve(String(args.out));
@@ -447,12 +454,20 @@ async function main() {
       copyFileSync(source, destination);
       finalArtifacts[kind] = destination;
     }
+    for (const [variant, source] of Object.entries(built.mappings)) {
+      const destination = join(outDir, `mapping-${variant}.txt`);
+      copyFileSync(source, destination);
+      finalMappings[variant] = destination;
+    }
   }
 
   console.log('');
   console.log('==================== Android 构建完成 ====================');
   for (const kind of artifactKinds) {
     console.log(`  ${kind.padEnd(14)} : ${finalArtifacts[kind]}`);
+  }
+  for (const [variant, mappingPath] of Object.entries(finalMappings)) {
+    console.log(`  ${`mapping(${variant})`.padEnd(14)} : ${mappingPath}`);
   }
   console.log(`  version        : ${version} (${versionCode})`);
   console.log(`  runtimeVersion : ${runtimeVersion}`);

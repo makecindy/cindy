@@ -17,6 +17,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import * as schema from '../../localDb/schema.js';
 import { setSessionOpeningModelAdmission } from '../../localDb/sessionOpening.js';
 import { sessionCreateToRow } from '../../localDb/mapper.js';
+import { resolveSessionProject } from '../../mcp-integrations/projectManagementCore.js';
 import type { CreateWorktreeResp, DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
 import {
   createDedicatedScheduleSessionProvisioner,
@@ -163,6 +164,20 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     return { provision, broadcastCreated, discardWorktree, discardedWorktrees, removeEmptyDialogueDir };
   }
+
+  it('inherits a ready imported project without registering it for dedicated tasks', async () => {
+    const directory = posix(fs.realpathSync(tmpDir))!;
+    createSqliteTableFromDrizzle(sqlite!, schema.sessionImports);
+    await seedSourceSession('history', { workingDir: directory, projectDir: null });
+    await seedSourceSession('caller', { workingDir: directory, projectDir: directory, permissionMode: 'ask' });
+    sqlite!.prepare('INSERT INTO session_imports (session_id, status) VALUES (?, ?)').run('history', 'ready');
+    const harness = makeHarness({ resolveSessionProject });
+    const result = await harness.provision({ sourceSessionId: 'caller', title: 'Follow up', useWorktree: false });
+    const db = drizzle(sqlite!, { schema });
+    expect(await db.select().from(sessions).where(eq(sessions.id, result.sessionId)).get())
+      .toMatchObject({ projectDir: directory, workingDir: directory, workspaceKind: 'project', permissionMode: 'ask' });
+    expect(await db.select().from(schema.recentWorkdirs)).toEqual([]);
+  });
 
   it('waits for checkout before publishing a schedulable session and inherits permissionMode without escalation', async () => {
     await seedSourceSession('src-1', {
@@ -506,12 +521,13 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(after).toBeUndefined();
   });
 
-  it('redirects cross-repo PR dedicated session to a matching local checkout when source belongs to another repo', async () => {
+  it('keeps a cross-repo PR task in the source project while running in the target worktree', async () => {
     const clientRepo = path.join(tmpDir, 'cindy');
+    const sourceDir = path.join(clientRepo, 'feature');
     const pluginsRepo = path.join(tmpDir, 'cindy-official-plugins');
     await seedSourceSession('src-client', {
       projectDir: clientRepo,
-      workingDir: clientRepo,
+      workingDir: sourceDir,
     });
     await seedSourceSession('other-plugins', {
       projectDir: pluginsRepo,
@@ -524,7 +540,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
         projectDir: projectDir ?? clientRepo,
       }),
       resolveGitHubRepos: async (dir) => {
-        if (dir === clientRepo) return new Set(['makecindy/cindy']);
+        if (dir === sourceDir) return new Set(['makecindy/cindy']);
         if (dir === pluginsRepo) return new Set(['makecindy/cindy-official-plugins']);
         return new Set();
       },
@@ -550,7 +566,8 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     const db = drizzle(sqlite!, { schema });
     const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(row!.workspaceKind).toBe('project');
-    expect(posix(row!.projectDir)).toBe(posix(pluginsRepo));
+    expect(posix(row!.projectDir)).toBe(posix(clientRepo));
+    expect(posix(row!.worktreePath)).toBe(posix(res.worktreePath));
     expect(posix(row!.workingDir)).toBe(posix(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow')));
   });
 

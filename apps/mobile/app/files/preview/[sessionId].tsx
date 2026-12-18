@@ -6,8 +6,9 @@ import { PdfDocumentPreview } from "@/session/PdfDocumentPreview";
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { Image } from 'expo-image';
-import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import type { NativeStackNavigationProp } from 'expo-router/native-stack';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-native';
 import {
@@ -65,6 +66,8 @@ import {
 } from '@/session/useMarkdownDocumentImages';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
+import { PreviewNavigationContext } from '@/session/PreviewNavigation';
+import { PreviewPager, usePreviewPager } from '@/session/PreviewPager';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 import { isIosUnplayableWebm, videoCompatForPlatform } from '@/session/videoCompat';
 import {
@@ -97,6 +100,7 @@ import { iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens
 const MAX_RENDERED_LINES = 5000;
 const NOTICE_DISMISS_MS = 2500;
 const PDF_PREVIEWS_INLINE = pdfPreviewsInline(Platform.OS);
+const MARKDOWN_BACK_GESTURE_DISTANCE = { end: 44 };
 
 type TextPreviewState =
   | { status: 'loading' }
@@ -171,29 +175,31 @@ function blocksFullScreenPopGesture(pathOrName: string, previewKind?: FileBrowse
     || (previewKind === 'pdf' && PDF_PREVIEWS_INLINE);
 }
 
+type PreviewRouteParams = {
+  sessionId: string;
+  deviceId?: string;
+  deviceName?: string;
+  relPath?: string;
+  absPath?: string;
+  sort?: string;
+  line?: string;
+};
+
 export default function RemoteFilePreviewScreen() {
-  const { sessionId, deviceId } = useLocalSearchParams<{ sessionId: string; deviceId?: string;
-  }>();
+  const params = useLocalSearchParams<PreviewRouteParams>();
+  const { sessionId, deviceId, relPath, absPath } = params;
+  const previewKey = JSON.stringify([sessionId, deviceId, relPath, absPath]);
   return (
     <CindyMakeSessionGate sessionId={String(sessionId ?? '')} deviceId={readRouteString(deviceId) ?? undefined}>
-      <RemoteFilePreviewContent />
+      <RemoteFilePreviewContent key={previewKey} params={params} />
     </CindyMakeSessionGate>
   );
 }
 
-function RemoteFilePreviewContent() {
+function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
-  const params = useLocalSearchParams<{
-    sessionId: string;
-    deviceId?: string;
-    deviceName?: string;
-    relPath?: string;
-    absPath?: string;
-    sort?: string;
-    line?: string;
-  }>();
   const sessionId = String(params.sessionId ?? '');
   const routeDeviceId = readRouteString(params.deviceId);
   const deviceId = routeDeviceId ?? remoteSessionStore.getSessionDeviceId(sessionId) ?? '';
@@ -209,7 +215,7 @@ function RemoteFilePreviewContent() {
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
   const { openLink } = useDeviceLinkActions();
-  const auth = useAuth();
+  const { apiFetch } = useAuth();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -226,12 +232,42 @@ function RemoteFilePreviewContent() {
       initialSiblings ?? (singleAbsPath ? [absPathItem(singleAbsPath)] : null));
   const [siblingListing, setSiblingListing] = useState<SiblingListing | null>(null);
   const [pageIndex, setPageIndex] = useState(() => Math.max(0, initialSiblings?.findIndex((item) => item.relPath === initialRelPath) ?? 0));
-  const screenFocused = useIsFocused();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  const [leaving, setLeaving] = useState(false);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const unsubscribeTransition = navigation.addListener('transitionStart', ({ data }) => setLeaving(data.closing));
+    const unsubscribeFocus = navigation.addListener('focus', () => setLeaving(false));
+    return () => {
+      unsubscribeTransition();
+      unsubscribeFocus();
+    };
+  }, [navigation]);
+  const screenFocused = useIsFocused() && !leaving;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [imageZoomed, setImageZoomed] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [markdownLightbox, setMarkdownLightbox] = useState<MarkdownLightboxSession | null>(null);
+
+  const activeCloseRef = useRef<(() => void) | null>(null);
+  const closePreview = useCallback(() => {
+    if (!screenFocused || activeCloseRef.current !== closePreview) return;
+    activeCloseRef.current = null;
+    setLightboxUrl(null);
+    goBackGuarded(router);
+  }, [router, screenFocused]);
+
+  useLayoutEffect(() => {
+    activeCloseRef.current = screenFocused ? closePreview : null;
+    if (!screenFocused) {
+      setLightboxUrl(null);
+      setMarkdownLightbox(null);
+    }
+    return () => { activeCloseRef.current = null; };
+  }, [closePreview, screenFocused]);
+
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [htmlPanPageKey, setHtmlPanPageKey] = useState<string | null>(null);
@@ -358,12 +394,19 @@ function RemoteFilePreviewContent() {
   const pageIndexRef = useRef(pageIndex);
   pageIndexRef.current = pageIndex;
   const pagerRef = useRef<FlatList<FileBrowserGridItem>>(null);
+  const pager = usePreviewPager(pagerRef, pageIndex, pageWidth);
+  const selectPage = (next: number) => {
+    if (imageZoomed || next === pageIndex || !siblings?.[next]) return;
+    setLightboxUrl(null);
+    setPageIndex(next);
+  };
   const moveMarkdownPager = useCallback((key: string, direction: 'previous' | 'next') => {
     if (key !== current?.key || !siblings) return;
     const next = pageIndex + (direction === 'next' ? 1 : -1);
     if (next < 0 || next >= siblings.length) return;
+    pager.beginPaging();
     pagerRef.current?.scrollToOffset({ animated: true, offset: next * pageWidth });
-  }, [current?.key, pageIndex, pageWidth, siblings]);
+  }, [current?.key, pageIndex, pageWidth, siblings, pager]);
   const currentRelPathRef = useRef<string | null>(null);
   useEffect(() => {
     currentRelPathRef.current = current?.relPath ?? null;
@@ -373,11 +416,6 @@ function RemoteFilePreviewContent() {
     pageWidthRef.current = pageWidth;
   }, [pageWidth]);
 
-  useEffect(() => {
-    pagerRef.current?.scrollToOffset({ animated: false, offset: pageIndex * pageWidth });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageWidth]);
-
   const absolutePathOf = useCallback((itemRelPath: string) => {
     if (isAbsolutePathShape(itemRelPath)) return itemRelPath;
     if (!workdir) return itemRelPath;
@@ -385,21 +423,21 @@ function RemoteFilePreviewContent() {
   }, [workdir]);
 
   const presignGet = useCallback(async (ossKey: string) => {
-    return auth.apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
+    return apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'POST',
       body: { key: ossKey },
     });
-  }, [auth]);
+  }, [apiFetch]);
 
   const deleteResourceOssObject = useCallback((ossKey: string) => {
     if (!ossKey) return;
-    void auth.apiFetch('/api/device-link/media', {
+    void apiFetch('/api/device-link/media', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'DELETE',
       body: { key: ossKey },
     }).catch(() => undefined);
-  }, [auth]);
+  }, [apiFetch]);
 
   const sshMediaContext = useMemo((): RemoteMediaSshContext | null => {
     const remoteHostId = session?.remoteHostId?.trim();
@@ -545,13 +583,15 @@ function RemoteFilePreviewContent() {
   }, []);
   useFocusEffect(useCallback(() => cancelExport, [cancelExport]));
 
-  const downloadAndShare = useCallback(async (item: FileBrowserGridItem) => {
+  const downloadAndShare = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
     if (busyLabel) return;
     const run = { cancelled: false, abort: new AbortController() };
     exportRunRef.current = run;
     setBusyLabel(t('files.preview.exporting'));
+    let release: (() => void) | undefined;
     try {
-      const url = await exportToUrl(item.relPath, item.mtimeMs, {
+      if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
+      const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
         stream: false,
         isCancelled: () => run.cancelled,
       });
@@ -565,6 +605,7 @@ function RemoteFilePreviewContent() {
     } catch (err) {
       if (!run.cancelled) showNotice(filePreviewFailureText(err));
     } finally {
+      release?.();
       if (exportRunRef.current === run) {
         exportRunRef.current = null;
         setBusyLabel(null);
@@ -607,7 +648,7 @@ function RemoteFilePreviewContent() {
   }, [deviceId, router, sessionId]);
 
   const lightboxImages = useMemo((): readonly MobileMessageGalleryImage[] => {
-    if (!lightboxUrl || !current) return [];
+    if (!lightboxUrl || current?.thumb !== 'image') return [];
     const payload = buildMediaPayload({ kind: 'image', url: lightboxUrl, previewable: true }, current.name);
     if (payload.kind !== 'media') return [];
     return [{
@@ -624,12 +665,17 @@ function RemoteFilePreviewContent() {
         singleAbsPath ?? initialRelPath,
         /\.pdf$/i.test(singleAbsPath ?? initialRelPath) ? 'pdf' : undefined,
       );
+  const markdownOwnsSwipe = Platform.OS === 'ios' && markdownPagerPageKey === current?.key;
   const previewScreenOptions = useMemo(
-    () => ({ fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined }),
-    [disableFullScreenPopGesture],
+    () => ({
+      fullScreenGestureEnabled: disableFullScreenPopGesture ? false : undefined,
+      gestureResponseDistance: markdownOwnsSwipe ? MARKDOWN_BACK_GESTURE_DISTANCE : undefined,
+    }),
+    [disableFullScreenPopGesture, markdownOwnsSwipe],
   );
 
   if (!current || !siblings) {
+    if (!screenFocused) return <Stack.Screen options={previewScreenOptions} />;
     const pendingPath = singleAbsPath ?? initialRelPath;
     if (richTextKindOf(pendingPath) === 'html') {
       const retry = () => { setError(null); setRecoveryEpoch((epoch) => epoch + 1); };
@@ -663,7 +709,7 @@ function RemoteFilePreviewContent() {
             busy
             pending
             loading={!error}
-            onClose={() => goBackGuarded(router)}
+            onClose={closePreview}
             onBack={noop}
             onForward={noop}
             onReload={retry}
@@ -702,7 +748,7 @@ function RemoteFilePreviewContent() {
           bottomRight={chromeFrame.bottomRight}
           busy
           pending
-          onClose={() => goBackGuarded(router)}
+          onClose={closePreview}
           onShare={() => {}}
           onCopyPath={() => {}}
           onAddToTask={() => {}}
@@ -714,20 +760,31 @@ function RemoteFilePreviewContent() {
   return (
     <SafeAreaView edges={[]} style={styles.safeArea} testID="filePreview.screen">
       <Stack.Screen options={previewScreenOptions} />
-      <FlatList
+      <PreviewNavigationContext.Provider value={{ index: pageIndex, count: siblings.length, select: next => {
+        if (!siblings[next] || imageZoomed || next === pageIndex) return;
+        pagerRef.current?.scrollToOffset({ animated: false, offset: next * pageWidth });
+        selectPage(next);
+      } }}>
+      <PreviewPager
+        pageWidth={pageWidth}
+        pageIndex={pageIndex}
+        isVideo={item => avKindFor(item.relPath) === 'video'}
         style={{ flex: 1 }}
         onLayout={(event) => setMeasuredPageWidth(Math.max(1, event.nativeEvent.layout.width))}
         data={siblings}
         getItemLayout={(_, index) => ({ index, length: pageWidth, offset: pageWidth * index })}
-        ref={pagerRef}
+        listRef={pagerRef}
         horizontal
         initialScrollIndex={pageIndex}
         keyExtractor={(item) =>
           item.previewKind === 'pdf' ? item.key : `${item.key}:${recoveryEpoch}`
         }
+        onContentSizeChange={pager.onContentSizeChange}
+        onScrollBeginDrag={pager.beginPaging}
         onMomentumScrollEnd={(event) => {
+          if (!pager.accepts(event.nativeEvent)) return;
           const next = Math.round(event.nativeEvent.contentOffset.x / pageWidth);
-          if (next !== pageIndex && next >= 0 && next < siblings.length) setPageIndex(next);
+          selectPage(next);
         }}
         pagingEnabled
         renderItem={({ item, index }) => (
@@ -735,7 +792,8 @@ function RemoteFilePreviewContent() {
             <FilePreviewPage
               deviceId={deviceId}
               absolutePathOf={absolutePathOf}
-              active={Math.abs(index - pageIndex) <= 1}
+              retainPlayer={index === pageIndex}
+              active={screenFocused && Math.abs(index - pageIndex) <= 1}
               visible={screenFocused && index === pageIndex}
               onHtmlPanChange={reportHtmlPan}
               onMarkdownPagerChange={reportMarkdownPager}
@@ -749,7 +807,7 @@ function RemoteFilePreviewContent() {
               presignGet={presignGet}
               deleteResourceOssObject={deleteResourceOssObject}
               sshMediaContext={sshMediaContext}
-              onDownload={() => void downloadAndShare(item)}
+              onDownload={preview => void downloadAndShare(item, preview)}
               htmlBrowserActions={{
                 meta: [
                   ...(item.sizeBytes > 0 ? [formatByteSize(item.sizeBytes)] : []),
@@ -757,7 +815,7 @@ function RemoteFilePreviewContent() {
                 busy: !!busyLabel,
                 notice: busyLabel ?? notice,
                 ...(busyLabel ? { onCancelNotice: cancelExport } : {}),
-                onClose: () => goBackGuarded(router),
+                onClose: closePreview,
                 onShare: () => void downloadAndShare(item),
                 onCopyPath: () => void copyPath(item),
                 onAddToTask: () => sendToSession(item),
@@ -778,6 +836,15 @@ function RemoteFilePreviewContent() {
               }}
               readTextFile={readTextFile}
               onOpenLightbox={setLightboxUrl}
+              imageOverlay={screenFocused && index === pageIndex && lightboxImages.length > 0 ? (
+                <ImageLightbox
+                  embedded={{ onZoomChange: setImageZoomed, width: pageWidth }}
+                  images={lightboxImages}
+                  initialUrl={lightboxImages[0].url}
+                  onShareImage={() => downloadAndShare(current)}
+                  onClose={closePreview}
+                />
+              ) : null}
               onOpenMarkdownLightbox={setMarkdownLightbox}
               recoveryEpoch={recoveryEpoch}
               targetLine={item.relPath === (singleAbsPath ?? initialRelPath) ? targetLine : null}
@@ -785,25 +852,15 @@ function RemoteFilePreviewContent() {
             />
           </View>
         )}
-        scrollEnabled={!/\.(glb|gltf|mmd|mermaid|drawio|dio)$/i.test(current.relPath) &&
+        scrollEnabled={!imageZoomed && !/\.(glb|gltf|mmd|mermaid|drawio|dio)$/i.test(current.relPath) &&
           !(current.previewKind === 'pdf' && PDF_PREVIEWS_INLINE) && htmlPanPageKey !== current.key && markdownPagerPageKey !== current.key}
         showsHorizontalScrollIndicator={false}
         windowSize={3}
       />
 
-      {lightboxImages.length > 0 ? (
-          <ImageLightbox
-          images={lightboxImages}
-          initialUrl={lightboxImages[0].url}
-            onShareImage={() => downloadAndShare(current)}
-            onClose={() => {
-              setLightboxUrl(null);
-              goBackGuarded(router);
-            }}
-          />
-      ) : null}
+      </PreviewNavigationContext.Provider>
 
-      {markdownLightbox ? (
+      {screenFocused && markdownLightbox ? (
         <ImageLightbox
           images={markdownLightbox.images}
           initialUrl={markdownLightbox.initialUrl}
@@ -818,6 +875,8 @@ function RemoteFilePreviewContent() {
 }
 
 function FilePreviewPage({
+  imageOverlay,
+  retainPlayer,
   deviceId,
   absolutePathOf,
   active,
@@ -847,6 +906,8 @@ function FilePreviewPage({
   deviceId: string;
   absolutePathOf(relPath: string): string;
   active: boolean;
+  retainPlayer: boolean;
+  imageOverlay?: React.ReactNode;
   exportToMedia: ExportToMedia;
   exportToUrl: ExportToUrl;
   prepareHtmlPreview: PrepareMobileHtmlPreview;
@@ -857,7 +918,7 @@ function FilePreviewPage({
   presignGet(ossKey: string): Promise<MobileRemoteMediaPresignResult>;
   deleteResourceOssObject(ossKey: string): void;
   sshMediaContext: RemoteMediaSshContext | null;
-  onDownload(): void;
+  onDownload(preview?: ExportedRemoteFile): void;
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
@@ -880,6 +941,8 @@ function FilePreviewPage({
     paddingLeft: insets.left,
     paddingRight: insets.right,
   };
+  const [videoChrome, setVideoChrome] = useState(true);
+  const shareSource = useRef<ExportedRemoteFile | undefined>(undefined);
   const avKind = avKindFor(item.relPath);
   let content;
   if (item.thumb === 'image') {
@@ -901,15 +964,19 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
+    if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
-      <AvPreviewPage active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
+      <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
   } else if (item.thumb === 'doc' ||
     richTextKindOf(item.relPath) === "diagram"
   ) {
     return (
       <TextPreviewPage
-        key={maker.fileBrowser.cacheScope}
+        key={JSON.stringify([
+          maker.fileBrowser.cacheScope, deviceId, sshMediaContext?.remoteHostId, sshMediaContext?.sessionId,
+          workdir, item.relPath, item.mtimeMs, item.sizeBytes,
+        ])}
         cacheScope={maker.fileBrowser.cacheScope}
         deviceId={deviceId}
         absolutePathOf={absolutePathOf}
@@ -942,10 +1009,11 @@ function FilePreviewPage({
   return (
     <View style={styles.textPage}>
       <View style={[styles.textPage, !(item.previewKind === 'pdf' && PDF_PREVIEWS_INLINE) && contentPadding]}>{content}</View>
-      {visible ? (
+      {imageOverlay ? <View style={StyleSheet.absoluteFill}>{imageOverlay}</View> : visible && (videoChrome || htmlBrowserActions.notice) ? (
         <HtmlBrowserChrome
         document
         {...htmlBrowserActions}
+        onShare={avKind === 'video' ? () => onDownload(shareSource.current) : htmlBrowserActions.onShare}
         title={item.name}
         path={absolutePathOf(item.relPath)}
         top={chromeFrame.top}
@@ -960,6 +1028,8 @@ function FilePreviewPage({
 }
 
 function AvPreviewPage({
+  shareSource,
+  onControlsVisible,
   active,
   exportToMedia,
   item,
@@ -972,6 +1042,8 @@ function AvPreviewPage({
   exportToMedia: ExportToMedia;
   item: FileBrowserGridItem;
   kind: 'video' | 'audio';
+  shareSource: React.RefObject<ExportedRemoteFile | undefined>;
+  onControlsVisible(visible: boolean): void;
   onDownload(): void;
   visible: boolean;
   workdir: string;
@@ -1094,6 +1166,11 @@ function AvPreviewPage({
     };
   }, [active, exportToMedia, item.mtimeMs, item.relPath, item.sizeBytes, kind, requestEpoch, workdir]);
 
+  useLayoutEffect(() => {
+    if (!visible || !resolved || kind !== 'video' || videoCompatForPlatform(item.relPath, Platform.OS)) return;
+    shareSource.current = resolved;
+    return () => { shareSource.current = undefined; };
+  }, [visible, resolved, kind, item.relPath, shareSource]);
   const url = resolved?.url ?? null;
   if (fetchError) {
     return (
@@ -1141,6 +1218,8 @@ function AvPreviewPage({
     return (
       <NativeVideoPlayer
         key={`${url}:${playbackEpoch}`}
+        style={StyleSheet.absoluteFill}
+        preview={{ onControlsVisible }}
         onError={handleNativePlaybackError}
         testID="filePreview.avPlayer"
         url={url}
@@ -1210,15 +1289,18 @@ function PdfPreviewPage({
     if (!active || requestedRef.current || !workdir) return undefined;
     requestedRef.current = true;
     requestedAtRecoveryEpochRef.current = latestRecoveryEpochRef.current;
-    let cancelled = false;
+    const abort = new AbortController();
+    let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false })
+    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
       .then(async (url) => {
+        if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };
         const uri = await downloadRemoteMediaShareTemp(
           url,
           shareMimeForFileName(item.name),
           item.name,
+          abort.signal,
         );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         return {
@@ -1233,17 +1315,23 @@ function PdfPreviewPage({
         };
       })
       .then((source) => {
-        if (cancelled) { source.release(); return; }
+        if (!source) return;
+        if (abort.signal.aborted) { source.release(); return; }
+        completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
         setUrl(source.uri);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (abort.signal.aborted) return;
+        completed = true;
         setFailure(formatRemoteError(err));
       });
     return () => {
-      cancelled = true;
+      if (!completed) {
+        requestedRef.current = false;
+        abort.abort();
+      }
     };
   }, [active, exportToUrl, item.mtimeMs, item.relPath, requestEpoch, workdir,
     model,
@@ -1344,7 +1432,7 @@ function TextPreviewPage({
   } | null>(null);
   const cacheable = !!workdir;
   const [state, setState] = useState<TextPreviewState>(() => {
-    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId) : null;
+    const cached = cacheable ? getCachedPreviewText(cacheScope, workdir, item.relPath, item.mtimeMs, deviceId, item.sizeBytes) : null;
     return cached
       ? {
           status: 'ready',
@@ -1356,15 +1444,16 @@ function TextPreviewPage({
       : { status: 'loading' };
   });
   const [richView, setRichView] = useState<'rendered' | 'source'>(richKind ? 'rendered' : 'source');
-  const loadedRef = useRef(false);
+  const textVersion = JSON.stringify([item.mtimeMs, item.sizeBytes]);
+  const completedTextVersion = useRef<string | null>(null);
   const [textReloadEpoch, setTextReloadEpoch] = useState(0);
   const codeListRef = useRef<FlatList<string>>(null);
   const scrolledToTargetRef = useRef(false);
   const wantsText = richKind !== 'html' || richView === 'source';
 
   useEffect(() => {
-    if (!active || !wantsText || loadedRef.current || !workdir) return;
-    loadedRef.current = true;
+    if (!active || !wantsText || !workdir || completedTextVersion.current === textVersion) return;
+    completedTextVersion.current = null;
     let cancelled = false;
     const abort = new AbortController();
     const unavailable = (value: TextPreviewState) => setState((previous) => (previous.status === 'ready' ? previous : value));
@@ -1400,21 +1489,20 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId);
+        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
+        completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
       .catch((err) => {
         if (cancelled) return;
-        loadedRef.current = false;
         setState((previous) => previous.status === 'ready' ? previous
           : { status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true });
       });
     return () => {
       cancelled = true;
       abort.abort();
-      loadedRef.current = false;
     };
-  }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, richKind, readTextFile, t, workdir, textReloadEpoch]);
+  }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, item.mtimeMs, textVersion, richKind, readTextFile, t, workdir, textReloadEpoch]);
 
   const htmlSnapshot = useHtmlSnapshot(
     absolutePathOf(item.relPath),
@@ -1470,7 +1558,7 @@ function TextPreviewPage({
     );
 
   const retryText = () => {
-    loadedRef.current = false;
+    completedTextVersion.current = null;
     setState({ status: 'loading' });
     setTextReloadEpoch((epoch) => epoch + 1);
   };
@@ -1503,6 +1591,7 @@ function TextPreviewPage({
             </View>
           ) : (
             <HtmlSnapshotReader preview={htmlSnapshot.preview} onError={() => setHtmlLoadError(true)}
+              onReady={htmlSnapshot.onReady}
               loading={<HtmlPreviewLoading progress={htmlSnapshot.progress} />}
               webViewRef={browserRef}
               viewportInsets={{ ...browserContentInset, left: insets.left, right: insets.right }}
@@ -1604,7 +1693,7 @@ function TextPreviewPage({
           onBack={() => { if (richView === 'source') setRichView('rendered'); else if (navigation?.canGoBack) browserRef.current?.goBack(); }}
           onForward={() => { if (navigation?.canGoForward) browserRef.current?.goForward(); }}
           onReload={() => {
-            loadedRef.current = false;
+            completedTextVersion.current = null;
             setState({ status: 'loading' });
             setTextReloadEpoch((value) => value + 1);
             htmlSnapshot.retry();
@@ -1784,9 +1873,7 @@ function GenericGlyph({ name }: { name: string }) {
 
 function previewSiblings(entries: FileBrowserRemoteOpEntry[], sort: FileBrowserSortMode, initialRelPath: string, anchorRelPath = initialRelPath): FileBrowserGridItem[] {
   const files = buildFileBrowserGridItems(entries, sort, Date.now())
-    .filter((item) => item.kind === 'file')
-    .filter(
-      (item) => item.thumb !== 'image' || item.relPath === initialRelPath);
+    .filter((item) => item.kind === 'file');
   return files.some(
     (item) => item.relPath === anchorRelPath || item.relPath === initialRelPath) ? files : [fallbackItem(initialRelPath)];
 }

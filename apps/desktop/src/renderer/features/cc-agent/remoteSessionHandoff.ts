@@ -13,9 +13,9 @@ import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { Session } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, type CreationPreview } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import {
@@ -80,6 +80,7 @@ export interface RemoteSessionHandoffParams {
   modelDisplayName?: string;
   catalogDeviceId?: string;
   modelGroupBinding?: Session['modelGroupBinding'];
+  discardModelGroupPreview?: boolean;
   modelGroupPreview?: {
     selection: ModelGroupSelection;
     config: ModelGroupsConfig;
@@ -133,7 +134,8 @@ export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void 
   if (existing) return;
   if (p.workDir) {
     const previewRow = remoteProjectsStore.getCreationPreview(p.remoteSessionId)?.row;
-    const modelGroupBinding = resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
+    const modelGroupBinding = p.discardModelGroupPreview ? undefined
+      : resolveProvisionalModelGroupBinding(p) ?? previewRow?.modelGroupBinding;
     const row = buildProvisionalRemoteSession({
       sessionId: p.remoteSessionId,
       workDir: p.workDir,
@@ -267,10 +269,27 @@ export function remoteCreationRetryId(composerKey: string, deviceId: string, arg
   return undefined;
 }
 
+type RetryableRemoteCreationError = (error: unknown) => boolean | Promise<boolean>;
+
+async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
+  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+  try {
+    const state = await window.electronAPI?.deviceLink?.getState?.();
+    return state?.standby === false;
+  } catch {
+    return false;
+  }
+}
+
+async function isRetryableResumedCreationError(error: unknown): Promise<boolean> {
+  return isTransientRemoteError(error) || await isLocalDeviceLinkOwnershipPending(error);
+}
+
 export async function createRemoteSessionForPreview(
   args: DeviceLinkCreateArgs, id: string,
   invoke: (channel: string, args: unknown[]) => Promise<unknown>,
   retry = false,
+  isRetryableError: RetryableRemoteCreationError = isTransientRemoteError,
 ): Promise<{ sessionId: string; workDir?: string }> {
   const owner = getDataOwnerGeneration();
   const probe = async () => {
@@ -300,9 +319,11 @@ export async function createRemoteSessionForPreview(
       retryTargets.get(owner)?.delete(id);
       return { sessionId: id, workDir: result.workDir };
     } catch (error) {
+      const verdict = isRetryableError(error);
+      const retryable = typeof verdict === 'boolean' ? verdict : await verdict;
       const pending = getPendingRemoteCreation(id);
       if (
-        isTransientRemoteError(error) &&
+        retryable &&
         pending &&
         hasPendingRemoteCreation(id) &&
         isRemoteOutboxPersistenceAvailable() &&
@@ -361,15 +382,27 @@ export async function resumePersistedRemoteCreation(
         }
       : {}),
   };
+  const workDir = record.worktree?.createdPath ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir;
+  if (record.state === 'failed') {
+    const preview = buildTaskCreationPreview(record.sessionId, workDir, effectiveCreateArgs, nowIso, record.title || null, message, files);
+    remoteProjectsStore.pinSessionOrigin(record.deviceId, record.sessionId);
+    showFailedPreview({
+      ...preview,
+      row: {
+        ...preview.row,
+        deviceLinkDeviceId: record.deviceId,
+        deviceLinkDeviceName: record.deviceName,
+        deviceLinkConnectionStatus: remoteProjectsStore.getDeviceIds().includes(record.deviceId) ? 'connected' : 'disconnected',
+      },
+    });
+    return;
+  }
   await previewRemoteCreation(
     {
       deviceId: record.deviceId,
       deviceName: record.deviceName,
       remoteSessionId: record.sessionId,
-      workDir:
-        record.worktree?.createdPath ??
-        record.firstMessage.workingDir ??
-        effectiveCreateArgs.workingDir,
+      workDir,
       createArgs: effectiveCreateArgs,
       nowIso,
       logTag: 'resumed remote outbox creation',
@@ -394,9 +427,9 @@ export async function resumePersistedRemoteCreation(
     return invoke(record.deviceId, channel, args);
   };
 
-  const isRetryableWorktreeError = (error: unknown): boolean =>
-    isTransientRemoteError(error) ||
-    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline');
+  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> =>
+    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') ||
+    await isRetryableResumedCreationError(error);
 
   const createWithPrecreatedWorktreeWithRetry = async (
     worktreePath: string,
@@ -437,7 +470,7 @@ export async function resumePersistedRemoteCreation(
         return { sessionId, workDir: worktreePath };
       } catch (error) {
         if (
-          isRetryableWorktreeError(error) &&
+          await isRetryableWorktreeError(error) &&
           hasPendingRemoteCreation(record.sessionId) &&
           isRemoteOutboxPersistenceAvailable() &&
           isCurrentOwner()
@@ -506,7 +539,7 @@ export async function resumePersistedRemoteCreation(
               break;
             }
             if (
-              isTransientRemoteError(res.error.message) &&
+              await isRetryableResumedCreationError(res.error.message) &&
               hasPendingRemoteCreation(record.sessionId) &&
               isRemoteOutboxPersistenceAvailable() &&
               isCurrentOwner()
@@ -525,7 +558,7 @@ export async function resumePersistedRemoteCreation(
             throw new Error(res.error.message);
           } catch (err) {
             if (
-              isRetryableWorktreeError(err) &&
+              await isRetryableWorktreeError(err) &&
               hasPendingRemoteCreation(record.sessionId) &&
               isRemoteOutboxPersistenceAvailable() &&
               isCurrentOwner()
@@ -563,6 +596,7 @@ export async function resumePersistedRemoteCreation(
         record.sessionId,
         invokeRemote,
         Boolean(record.hostCreateStarted),
+        isRetryableResumedCreationError,
       );
     }
     if (!isCurrentCreation()) return;
@@ -636,10 +670,14 @@ export async function resumePersistedRemoteCreation(
       failPendingRemoteCreation(record.sessionId);
       return;
     }
+    showFailedPreview(preview);
+  }
+
+  function showFailedPreview(preview: CreationPreview): void {
     const editAfterFailure = () => {
       if (
         !isDataOwnerGenerationCurrent(owner) ||
-        !remoteProjectsStore.getCreationPreview(record.sessionId)
+        remoteProjectsStore.getCreationPreview(record.sessionId)?.editAfterFailure !== editAfterFailure
       ) {
         return;
       }

@@ -25,11 +25,11 @@ function Surface(props: any) {
   useEffect(() => { state.mounts++; return () => { state.unmounts++; }; }, []);
   return <div data-surface data-open={props.open}>{props.name}</div>;
 }
-function Owner({ name }: { name: string }) {
+function Owner({ name, aboveSystemBar = false }: { name: string; aboveSystemBar?: boolean }) {
   const drawer = useConversationTaskDrawer({ enabled: true, persistent: state.persistent, width: 400 });
   state.drawer = drawer;
   return <TaskDrawerPresentation element={<Surface name={name} width={400} open={state.persistent || drawer.sessionListDrawerOpen}
-    persistent={state.persistent} onClosed={drawer.handleSessionListDrawerClosed} motion={drawer.sessionListDrawerMotion} />} />;
+    persistent={state.persistent} aboveSystemBar={aboveSystemBar} onClosed={drawer.handleSessionListDrawerClosed} motion={drawer.sessionListDrawerMotion} />} />;
 }
 function App({ account = 'one' }: { account?: string }) {
   const [name, setName] = useState('group'); change = setName;
@@ -195,4 +195,97 @@ it('skips republishing when owner props and contexts are unchanged', () => {
   act(() => root.render(<Scene tick={2} />));
   act(() => root.render(<Scene tick={3} />));
   expect(renders).toBe(afterInitial);
+});
+it('keeps a retiring iOS floating modal mounted after onClosed until onModalDismissed fires', () => {
+  const Scene = ({ showOwner }: { showOwner: boolean }) => (
+    <TaskDrawerPresentationProvider>
+      {showOwner ? (
+        <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+          <Owner name="task" aboveSystemBar />
+        </NavigationRouteContext.Provider></NavigationContext.Provider>
+      ) : <div />}
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene showOwner />));
+  state.unmounts = 0;
+  act(() => state.drawer.openSessionListDrawer());
+  act(() => root.render(<Scene showOwner={false} />));
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.open).toBe(false);
+  expect(state.surface.immediateExit).toBe(true);
+  act(() => state.surface.onClosed());
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.open).toBe(false);
+  expect(state.surface.immediateExit).toBe(true);
+  act(() => state.surface.onModalDismissed());
+  expect(state.unmounts).toBe(1);
+});
+it('keeps retiring an iOS floating modal when the route unmounts right after onClosed before onModalDismissed', () => {
+  const Scene = ({ showOwner }: { showOwner: boolean }) => (
+    <TaskDrawerPresentationProvider>
+      {showOwner ? (
+        <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+          <Owner name="task" aboveSystemBar />
+        </NavigationRouteContext.Provider></NavigationContext.Provider>
+      ) : <div />}
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene showOwner />));
+  state.unmounts = 0;
+  act(() => state.drawer.openSessionListDrawer());
+  act(() => state.drawer.closeSessionListDrawer());
+  act(() => state.surface.onClosed());
+  expect(state.drawer.sessionListDrawerOverlayMounted).toBe(false);
+  act(() => root.render(<Scene showOwner={false} />));
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.open).toBe(false);
+  act(() => state.surface.onModalDismissed());
+  expect(state.unmounts).toBe(1);
+});
+it('cancels modal retirement without unmounting when a new route publishes during dismissal', () => {
+  const Scene = ({ routeName }: { routeName: string | null }) => (
+    <TaskDrawerPresentationProvider>
+      {routeName ? (
+        <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: routeName, name: routeName }}>
+          <Owner key={routeName} name={routeName} aboveSystemBar />
+        </NavigationRouteContext.Provider></NavigationContext.Provider>
+      ) : <div />}
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene routeName="first" />));
+  state.unmounts = 0;
+  act(() => state.drawer.openSessionListDrawer());
+  act(() => root.render(<Scene routeName={null} />));
+  act(() => state.surface.onClosed());
+  expect(state.unmounts).toBe(0);
+  act(() => root.render(<Scene routeName="second" />));
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.name).toBe('second');
+  act(() => state.surface.onModalDismissed());
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.name).toBe('second');
+});
+it('retires an iOS floating modal via watchdog if onModalDismissed never arrives', () => {
+  vi.useFakeTimers();
+  try {
+    const Scene = ({ showOwner }: { showOwner: boolean }) => (
+      <TaskDrawerPresentationProvider>
+        {showOwner ? (
+          <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+            <Owner name="task" aboveSystemBar />
+          </NavigationRouteContext.Provider></NavigationContext.Provider>
+        ) : <div />}
+      </TaskDrawerPresentationProvider>
+    );
+    act(() => root.render(<Scene showOwner />));
+    state.unmounts = 0;
+    act(() => state.drawer.openSessionListDrawer());
+    act(() => root.render(<Scene showOwner={false} />));
+    act(() => state.surface.onClosed());
+    expect(state.unmounts).toBe(0);
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(state.unmounts).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

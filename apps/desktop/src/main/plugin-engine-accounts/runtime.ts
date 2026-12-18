@@ -1,11 +1,14 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
+import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -15,6 +18,12 @@ import {
   readPluginEngineCapacityEstimates,
   reconcilePluginCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
+import {
+  canReadPersistedUsageSnapshots,
+  readPersistedUsageSnapshot,
+  usagePersistenceKey,
+  writePersistedUsageSnapshot,
+} from '../usage/usageSnapshotPersistenceCore.js';
 import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
@@ -517,22 +526,35 @@ export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
   accountId: string,
-  options?: { replace?: boolean },
+  options: TaskAccountBindingOptions = {},
 ): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
-  const pool = effectivePluginEnginePool(ref.engineKey);
-  if (!providerAccounts(pool, ref.suffix).some((account) => account.id === accountId)) return false;
+  const hasAccount = () => providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix)
+    .some(account => account.id === accountId);
+  if (!hasAccount()) return false;
   const key = `task:${sessionId}`;
   const existing = readPluginEngineBinding(ref.engineKey, key);
-  if (existing && !options?.replace) return existing.accountId === accountId;
-  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId);
+  if (existing && !options.replace) return existing.accountId === accountId;
+  const native = options.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${options.sdkSessionId}`) : undefined;
+  const prepare = needsAccountRecovery(accountId, existing?.accountId, native?.accountId) && options.prepareChange;
+  if (prepare && (!await prepare() || !hasAccount())) return false;
+  await writePluginEngineBindings(ref.engineKey, [key], accountId, providerId, options);
   return true;
 }
 
-export function readSessionBoundPluginEngineAccount(sessionId: string, providerId: string): string | undefined {
+export function readSessionBoundPluginEngineAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref) return undefined;
+  if (nativeSessionId) {
+    const nativeBound = readPluginEngineBinding(ref.engineKey, `native:${nativeSessionId}`)?.accountId;
+    if (nativeBound) return nativeBound;
+    if (pluginEngineHasAccountPool(ref.engineKey)) return 'default';
+  }
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
 }
 
@@ -667,14 +689,14 @@ async function rememberIdentity(engineKey: string, accountId: string, identity: 
   const account = pool?.accounts.find(entry => entry.id === accountId);
   if (!account || account.lastConfirmedIdentity === identity) return;
   const relogin = account.reloginIdentity;
+  if (relogin && relogin.toLowerCase() !== identity.toLowerCase()) return;
   try {
     await updatePluginEnginePool(engineKey, pool => ({
       ...pool,
-      accounts: pool.accounts.map(entry => entry.id !== accountId ? entry : {
-        ...entry,
-        ...(relogin && relogin.toLowerCase() !== identity.toLowerCase() ? {} : { lastConfirmedIdentity: identity }),
-        ...(relogin && relogin.toLowerCase() === identity.toLowerCase() ? { reloginIdentity: undefined } : {}),
-      }),
+      accounts: pool.accounts.map(entry => entry.id !== accountId || entry.reloginIdentity !== relogin
+        || entry.lastConfirmedIdentity !== account.lastConfirmedIdentity ? entry : {
+          ...entry, lastConfirmedIdentity: identity, reloginIdentity: undefined,
+        }),
     }));
   } catch (error) {
     log.warn('plugin engine accounts: saving identity failed', { error: error instanceof Error ? error.name : typeof error });
@@ -690,7 +712,19 @@ async function readUsage(
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
-  const cached = state.usage.get(key);
+  const persistKey = usagePersistenceKey('plugin-pool-usage', [ref.engineKey, accountId]);
+  let cached = state.usage.get(key);
+  if (!cached && canReadPersistedUsageSnapshots()) {
+    const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
+      validate: (value) => parseGhostHarnessUsage(value) ?? null,
+    });
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+    cached = state.usage.get(key);
+    if (!cached && persisted && !blocksUsage(state.status.get(key))) {
+      cached = { usage: persisted.data, at: persisted.savedAt, timedOut: false };
+      state.usage.set(key, cached);
+    }
+  }
   if (!force && cached && Date.now() - cached.at < USAGE_FRESH_MS) return cached.usage;
   const flight = state.usageFlights.get(key);
   if (flight) return firstReading ? flight.firstReading : flight.complete;
@@ -750,6 +784,11 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    if (!failed) {
+      void writePersistedUsageSnapshot(persistKey, usage, {
+        isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
+      });
+    }
     if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
@@ -766,7 +805,10 @@ async function readUsage(
 }
 
 export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
-  const windows = (usage?.windows ?? []).filter(window => !window.models || (!!model && window.models.includes(model)));
+  const allWindows = usage?.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const windows = allWindows.filter(window => !window.models
+    || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
   const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
@@ -842,7 +884,9 @@ function reconcileCoolingWithUsage(
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
   if (!entries.length) return;
-  const liveWindows = (usage.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  const allWindows = usage.windows ?? [];
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
+  const liveWindows = allWindows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   if (!liveWindows.length) return;
   const recorded = state.coolingRecordedAt.get(key);
   const cleared: string[] = [];
@@ -853,10 +897,13 @@ function reconcileCoolingWithUsage(
     let matching: typeof liveWindows;
     if (scope.startsWith('model:')) {
       const modelId = scope.slice('model:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.includes(modelId));
+      matching = liveWindows.filter(window => pluginWindowScopeAppliesToModel(window, { id: modelId }, hasResolvedModelScopes));
     } else if (scope.startsWith('claude:')) {
       const family = scope.slice('claude:'.length);
-      matching = liveWindows.filter(window => !window.models || window.models.some(m => claudeModelFamily(m) === family));
+      matching = liveWindows.filter(window => !window.models
+        || (hasResolvedModelScopes || window.models.length > 0
+          ? window.models.some(m => claudeModelFamily(m) === family)
+          : pluginWindowScopeAppliesToModel(window, { id: `claude-${family}` }, false)));
     } else {
       continue;
     }
@@ -1728,7 +1775,7 @@ function accountView(
   const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
     ? pluginAccountKey(ref, snapshot.status.fingerprint)
     : undefined;
-  const usage = state.usage.get(key)?.usage;
+  const usage = mismatch ? undefined : state.usage.get(key)?.usage;
   const activeCooling = currentCooling(state.cooling.get(key), Date.now());
   const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
   let directory = '';
@@ -2072,6 +2119,42 @@ export async function runPluginEngineAccountCommand(
       });
       void clearPluginEngineAccountCooling(ref.engineKey, accountId);
       return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey, createdSuffix));
+    }
+    case 'accept-sign-in': {
+      if (!multi || !isAntigravityProviderId(command.providerId)) throw new Error('Account not found');
+      const { accountId, previousIdentity, signedInIdentity } = command;
+      const key = accountKey(ref.engineKey, accountId);
+      const check = (pool: PluginEnginePoolConfig) => {
+        assertOwner(state);
+        const account = requireAccount(pool, ref, accountId);
+        if (state.running.get(key)?.size || hasActiveLogin(state, ref.engineKey, accountId))
+          throw new Error('Account is in use');
+        if (account.reloginIdentity !== previousIdentity || previousIdentity.toLowerCase() === signedInIdentity.toLowerCase())
+          throw new Error('Subscription accounts changed');
+      };
+      check(effectivePluginEnginePool(ref.engineKey));
+      const snapshot = await readStatus(state, ref, accountId, true);
+      if (snapshot.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
+      await updatePluginEnginePool(ref.engineKey, pool => {
+        check(pool);
+        if (state.status.get(key) !== snapshot || state.statusFlights.has(key)
+          || snapshot.status?.state !== 'signed-in' || snapshot.status.identity?.email !== signedInIdentity)
+          throw new Error('Subscription accounts changed');
+        return {
+          ...pool,
+          accounts: pool.accounts.map(entry => entry.id !== accountId ? entry
+            : { ...entry, reloginIdentity: undefined, lastConfirmedIdentity: signedInIdentity }),
+        };
+      });
+      assertOwner(state);
+      state.cooling.delete(key);
+      state.coolingRecordedAt.delete(key);
+      void clearPluginEngineAccountCooling(ref.engineKey, accountId);
+      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      state.usage.set(key, { usage: null, at: Date.now() });
+      changed(ref.engineKey);
+      void refreshUsageAfterLogin(state, ref, accountId);
+      return readPluginEnginePoolView(command.providerId);
     }
     case 'login': {
       if (!multi) throw new Error('Account not found');

@@ -4,6 +4,7 @@ import {
   type MessageRenderOptions,
 } from '@cindy/maker-shared/message-render';
 import { isSubagentResultError } from '@cindy/maker-shared/agent-task';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { RemoteMessage } from '@/session/types';
@@ -12,7 +13,7 @@ import type { MobileMessageRenderItem, MobileSubagentGroupItem } from '@/session
 const SUBAGENT_TOOL_NAME = 'Agent';
 export const MAX_SUBAGENT_NEST_DEPTH = 5;
 
-export interface SubagentResultMeta {
+interface SubagentResultMeta {
   createdAtMs: number;
   isError?: boolean;
 }
@@ -35,12 +36,16 @@ function resultTextOf(content: unknown): string | undefined {
     : typeof record?.content === 'string' ? record.content : undefined;
 }
 
-export function buildSubagentResultMeta(messages: readonly RemoteMessage[]): Map<string, SubagentResultMeta> {
+function buildSubagentResultMeta(
+  messages: readonly RemoteMessage[],
+  agentIds: ReadonlySet<string>,
+): Map<string, SubagentResultMeta> {
   const map = new Map<string, SubagentResultMeta>();
+  if (agentIds.size === 0) return map;
   for (const message of messages) {
     if (message.role !== 'tool_result') continue;
     const id = rawToolUseId(message);
-    if (!id) continue;
+    if (!id || !agentIds.has(id)) continue;
     const ms = Date.parse(message.createdAt);
     if (!Number.isFinite(ms)) continue;
     map.set(id, { createdAtMs: ms, isError: isSubagentResultError(resultTextOf(message.content)) });
@@ -54,7 +59,7 @@ export function hasSubagentMessages(normalized: readonly NormalizedRemoteMessage
 
 export function buildSubagentAwareRenderItems(
   normalized: readonly NormalizedRemoteMessage[],
-  resultMeta: ReadonlyMap<string, SubagentResultMeta>,
+  messages: readonly RemoteMessage[],
   options: MessageRenderOptions & { preserveSourceOrder?: boolean },
 ): MobileMessageRenderItem[] {
   const presentAgentIds = new Set<string>();
@@ -80,6 +85,7 @@ export function buildSubagentAwareRenderItems(
     for (const bucket of byParent.values()) bucket.sort(compareByCreatedAt);
   }
 
+  const resultMeta = buildSubagentResultMeta(messages, presentAgentIds);
   const consumed = new Set<string>();
   const out = buildLevel(topLevel, byParent, resultMeta, options, 0, consumed);
 
@@ -191,7 +197,8 @@ function computeStatus(
 }
 
 function isAgentToolUse(message: NormalizedRemoteMessage): boolean {
-  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME;
+  return message.kind === 'tool' && message.label === SUBAGENT_TOOL_NAME
+    && isAgentTaskToolCall(message.label, message.source);
 }
 
 function parentUuidOf(message: NormalizedRemoteMessage): string | null {

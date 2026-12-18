@@ -6,6 +6,7 @@ import {
   catalogModelMetadata,
   mergeModelMetadata,
   pickModelMetadata,
+  validModelMetadata,
 } from "../modelMetadataLayers.js";
 import type { CatalogModel } from '../types.js';
 import { parseModelRegistry } from "../modelAccessValidator.js";
@@ -557,4 +558,22 @@ describe("mergeModelMetadata bidirectional modality sync", () => {
     expect(merged).not.toHaveProperty("supportsAudioInput");
     expect(merged).not.toHaveProperty("supportsImageInput");
   });
+});
+
+it('reads inherited and non-enumerable fields but validates only enumerable own entries', () => {
+  const input = Object.create({ name: 'Inherited' });
+  Object.defineProperty(input, 'contextWindow', { value: 1234 });
+  input.group = undefined;
+  input.maxOutputTokens = -1;
+  expect(validModelMetadata(input)).toBe(false);
+  expect(pickModelMetadata(input)).toEqual({ name: 'Inherited', contextWindow: 1234 });
+  expect(mergeModelMetadata(undefined, input, undefined)).toEqual(pickModelMetadata(input));
+  expect(validModelMetadata({ unexpected: true })).toBe(false);
+});
+
+it('projects a single route without serializing an unused grouping key', () => {
+  let calls = 0;
+  const entry = { ...registry.models[0], toJSON() { calls += 1; return {}; } };
+  expect(expandedRegistryEntries({ ...registry, models: [entry] })[0].routes).toEqual(entry.routes);
+  expect(calls).toBe(0);
 });

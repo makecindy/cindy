@@ -40,13 +40,42 @@ export const TEMPO_SCALE = {
   },
 };
 
+const SONAR_ARC = '<path fill="none" stroke-linecap="round"/>';
+const SONAR_TWO_ARCS = SONAR_ARC.repeat(2);
+const SONAR_THREE_ARCS = SONAR_ARC.repeat(3);
+const effectTemplates = new WeakMap();
+
+function effectNodes(host, template) {
+  if (effectTemplates.get(host) !== template) {
+    host.innerHTML = template;
+    effectTemplates.set(host, template);
+  }
+  return host.children;
+}
+
+function clearEffect(host) {
+  if (!host.firstChild) return;
+  host.replaceChildren();
+  effectTemplates.delete(host);
+}
+
+const LUX_STAR_KEYS = [1, 2, 3, 4, 5].map(i => [`lux-bgs-${i}`, `lux-fgs-${i}`]);
+
+const CINDY_VECTOR_SVG_TEMPLATE = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:ns1=\"http://www.inkscape.org/namespaces/inkscape\" style=\"display:block;width:100%;height:100%\" width=\"100%\" height=\"100%\" viewBox=\"0 0 1024 1024\">\n  <title>Cindy · 原图分层矢量</title>\n  <defs>\n    <linearGradient id=\"skin\" x2=\".72\" y2=\"1\">\n      <stop stop-color=\"#fdc9b6\" />\n      <stop offset=\"1\" stop-color=\"#fdcbb9\" />\n    </linearGradient>\n    <linearGradient id=\"neck\" x2=\".2\" y2=\"1\">\n      <stop stop-color=\"#f6ac98\" />\n      <stop offset=\"1\" stop-color=\"#f7b19e\" />\n    </linearGradient>\n    <linearGradient id=\"gold\" x2=\"0\" y2=\"1\">\n      <stop stop-color=\"#ffdc91\" />\n      <stop offset=\"1\" stop-color=\"#ffdf9e\" />\n    </linearGradient>\n    <linearGradient id=\"amber\" x2=\"0\" y2=\"1\">\n      <stop stop-color=\"#502e2c\" />\n      <stop offset=\".45\" stop-color=\"#834d43\" />\n      <stop offset=\"1\" stop-color=\"#bc7760\" />\n    </linearGradient>\n    <linearGradient id=\"eye-white\" x2=\"0\" y2=\"1\">\n      <stop stop-color=\"#faf2ec\" />\n      <stop offset=\"1\" stop-color=\"#eddfdb\" />\n    </linearGradient>\n    <linearGradient id=\"lip\" x2=\"1\" y2=\".2\">\n      <stop stop-color=\"#883136\" />\n      <stop offset=\".5\" stop-color=\"#ab4545\" />\n      <stop offset=\"1\" stop-color=\"#7e282e\" />\n    </linearGradient>\n    <linearGradient id=\"idle-lip-tone\" x2=\"1\" y2=\".2\">\n      <stop stop-color=\"#802e34\" />\n      <stop offset=\".5\" stop-color=\"#a44344\" />\n      <stop offset=\"1\" stop-color=\"#77272e\" />\n    </linearGradient>\n    <clipPath id=\"near-cut\">\n      <path d=\"M636 415C655 401 745 402 747 451Q744 475 722 488C683 478 641 468 636 415Z\" id=\"detail-024\" data-layer=\"detail-024\" ns1:label=\"detail-024\" />\n    </clipPath>\n    <clipPath id=\"far-cut\">\n      <path d=\"M842 542C843 520 865 502 889 508Q915 518 874 568Q841 573 842 542Z\" id=\"detail-026\" data-layer=\"detail-026\" ns1:label=\"detail-026\" />\n    </clipPath>\n    <linearGradient id=\"blue-prism\" gradientUnits=\"userSpaceOnUse\" x1=\"354\" y1=\"280\" x2=\"613\" y2=\"113\">\n      <stop offset=\"0\" stop-color=\"#1578ef\" stop-opacity=\"0.18\" />\n      <stop offset=\"0.35\" stop-color=\"#239dfc\" stop-opacity=\"0.96\" />\n      <stop offset=\"0.68\" stop-color=\"#46daff\" stop-opacity=\"1\" />\n      <stop offset=\"1\" stop-color=\"#4e83fc\" stop-opacity=\"0.1\" />\n    </linearGradient>\n    <linearGradient id=\"edge-ice\" gradientUnits=\"userSpaceOnUse\" x1=\"553\" y1=\"424\" x2=\"574\" y2=\"578\">\n      <stop offset=\"0\" stop-color=\"#448fff\" stop-opacity=\"0.12\" />\n      <stop offset=\"0.45\" stop-color=\"#25c5ff\" stop-opacity=\"0.96\" />\n      <stop offset=\"1\" stop-color=\"#2771e4\" stop-opacity=\"0.1\" />\n    </linearGradient>\n  </defs>\n  <g id=\"backdrop\" data-layer=\"backdrop\" ns1:label=\"背景\" ns1:groupmode=\"layer\">\n    <rect width=\"1024\" height=\"1024\" fill=\"#f30137\" id=\"detail-028\" data-layer=\"detail-028\" ns1:label=\"detail-028\" />\n  </g>\n  <g transform=\"translate(-62, 0)\" id=\"portrait\" class=\"c3-root\" data-layer=\"portrait\" ns1:label=\"Cindy\" ns1:groupmode=\"layer\">\n    <g id=\"back-hair\" class=\"c3-hair-back\" data-layer=\"back-hair\" ns1:label=\"后发\" ns1:groupmode=\"layer\">\n      <g id=\"indigo-undercurls\" fill=\"#29396a\" data-layer=\"indigo-undercurls\" ns1:label=\"靛蓝发尾\" ns1:groupmode=\"layer\">\n        <path id=\"left-curl\" d=\"M202 466C129 527 52 670 149 719Q104 672 156 615C133 694 196 742 252 765Q242 749 241 731Q275 803 328 810Q299 791 292 760Q339 816 402 822L502 650Z\" data-layer=\"left-curl\" ns1:label=\"left-curl\" />\n        <path id=\"right-curl\" d=\"M531 805Q603 887 702 820Q687 845 649 870Q692 864 724 843Q703 879 675 891Q741 877 797 789Q798 849 769 883Q790 871 804 846Q798 899 759 905Q791 911 829 885Q817 913 797 922Q846 922 895 864L959 782L930 521L634 548Z\" data-layer=\"right-curl\" ns1:label=\"right-curl\" />\n      </g>\n      <g id=\"raven-base\" fill=\"#181b2f\" data-layer=\"raven-base\" ns1:label=\"后发底色\" ns1:groupmode=\"layer\">\n        <path id=\"back-right\" d=\"M457 102L861 97Q960 144 1048 465L1044 679L1005 811C983 927 916 980 858 983Q899 969 912 937Q882 950 858 945Q924 944 961 819Q948 835 932 846Q917 915 877 932Q900 914 895 864Q927 795 898 698Q865 783 814 816Q822 780 816 748Q746 864 648 870Q697 852 709 799C690 824 660 843 620 797Q685 807 703 743L481 450Z\" data-layer=\"back-right\" ns1:label=\"back-right\" />\n        <path id=\"back-left\" d=\"M271 204Q210 340 131 393C92 415 62 423 33 426C-11 411 26 367 72 337C37 315 59 258 95 232Q164 184 208 191C126 220 75 271 80 335L66 346Q13 384 52 421C110 435 167 356 203 307L292 138L464 63L564 363L429 617L410 786Q386 774 367 751Q373 777 383 791Q337 780 308 742C247 740 213 689 216 634Q210 650 211 670C169 649 158 598 179 559Q89 605 105 666Q85 619 108 572Q45 625 77 690Q23 643 71 564Q76 515 101 493C48 501 5 540 18 588C-16 511 41 430 121 423Z\" data-layer=\"back-left\" ns1:label=\"back-left\" />\n      </g>\n      <g id=\"right-locks\" fill=\"#20233e\" data-layer=\"right-locks\" ns1:label=\"右侧发束\" ns1:groupmode=\"layer\">\n        <path id=\"temple-wave\" d=\"M836 82Q948 79 1001 286L1038 366L1036 769L933 930C976 888 1020 800 997 717Q977 768 937 807Q960 717 974 627Q900 710 855 694Q927 697 978 611Q1000 563 998 488Q974 620 855 617Q955 596 970 478Q977 464 970 406Q963 454 941 490L900 320Z\" data-layer=\"temple-wave\" ns1:label=\"temple-wave\" />\n        <path id=\"lower-right-tip\" d=\"M979 787Q953 875 912 913Q961 860 964 772L1016 622L1022 762L969 858Z\" data-layer=\"lower-right-tip\" ns1:label=\"lower-right-tip\" />\n      </g>\n      <g id=\"coral-edge\" fill=\"#303456\" data-layer=\"coral-edge\" ns1:label=\"右侧发束暗边\" ns1:groupmode=\"layer\">\n        <path id=\"coral-right\" d=\"M638 -34H743C839 -3 902 20 890 78C930 61 960 119 992 188Q1045 288 1052 365L1035 467Q1021 391 1007 353Q1012 391 1001 422Q1009 361 983 284Q1005 308 1012 329Q996 255 951 192Q933 151 904 129Q938 138 960 164C934 124 910 71 871 115L801 60Z\" data-layer=\"coral-right\" ns1:label=\"原色珊瑚红 · 发旋与外缘\" fill=\"#fd6953\" />\n        <path id=\"coral-outer-tip\" d=\"M1038 464C990 680 1041 752 995 827Q979 895 930 931Q1015 889 1027 783Z\" data-layer=\"coral-outer-tip\" ns1:label=\"coral-outer-tip\" fill=\"#242d52\" />\n        <path id=\"coral-inner-tip\" d=\"M931 673C958 799 934 860 849 876Q927 847 918 747Q915 704 919 682ZM919 672L929 664L920 670Z\" data-layer=\"coral-inner-tip\" ns1:label=\"coral-inner-tip\" fill=\"#242d52\" opacity=\".12\" />\n        <path id=\"coral-flick\" d=\"M1005 659Q997 725 958 756Q985 748 1001 724Q1000 761 990 782Q1024 728 1005 659Z\" data-layer=\"coral-flick\" ns1:label=\"coral-flick\" fill=\"#242d52\" opacity=\".12\" />\n      </g>\n      <g id=\"left-waves\" fill=\"#20233e\" data-layer=\"left-waves\" ns1:label=\"左侧发束\" ns1:groupmode=\"layer\">\n        <path id=\"left-flow\" d=\"M384 71L183 316Q162 397 75 435Q-6 480 13 573Q4 507 65 484Q114 456 165 464Q62 524 71 565Q122 505 204 474Q229 470 248 461C176 507 109 535 100 580Q138 539 204 535Q181 564 183 609Q193 537 295 484Q237 573 281 651Q279 621 296 590Q283 676 403 734L479 356L572 52Z\" data-layer=\"left-flow\" ns1:label=\"left-flow\" />\n        <path id=\"left-inner\" fill=\"#29396b\" d=\"M265 548Q205 674 309 742Q275 701 281 650Q251 610 265 548Z\" data-layer=\"left-inner\" ns1:label=\"left-inner\" />\n        <path id=\"left-inner-hook\" d=\"M386 434Q303 469 307 565Q326 520 386 483Q372 539 329 584C310 686 381 706 391 709Q347 664 383 533Z\" data-layer=\"left-inner-hook\" ns1:label=\"left-inner-hook\" />\n      </g>\n    </g>\n    <g id=\"torso\" class=\"c3-body\" data-layer=\"torso\" ns1:label=\"肩颈与衣服\" ns1:groupmode=\"layer\">\n      <g id=\"neck-shoulders\" data-layer=\"neck-shoulders\" ns1:label=\"颈部\" ns1:groupmode=\"layer\">\n        <path id=\"collarbone-base\" fill=\"#fdcbb4\" d=\"M432 558L682 678C625 765 592 853 596 914Q603 920 632 924L811 1017L857 1080H271L321 900Q407 829 432 558Z\" data-layer=\"collarbone-base\" ns1:label=\"collarbone-base\" />\n        <path id=\"neck-shade\" fill=\"url(#neck)\" d=\"M432 558L682 678L644 752C614 831 548 898 594 981Q550 955 500 965L417 976L327 895Q407 829 432 558Z\" data-layer=\"neck-shade\" ns1:label=\"neck-shade\" />\n        <path id=\"nape-shadow\" fill=\"#e69b87\" d=\"M446 527Q473 550 476 570Q480 594 489 605Q469 559 449 584Z\" data-layer=\"nape-shadow\" ns1:label=\"nape-shadow\" />\n        <path id=\"shoulder-shade\" fill=\"#fac0aa\" d=\"M596 914Q599 957 623 988Q641 971 698 972Z\" data-layer=\"shoulder-shade\" ns1:label=\"shoulder-shade\" />\n        <path id=\"collarbone\" fill=\"#e79881\" d=\"M460 974C553 1001 557 976 604 1005L623 1014C583 1004 607 993 545 993Q514 993 460 974Z\" data-layer=\"collarbone\" ns1:label=\"collarbone\" />\n      </g>\n      <g id=\"cardigan\" data-layer=\"cardigan\" ns1:label=\"开衫与肩带\" ns1:groupmode=\"layer\">\n        <path id=\"left-shoulder\" fill=\"#f6eee8\" d=\"M-3 1080C78 975 107 951 181 933Q235 918 290 897Q317 881 342 884Q425 925 550 1080Z\" data-layer=\"left-shoulder\" ns1:label=\"left-shoulder\" />\n        <path id=\"left-rib\" fill=\"#f1e6dd\" d=\"M290 897Q319 880 342 884Q431 928 506 1026L468 1038Q329 897 290 897Z\" data-layer=\"left-rib\" ns1:label=\"left-rib\" />\n        <path id=\"left-rib-lines\" fill=\"none\" stroke=\"#dcc6b9\" stroke-width=\"3.7\" d=\"M345 918Q357 905 372 898M375 942Q390 927 402 921M403 967Q419 951 430 945M429 992Q448 974 459 969M455 1020Q467 1007 483 997\" data-layer=\"left-rib-lines\" ns1:label=\"left-rib-lines\" />\n        <path id=\"right-shoulder\" fill=\"#f6eee8\" d=\"M596 915C627 925 656 916 730 949C803 972 889 952 946 1080H771L684 961Q630 943 596 915Z\" data-layer=\"right-shoulder\" ns1:label=\"right-shoulder\" />\n        <path id=\"right-rib\" fill=\"#f1e6dd\" d=\"M604 920Q665 921 729 950Q753 978 779 1024H747Q718 966 647 947Z\" data-layer=\"right-rib\" ns1:label=\"right-rib\" />\n        <path id=\"right-rib-lines\" fill=\"none\" stroke=\"#dec9bc\" stroke-width=\"3.2\" d=\"M706 966Q717 955 727 951M721 983Q733 971 742 968\" data-layer=\"right-rib-lines\" ns1:label=\"right-rib-lines\" />\n        <path id=\"strap\" fill=\"#63829d\" d=\"M648 947Q697 947 749 1024L732 1024Q699 967 648 947Z\" data-layer=\"strap\" ns1:label=\"strap\" />\n      </g>\n    </g>\n    <g id=\"nape\" class=\"c3-hair-front-neck\" fill=\"#181b2f\" data-layer=\"nape\" ns1:label=\"颈侧短发\" ns1:groupmode=\"layer\">\n      <path id=\"nape-mass\" d=\"M391 439C306 588 303 676 391 709Q341 665 386 518Q384 625 449 679Q432 671 420 651Q430 711 444 719Q401 718 390 648Q394 716 469 750Q452 758 422 742Q431 765 453 775Q414 765 397 719Q373 727 352 692Z\" data-layer=\"nape-mass\" ns1:label=\"nape-mass\" />\n      <path id=\"ear-curl\" fill=\"#20233e\" d=\"M386 508Q386 632 464 688Q448 681 437 669Q439 707 444 718Q454 730 481 726Q458 739 435 730Q455 748 480 750Q428 768 399 713Q336 668 386 508Z\" data-layer=\"ear-curl\" ns1:label=\"ear-curl\" />\n    </g>\n    <g id=\"head\" class=\"c3-head\" data-layer=\"head\" ns1:label=\"头部\" ns1:groupmode=\"layer\">\n      <path id=\"neck-under-lock\" data-layer=\"neck-under-lock\" ns1:label=\"耳下颈部衔接\" fill=\"#f6af9c\" d=\"M441 533Q457 534 471 518L530 632L493 672L442 657Z\" />\n      <path class=\"c3-sub-ear-lock\" id=\"hair-under-ear\" fill=\"#181b2f\" d=\"M388 496L467 521C449 565 448 607 438 651Q437 708 446 720Q394 692 388 496Z\" data-layer=\"hair-under-ear\" ns1:label=\"hair-under-ear\" />\n      <g id=\"face-base\" data-layer=\"face-base\" ns1:label=\"脸型与明暗\" ns1:groupmode=\"layer\">\n        <path id=\"jaw\" fill=\"url(#skin)\" d=\"M414 420C413 472 451 530 475 561C494 639 569 703 651 738C682 752 728 791 748 766C784 721 837 698 858 645C875 603 878 567 912 536C930 513.6 942.5 492 944.2 470Q945.9 444.7 949 410L944 343L866 168L636 226Z\" data-layer=\"jaw\" ns1:label=\"jaw\" />\n        <path id=\"jaw-shadow\" fill=\"#f6af9c\" d=\"M466 565C505 642 572 693 653 735Q683 752 711 768L653 742Q603 717 569 691L485 650Z\" data-layer=\"jaw-shadow\" ns1:label=\"jaw-shadow\" />\n        <path id=\"chin-light\" fill=\"#ffe9d7\" d=\"M877 591C861 662 838 682 804 709Q775 734 748 766Q768 736 803 705C841 670 856 643 877 591Z\" data-layer=\"chin-light\" ns1:label=\"chin-light\" />\n        <path id=\"chin-shade\" fill=\"#ed9a84\" d=\"M606 709C643 735 685 751 718 772C685 759 644 740 606 709Z\" data-layer=\"chin-shade\" ns1:label=\"chin-shade\" />\n        <path id=\"temple-shade\" fill=\"#f8bcaa\" d=\"M880 466Q893 458 903 449Q892 463 890 465Z\" data-layer=\"temple-shade\" ns1:label=\"temple-shade\" />\n      </g>\n      <g id=\"ear\" class=\"c3-ear\" data-layer=\"ear\" ns1:label=\"耳朵\" ns1:groupmode=\"layer\">\n        <path id=\"ear-outer\" fill=\"url(#skin)\" d=\"M488 439Q452 559 454 556C427 555 408 540 373 490C336 441 367 384 403 374C442 360 457 401 464 416Q475 423 489 407Z\" data-layer=\"ear-outer\" ns1:label=\"ear-outer\" />\n        <path id=\"ear-helix\" fill=\"#e9a08b\" d=\"M369 460C374 407 421 367 439 412L448 443C440 429 441 404 417 406Q384 407 369 460Z\" data-layer=\"ear-helix\" ns1:label=\"ear-helix\" />\n        <path id=\"ear-inner-ridge\" fill=\"#dc9782\" d=\"M414 407C438 398 390 439 418 439Q435 440 444 431Q432 386 414 407Z\" data-layer=\"ear-inner-ridge\" ns1:label=\"ear-inner-ridge\" />\n        <path id=\"ear-bowl\" fill=\"#e69c87\" d=\"M445 443Q455 455 445 461C422 481 469 517 449 515Q439 512 433 505C425 501 416 507 404 491C390 466 404 446 424 447Q440 447 445 443Z\" data-layer=\"ear-bowl\" ns1:label=\"ear-bowl\" />\n        <path id=\"ear-crease\" fill=\"#e7907a\" d=\"M379 470Q387 490 401 502Q387 487 379 470M463 413L472 433L467 417Z\" data-layer=\"ear-crease\" ns1:label=\"ear-crease\" />\n      </g>\n      <g id=\"features\" class=\"c3-face\" data-layer=\"features\" ns1:label=\"五官\" ns1:groupmode=\"layer\">\n        <g id=\"eyes\" class=\"c3-eyes-open\" data-layer=\"eyes\" ns1:label=\"睁眼\" ns1:groupmode=\"layer\">\n          <g id=\"near-eye\" data-layer=\"near-eye\" ns1:label=\"近侧眼睛\" ns1:groupmode=\"layer\">\n            <path id=\"near-fold\" fill=\"#e88e7d\" d=\"M652 395Q689 367 762 409Q775 419 775 435Q771 415 757 407Q701 377 652 395M630 432L605 401L618 407Z\" data-layer=\"near-fold\" ns1:label=\"near-fold\" />\n            <g clip-path=\"url(#near-cut)\" id=\"detail-086\" data-layer=\"detail-086\" ns1:label=\"detail-086\">\n              <rect x=\"630\" y=\"393\" width=\"123\" height=\"98\" fill=\"url(#eye-white)\" id=\"detail-087\" data-layer=\"detail-087\" ns1:label=\"detail-087\" />\n              <path fill=\"#d6c6c5\" d=\"M630 430Q644 416 690 425Q744 430 747 464L760 398L623 396Z\" id=\"detail-088\" data-layer=\"detail-088\" ns1:label=\"detail-088\" />\n              <g id=\"near-iris\" class=\"c3-iris-l\" data-layer=\"near-iris\" ns1:label=\"近侧虹膜与高光\" ns1:groupmode=\"layer\">\n                <ellipse cx=\"681\" cy=\"441\" rx=\"32.4\" ry=\"37.7\" transform=\"rotate(-10 681 441)\" fill=\"url(#amber)\" stroke=\"#321819\" stroke-width=\"2.1\" id=\"detail-090\" data-layer=\"detail-090\" ns1:label=\"detail-090\" />\n                <path fill=\"#552f2e\" d=\"M651 432Q661 407 711 432Q707 402 677 404Q653 406 651 432Z\" id=\"detail-091\" data-layer=\"detail-091\" ns1:label=\"detail-091\" />\n                <path fill=\"#aa6453\" d=\"M652 447Q653 427 672 432Q710 438 705 461L689 477L662 468Z\" id=\"detail-092\" data-layer=\"detail-092\" ns1:label=\"detail-092\" />\n                <ellipse cx=\"677\" cy=\"458\" rx=\"20.3\" ry=\"19.3\" fill=\"url(#gold)\" transform=\"rotate(33 677 458)\" id=\"detail-093\" data-layer=\"detail-093\" ns1:label=\"detail-093\" />\n                <ellipse cx=\"679.6\" cy=\"438.8\" rx=\"7.7\" ry=\"11.6\" fill=\"#401e1f\" transform=\"rotate(9 680 439)\" id=\"detail-094\" data-layer=\"detail-094\" ns1:label=\"detail-094\" />\n                <circle cx=\"661.8\" cy=\"421.5\" r=\"4.9\" fill=\"white\" id=\"detail-095\" data-layer=\"detail-095\" ns1:label=\"detail-095\" />\n                <ellipse cx=\"704.4\" cy=\"431.5\" rx=\"4.3\" ry=\"4.9\" fill=\"white\" id=\"detail-096\" data-layer=\"detail-096\" ns1:label=\"detail-096\" />\n              </g>\n            </g>\n            <path id=\"near-upper-line\" fill=\"#2a1416\" d=\"M605 394C625 407 661 389 690 394C730 398 745 418 761 422L752 422L767 444L749 425Q756 441 760 454L751 443L749 462C747 411 680 399 638 413Q633 427 641 446Q631 431 626 414L611 415L626 412Z\" data-layer=\"near-upper-line\" ns1:label=\"near-upper-line\" />\n            <path id=\"near-lashes\" fill=\"#32191a\" d=\"M618 382Q623 396 645 397L637 399Q624 396 618 382M644 382Q654 402 665 397Q649 395 644 382M663 375Q675 397 685 397L676 397ZM692 382Q687 392 697 400L689 397Q687 388 692 382M712 399Q729 408 743 391Q734 404 722 405M734 408Q741 414 748 407L742 414ZM750 433Q761 438 778 433Q766 439 748 436M624 431Q631 426 634 430L635 432Z\" data-layer=\"near-lashes\" ns1:label=\"near-lashes\" />\n            <path id=\"near-bottom\" fill=\"#b95344\" d=\"M630 418Q642 466 697 480Q705 481 708 488Q702 482 695 482L694 487Q690 476 684 481Q678 470 671 478Q665 462 655 470Q661 462 666 467Q649 450 642 459Q644 453 653 456Q640 442 634 447Q635 442 642 445Q631 435 630 418Z\" data-layer=\"near-bottom\" ns1:label=\"near-bottom\" />\n          </g>\n          <g id=\"far-eye\" data-layer=\"far-eye\" ns1:label=\"远侧眼睛\" ns1:groupmode=\"layer\">\n            <path fill=\"#e89480\" d=\"M858 499.1C876 481.4 906 480.5 919.3 502.7C900.5 483.6 878.5 486.2 858 499.1Z\" id=\"detail-101\" data-layer=\"detail-101\" ns1:label=\"detail-101\" />\n            <g clip-path=\"url(#far-cut)\" id=\"detail-102\" data-layer=\"detail-102\" ns1:label=\"detail-102\">\n              <rect x=\"835\" y=\"492\" width=\"78\" height=\"88\" fill=\"url(#eye-white)\" id=\"detail-103\" data-layer=\"detail-103\" ns1:label=\"detail-103\" />\n              <path fill=\"#d6c6c6\" d=\"M841 527Q896 510 890 552L915 519L883 496Z\" id=\"detail-104\" data-layer=\"detail-104\" ns1:label=\"detail-104\" />\n              <g id=\"far-iris\" class=\"c3-iris-r\" data-layer=\"far-iris\" ns1:label=\"远侧虹膜与高光\" ns1:groupmode=\"layer\">\n                <ellipse cx=\"856\" cy=\"535\" rx=\"15.8\" ry=\"28.6\" transform=\"rotate(26 856 535)\" fill=\"url(#amber)\" stroke=\"#3d2021\" stroke-width=\"1.8\" id=\"detail-106\" data-layer=\"detail-106\" ns1:label=\"detail-106\" />\n                <ellipse cx=\"848\" cy=\"548\" rx=\"10.4\" ry=\"13.2\" transform=\"rotate(24 848 548)\" fill=\"url(#gold)\" id=\"detail-107\" data-layer=\"detail-107\" ns1:label=\"detail-107\" />\n                <ellipse cx=\"846\" cy=\"533\" rx=\"5.5\" ry=\"9.5\" transform=\"rotate(29 846 533)\" fill=\"#432022\" id=\"detail-108\" data-layer=\"detail-108\" ns1:label=\"detail-108\" />\n                <circle cx=\"867.5\" cy=\"524.8\" r=\"4.1\" fill=\"white\" id=\"detail-109\" data-layer=\"detail-109\" ns1:label=\"detail-109\" />\n              </g>\n            </g>\n            <path id=\"far-lashes\" fill=\"#2b1416\" d=\"M842 542C844 514 868 494.5 894 498Q900 496 905.4 489Q902.8 496 897 499Q902 500.2 907 504.1Q917 510.6 929 505.2Q923 511.5 911 510.5Q916.5 520 925.6 519.1Q919 524.5 910.6 519.5Q916 532 927 535Q914.5 533.1 907.1 525.1Q910.4 534.4 917.8 538.7Q910 536 905.1 529.6Q900 541.6 884 557C903.7 529.7 901.3 507.5 872.3 509.3Q848 511 842 542Z\" data-layer=\"far-lashes\" ns1:label=\"far-lashes\" />\n            <path id=\"lash-glint\" data-layer=\"lash-glint\" ns1:label=\"眼尾反光\" fill=\"#804038\" d=\"M891 500.4Q897 500 901 503Q896 502 891 500.4Z\" />\n            <path id=\"far-bottom\" fill=\"#bc5848\" d=\"M845 558Q857 566 869 568Q873 568 875 575Q870 570 864 569L866 574Q859 567 857 574Q856 565 850 567ZM880 560Q886 561 887 568Q884 563 880 560M887 553Q894 553 898 560Q892 555 887 553M894 545Q899 544 906 552Q897 546 894 545M900 538Q910 547 916 549Q908 550 900 538Z\" data-layer=\"far-bottom\" ns1:label=\"far-bottom\" />\n          </g>\n        </g>\n        <g data-layer=\"blink\" id=\"blink\" class=\"c3-eyes-blink\" opacity=\"0\">\n          <path id=\"blink-near-lash\" fill=\"#2a1416\" d=\"M608 408 C626 424 662 456 704 464 C726 468 742 465 754 458 C741 474 716 481 686 474 C652 465 625 440 608 408 Z\" />\n          <path id=\"blink-near-wing\" fill=\"#2a1416\" d=\"M624 422 Q612 417 601 414 Q614 422 628 429 Z\" />\n          <path id=\"blink-near-crease\" fill=\"#e88e7d\" opacity=\"0.70\" d=\"M631.8 412.3 Q667.3 435.7 687.5 440.8 Q707.8 446.0 725.9 444.7 L744.0 443.4 L744.0 442.6 Q708.2 442.0 688.5 437.2 Q668.7 432.3 650.5 422.0 L632.2 411.7 Z\" />\n          <path id=\"blink-far-lash\" fill=\"#2b1416\" d=\"M843 540 C856 549 876 551 895 540 C905 534 913 526 921 517 C912 537 896 553 877 557 C862 560 850 554 843 540 Z\" />\n          <path id=\"blink-far-wing\" fill=\"#2b1416\" d=\"M907 529 Q918 525 928 520 Q917 531 905 536 Z\" />\n          <path id=\"blink-far-crease\" fill=\"#e89480\" opacity=\"0.70\" d=\"M849.9 524.3 Q874.1 531.5 886.4 527.5 Q898.8 523.4 906.0 516.3 L913.2 509.2 L912.8 508.8 Q897.2 520.6 885.6 524.5 Q873.9 528.5 862.0 526.1 L850.1 523.7 Z\" />\n        </g>\n        <g data-layer=\"smile-eyes\" id=\"smile-eyes\" class=\"c3-eyes-happy\" opacity=\"0\">\n          <g id=\"smile-cheek-hatches\" opacity=\"0.45\">\n            <path fill=\"#ed867b\" d=\"M628.5 503.2 L620.5 517.2 L623.5 518.8 L631.5 504.8 Z\" />\n            <path fill=\"#ed867b\" d=\"M645.5 508.2 L637.5 522.2 L640.5 523.8 L648.5 509.8 Z\" />\n            <path fill=\"#ed867b\" d=\"M662.5 513.2 L654.5 527.2 L657.5 528.8 L665.5 514.8 Z\" />\n            <path fill=\"#ed867b\" d=\"M876.5 583.1 L869.5 595.1 L872.5 596.9 L879.5 584.9 Z\" />\n            <path fill=\"#ed867b\" d=\"M889.5 587.1 L882.5 599.1 L885.5 600.9 L892.5 588.9 Z\" />\n          </g>\n          <g id=\"smile-eye-near\">\n            <path id=\"smile-near-arch\" fill=\"#2a1416\" d=\"M612 426 C626 430 639 425 654 418 C679 408 709 408 733 428 C747 439 756 452 762 466 C750 458 737 450 721 443 C699 431 674 431 653 438 C639 442 626 443 612 426 Z\" />\n            <path fill=\"#2a1416\" d=\"M631 426 Q620 416 609 410 Q623 414 636 423 Z\" />\n            <path fill=\"#2a1416\" d=\"M649 419 Q641 407 634 400 Q644 406 654 417 Z\" />\n            <path fill=\"#2a1416\" d=\"M670 413 Q665 402 661 396 Q668 401 674 412 Z\" />\n            <path id=\"smile-near-crease\" fill=\"#e88e7d\" opacity=\"0.68\" d=\"M637.1 405.3 Q666.2 396.5 682.4 397.1 Q698.7 397.7 713.5 403.4 Q728.3 409.2 740.5 419.2 L752.8 429.2 L753.2 428.8 Q729.7 406.8 714.5 400.6 Q699.3 394.3 682.6 393.9 Q665.8 393.5 651.3 399.1 L636.9 404.7 Z\" />\n          </g>\n          <g id=\"smile-eye-far\">\n            <path id=\"smile-far-arch\" fill=\"#2b1416\" d=\"M837 540 C845 524 858 514 873 514 C888 514 899 524 906 539 C909 543 912 544 916 543 C910 549 903 549 898 544 C891 533 882 532 872 532 C859 532 848 535 837 540 Z\" />\n            <path fill=\"#2b1416\" d=\"M898 527 Q907 522 916 518 Q907 525 900 531 Z\" />\n            <path fill=\"#2b1416\" d=\"M904 535 Q912 534 919 533 Q912 537 905 539 Z\" />\n            <path id=\"smile-far-crease\" fill=\"#e89480\" opacity=\"0.68\" d=\"M845.1 511.3 Q862.3 503.3 871.5 503.3 Q880.6 503.4 888.0 507.7 Q895.3 512.0 900.5 516.6 L905.8 521.2 L906.2 520.8 Q896.7 510.0 889.0 505.3 Q881.4 500.6 871.5 500.7 Q861.7 500.7 853.3 505.7 L844.9 510.7 Z\" />\n          </g>\n        </g>\n        <g id=\"nose\" data-layer=\"nose\" ns1:label=\"鼻尖\" ns1:groupmode=\"layer\">\n          <path fill=\"#ffead5\" d=\"M843 546C838 567 857 570 861 583Q834 572 843 546Z\" id=\"detail-120\" data-layer=\"detail-120\" ns1:label=\"detail-120\" />\n          <path fill=\"#ed9b85\" d=\"M860 582Q872 595 842 615Q867 596 860 582Z\" id=\"detail-121\" data-layer=\"detail-121\" ns1:label=\"detail-121\" />\n          <ellipse cx=\"835.8\" cy=\"597.4\" rx=\"2.9\" ry=\"2.3\" transform=\"rotate(24 836 597)\" fill=\"#ef947f\" id=\"detail-122\" data-layer=\"detail-122\" ns1:label=\"detail-122\" />\n        </g>\n        <g id=\"lips\" class=\"c3-mouth-norm\" data-layer=\"lips\" ns1:label=\"嘴唇\" ns1:groupmode=\"layer\">\n          <path fill=\"#cd7067\" d=\"M754 655Q774 650 791 662L788 665Z\" id=\"detail-124\" data-layer=\"detail-124\" ns1:label=\"detail-124\" />\n          <path fill=\"url(#idle-lip-tone)\" d=\"M752 657L754 654Q774 654 791 662L789 665Q771 656 752 657Z\" id=\"detail-125\" data-layer=\"detail-125\" ns1:label=\"detail-125\" />\n          <path fill=\"#f4b6a7\" d=\"M754 660Q779 663 785 668Q768 675 754 660Z\" id=\"detail-126\" data-layer=\"detail-126\" ns1:label=\"detail-126\" />\n          <ellipse cx=\"770\" cy=\"664.4\" rx=\"1.75\" ry=\"1.4\" fill=\"#ffeadf\" id=\"detail-127\" data-layer=\"detail-127\" ns1:label=\"detail-127\" />\n        </g>\n        <g data-layer=\"mouth-variants\" id=\"mouth-variants\">\n          <g id=\"mouth-think\" class=\"c3-mouth-think\" opacity=\"0\">\n            <g id=\"think-cheek-hatches\" opacity=\"0.40\">\n              <path fill=\"#db776c\" d=\"M628.6 505.2 L620.6 518.2 L623.4 519.8 L631.4 506.8 Z\" />\n              <path fill=\"#db776c\" d=\"M645.6 510.2 L637.6 523.2 L640.4 524.8 L648.4 511.8 Z\" />\n              <path fill=\"#db776c\" d=\"M662.6 515.2 L654.6 528.2 L657.4 529.8 L665.4 516.8 Z\" />\n              <path fill=\"#db776c\" d=\"M876.7 585.1 L869.7 596.1 L872.3 597.9 L879.3 586.9 Z\" />\n              <path fill=\"#db776c\" d=\"M889.7 589.1 L882.7 600.1 L885.3 601.9 L892.3 590.9 Z\" />\n            </g>\n            <path fill=\"#e39b86\" d=\"M756 660 Q772 652 787 662 L784 665 Q771 657 758 662 Z\" />\n            <path fill=\"url(#lip)\" d=\"M755.2 661.4 Q764.4 658.9 768.5 659.0 Q772.6 659.2 776.4 660.4 Q780.2 661.7 784.0 663.0 L787.8 664.3 L788.2 663.7 Q781.8 658.3 777.6 656.6 Q773.4 654.8 768.5 655.0 Q763.6 655.1 759.2 657.9 L754.8 660.6 Z\" />\n            <path fill=\"#e5c4ae\" d=\"M760 663 Q774 662 782 667 Q771 673 760 663 Z\" />\n            <ellipse cx=\"771\" cy=\"666.5\" rx=\"2.6\" ry=\"1.6\" fill=\"#e5deca\" />\n          </g>\n          <g id=\"mouth-coding\" class=\"c3-mouth-coding\" opacity=\"0\">\n            <path fill=\"#e39b86\" d=\"M752 655 Q772 662 792 659 L790 663 Q771 666 754 658 Z\" />\n            <path fill=\"url(#lip)\" d=\"M750.8 655.4 Q761.4 661.7 767.1 663.4 Q772.8 665.2 778.6 664.6 Q784.4 664.0 788.8 661.7 L793.1 659.4 L792.9 658.6 Q783.6 660.0 778.4 660.4 Q773.2 660.8 767.9 659.6 Q762.6 658.3 756.9 656.5 L751.2 654.6 Z\" />\n            <path fill=\"#e5c4ae\" d=\"M756 662 Q774 667 786 667 Q772 676 756 662 Z\" />\n            <ellipse cx=\"772\" cy=\"668.5\" rx=\"2.8\" ry=\"1.7\" fill=\"#e5deca\" />\n          </g>\n          <g id=\"mouth-happy\" class=\"c3-mouth-happy\" opacity=\"0\">\n            <path fill=\"#e39b86\" d=\"M750 653 Q773 666 795 656 L793 660 Q772 671 752 657 Z\" />\n            <path fill=\"url(#lip)\" d=\"M748.8 653.3 Q760.1 662.8 766.5 665.1 Q772.8 667.4 779.3 666.2 Q785.8 665.0 791.0 660.6 L796.2 656.3 L795.8 655.7 Q784.2 661.0 778.7 661.8 Q773.2 662.6 767.5 660.9 Q761.9 659.2 755.6 655.9 L749.2 652.7 Z\" />\n            <path fill=\"#e5c4ae\" d=\"M756 664 Q773 670 787 667 Q773 679 756 664 Z\" />\n            <ellipse cx=\"772.5\" cy=\"671.0\" rx=\"3.2\" ry=\"1.8\" fill=\"#e5deca\" />\n          </g>\n          <g id=\"mouth-oops\" class=\"c3-mouth-oops\" opacity=\"0\">\n            <path fill=\"#c46059\" d=\"M773 652 C779 652.5 782.5 657.5 781.8 663.5 C781.0 669.2 776.2 673.0 770.2 672.2 C764.6 671.5 761.2 666.4 762.2 660.6 C763.2 654.8 767.6 651.5 773 652 Z\" />\n            <path fill=\"#9b423c\" d=\"M772.8 652.4 C777.8 653.0 781.0 656.4 781.0 660.8 C777.2 658.4 769.6 657.8 763.5 659.8 C764.5 655.0 768.2 652.0 772.8 652.4 Z\" />\n            <path fill=\"#d88279\" d=\"M765.0 665.8 C769.0 663.8 775.4 664.2 778.8 667.0 C776.5 670.8 771.8 672.0 767.8 670.4 C766.2 669.6 765.3 668.0 765.0 665.8 Z\" />\n            <path fill=\"#8f3a33\" d=\"M762.4 661.9 Q764.6 656.5 766.9 655.1 Q769.2 653.7 771.8 653.9 Q774.5 654.1 776.8 655.5 Q779.2 657.0 780.3 659.3 L781.5 661.6 L782.1 661.4 Q781.2 655.4 778.4 653.3 Q775.5 651.1 772.0 650.9 Q768.4 650.7 765.4 652.9 Q762.4 655.1 762.1 658.4 L761.8 661.7 Z\" />\n            <ellipse cx=\"771.5\" cy=\"675.2\" rx=\"2.8\" ry=\"1.6\" fill=\"#e5deca\" />\n          </g>\n        </g>\n      </g>\n      <g id=\"fringe\" class=\"c3-bangs\" fill=\"#20233e\" data-layer=\"fringe\" ns1:label=\"刘海与鬓发\" ns1:groupmode=\"layer\">\n        <path id=\"crown\" d=\"M165 356L220 261L362 80L467 -45H617Q758 -10 844 32Q805 23 769 33Q817 26 875 70Q855 64 837 72Q889 80 871 111Q902 57 960 164Q933 142 904 129Q945 170 941 215L913 322Q907 398 868 465Q895 419 894 372L857 252Q839 299 798 328L808 305Q785 327 745 348L695 342Q667 363 607 395C604 415 605 434 600 458C597 497 597 539 599 553Q591 546 583 548C567 608 596 685 623 748Q633 775 642 795Q655 816 676 822Q646 825 620 774L586 732Q597 787 626 814Q666 850 709 799C681 860 622 833 572 778L521 735Q498 710 486 687L510 705Q530 725 552 743C527 686 506 570 514 485L516 459Q477 493 459 541L457 519Q460 481 475 454Q450 469 444 493Q445 470 474 440Q476 421 486 408Q469 426 463 413C433 334 353 381 356 447Q324 510 218 540L98 580Q126 512 249 461Q145 475 114 480L207 397Z\" data-layer=\"crown\" ns1:label=\"crown\" />\n        <path id=\"crown-left\" d=\"M93 235Q152 195 280 150L402 54L474 -38L645 -36L345 323L221 389L101 420L222 313L259 178Q136 202 93 235Z\" data-layer=\"crown-left\" ns1:label=\"crown-left\" />\n        <path id=\"ear-gap\" fill=\"#f6ae9a\" d=\"M462 519Q470 484 500 455Q478 492 462 519Z\" data-layer=\"ear-gap\" ns1:label=\"ear-gap\" />\n        <path id=\"side-gap\" fill=\"#fdcbb9\" d=\"M458.5 583C458.5 534 479 501 516 459Q505 558 528.5 663L551.4 742C527 717 478 639 458.5 583Z\" data-layer=\"side-gap\" ns1:label=\"side-gap\" />\n        <path id=\"side-reflection\" fill=\"#f6af9b\" d=\"M458 583Q467 557 481 590Q499 635 528.6 663Q538 713 552 743C500 711 456 653 458 583Z\" data-layer=\"side-reflection\" ns1:label=\"side-reflection\" />\n        <path id=\"ear-side-lock\" data-layer=\"ear-side-lock\" ns1:label=\"耳侧弯发\" d=\"M516 459C468 506 448 558 464.6 630C477 673 507 696 522 724Q547 792 585 815C540 805 508 736 479 681C434 602 450 516 516 459Z\" />\n        <path id=\"curl-near-neck\" fill=\"#181b2f\" d=\"M516 459C478 568 492 681 551.5 743L549 747C505 707 475 582 503 501Z\" data-layer=\"curl-near-neck\" ns1:label=\"curl-near-neck\" />\n        <path id=\"curl-at-jaw\" fill=\"#fdcbb9\" d=\"M580 549C570 605 594 671 625 742L639 734Q608 703 595 655C581 614 577 579 580 549Z\" data-layer=\"curl-at-jaw\" ns1:label=\"curl-at-jaw\" />\n        <path id=\"curl-shadow\" fill=\"#f6af9c\" d=\"M584 641Q605 704 648 731L646 741Q643 762 632 781Q602 715 584 641Z\" data-layer=\"curl-shadow\" ns1:label=\"curl-shadow\" />\n        <path id=\"jaw-tip\" fill=\"#f6af9c\" d=\"M586 732Q600 754 620 774L613 797Q596 777 586 732Z\" data-layer=\"jaw-tip\" ns1:label=\"jaw-tip\" />\n        <path id=\"curl-split\" data-layer=\"curl-split\" ns1:label=\"发梢分叉\" fill=\"#f6af9c\" d=\"M521 735Q548 761 571.5 778Q590 801 607 818C572 826 536 781 521 735Z\" />\n        <g id=\"navy-streaks\" fill=\"#181b2f\" data-layer=\"navy-streaks\" ns1:label=\"深色发束\" ns1:groupmode=\"layer\">\n          <path d=\"M556 171Q612 99 677 76L575 159Z\" id=\"detail-144\" data-layer=\"detail-144\" ns1:label=\"detail-144\" />\n          <path d=\"M691 191Q762 72 836 71Q859 75 867 89Q783 88 691 191M803 137Q845 88 871 112Q901 101 897 166Q891 92 803 137Z\" id=\"detail-145\" data-layer=\"detail-145\" ns1:label=\"detail-145\" />\n          <path d=\"M609 379Q620 284 682 208Q649 280 641 325L705 271Q664 336 609 379Z\" id=\"detail-146\" data-layer=\"detail-146\" ns1:label=\"detail-146\" />\n          <path d=\"M254 481Q324 390 403 374Q373 381 356 421Q307 441 254 481ZM446 382L514 353Q486 416 463 413Z\" id=\"detail-147\" data-layer=\"detail-147\" ns1:label=\"detail-147\" />\n          <path d=\"M367 373Q407 326 490 254Q457 323 444 329ZM412 369Q443 372 528 238Q492 356 437 374Z\" id=\"detail-148\" data-layer=\"detail-148\" ns1:label=\"detail-148\" />\n          <path d=\"M512 481Q507 450 553 367Q516 480 538 588Q508 526 512 481Z\" id=\"detail-149\" data-layer=\"detail-149\" ns1:label=\"detail-149\" />\n          <path d=\"M586 410Q587 483 585 532Q574 474 586 410M555 590Q562 647 588 693Q567 642 555 590M561 690Q572 716 586 732Q603 790 624 807Q662 850 709 799Q650 895 579 743Z\" id=\"detail-150\" data-layer=\"detail-150\" ns1:label=\"detail-150\" />\n          <path d=\"M857 254L869 216Q874 309 845 361Q861 311 857 254Z\" id=\"detail-151\" data-layer=\"detail-151\" ns1:label=\"detail-151\" />\n        </g>\n        <g id=\"fine-locks\" data-layer=\"fine-locks\" ns1:label=\"碎发\" ns1:groupmode=\"layer\">\n          <path d=\"M647 741Q648 723 644.8 701Q648.6 721 647 741Z\" fill=\"#181b2f\" id=\"detail-153\" data-layer=\"detail-153\" ns1:label=\"detail-153\" />\n          <path d=\"M544 755C551 791 575 826 617 819C574 836 545 792 544 755Z\" id=\"detail-154\" data-layer=\"detail-154\" ns1:label=\"detail-154\" />\n          <path d=\"M655 362Q644 388 660 401Q639 392 655 362M741 299Q690 364 624 401Q683 391 746 347L692 341L706 344Z\" id=\"detail-156\" data-layer=\"detail-156\" ns1:label=\"detail-156\" />\n          <path d=\"M808 305Q771 372 693 391Q783 375 836 285Z\" id=\"detail-157\" data-layer=\"detail-157\" ns1:label=\"detail-157\" />\n        </g>\n        <g id=\"cyan-rim\" fill=\"#23d5fc\" data-layer=\"cyan-rim\" ns1:label=\"青色边光\" ns1:groupmode=\"layer\">\n          <path id=\"cyan-crown\" d=\"M81 247C127 178 205 188 284 128Q360 18 486 -28L570 -25Q468 -18 395 61Q441 39 474 31Q429 48 397 110Q454 72 520 73Q469 92 455 112L518 93Q475 118 460 134Q497 117 547 112Q492 138 423 159Q453 136 462 124Q362 144 306 213Q330 156 372 110Q280 140 224 259Q271 229 300 198C283 252 231 306 161 324C117 335 42 335 25 376C44 320 138 327 193 278Q232 212 262 173C201 198 136 191 81 247Z\" data-layer=\"cyan-crown\" ns1:label=\"cyan-crown\" />\n          <path id=\"cyan-left-tip\" d=\"M3 431Q91 426 166 344Q203 318 243 305C209 327 184 376 151 399Q201 380 238 350Q285 315 327 308Q284 321 248 365Q294 368 350 345C260 414 108 444 3 431Z\" data-layer=\"cyan-left-tip\" ns1:label=\"cyan-left-tip\" />\n          <path id=\"cyan-arc\" d=\"M289 280C373 255 403 191 531 163C484 178 449 208 423 225L453 212Q389 257 289 280Z\" data-layer=\"cyan-arc\" ns1:label=\"cyan-arc\" fill=\"url(#blue-prism)\" />\n          <path id=\"cyan-crown-slice\" d=\"M511 282Q550 180 639 105Q583 160 572 192L586 181Q548 215 511 282Z\" data-layer=\"cyan-crown-slice\" ns1:label=\"cyan-crown-slice\" fill=\"url(#blue-prism)\" />\n          <path id=\"cyan-wisp\" d=\"M437 349Q500 335 566 265Q513 342 437 349Z\" data-layer=\"cyan-wisp\" ns1:label=\"cyan-wisp\" />\n          <path id=\"cyan-side\" d=\"M551 420Q558 485 583 541Q553 495 551 420Z\" data-layer=\"cyan-side\" ns1:label=\"cyan-side\" fill=\"url(#edge-ice)\" />\n        </g>\n        <g id=\"prism-streaks\" data-layer=\"prism-streaks\" ns1:label=\"头顶 · 冷光发丝\" ns1:groupmode=\"layer\">\n          <path id=\"ice-sweep\" data-layer=\"ice-sweep\" ns1:label=\"发束长高光\" fill=\"url(#blue-prism)\" d=\"M333 249C436 181 499 146 562 139Q517 151 478 175L498 170Q418 189 333 249Z\" />\n          <path id=\"ice-needle\" data-layer=\"ice-needle\" ns1:label=\"细蓝反光\" fill=\"#64e5ff\" d=\"M390 229Q438 193 506 176Q467 188 447 203L456 195Z\" opacity=\"0.8\" />\n          <path id=\"ice-notch\" data-layer=\"ice-notch\" ns1:label=\"分束暗线\" fill=\"#20233e\" d=\"M358 267Q457 209 534 175Q473 197 445 211L460 199Q422 229 358 267Z\" />\n          <path id=\"ice-slivers\" data-layer=\"ice-slivers\" ns1:label=\"蓝色碎光\" fill=\"url(#blue-prism)\" d=\"M433 243Q517 189 556 143Q539 171 517 193L531 185Q496 211 433 243ZM464 248Q519 221 544 180Q530 223 464 248Z\" />\n          <path id=\"crown-blue-wire\" data-layer=\"crown-blue-wire\" ns1:label=\"弧形蓝丝\" fill=\"#38bffe\" d=\"M388 278Q457 261 533 202Q482 248 388 278ZM548 241Q585 185 628 151Q586 190 548 241Z\" opacity=\"0.9\" />\n          <path id=\"crown-blue-shadow\" data-layer=\"crown-blue-shadow\" ns1:label=\"发丝间隙\" fill=\"#191c34\" d=\"M472 310Q535 203 621 135Q558 183 527 215L547 202Q499 254 472 310Z\" opacity=\"0.8\" />\n          <path id=\"crown-blue-fine\" data-layer=\"crown-blue-fine\" ns1:label=\"蓝光边缘\" fill=\"#337ddb\" d=\"M429 315Q535 263 625 113C551 231 499 288 429 315ZM538 276Q604 179 640 164Q601 188 538 276Z\" opacity=\"0.8\" />\n          <path id=\"crown-blue-taper\" data-layer=\"crown-blue-taper\" ns1:label=\"细长蓝发梢\" fill=\"#30b6fb\" d=\"M475 408C454 313 523 198 627 120C528 203 452 310 475 408Z\" opacity=\"0.8\" />\n        </g>\n        <g id=\"jaw-flyaways\" data-layer=\"jaw-flyaways\" ns1:label=\"脸侧 · 贴面细发\" ns1:groupmode=\"layer\">\n          <path id=\"jaw-wisp\" data-layer=\"jaw-wisp\" ns1:label=\"下颌细发\" fill=\"#20233e\" d=\"M582 526C597 540 600 560 607 580C620 615 644 652 650.6 700C655 742 645.4 777 615 805C641 777 650 739 644.8 701C637.8 650 610 613 598.5 586Q586 560 580 551Z\" opacity=\"1\" />\n          <path id=\"jaw-flick\" data-layer=\"jaw-flick\" ns1:label=\"颈侧碎发\" fill=\"#20233e\" d=\"M592 575C615 606 629 655 601 692C625.6 653 613.5 612 592 575Z\" opacity=\".68\" />\n          <path id=\"side-blue\" data-layer=\"side-blue\" ns1:label=\"侧发窄蓝边\" fill=\"url(#edge-ice)\" d=\"M520 450C499 573 545 714 583 749C542 714 494 569 520 450Z\" />\n          <path id=\"face-cool-edge\" data-layer=\"face-cool-edge\" ns1:label=\"鬓发冷光\" fill=\"#4780cb\" d=\"M563 424C549 548 570 688 621 771C568 688 547.5 547 563 424Z\" opacity=\".36\" />\n          <path id=\"nape-trace\" data-layer=\"nape-trace\" ns1:label=\"颈侧回弯细丝\" fill=\"#20233e\" opacity=\".42\" d=\"M592 579Q615 641 598 681Q612 641 592 579Z\" />\n        </g>\n        <g id=\"coral-cross\" data-layer=\"coral-cross\" ns1:label=\"交错反光 · 蓝色发束\" ns1:groupmode=\"layer\">\n          <path id=\"ice-rake\" data-layer=\"ice-rake\" ns1:label=\"蓝光交汇 · 主反光\" d=\"M444.9 153.4Q472.6 130.6 520.3 105.1L499.1 121.4L529.5 108.4Q513.2 119.8 494.2 137.7L514.3 125.7L473.7 156.1L488.8 136.6Q468.2 141.5 444.9 153.4Z\" fill=\"#fd6953\" opacity=\"0.378\" />\n          <path id=\"ice-end\" data-layer=\"ice-end\" ns1:label=\"蓝光交汇 · 转折\" d=\"M512.7 156.6Q546.3 127.4 573.4 123.6L544.7 139.3L571.2 127.4Q560.4 139.3 548.4 147.4L564.2 141.5L525.7 166.9L539.2 150.1Z\" fill=\"#fd6953\" opacity=\"0.232\" />\n        </g>\n        <g id=\"coral-fringe\" data-layer=\"coral-fringe\" ns1:label=\"交错反光 · 前额刘海\" ns1:groupmode=\"layer\">\n          <path id=\"fringe-cross-left\" data-layer=\"fringe-cross-left\" ns1:label=\"刘海反光 · 左峰\" d=\"M573.9 212.5Q594.0 169.1 622.7 156.6L609.2 176.2L624.3 168.0L605.4 190.8L602.1 188.1Q592.9 191.9 573.9 212.5ZM598.3 219.0Q606.4 190.8 633.0 164.8Q612.4 191.9 624.3 191.3Z\" fill=\"#fd6953\" opacity=\"0.275\" />\n          <path id=\"fringe-turn\" data-layer=\"fringe-turn\" ns1:label=\"刘海反光 · 斜切\" d=\"M594.0 232.5Q615.1 204.3 647.6 180.5L630.3 198.4Q641.7 207.0 655.2 195.1L628.7 239.0L634.6 222.2L614.0 229.3L622.7 218.4Q609.2 217.9 594.0 232.5Z\" fill=\"#fd6953\" opacity=\"0.297\" />\n          <path id=\"fringe-break\" data-layer=\"fringe-break\" ns1:label=\"刘海反光 · 暗缝\" d=\"M644.9 233.6Q656.3 213.0 668.8 198.4L657.9 219.5ZM668.2 241.2Q677.4 226.0 700.8 207.0Q688.8 221.7 700.8 230.9L681.8 250.9L688.8 232.0Q679.6 232.0 668.2 241.2Z\" fill=\"#fd6953\" opacity=\"0.173\" />\n        </g>\n      </g>\n      <path class=\"c3-left-flyaway\" fill=\"#20233e\" id=\"left-flyaway\" d=\"M225 258Q244 204 296 157L275 222Q249 243 225 258Z\" data-layer=\"left-flyaway\" ns1:label=\"left-flyaway\" />\n      <path fill=\"#20233e\" d=\"M856 252Q875 391 774 435Q803 429 848 386Q817 438 758 465Q801 447 834 415Q805 459 773 475Q811 461 834 441Q796 499 763 491Q790 499 819 483L786 502Q842 486 888 435Q869 467 838 481Q868 470 885 451Q855 499 834 506C877 487 911 428 926 384Q939 340 946 286C946 301 938.9 318.8 930 331Q953 243 939 205L877 185Z\" id=\"detail-158\" data-layer=\"detail-158\" ns1:label=\"右侧刘海\" />\n      <g id=\"eyebrows\" class=\"c3-brows\" fill=\"#20223c\" data-layer=\"eyebrows\" ns1:label=\"双眉\" ns1:groupmode=\"layer\">\n        <path id=\"near-brow\" d=\"M728 345Q776 352 815 383Q825 390 819 402Q778 368 727 353Z\" data-layer=\"near-brow\" ns1:label=\"near-brow\" />\n        <path id=\"far-brow\" d=\"M899.3 459.5C911.1 447.6 923.7 446.3 940.5 457L952 464.6L950.3 476.6C933.9 463.1 917 458.3 899.3 459.5Z\" data-layer=\"far-brow\" ns1:label=\"far-brow\" />\n      </g>\n      <g id=\"temple-hair\" data-layer=\"temple-hair\" ns1:label=\"右鬓发 · 眉尾与眼角\" ns1:groupmode=\"layer\">\n        <path id=\"temple-deep\" data-layer=\"temple-deep\" ns1:label=\"鬓角背光\" fill=\"#181b2f\" d=\"M955 312C963 362 965 405 946 445C952 425 950 391 944 370Z\" />\n        <path id=\"detail-159\" data-layer=\"detail-159\" ns1:label=\"眉尾弧形发丝\" fill=\"#20233e\" d=\"M944.2 370.2C955.8 421 945.9 475 904.4 505.7C934.7 490.5 950.4 457.2 952.4 427.1L956 367Z\" />\n        <path id=\"temple-occlusion\" data-layer=\"temple-occlusion\" ns1:label=\"发丝内侧阴影\" fill=\"#181b2f\" d=\"M955.8 315Q968 390 945.8 445.4Q953 409 944.3 370.1Z\" />\n        <path id=\"temple-edge\" data-layer=\"temple-edge\" ns1:label=\"鬓发轮廓\" fill=\"#20233e\" d=\"M941 275L948 286C949 337 940.7 379 927.4 410C917.1 433.1 903.4 449 891.4 458.9C910 435 920.6 407 926 384Q938 336 941 275Z\" />\n        <path id=\"coral-lock\" data-layer=\"coral-lock\" ns1:label=\"鬓发暗边\" fill=\"#343857\" d=\"M939.3 206.2C949.1 243.2 943.4 290.2 929.8 331Q945 307 948 283C949.7 322 942.5 371.5 931 401.2C961.7 338.6 968 267.8 939.3 206.2Z\" />\n      </g>\n      <g id=\"earring\" class=\"c3-earring\" data-layer=\"earring\" ns1:label=\"耳饰\" ns1:groupmode=\"layer\">\n        <g id=\"links\" fill=\"none\" stroke=\"#bfbac3\" stroke-width=\"3.4\" data-layer=\"links\" ns1:label=\"链环\" ns1:groupmode=\"layer\">\n          <path d=\"M431.5 537V560M431.5 568V577M431.5 586V600\" id=\"detail-173\" data-layer=\"detail-173\" ns1:label=\"detail-173\" />\n          <ellipse cx=\"431.5\" cy=\"562\" rx=\"5.7\" ry=\"6.6\" id=\"detail-174\" data-layer=\"detail-174\" ns1:label=\"detail-174\" />\n          <ellipse cx=\"431.5\" cy=\"580\" rx=\"5.7\" ry=\"6.6\" id=\"detail-175\" data-layer=\"detail-175\" ns1:label=\"detail-175\" />\n        </g>\n        <circle id=\"stud\" fill=\"#b7b5b8\" cx=\"431.5\" cy=\"531.5\" r=\"9.6\" data-layer=\"stud\" ns1:label=\"stud\" />\n        <circle id=\"stud-light\" cx=\"431.5\" cy=\"531.5\" r=\"5.7\" fill=\"#fff\" data-layer=\"stud-light\" ns1:label=\"stud-light\" />\n        <path id=\"chevron\" fill=\"#fefefe\" d=\"M411 588Q411 581 417 584L457 612Q463 617 456 621L417 649Q411 653 411 646V638Q411 634 414 632L437 616L412 599Q410 598 411 588Z\" data-layer=\"chevron\" ns1:label=\"chevron\" />\n      </g>\n    </g>\n  </g>\n  <g id=\"sparks\" class=\"fx-layer\" opacity=\"0\" stroke=\"#c9183e\" stroke-width=\"12\" stroke-linejoin=\"round\" paint-order=\"stroke\" data-layer=\"sparks\" ns1:label=\"sparks\">\n    <path id=\"spark-gold\" fill=\"#ffe86b\" transform=\"translate(184 225)\" d=\"M0 -84L26 -26L84 0L26 26L0 84L-26 26L-84 0L-26 -26Z\" data-layer=\"spark-gold\" ns1:label=\"spark-gold\" />\n    <path id=\"spark-white\" fill=\"#fff\" transform=\"translate(860 737)\" d=\"M0 -64L20 -20L64 0L20 20L0 64L-20 20L-64 0L-20 -20Z\" data-layer=\"spark-white\" ns1:label=\"spark-white\" />\n  </g>\n</svg>";
+
+function instantiateScopedSvg(uid) {
+  return CINDY_VECTOR_SVG_TEMPLATE
+    .replace(/\bid="([^"]+)"/g, `id="${uid}-$1"`)
+    .replace(/url\(#([^)]+)\)/g, `url(#${uid}-$1)`);
+}
+
 const PARTNERS = [
   {
     id: 'cindy',
     no: '#00',
     clientAvatarIndex: 0,
     name: 'Cindy',
-    sub: '珊瑚红底 · 蓝橙双边光短发 · 垂坠>耳环 · 奶油开衫',
+    sub: 'Cindy · 脸颊平滑版 · 1024×1024 矢量 · 2.5D 纸偶动态',
     refUri: '',
     copy: {
       idle:     '微风轻拂短发，正安静看着你待命中',
@@ -63,758 +92,12 @@ const PARTNERS = [
       oops:     '别急，一个小波动，这就把它修好！',
     },
     createSVG(uid) {
-      return `
-      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="c3-bg-${uid}" x1="0.06" y1="0" x2="0.94" y2="1">
-            <stop offset="0%" stop-color="#f73056"/>
-            <stop offset="50%" stop-color="#ee244d"/>
-            <stop offset="100%" stop-color="#e21944"/>
-          </linearGradient>
-          <radialGradient id="c3-bg-glow-${uid}" cx="15%" cy="20%" r="60%">
-            <stop offset="0%" stop-color="#ff4e6e" stop-opacity="0.28"/>
-            <stop offset="100%" stop-color="#ee244d" stop-opacity="0"/>
-          </radialGradient>
-          <linearGradient id="c3-skin-${uid}" x1="0.18" y1="0.08" x2="0.88" y2="0.95">
-            <stop offset="0%" stop-color="#fff2ec"/>
-            <stop offset="64%" stop-color="#fde4db"/>
-            <stop offset="100%" stop-color="#f4cbc1"/>
-          </linearGradient>
-          <linearGradient id="c3-neck-${uid}" x1="0.22" y1="0" x2="0.82" y2="1">
-            <stop offset="0%" stop-color="#f7ccc3"/>
-            <stop offset="54%" stop-color="#fde5dc"/>
-            <stop offset="100%" stop-color="#fff1ea"/>
-          </linearGradient>
-          <radialGradient id="c3-blush-${uid}" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#f49a96" stop-opacity="0.20"/>
-            <stop offset="100%" stop-color="#f49a96" stop-opacity="0"/>
-          </radialGradient>
-          <linearGradient id="c3-hair-${uid}" x1="0.14" y1="0.04" x2="0.88" y2="0.96">
-            <stop offset="0%" stop-color="#30364f"/>
-            <stop offset="48%" stop-color="#252a3f"/>
-            <stop offset="100%" stop-color="#1b1f31"/>
-          </linearGradient>
-          <linearGradient id="c3-hair-world-${uid}" gradientUnits="userSpaceOnUse" x1="22" y1="2" x2="124" y2="160">
-            <stop offset="0%" stop-color="#30364f"/>
-            <stop offset="48%" stop-color="#252a3f"/>
-            <stop offset="100%" stop-color="#1b1f31"/>
-          </linearGradient>
-          <linearGradient id="c3-hair-cyan-${uid}" x1="0" y1="0.05" x2="0.85" y2="0.95">
-            <stop offset="0%" stop-color="#55d8ff"/>
-            <stop offset="48%" stop-color="#2cbaff"/>
-            <stop offset="100%" stop-color="#158be6"/>
-          </linearGradient>
-          <linearGradient id="c3-hair-coral-${uid}" x1="0.22" y1="0" x2="0.82" y2="1">
-            <stop offset="0%" stop-color="#ff8573"/>
-            <stop offset="50%" stop-color="#ff625a"/>
-            <stop offset="100%" stop-color="#eb444b"/>
-          </linearGradient>
-          <!-- Exact 1:1 2D warm chestnut -> amber -> glowing honey-gold iris -->
-          <linearGradient id="c3-iris-${uid}" x1="0.5" y1="0" x2="0.5" y2="1">
-            <stop offset="0%" stop-color="#421d12"/>
-            <stop offset="30%" stop-color="#753418"/>
-            <stop offset="56%" stop-color="#c46c1e"/>
-            <stop offset="78%" stop-color="#f5b836"/>
-            <stop offset="100%" stop-color="#ffe672"/>
-          </linearGradient>
-          <linearGradient id="c3-cardigan-${uid}" x1="0.1" y1="0" x2="0.9" y2="1">
-            <stop offset="0%" stop-color="#faf4ed"/>
-            <stop offset="100%" stop-color="#ece0d4"/>
-          </linearGradient>
-          <clipPath id="c3-clip-${uid}"><circle cx="100" cy="100" r="100"/></clipPath>
-          <!-- Exact 1:1 gentle +16deg near eye & upward-flicked far eye sclera clips -->
-          <clipPath id="c3-eyel-clip-${uid}">
-            <path d="M 117.6 83.0 C 123.6 79.4, 135.4 80.2, 143.0 90.0 C 140.4 95.2, 131.6 97.2, 123.0 94.8 C 118.8 93.0, 117.4 88.2, 117.6 83.0 Z"/>
-          </clipPath>
-          <clipPath id="c3-eyer-clip-${uid}">
-            <path d="M 159.2 105.0 C 160.2 99.8, 165.4 96.2, 170.6 97.6 C 172.0 98.4, 172.2 100.4, 171.2 103.2 C 170.0 105.8, 168.2 108.2, 166.2 110.2 C 164.8 111.6, 163.2 111.8, 161.4 110.6 C 159.8 109.4, 159.0 107.4, 159.2 105.0 Z"/>
-          </clipPath>
-        </defs>
-
-        <g clip-path="url(#c3-clip-${uid})">
-          <!-- Vivid Cindy Crimson-Rose Backdrop (1:1 Ref Match) -->
-          <rect width="200" height="200" fill="url(#c3-bg-${uid})"/>
-          <rect width="200" height="200" fill="url(#c3-bg-glow-${uid})"/>
-
-          <g class="c3-root" transform="translate(0, 0)">
-            <!-- LAYER 1: EXACT 1:1 WIND-SWEPT MATTE SLATE-NAVY BACK HAIR + CYAN LEFT & CORAL RIGHT RIMS -->
-            <g class="c3-hair-back" transform="translate(108, 108) rotate(0) translate(-108, -108)">
-              <!-- 3 signature floating cyan wind wisps on far-left -->
-              <path d="M 14 57 C 13 42, 26 30, 48 23 C 58 20, 66 15, 74 7 C 63 21, 50 28, 34 34 C 21 39, 15 47, 14 57 Z"
-                    fill="#3ac8ff"/>
-              <path d="M 3 86 C 4 72, 16 62, 34 55 C 44 51, 52 46, 61 39 C 48 52, 36 59, 21 66 C 11 70, 6 77, 3 86 Z"
-                    fill="#34c4ff"/>
-              <path d="M 6 119 C 5 109, 11 99, 24 92 C 16 101, 11 109, 9 118 Z"
-                    fill="#2bb8ff"/>
-
-              <!-- Main voluminous left billowing dark slate-navy bob silhouette with graceful curved lower locks -->
-              <path d="M 96 -2
-                       C 72 4, 52 16, 36 36
-                       C 24 49, 14 63, 9 77
-                       C 16 72, 22 68, 28 65
-                       C 15 74, 6 84, 2 93
-                       C 10 96, 18 96, 26 94
-                       C 12 103, 5 115, 11 129
-                       C 14 122, 18 115, 25 110
-                       C 17 122, 17 136, 28 146
-                       C 29 140, 32 135, 37 131
-                       C 33 142, 37 154, 50 160
-                       C 49 154, 51 148, 55 144
-                       C 55 154, 60 163, 71 168
-                       C 77 162, 82 154, 87 144
-                       L 124 104 L 120 6 C 110 2, 102 0, 96 -2 Z"
-                    fill="url(#c3-hair-world-${uid})"/>
-
-              <!-- Left electric sky-blue / cyan outer sweeping rim locks + inner diagonal cyan blade -->
-              <path d="M 95 -2
-                       C 74 3, 55 15, 38 35
-                       C 27 48, 17 61, 11 74
-                       C 23 65, 35 55, 45 46
-                       L 38 59
-                       C 50 48, 62 36, 74 26
-                       L 67 34
-                       C 78 23, 89 12, 102 1 Z"
-                    fill="url(#c3-hair-cyan-${uid})"/>
-              <!-- Iconic inner diagonal cyan blade cutting across upper-left dark hair -->
-              <path d="M 103 31 C 89 43, 75 51, 59 56 C 72 48, 86 38, 103 31 Z"
-                    fill="#34c2ff" opacity="0.96"/>
-              <path d="M 2 93
-                       C 16 87, 32 77, 48 67
-                       L 40 80
-                       C 50 76, 59 73, 68 71
-                       C 52 82, 34 90, 17 94
-                       C 10 95, 5 94, 2 93 Z"
-                    fill="#34c2ff"/>
-              <path d="M 11 129 C 5 114, 10 100, 29 88 C 36 84, 42 82, 47 80 C 33 90, 22 102, 17 115 C 14 121, 12 125, 11 129 Z"
-                    fill="#26b0fc"/>
-              <path d="M 28 146 C 18 136, 18 122, 31 108 C 27 120, 26 132, 33 142 C 31 144, 29 145, 28 146 Z"
-                    fill="#22baff"/>
-              <path d="M 50 160 C 38 153, 34 140, 44 125 C 42 138, 44 149, 53 156 C 52 158, 51 159, 50 160 Z"
-                    fill="url(#c3-hair-cyan-${uid})"/>
-              <path d="M 71 168 C 61 162, 56 151, 61 138 C 62 149, 66 158, 74 163 C 73 165, 72 167, 71 168 Z"
-                    fill="#215eb8" opacity="0.88"/>
-
-              <!-- Smooth layered C-curved interior cel-shading color blocks (seamless flow into curved hair-ends!) -->
-              <path d="M 72 82 C 53 91, 38 104, 30 123 C 38 111, 49 101, 66 94 C 55 106, 46 119, 43 135 C 48 124, 57 113, 72 104 Z"
-                    fill="#181c2e" opacity="0.60"/>
-              <path d="M 68 104 C 55 115, 48 129, 47 146 C 53 137, 60 129, 68 122 L 68 145 C 63 149, 58 153, 55 157 C 60 148, 64 138, 66 126 Z"
-                    fill="#171b2c" opacity="0.54"/>
-              <path d="M 58 88 C 45 98, 37 112, 37 126 C 38 134, 43 141, 51 146 C 46 136, 45 125, 49 114 C 53 104, 59 96, 66 90 Z"
-                    fill="#2c334c" opacity="0.50"/>
-              <path d="M 70 96 C 60 107, 55 120, 56 133 C 58 141, 63 147, 71 151 C 65 142, 63 131, 65 119 C 67 110, 71 102, 76 96 Z"
-                    fill="#2b324b" opacity="0.46"/>
-
-              <!-- Right back hair mass (TRUE full 1:1 anatomical skull crown -> whorl (163,23) -> lush right-of-eye mass -> naturally cropped by avatar circle!) -->
-              <path d="M 116 -3
-                       C 138 -3, 155 7, 164 23
-                       C 179 34, 190 52, 195 75
-                       C 198 90, 199 103, 196 116
-                       C 194 126, 190 134, 183.5 138.5
-                       C 188.0 131.0, 190.0 122.0, 189.2 112.0
-                       C 188.0 122.0, 185.0 130.0, 180.5 135.5
-                       C 184.5 144.0, 186.8 156.0, 185.0 171.0
-                       C 181.5 174.5, 177.0 175.5, 173.0 173.5
-                       C 176.5 166.0, 178.5 157.5, 178.5 148.5
-                       C 172.0 161.0, 163.5 170.5, 152.0 173.5
-                       C 156.0 165.5, 159.0 156.5, 160.0 147.5
-                       C 152.0 158.5, 142.5 165.0, 132.5 166.5
-                       C 135.0 159.5, 135.5 153.0, 134.0 148.0
-                       C 127.0 152.0, 121.0 154.0, 115.0 154.0
-                       L 116 132 L 126 22 Z"
-                    fill="url(#c3-hair-world-${uid})"/>
-
-              <!-- Lush sculpted matte dark-navy & shadow color blocks inside right-of-eye hair mass (NO thin flat blue strip!) -->
-              <!-- Deep shadow crease curving right along the right forehead/eye/cheek contour -->
-              <path d="M 176.0 54.0
-                       C 178.5 72.0, 177.5 92.0, 172.5 112.0
-                       C 169.5 123.0, 164.5 133.0, 158.0 141.0
-                       C 166.5 135.0, 173.5 124.5, 177.5 111.5
-                       C 181.5 93.0, 181.5 73.0, 178.5 54.0 Z"
-                    fill="#171b2d" opacity="0.72"/>
-              <!-- Full plush matte mid-slate volume swell right beside the right eye -->
-              <path d="M 177.5 46.0
-                       C 184.0 64.0, 187.5 84.0, 186.0 106.0
-                       C 184.5 118.5, 180.0 129.0, 172.5 137.5
-                       C 178.5 127.0, 181.5 115.5, 182.0 102.5
-                       C 182.5 84.0, 179.8 65.5, 175.0 49.0 Z"
-                    fill="#2d344e" opacity="0.58"/>
-              <!-- Crisp dark inner parting separating main right side-lock from outer coral-hooked crescent -->
-              <path d="M 183.5 64.0
-                       C 188.8 82.0, 190.5 101.0, 188.0 119.0
-                       C 186.5 127.5, 183.5 134.0, 179.0 139.0
-                       C 184.5 132.0, 187.5 123.5, 189.2 113.0
-                       C 191.5 96.0, 189.8 78.5, 185.2 63.0 Z"
-                    fill="#161a2b" opacity="0.76"/>
-              <!-- Staggered lower-right cel-shadow pockets -->
-              <path d="M 140 140 C 144 150, 144 159, 138 165 C 146 160, 153 153, 157 143 L 151 136 Z" fill="#171b2b" opacity="0.70"/>
-              <path d="M 159 147 C 161 156, 158 166, 151 172 C 161 167, 170 160, 175 148 L 168 141 Z" fill="#171b2b" opacity="0.66"/>
-              <path d="M 173 142 C 176 152, 176 163, 171 172 C 178 165, 183 155, 184 142 L 179 136 Z" fill="#171b2b" opacity="0.60"/>
-
-              <!-- UNIFIED TRUE-SCALE OUTER CORAL CROWN RIM + FULL WHORL AHOGE + RIGHT SHOULDER (drawn at true 1:1 full size, naturally framed by avatar circle!) -->
-              <path d="M 124.0 -4.0
-                       C 143.0 -2.0, 156.5 7.5, 163.5 20.5
-                       C 165.5 13.0, 163.5 6.0, 157.0 1.5
-                       C 166.5 4.0, 172.0 12.5, 168.5 22.5
-                       C 173.0 19.5, 176.5 16.0, 178.5 13.0
-                       C 177.5 18.5, 174.5 23.0, 169.5 25.5
-                       C 180.5 33.5, 189.0 46.0, 194.5 63.0
-                       C 188.5 52.0, 181.2 42.2, 173.0 34.5
-                       L 176.2 44.0
-                       C 171.2 35.5, 165.5 29.0, 159.5 24.5
-                       C 153.5 13.0, 141.5 3.5, 124.0 -4.0 Z"
-                    fill="#ff7b6b"/>
-              <!-- Dramatic mid-right stepped coral highlight blade + lush sweeping outer coral hook to (183.5, 138.5) -->
-              <path d="M 181.5 56.0
-                       C 186.5 64.5, 190.2 73.5, 192.5 82.0
-                       C 190.5 72.5, 188.5 63.0, 186.0 54.0
-                       C 194.0 68.5, 198.2 86.5, 197.5 105.5
-                       C 196.8 119.5, 192.2 132.0, 183.5 138.5
-                       C 189.2 130.0, 192.8 118.5, 193.2 105.0
-                       C 193.5 92.5, 191.2 80.5, 187.2 70.0
-                       L 188.8 79.5
-                       C 186.2 71.0, 183.8 63.0, 181.5 56.0 Z"
-                    fill="url(#c3-hair-coral-${uid})"/>
-              <!-- Iconic glowing inner coral crescent peeking between main right lock & outer curved hook -->
-              <path d="M 187.8 83.0
-                       C 191.5 96.0, 191.5 111.0, 186.8 124.5
-                       C 185.0 129.5, 182.2 133.8, 179.0 137.0
-                       C 182.8 131.5, 185.8 124.8, 187.4 117.0
-                       C 189.2 106.0, 189.0 94.5, 187.8 83.0 Z"
-                    fill="#ff685e" opacity="0.94"/>
-              <!-- Lower-right back bob warm coral outer sweep & curled tip rims -->
-              <path d="M 180.5 135.5
-                       C 185.2 145.5, 187.2 158.0, 185.0 171.0
-                       C 182.0 174.2, 178.5 175.0, 175.0 173.8
-                       C 180.0 166.5, 182.5 156.0, 182.2 145.0
-                       C 181.8 141.5, 181.2 138.2, 180.5 135.5 Z"
-                    fill="#ff7266"/>
-              <path d="M 152 173.5 C 163.5 170.5, 173.0 161.0, 178.5 147.0 C 175.0 160.0, 168.0 169.5, 160.5 174.5 C 156.5 175.0, 153.5 174.5, 152 173.5 Z"
-                    fill="#ff655b" opacity="0.92"/>
-              <path d="M 132.5 166.5 C 142.5 163.5, 151.5 156.0, 157.5 144.0 C 154.5 155.5, 147.5 164.0, 139.5 167.5 Z"
-                    fill="#f25754" opacity="0.78"/>
-            </g>
-
-            <!-- LAYER 2: EXACT 1:1 PROPORTIONED NECK + JAW SHADOW + WARM CREAM RIBBED CARDIGAN & SLATE-BLUE STRAP -->
-            <g class="c3-body">
-              <path d="M 84 122 L 128 136
-                       C 120 146, 114 156, 115 167
-                       C 118 174, 130 182, 150 202
-                       L 50 202
-                       C 62 184, 71 169, 78 154
-                       C 82 144, 84 133, 84 122 Z"
-                    fill="url(#c3-neck-${uid})"/>
-              <!-- Crisp warm-peach cast shadow under chin & jawline -->
-              <path d="M 85 128 L 128 138 C 120 148, 115 156, 114 162 C 102 155, 91 147, 83 139 Z"
-                    fill="#efb8ae" opacity="0.78"/>
-              <path d="M 81 145 C 77 156, 72 164, 66 170" fill="none" stroke="#9a645e" stroke-width="0.95" stroke-linecap="round" opacity="0.78"/>
-              <path d="M 94 176 C 104 179, 114 182, 124 186" fill="none" stroke="#e4a89e" stroke-width="1.20" stroke-linecap="round" opacity="0.68"/>
-
-              <!-- Deep slate-blue inner tank strap on right chest -->
-              <path d="M 124 173 C 134 179, 143 188, 151 202 L 138 202 C 131 191, 124 182, 117 175 Z"
-                    fill="#405878"/>
-              <path d="M 123 174 C 132 180, 140 189, 147 202 L 143 202 C 137 191, 130 182, 121 175 Z"
-                    fill="#5c799e" opacity="0.75"/>
-              <path d="M 117 175 C 124 182, 131 191, 138 202" fill="none" stroke="#293952" stroke-width="1.35"/>
-
-              <!-- Right warm cream-ivory knit cardigan edge (seamlessly tucked into right neck base!) -->
-              <path d="M 114 170 C 132 170.5, 149 175.5, 163 184 C 170 189, 175 195, 180 202 L 150 202 C 141 189, 129 178, 114 170 Z"
-                    fill="url(#c3-cardigan-${uid})"/>
-              <path d="M 115 170.5 C 132 172, 147 177, 159 186" fill="none" stroke="#d4c3b4" stroke-width="1.25"/>
-
-              <!-- Left warm cream-ivory ribbed knit cardigan (raised ~7px to 1:1 reference shoulder & collar proportion!) -->
-              <path d="M 26 202 C 36 184, 50 171, 67 168.5 C 84 169.5, 102 180, 121 202 Z"
-                    fill="#f0e4d8"/>
-              <path d="M 34 202 C 43 185, 55 173, 68 169.5 C 84 170.5, 100 181, 118 202 L 100 202 C 86 186, 73 178, 61 179 C 51 180, 42 189, 34 202 Z"
-                    fill="#fbf5ee"/>
-              <g stroke="#d8c7b8" stroke-width="1.45" stroke-linecap="round">
-                <line x1="46" y1="181" x2="53" y2="188"/>
-                <line x1="57" y1="173" x2="63" y2="182"/>
-                <line x1="69" y1="171.5" x2="73" y2="182"/>
-                <line x1="80" y1="174.5" x2="83" y2="186"/>
-                <line x1="91" y1="180.5" x2="92" y2="192"/>
-                <line x1="101" y1="188" x2="101" y2="200"/>
-              </g>
-              <path d="M 34 190 C 49 183, 66 184, 83 195" fill="none" stroke="#dfd0c2" stroke-width="1.4" stroke-linecap="round" opacity="0.80"/>
-              <path d="M 26 202 C 36 184, 50 171, 67 168.5 C 84 169.5, 102 180, 121 202"
-                    fill="none" stroke="#c9b6a6" stroke-width="1.15"/>
-              <path d="M 29 202 C 39 185, 52 173, 67 169.5" fill="none" stroke="#ffffff" stroke-width="1.4" opacity="0.75"/>
-            </g>
-
-            <!-- LAYER 2B: SEAMLESS NECK-OVERLAPPING CURVED BOB LOCK (shares exact world-space gradient & hairBack rig transform!) -->
-            <g class="c3-hair-front-neck" transform="translate(108, 108) rotate(0) skewX(0) translate(-108, -108)">
-              <!-- Soft warm-peach cast shadow on neck skin right beneath the draping curved hair-end -->
-              <path d="M 78.5 142.5 C 83.2 146.5, 88.0 148.5, 92.8 147.8 C 87.8 150.5, 81.8 150.2, 76.2 146.2 Z"
-                    fill="#e5a59b" opacity="0.42"/>
-              <!-- Seamless curved lock flowing out of left back hair (exact same world-space gradient!) & draping cleanly over left neck edge -->
-              <path d="M 76.0 112.0
-                       C 72.5 122.5, 74.0 132.5, 80.5 139.2
-                       C 84.5 143.0, 89.2 144.8, 94.0 144.2
-                       C 90.0 146.2, 86.8 146.6, 84.5 146.0
-                       C 86.5 147.2, 88.2 148.2, 89.8 149.2
-                       C 82.8 149.0, 76.0 146.4, 70.6 141.2
-                       C 64.5 135.2, 62.5 124.5, 66.5 112.0 Z"
-                    fill="url(#c3-hair-world-${uid})"/>
-              <!-- Continuous soft matte slate facet continuing smoothly from left bob into the draping lock -->
-              <path d="M 71.0 120.0 C 71.8 131.0, 77.2 139.5, 88.5 144.2 C 79.5 141.2, 74.0 133.5, 73.0 121.5 Z"
-                    fill="#2b324b" opacity="0.44"/>
-              <!-- Subtle cool indigo lower-edge rim blending naturally with lower-left cobalt tips -->
-              <path d="M 67.8 128.0 C 71.2 137.5, 78.2 144.8, 89.8 149.2 C 81.8 145.8, 75.0 139.8, 70.5 131.5 Z"
-                    fill="#244a8e" opacity="0.58"/>
-            </g>
-
-            <!-- LAYER 3: HEAD RIG (PIVOTED AT UPPER NECK 110, 134 — EXACT 1:1 FACE, EYES, FIVE FEATURES & HAIR) -->
-            <g class="c3-head" transform="translate(110, 134) rotate(0) translate(-110, -134)">
-              <!-- 3A. Exact 1:1 Macro-Calibrated Right Face Profile:
-                   convex forehead arc (177.8,87.0) -> sleek upper-cheek inward slope (171.2,106 -> 165.2,122.5)
-                   -> plush LOWER-CHEEK bulge right at mouth level (164.6,129.0 -> 161.4,134.8 -> 156.4,139.8)
-                   -> crisp dainty POINTED CHIN (139.0, 149.8)! -->
-              <path d="M 88.0 98.0
-                       C 88.2 112.0, 91.5 123.5, 101.0 131.5
-                       C 107.2 135.8, 112.8 138.2, 118.2 139.8
-                       C 125.6 144.8, 133.2 148.3, 137.4 149.6
-                       C 138.8 150.0, 139.8 149.9, 141.2 149.1
-                       C 146.2 146.0, 151.2 142.8, 154.6 139.5
-                       C 159.0 135.6, 162.0 131.8, 162.6 127.6
-                       C 163.2 123.8, 163.8 120.4, 165.6 116.6
-                       C 167.4 112.0, 169.8 107.4, 172.4 102.2
-                       C 175.6 96.4, 177.8 91.6, 177.8 86.2
-                       C 177.8 78.8, 175.6 70.5, 172.2 60.5
-                       C 166.0 44.5, 144.0 34.5, 116.5 43.0
-                       C 96.5 51.0, 87.0 71.5, 88.0 98.0 Z"
-                    fill="url(#c3-skin-${uid})"/>
-              <!-- Subtle sculptural lower-cheek & right-forehead rim warm peach shade (matches macro close-up!) -->
-              <path d="M 165.6 116.6
-                       C 163.8 120.4, 163.2 123.8, 162.6 127.6
-                       C 162.0 131.8, 159.0 135.6, 154.6 139.5
-                       C 151.2 142.8, 146.2 146.0, 141.2 149.1
-                       C 139.8 149.9, 138.8 150.0, 137.4 149.6
-                       C 142.4 146.8, 148.6 142.2, 153.0 138.2
-                       C 157.2 134.4, 160.0 130.6, 160.6 126.8
-                       C 161.2 123.4, 162.2 120.0, 165.6 116.6 Z"
-                    fill="#f1c2b8" opacity="0.34"/>
-              <!-- Soft warm shadow hugging right forehead/temple hairline -->
-              <path d="M 172.2 60.5 C 175.6 70.5, 177.8 78.8, 177.8 86.2 C 177.8 90.0, 176.6 93.4, 174.8 97.2 C 175.6 92.6, 175.8 88.0, 175.4 82.6 C 174.8 75.0, 173.2 67.5, 170.5 61.0 Z"
-                    fill="#efb8ae" opacity="0.32"/>
-              <!-- Ultra-subtle natural warm-peach cheek tint & bangs cast shadows (synced +1.5px down with bangs & eyes) -->
-              <g transform="translate(0, 1.5)">
-                <ellipse cx="127" cy="105" rx="13.0" ry="6.8" fill="url(#c3-blush-${uid})"/>
-                <ellipse cx="156.8" cy="122.0" rx="6.4" ry="4.5" fill="url(#c3-blush-${uid})"/>
-                <path d="M 114 67 C 126 70, 138 69, 149 62 C 144 71, 134 76, 118 75 Z" fill="#ebbeb5" opacity="0.36"/>
-                <path d="M 159 54 C 157 69, 150 83, 139 91 C 151 87, 161 76, 166 60 Z" fill="#ebbeb5" opacity="0.30"/>
-                <path d="M 111.5 96.0 C 116.5 107.0, 123.0 115.5, 131.5 120.5 C 121.5 117.5, 114.5 110.5, 110.0 101.5 Z" fill="#e8b6ad" opacity="0.38"/>
-              </g>
-              <!-- Warm-peach jaw/side-cheek shadow in the skin ribbon between ear-strand and main side-lock -->
-              <path d="M 90.0 105.0 C 93.8 117.5, 99.2 128.5, 108.5 138.2 C 102.2 135.5, 95.2 127.0, 90.5 116.2 Z" fill="#e8a89f" opacity="0.46"/>
-              <!-- Crisp delicate warm-terracotta macro face line: left jaw -> POINTED CHIN -> subtle LOWER-CHEEK curve -> sleek upper slope -> right forehead arc -->
-              <path d="M 104.5 127.8
-                       C 111.8 135.2, 119.8 141.2, 128.0 145.6
-                       C 132.6 148.0, 136.0 149.4, 137.4 149.6
-                       C 138.8 150.0, 139.8 149.9, 141.2 149.1
-                       C 146.2 146.0, 151.2 142.8, 154.6 139.5
-                       C 159.0 135.6, 162.0 131.8, 162.6 127.6
-                       C 163.2 123.8, 163.8 120.4, 165.6 116.6
-                       C 167.4 112.0, 169.8 107.4, 172.4 102.2
-                       C 175.6 96.4, 177.8 91.6, 177.8 86.2
-                       C 177.8 80.5, 176.4 74.2, 174.0 66.8"
-                    fill="none" stroke="#b6716a" stroke-width="0.92" stroke-linecap="round" stroke-linejoin="round" opacity="0.76"/>
-
-              <!-- 3B. Exposed Ear (x: 69.5..89.8, y: 78.5..109.2) -->
-              <g class="c3-ear">
-                <path d="M 89.0 85.5
-                         C 84.8 77.8, 74.8 77.2, 70.6 84.0
-                         C 67.2 89.8, 69.4 98.8, 75.4 104.8
-                         C 79.4 108.6, 83.2 110.8, 87.2 109.2
-                         C 89.6 107.2, 90.4 101.2, 89.8 93.5 Z"
-                      fill="#ffdfd7" stroke="#bc7872" stroke-width="0.88"/>
-                <path d="M 85.2 86.2 C 81.2 81.4, 74.6 82.0, 73.4 87.6 C 72.4 92.2, 75.6 97.6, 80.6 101.0"
-                      fill="none" stroke="#df958e" stroke-width="1.80" stroke-linecap="round"/>
-                <path d="M 86.2 91.5 C 82.4 88.8, 77.8 90.6, 77.6 94.8 C 77.5 98.4, 81.0 101.0, 84.8 100.8 Z"
-                      fill="#eca29a" opacity="0.84"/>
-                <path d="M 85.2 95.0 C 83.0 94.6, 82.0 96.2, 83.0 98.4" fill="none" stroke="#fff2ec" stroke-width="1.35" stroke-linecap="round"/>
-              </g>
-
-              <!-- 3B-2. Slender dark ear-side lock rooted seamlessly under temple hair, passing DIRECTLY BEHIND the ">" earring & sweeping down-right across neck -->
-              <g class="c3-sub-ear-lock">
-                <path d="M 94.8 78.5
-                         C 90.4 89.2, 87.2 101.6, 86.4 114.6
-                         C 85.8 123.6, 87.8 132.8, 93.2 141.2
-                         C 98.8 150.0, 107.2 156.2, 118.4 160.4
-                         C 108.4 154.4, 100.8 147.0, 95.8 138.2
-                         C 91.2 129.8, 89.6 121.2, 90.2 112.2
-                         C 91.0 102.2, 93.4 93.8, 97.6 85.5 Z"
-                      fill="#23283d"/>
-              </g>
-
-              <!-- 3C. Iconic Dangling Glossy Silver/White ">" Earring (pivoted at earlobe 84.5, 107.0) -->
-              <g class="c3-earring" transform="translate(84.5, 107.0) rotate(0) translate(-84.5, -107.0)">
-                <circle cx="84.5" cy="107.0" r="2.1" fill="#d8dce6" stroke="#686c7c" stroke-width="0.55"/>
-                <circle cx="83.9" cy="106.4" r="1.15" fill="#ffffff"/>
-                <ellipse cx="84.4" cy="110.6" rx="1.05" ry="1.80" fill="none" stroke="#585c6c" stroke-width="1.25"/>
-                <ellipse cx="84.4" cy="110.6" rx="1.00" ry="1.75" fill="none" stroke="#f5f7fc" stroke-width="0.72"/>
-                <ellipse cx="84.4" cy="113.5" rx="1.05" ry="1.80" fill="none" stroke="#585c6c" stroke-width="1.25"/>
-                <ellipse cx="84.4" cy="113.5" rx="1.00" ry="1.75" fill="none" stroke="#e4e8f2" stroke-width="0.72"/>
-                <ellipse cx="84.4" cy="116.3" rx="1.00" ry="1.60" fill="none" stroke="#585c6c" stroke-width="1.20"/>
-                <ellipse cx="84.4" cy="116.3" rx="0.95" ry="1.55" fill="none" stroke="#f5f7fc" stroke-width="0.68"/>
-                <path d="M 79.6 117.0 L 91.0 123.6 L 79.4 130.8 L 79.2 127.0 L 85.8 123.6 L 79.4 120.5 Z"
-                      fill="#a4aab9" transform="translate(0.85, 0.95)"/>
-                <path d="M 79.6 117.0 L 91.0 123.6 L 79.4 130.8 L 79.2 127.0 L 85.8 123.6 L 79.4 120.5 Z"
-                      fill="#ffffff" stroke="#525668" stroke-width="0.55" stroke-linejoin="round"/>
-              </g>
-
-              <!-- 3D. EXACT 1:1 EYES (GENTLE +16deg TILT, BIG ROUND CHESTNUT-GOLD IRIS, ROUND PUPIL, CRISP CAT-EYE WINGS!), MINIMAL NOSE & DAINTY MOUTH -->
-              <g class="c3-face" transform="translate(0, 0)">
-                <g transform="translate(0, 4.0)">
-                <g class="c3-eyes-open">
-                  <!-- NEAR EYE (#19 CLEAN LUMINOUS VECTOR STYLE x #20 1:1 SIZE/POSITION: smooth embracing lash, ZERO jagged spikes, luminous butter-yellow glow!) -->
-                  <path d="M 117.6 83.0 C 123.6 79.4, 135.4 80.2, 143.0 90.0 C 140.4 95.2, 131.6 97.2, 123.0 94.8 C 118.8 93.0, 117.4 88.2, 117.6 83.0 Z"
-                        fill="#ffffff"/>
-                  <g clip-path="url(#c3-eyel-clip-${uid})">
-                    <!-- Airy subtle upper sclera shadow (#19 cleanliness!) -->
-                    <path d="M 116 79.5 L 145 84.5 L 142.5 89.2 C 134.5 84.2, 125.0 82.8, 117.6 85.4 Z" fill="#dfd7e8" opacity="0.32"/>
-                    <!-- Luminous jewel iris in #19 rendering style (soft translucent rim, two-layer butter-yellow dome, crisp catchlights!) -->
-                    <g class="c3-iris-l" transform="translate(128.5, 89.0) rotate(12)">
-                      <ellipse cx="0" cy="0" rx="7.4" ry="7.6" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.65" stroke-opacity="0.70"/>
-                      <ellipse cx="0" cy="3.9" rx="5.2" ry="3.2" fill="#ffea78" opacity="0.95"/>
-                      <ellipse cx="0" cy="4.8" rx="3.5" ry="1.95" fill="#fff6ae" opacity="0.92"/>
-                      <ellipse cx="0.1" cy="-0.3" rx="2.1" ry="2.6" fill="#49201f"/>
-                      <!-- #19-style crisp proportionate starry catchlights -->
-                      <ellipse cx="4.3" cy="-2.9" rx="1.75" ry="1.28" transform="rotate(14 4.3 -2.9)" fill="#ffffff"/>
-                      <circle cx="2.2" cy="-4.0" r="0.60" fill="#ffffff"/>
-                      <circle cx="-3.6" cy="-3.2" r="0.80" fill="#ffffff"/>
-                      <ellipse cx="-6.0" cy="-1.0" rx="1.05" ry="0.45" transform="rotate(6 -6.0 -1.0)" fill="#ffffff"/>
-                      <ellipse cx="-5.8" cy="1.1" rx="1.15" ry="0.50" transform="rotate(-6 -5.8 1.1)" fill="#ffffff"/>
-                    </g>
-                  </g>
-                  <!-- #19-style clean coral-rose double eyelid crease with soft inner fold -->
-                  <path d="M 118.4 78.2 C 127.8 75.4, 138.6 77.6, 145.6 84.4 L 144.4 87.4 C 139.0 81.0, 128.8 77.2, 118.4 78.4 Z"
-                        fill="#f4a0a2" opacity="0.44"/>
-                  <path d="M 118.6 78.2 C 128.0 75.6, 138.4 77.8, 145.4 84.6" fill="none" stroke="#e27f84" stroke-width="0.88" stroke-linecap="round" opacity="0.88"/>
-                  <!-- Warm crimson-mahogany outer-corner bevel & underside glow (1:1 图1!) -->
-                  <path d="M 111.8 79.4
-                           C 114.6 81.8, 116.8 85.4, 118.8 89.6
-                           C 117.6 86.2, 117.6 83.2, 120.2 81.6
-                           C 125.6 79.6, 134.8 80.6, 143.6 91.2
-                           C 141.6 87.6, 136.4 82.6, 128.4 80.6
-                           C 122.4 79.4, 117.6 80.6, 111.8 79.4 Z"
-                        fill="#862a22" opacity="0.72"/>
-                  <!-- 1:1 图1 VELVETY CALLIGRAPHIC UPPER EYELINER (balanced fuller thickness ~3.2px, crisp cat-eye outer wing + subtle double-flick + feathered inner tail!) -->
-                  <path d="M 118.2 88.2
-                           C 116.8 85.6, 115.6 83.2, 114.4 81.6
-                           L 111.8 79.4
-                           C 113.8 79.6, 115.6 79.4, 117.0 79.0
-                           L 115.0 77.3
-                           C 117.0 77.7, 118.8 77.9, 120.4 77.8
-                           C 122.2 77.4, 124.0 77.1, 125.8 77.1
-                           L 124.8 76.0
-                           C 126.2 76.6, 127.6 77.1, 129.0 77.3
-                           C 134.6 78.2, 139.6 80.8, 143.4 85.2
-                           L 145.4 86.6
-                           L 144.0 87.2
-                           C 144.6 88.6, 145.0 90.0, 145.0 91.4
-                           C 143.4 88.6, 140.4 85.4, 136.2 83.0
-                           C 131.4 80.6, 125.8 80.4, 121.2 82.0
-                           C 119.0 83.0, 118.2 85.4, 118.2 88.2 Z"
-                        fill="#271417"/>
-                  <!-- 1:1 图1 clean dark-mahogany lower eyelid line + delicate micro lower-lash tufts -->
-                  <path d="M 119.6 91.0
-                           C 124.2 95.2, 130.2 97.4, 136.2 97.4
-                           C 131.0 98.2, 124.6 96.2, 119.6 91.6 Z"
-                        fill="#632e2a" opacity="0.88"/>
-                  <g fill="#68302a" opacity="0.82">
-                    <path d="M 121.0 92.2 L 119.7 92.8 L 121.8 93.2 Z"/>
-                    <path d="M 124.2 94.6 L 123.2 95.6 L 125.2 95.4 Z"/>
-                    <path d="M 127.8 96.3 L 127.2 97.5 L 129.0 96.8 Z"/>
-                    <path d="M 131.6 97.2 L 131.4 98.3 L 132.8 97.4 Z"/>
-                  </g>
-
-                  <!-- FAR EYE (#19 CLEAN LUMINOUS STYLE x sleek slanted right sclera & tilted down-right lower lid!) -->
-                  <path d="M 159.2 105.0 C 160.2 99.8, 165.4 96.2, 170.6 97.6 C 172.0 98.4, 172.2 100.4, 171.2 103.2 C 170.0 105.8, 168.2 108.2, 166.2 110.2 C 164.8 111.6, 163.2 111.8, 161.4 110.6 C 159.8 109.4, 159.0 107.4, 159.2 105.0 Z"
-                        fill="#ffffff"/>
-                  <g clip-path="url(#c3-eyer-clip-${uid})">
-                    <path d="M 158.8 96.3 L 174.5 97.3 L 172.8 102.6 C 169.8 99.4, 165.6 99.0, 159.6 102.8 Z" fill="#dfd7e8" opacity="0.32"/>
-                    <g class="c3-iris-r" transform="translate(163.0, 104.0) rotate(30)">
-                      <ellipse cx="0" cy="0" rx="4.4" ry="7.1" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.60" stroke-opacity="0.70"/>
-                      <ellipse cx="0" cy="3.8" rx="3.2" ry="2.55" fill="#ffea78" opacity="0.95"/>
-                      <ellipse cx="0" cy="4.7" rx="2.2" ry="1.60" fill="#fff6ae" opacity="0.92"/>
-                      <ellipse cx="0.1" cy="-1.0" rx="1.4" ry="2.35" fill="#49201f"/>
-                      <ellipse cx="2.7" cy="-2.6" rx="1.30" ry="0.98" transform="rotate(10 2.7 -2.6)" fill="#ffffff"/>
-                      <circle cx="0.9" cy="-3.5" r="0.58" fill="#ffffff" opacity="0.92"/>
-                      <circle cx="-1.6" cy="-3.3" r="0.50" fill="#ffffff"/>
-                      <ellipse cx="-3.3" cy="0.3" rx="0.78" ry="0.36" fill="#ffffff"/>
-                    </g>
-                  </g>
-                  <!-- #19-style clean coral-rose double eyelid crease -->
-                  <path d="M 162.4 94.2 C 166.2 92.4, 170.4 92.6, 173.6 95.0" fill="none" stroke="#e27f84" stroke-width="0.86" stroke-linecap="round" opacity="0.86"/>
-                  <!-- Warm crimson-mahogany outer-right underside glow matching near eye -->
-                  <path d="M 159.4 104.2 C 160.6 98.2, 166.0 94.8, 173.2 96.6 C 174.6 97.4, 175.4 99.6, 173.6 104.0 L 175.2 104.8 C 173.6 105.6, 171.8 107.2, 169.8 108.6 C 171.2 105.0, 171.6 101.6, 170.4 99.2 C 166.6 96.8, 161.6 99.2, 159.8 104.6 Z"
-                        fill="#862a22" opacity="0.68"/>
-                  <!-- 1:1 MATCHED FAR-EYE VELVETY UPPER EYELINER (moderately fuller ~2.9px arch + crisp upturned outer wing, snug along slanted right sclera!) -->
-                  <path d="M 159.0 104.2
-                           C 160.2 97.6, 166.0 93.8, 172.8 95.6
-                           L 175.6 94.6
-                           C 174.8 96.0, 174.2 97.0, 174.2 98.0
-                           L 175.8 97.8
-                           C 174.8 99.4, 174.2 100.8, 173.6 102.2
-                           C 172.6 104.8, 171.2 107.0, 169.4 108.8
-                           C 171.0 105.4, 171.8 101.8, 170.6 99.4
-                           C 169.6 97.4, 166.4 96.8, 163.2 98.4
-                           C 161.0 99.6, 159.8 102.0, 159.5 104.4 Z"
-                        fill="#271417"/>
-                  <!-- Clean tapered far lower lid angled DOWN-RIGHT (+34deg) + 2 tiny micro accents -->
-                  <path d="M 159.8 108.4
-                           C 161.2 110.2, 162.8 111.4, 164.8 112.0
-                           C 165.6 112.2, 166.2 111.8, 166.6 111.2
-                           C 165.6 112.4, 164.2 112.6, 162.4 111.6
-                           C 161.0 110.8, 160.1 109.6, 159.8 108.4 Z"
-                        fill="#632e2a" opacity="0.88"/>
-                  <g fill="#68302a" opacity="0.78">
-                    <path d="M 161.6 110.6 L 161.2 111.5 L 162.4 111.2 Z"/>
-                    <path d="M 163.8 111.7 L 163.6 112.6 L 164.6 112.0 Z"/>
-                  </g>
-                </g>
-
-                <!-- BLINK EYES -->
-                <!-- THINKING EYES (#08-inspired half-lidded pondering upward gaze in #19 luminous style, aligned to 3/4 eye plane!) -->
-                <g class="c3-eyes-think" opacity="0">
-                  <!-- Near eye: bright curious upward-right jewel iris with natural tilted upper lid -->
-                  <path d="M 117.6 83.0 C 123.6 79.4, 135.4 80.2, 143.0 90.0 C 140.4 95.2, 131.6 97.2, 123.0 94.8 C 118.8 93.0, 117.4 88.2, 117.6 83.0 Z" fill="#ffffff"/>
-                  <g clip-path="url(#c3-eyel-clip-${uid})">
-                    <g class="c3-think-irisl" transform="translate(131.4, 87.6) rotate(12)">
-                      <ellipse cx="0" cy="0" rx="6.6" ry="6.8" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.6" stroke-opacity="0.7"/>
-                      <ellipse cx="0" cy="3.6" rx="4.4" ry="2.4" fill="#ffea78" opacity="0.95"/>
-                      <ellipse cx="0.2" cy="0.2" rx="2.3" ry="2.6" fill="#3a1918"/>
-                      <ellipse cx="-2.4" cy="-0.8" rx="1.8" ry="1.35" transform="rotate(-12 -2.4 -0.8)" fill="#ffffff"/>
-                      <circle cx="2.8" cy="1.8" r="0.85" fill="#ffffff"/>
-                    </g>
-                    <!-- Natural angled pondering upper lid aligned to Cindy's +17deg eye socket -->
-                    <path d="M 113 74 L 147 80 L 145 90.4 C 135.4 84.6, 125.0 81.6, 114.8 82.6 Z" fill="#fff0ea"/>
-                  </g>
-                  <path d="M 118.6 78.8 C 127.8 76.8, 137.4 79.2, 144.4 85.8" fill="none" stroke="#e27f84" stroke-width="0.9" stroke-linecap="round" opacity="0.85"/>
-                  <path d="M 114.6 82.0 C 124.8 80.8, 135.6 83.8, 144.2 90.4 L 143.2 91.8 C 134.8 85.8, 124.6 83.0, 115.6 84.0 Z" fill="#271417"/>
-                  <path d="M 119.8 91.6 C 124.4 95.4, 130.2 97.4, 136.0 97.4" fill="none" stroke="#632e2a" stroke-width="0.9" stroke-linecap="round" opacity="0.85"/>
-
-                  <!-- Far eye: matching sparkling upward-right jewel iris & parallel tilted upper lid -->
-                  <path d="M 159.2 105.0 C 160.2 99.8, 165.4 96.2, 170.6 97.6 C 172.0 98.4, 172.2 100.4, 171.2 103.2 C 170.0 105.8, 168.2 108.2, 166.2 110.2 C 164.8 111.6, 163.2 111.8, 161.4 110.6 C 159.8 109.4, 159.0 107.4, 159.2 105.0 Z" fill="#ffffff"/>
-                  <g clip-path="url(#c3-eyer-clip-${uid})">
-                    <g class="c3-think-irisr" transform="translate(164.6, 102.6) rotate(30)">
-                      <ellipse cx="0" cy="0" rx="4.2" ry="6.2" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.55" stroke-opacity="0.7"/>
-                      <ellipse cx="0" cy="3.2" rx="2.8" ry="2.0" fill="#ffea78" opacity="0.95"/>
-                      <ellipse cx="0.2" cy="-0.2" rx="1.5" ry="2.2" fill="#3a1918"/>
-                      <ellipse cx="-1.3" cy="-0.8" rx="1.25" ry="0.95" fill="#ffffff"/>
-                    </g>
-                    <path d="M 157 93 L 176 96 L 174 103.4 C 168.6 99.8, 163.4 99.2, 158.2 101.2 Z" fill="#fff0ea"/>
-                  </g>
-                  <path d="M 161.8 94.8 C 165.8 93.4, 170.0 94.2, 173.4 97.2" fill="none" stroke="#e27f84" stroke-width="0.85" stroke-linecap="round" opacity="0.82"/>
-                  <path d="M 158.6 100.4 C 163.6 98.4, 168.8 99.4, 173.8 103.2 L 172.8 104.6 C 168.2 101.0, 163.6 100.2, 159.2 101.8 Z" fill="#271417"/>
-                  <path d="M 160.0 108.6 C 161.6 110.6, 163.8 111.8, 166.0 111.6" fill="none" stroke="#632e2a" stroke-width="0.85" stroke-linecap="round" opacity="0.85"/>
-                </g>
-
-                <g class="c3-eyes-blink" opacity="0">
-                  <path d="M 115.6 87.4 Q 127.8 95.8, 141.6 94.6" fill="none" stroke="#271417" stroke-width="2.4" stroke-linecap="round"/>
-                  <path d="M 159.2 104.4 Q 165.8 110.0, 172.6 106.8" fill="none" stroke="#271417" stroke-width="2.0" stroke-linecap="round"/>
-                </g>
-                <!-- HAPPY EYES (done — both smiling crescents centered inside Cindy's real eye sockets along her +23deg 3/4 eye plane!) -->
-                <g class="c3-eyes-happy" opacity="0">
-                  <!-- Soft happy rosy anime cheek hatches -->
-                  <g stroke="#ff8da0" stroke-width="1.05" stroke-linecap="round" opacity="0.58">
-                    <line x1="122.0" y1="104.5" x2="120.0" y2="107.8"/><line x1="125.8" y1="105.5" x2="123.8" y2="108.8"/><line x1="129.5" y1="106.6" x2="127.5" y2="109.8"/>
-                    <line x1="160.5" y1="116.0" x2="158.8" y2="119.0"/><line x1="163.8" y1="116.8" x2="162.1" y2="119.8"/>
-                  </g>
-                  <g transform="translate(0, 4.8)">
-                    <!-- Near eye: sweet smiling crescent centered on open-eye vertical middle -->
-                    <path d="M 114.6 83.4 C 122.4 79.0, 134.8 80.0, 141.4 91.6 C 134.0 83.6, 122.8 82.4, 116.0 85.0 Z" fill="#271417"/>
-                    <path d="M 116.0 84.4 Q 131.2 79.2, 141.0 91.4" fill="none" stroke="#271417" stroke-width="1.8" stroke-linecap="round"/>
-                    <path d="M 119.4 78.6 C 127.8 76.2, 136.8 78.4, 143.2 84.8" fill="none" stroke="#e27f84" stroke-width="0.88" stroke-linecap="round" opacity="0.84"/>
-                    <!-- Far eye: parallel foreshortened smiling crescent centered on far open-eye middle -->
-                    <path d="M 159.0 99.8 C 163.2 95.6, 169.4 96.4, 173.4 103.0 C 169.0 99.0, 163.6 98.4, 159.4 100.8 Z" fill="#271417"/>
-                    <path d="M 159.4 100.0 Q 167.6 95.2, 172.8 103.2" fill="none" stroke="#271417" stroke-width="1.65" stroke-linecap="round"/>
-                    <path d="M 161.8 94.6 C 165.8 92.8, 170.2 93.6, 173.6 97.4" fill="none" stroke="#e27f84" stroke-width="0.82" stroke-linecap="round" opacity="0.80"/>
-                  </g>
-                </g>
-                <!-- SURPRISED EYES (oops — preserves Cindy's real 1:1 anime eye shape & velvety lashes with startled shrunk irises!) -->
-                <g class="c3-eyes-oops" opacity="0">
-                  <path d="M 117.2 82.6 C 123.6 78.6, 135.8 79.4, 143.4 90.2 C 140.8 96.0, 131.4 98.2, 122.4 95.6 C 118.2 93.6, 116.8 88.2, 117.2 82.6 Z" fill="#ffffff"/>
-                  <ellipse cx="129.2" cy="88.4" rx="4.6" ry="4.9" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.6"/>
-                  <ellipse cx="129.2" cy="88.4" rx="1.6" ry="2.0" fill="#3a1918"/>
-                  <circle cx="131.2" cy="86.6" r="1.25" fill="#ffffff"/>
-                  <path d="M 113.8 81.2 C 123.0 77.0, 135.2 77.8, 144.8 90.8 C 135.2 82.6, 123.4 80.8, 117.6 86.2 Z" fill="#271417"/>
-                  <path d="M 119.6 91.6 C 124.2 96.0, 130.6 98.0, 137.0 97.8" fill="none" stroke="#632e2a" stroke-width="0.9" stroke-linecap="round" opacity="0.85"/>
-                  <path d="M 159.0 105.2 C 160.0 99.2, 165.6 95.4, 171.2 97.2 C 172.8 98.2, 173.0 100.6, 171.8 103.8 C 170.4 106.8, 168.4 109.2, 166.2 111.0 C 163.4 112.4, 159.4 109.8, 159.0 105.2 Z" fill="#ffffff"/>
-                  <ellipse cx="163.8" cy="103.6" rx="3.0" ry="4.5" transform="rotate(26 163.8 103.6)" fill="url(#c3-iris-${uid})" stroke="#7d3626" stroke-width="0.55"/>
-                  <ellipse cx="163.8" cy="103.6" rx="1.1" ry="1.8" transform="rotate(26 163.8 103.6)" fill="#3a1918"/>
-                  <circle cx="165.2" cy="101.8" r="0.95" fill="#ffffff"/>
-                  <path d="M 159.0 104.4 C 160.4 97.6, 166.2 94.0, 173.6 96.4 C 170.2 98.4, 164.8 98.8, 159.8 104.6 Z" fill="#271417"/>
-                  <path d="M 160.2 109.2 C 161.8 111.2, 164.2 112.2, 166.6 111.8" fill="none" stroke="#632e2a" stroke-width="0.85" stroke-linecap="round" opacity="0.85"/>
-                </g>
-
-                <!-- Exact 1:1 balanced anime nose (kept cleanly spaced above mouth) -->
-                <g transform="translate(0, -1.6)">
-                <path d="M 157.0 111.3 C 158.0 113.2, 159.0 114.8, 160.6 116.1 C 158.6 115.9, 157.0 114.9, 156.1 113.2 C 155.9 112.2, 156.3 111.5, 157.0 111.3 Z"
-                      fill="#ffffff" opacity="0.72"/>
-                <path d="M 157.9 111.7 C 158.6 113.4, 159.6 114.9, 160.7 116.1 C 160.8 116.9, 159.8 118.0, 158.8 118.8"
-                      fill="none" stroke="#d48c84" stroke-width="0.78" stroke-linecap="round" stroke-linejoin="round" opacity="0.78"/>
-                </g>
-                </g>
-
-                <!-- Exact 1:1 dainty cool serene mouth (142.8..150.6, y=126.8) -->
-                <g class="c3-mouth-norm">
-                  <path d="M 143.0 126.6 C 145.8 126.2, 148.4 126.4, 150.4 127.5 C 149.2 128.6, 146.4 128.7, 144.4 127.7 Z" fill="#e2847f" opacity="0.88"/>
-                  <path d="M 142.8 126.5 C 145.6 126.0, 148.4 126.3, 150.6 127.6" fill="none" stroke="#a65752" stroke-width="1.00" stroke-linecap="round"/>
-                  <path d="M 145.8 129.3 C 147.0 129.5, 148.2 129.5, 149.2 129.2" fill="none" stroke="#e4aba4" stroke-width="0.80" stroke-linecap="round" opacity="0.68"/>
-                </g>
-                <g class="c3-mouth-happy" opacity="0">
-                  <path d="M 142.4 126.4 Q 147.2 131.6, 152.2 126.8" fill="none" stroke="#a65752" stroke-width="1.55" stroke-linecap="round"/>
-                </g>
-                <g class="c3-mouth-think" opacity="0">
-                  <!-- Soft pondering anime blush hatches -->
-                  <g stroke="#ff8da0" stroke-width="1.05" stroke-linecap="round" opacity="0.62">
-                    <line x1="122.5" y1="103.5" x2="120.5" y2="106.8"/><line x1="126.2" y1="104.5" x2="124.2" y2="107.8"/><line x1="129.8" y1="105.6" x2="127.8" y2="108.8"/>
-                    <line x1="160.5" y1="115.2" x2="158.8" y2="118.2"/><line x1="163.8" y1="116.0" x2="162.1" y2="119.0"/>
-                  </g>
-                  <path d="M 142.4 127.8 Q 146.6 124.6, 150.8 127.4" fill="none" stroke="#b84a56" stroke-width="1.75" stroke-linecap="round"/>
-                </g>
-                <g class="c3-mouth-coding" opacity="0">
-                  <!-- Dainty, natural confident anime smile matching 1:1 lip proportions (subtle gentle lift, zero exaggerated hook!) -->
-                  <path d="M 142.4 125.9 C 145.0 127.8, 148.2 128.2, 150.8 127.3 C 149.2 128.9, 145.8 128.9, 143.6 127.4 Z" fill="#e2847f" opacity="0.72"/>
-                  <path d="M 142.2 125.8 C 144.8 127.9, 148.2 128.3, 151.0 127.3" fill="none" stroke="#a65752" stroke-width="1.15" stroke-linecap="round"/>
-                  <path d="M 145.4 129.6 C 146.7 129.9, 148.0 129.8, 149.0 129.4" fill="none" stroke="#e4aba4" stroke-width="0.80" stroke-linecap="round" opacity="0.68"/>
-                </g>
-                <g class="c3-mouth-oops" opacity="0">
-                  <ellipse cx="147.0" cy="128.0" rx="2.3" ry="2.9" fill="#e6767a" stroke="#8a3d42" stroke-width="1.05"/>
-                </g>
-              </g>
-
-              <!-- 3E. EXACT 1:1 NATURAL CURVED SWEEPING BANGS (SILKY CRESCENT ARCS FROM MACRO CLOSE-UP!) -->
-              <g class="c3-bangs" transform="translate(0, 0)">
-                <g transform="translate(0, 1.5)">
-                <!-- Soft deep-slate inner depth strands behind foreground curved bangs -->
-                <path d="M 96.5 68.5 C 91.5 78.5, 88.2 88.5, 86.2 98.5 C 90.2 90.5, 93.8 81.5, 98.5 73.5 Z" fill="#181c2c"/>
-                <path d="M 122 50 C 114 61, 108 73, 107 84 C 111 74, 117 64, 125 54 Z" fill="#1a1e30"/>
-                <path d="M 164 44 C 163.0 62, 158.0 78, 141.5 88.5 C 154.0 82.0, 163.5 67.0, 169 48 Z" fill="#1a1e30"/>
-
-                <!-- Main sculpted matte slate-navy crown dome with 1:1 ASYMMETRIC CENTER BANG (dominant broad left-curling hero sweep + high short hook + tiny step + razor-thin right branch!) -->
-                <path d="M 78 34
-                         C 95 7, 114 -2, 132 2
-                         C 145 5, 154 14, 160 25
-                         C 172 38, 179 52, 177.8 68.5
-                         C 177.2 67.2, 176.6 66.5, 176.0 66.5
-                         C 174.0 74.2, 169.5 84.0, 163.2 92.0
-                         C 160.5 95.2, 157.8 97.4, 155.2 98.4
-                         C 160.2 93.4, 165.4 85.4, 168.5 76.5
-                         C 164.8 85.2, 157.5 93.0, 148.2 96.4
-                         C 144.8 97.5, 141.6 97.8, 138.8 97.2
-                         C 146.2 93.4, 151.4 87.8, 153.8 81.2
-                         C 149.2 86.6, 143.2 90.4, 136.5 91.8
-                         C 145.2 87.2, 151.6 80.8, 154.8 72.8
-                         C 149.4 79.6, 142.2 84.0, 133.2 85.4
-                         C 150.5 78.8, 159.2 66.5, 160.8 46.5
-                         C 155.5 58.2, 145.5 68.2, 130.5 72.2
-                         C 138.8 66.2, 144.2 58.8, 146.2 50.5
-                         C 141.2 60.5, 131.2 68.8, 116.5 72.2
-                         C 124.2 66.0, 128.8 59.2, 130.5 52.5
-                         C 123.6 62.2, 116.8 70.2, 113.4 79.8
-                         C 112.0 87.4, 112.6 96.4, 113.6 104.8
-                         C 112.2 113.6, 112.0 123.4, 113.8 133.0
-                         C 116.2 144.4, 122.2 155.0, 132.8 163.8
-                         C 124.4 160.2, 117.4 154.2, 112.0 145.6
-                         C 113.6 149.8, 116.0 153.8, 119.2 157.4
-                         C 112.2 152.0, 106.8 143.8, 103.8 133.6
-                         C 101.2 124.4, 100.8 114.4, 101.6 103.6
-                         C 99.4 112.8, 98.2 123.0, 99.8 133.8
-                         C 102.2 145.2, 108.4 154.2, 118.4 161.2
-                         C 106.8 154.6, 100.0 145.2, 97.0 133.2
-                         C 94.8 122.2, 94.6 107.5, 96.2 88.6
-                         C 92.6 93.2, 88.4 97.8, 84.2 102.2
-                         C 86.2 94.0, 87.8 86.4, 86.0 80.6
-                         C 80.5 76.8, 71.5 81.2, 63.0 90.0
-                         C 66.0 72.0, 70.0 51.0, 78.0 34.0 Z"
-                      fill="url(#c3-hair-${uid})"/>
-
-                <!-- Silky internal matte tonal sculpting INSIDE the dominant broad sweeping center bang -->
-                <path d="M 166.0 42.0
-                         C 165.2 62.0, 157.8 80.5, 142.5 94.8
-                         C 154.0 88.8, 163.2 77.2, 168.6 61.0
-                         C 169.8 53.8, 169.0 47.0, 166.0 42.0 Z"
-                      fill="#2d344e" opacity="0.60"/>
-                <path d="M 163.0 46.0
-                         C 161.5 62.0, 155.8 75.5, 146.5 85.2
-                         C 153.2 77.2, 158.8 65.0, 161.6 49.0 Z"
-                      fill="#191d30" opacity="0.50"/>
-                <path d="M 171.4 48.0
-                         C 170.4 61.5, 167.2 73.5, 161.2 84.5
-                         C 166.2 76.5, 169.8 65.5, 171.8 53.0 Z"
-                      fill="#191d30" opacity="0.46"/>
-
-                <!-- Left forehead soft parallel curved wisps skimming gently over left eyebrow (lush sweeping bow curve!) -->
-                <path d="M 152.5 47.0 C 149.2 58.2, 142.2 67.2, 130.5 72.2 C 139.8 68.5, 148.0 60.8, 154.5 50.2 Z" fill="#2d344c"/>
-                <path d="M 144.2 44.0 C 139.5 55.8, 130.8 65.8, 116.5 72.2 C 128.2 68.2, 138.2 59.5, 145.8 48.2 Z" fill="#2f364f"/>
-                <path d="M 133.0 44.0 C 126.2 55.8, 117.8 64.8, 108.2 71.2 C 117.8 66.8, 126.8 58.2, 135.0 47.2 Z" fill="#2a3047"/>
-
-                <!-- Seamless 2D anime color-block bridging (色块衔接) strictly INSIDE the organic multi-curve side-lock! -->
-                <!-- 1. Continuous soft matte mid-slate facet flowing organically down the curved belly of Hero Core -->
-                <path d="M 108.8 64.5 C 103.8 79.5, 102.2 99.0, 104.4 119.2 C 106.8 135.2, 114.2 148.8, 127.6 160.2 C 120.2 151.2, 114.2 140.2, 110.6 127.4 C 106.8 112.2, 106.8 93.2, 111.4 72.0 Z" fill="#2e3550" opacity="0.56"/>
-                <!-- 2. Upper-left temple diagonal shadow ribbon welding crown hair seamlessly into the front-ear & Strand 1 root -->
-                <path d="M 105.0 48.0 C 98.2 60.5, 92.6 73.8, 88.6 88.2 C 93.0 77.0, 99.2 64.2, 107.6 51.5 Z" fill="#1a1f32" opacity="0.68"/>
-                <!-- 3. Sweeping dark crescent seam flowing from crown into the Strand 2 / Main Lock parting -->
-                <path d="M 123.2 36.5 C 111.8 52.8, 104.4 71.2, 101.0 91.5 C 99.6 101.8, 100.6 113.0, 103.6 123.5 C 102.0 111.2, 102.0 98.8, 104.4 86.5 C 108.2 68.2, 115.6 52.0, 125.6 39.0 Z" fill="#181c2e" opacity="0.64"/>
-                <!-- 4. Sculpted curved inner-right shadow flank tucked strictly INSIDE the main hair contour (ZERO cheek bleed!) -->
-                <path d="M 112.4 72.5 C 109.4 85.5, 109.4 103.5, 110.6 122.8 C 112.2 137.2, 118.0 149.2, 128.4 159.8 C 121.2 148.8, 115.6 136.4, 113.2 122.0 C 111.6 104.2, 111.6 86.5, 113.2 74.5 Z" fill="#181c2e" opacity="0.64"/>
-                <!-- Cheek Wisp A (图2 upper cheek sweep): airy razor-fine crescent flaring horizontally across the cheek -->
-                <path d="M 112.6 90.2
-                         C 116.4 103.2, 124.4 113.4, 138.2 119.4
-                         C 126.4 115.4, 118.4 107.2, 112.2 96.2 Z"
-                      fill="#23283d"/>
-                <!-- Cheek Wisp B (图2 lower jawline filament): longer, steeper ultra-thin S-filament hugging the jaw with a delicate skin gap -->
-                <path d="M 114.2 102.2
-                         C 120.0 114.0, 125.4 127.4, 128.4 140.2
-                         C 129.4 144.4, 130.0 147.6, 130.6 150.0
-                         C 129.4 147.2, 128.4 144.0, 127.0 139.8
-                         C 123.6 127.4, 118.4 114.6, 113.2 105.4 Z"
-                      fill="#21263a"/>
-
-                <!-- 2 iconic muted cool slate-blue curved highlight blades strictly in UPPER hair above ear & bangs (ZERO neon purple, ZERO blue stripe on cheek lock!) -->
-                <path d="M 84 78 C 88 58, 96 43, 110 33 C 101 47, 94 61, 89 78 Z" fill="#3d518a" opacity="0.92"/>
-                <path d="M 121.5 62.5 C 131.5 57.5, 141.0 50.5, 149.5 42.0 C 144.2 51.5, 136.0 58.8, 125.5 63.2 Z" fill="#425694" opacity="0.90"/>
-
-                <!-- Soft curved dark parting creases radiating organically from true 1:1 crown whorl (162, 24) -->
-                <path d="M 108 40 C 126 23, 145 18, 161 23 C 146 23, 129 31, 114 46 Z" fill="#171b2b" opacity="0.54"/>
-                <path d="M 134 52 C 146 39, 155 31, 162 24 C 158 37, 150 51, 140 64 Z" fill="#171b2b" opacity="0.44"/>
-                <path d="M 162 24 C 169 40, 169 58, 161 74 C 165 58, 165 42, 160 26 Z" fill="#171b2b" opacity="0.42"/>
-
-                <!-- Sleek glowing crimson-coral inner parting slit terminating cleanly at the dark-hair temple vertex (176.0, 67.2) — ZERO dangling tip on bare forehead! -->
-                <path d="M 163.5 26.0 C 173.8 39.5, 178.0 54.0, 176.0 67.2 C 176.2 54.5, 171.6 40.5, 161.2 28.0 Z" fill="#ff4c50" opacity="0.94"/>
-                </g>
-              </g>
-
-              <!-- 3F. EXACT 1:1 SLEEK SLATE-NAVY BROWS-OVER-HAIR -->
-              <g class="c3-brows" transform="translate(0, 0)">
-                <g transform="translate(0, 3.4)">
-                <path d="M 117.5 70.0
-                         C 129.8 68.8, 143.0 71.4, 153.5 78.2
-                         C 154.0 79.0, 153.6 80.1, 152.5 80.2
-                         C 142.4 73.8, 129.8 71.0, 117.5 71.2 Z"
-                      fill="#2b2e44" opacity="0.95"/>
-                <path d="M 167.3 86.6
-                         C 171.6 85.4, 175.4 87.0, 177.2 91.6
-                         C 176.9 92.4, 176.0 92.6, 175.4 92.0
-                         C 173.4 88.6, 170.6 87.4, 167.3 87.8 Z"
-                      fill="#2b2e44" opacity="0.95"/>
-                </g>
-              </g>
-
-              <g class="c3-spark" opacity="0" transform="translate(178, 134)">
-                <path d="M 0 -7 L 1.8 -1.8 L 7 0 L 1.8 1.8 L 0 7 L -1.8 1.8 L -7 0 L -1.8 -1.8 Z" fill="#ffe66d"/>
-              </g>
-            </g>
-          </g>
-        </g>
-        <g class="fx-layer"></g>
-      </svg>`;
+      return instantiateScopedSvg(uid);
     },
     initPuppetState() {
       return {
-        tx: 0, ty: 0, headRot: 0, hairRot: 0, hairSkew: 0,
-        earRot: 0, fxX: 0, fxY: 0, bangX: 0, bangY: 0, bangRot: 0,
+        tx: 0, ty: 0, headRot: 0, hairSway: 0, hairSkew: 0,
+        earRot: 0, fxX: 0, fxY: 0, bangRot: 0,
       };
     },
     bindRig(host) {
@@ -822,6 +105,8 @@ const PARTNERS = [
         root: host.querySelector('.c3-root'),
         hairBack: host.querySelector('.c3-hair-back'),
         hairNeck: host.querySelector('.c3-hair-front-neck'),
+        subEarLock: host.querySelector('.c3-sub-ear-lock'),
+        leftFlyaway: host.querySelector('.c3-left-flyaway'),
         head: host.querySelector('.c3-head'),
         earring: host.querySelector('.c3-earring'),
         face: host.querySelector('.c3-face'),
@@ -830,19 +115,16 @@ const PARTNERS = [
         eyesOpen: host.querySelector('.c3-eyes-open'),
         irisL: host.querySelector('.c3-iris-l'),
         irisR: host.querySelector('.c3-iris-r'),
-        eyesThink: host.querySelector('.c3-eyes-think'),
-        thinkIrisL: host.querySelector('.c3-think-irisl'),
-        thinkIrisR: host.querySelector('.c3-think-irisr'),
         eyesBlink: host.querySelector('.c3-eyes-blink'),
         eyesHappy: host.querySelector('.c3-eyes-happy'),
-        eyesOops: host.querySelector('.c3-eyes-oops'),
         mouthNorm: host.querySelector('.c3-mouth-norm'),
         mouthHappy: host.querySelector('.c3-mouth-happy'),
         mouthThink: host.querySelector('.c3-mouth-think'),
         mouthCoding: host.querySelector('.c3-mouth-coding'),
         mouthOops: host.querySelector('.c3-mouth-oops'),
-        spark: host.querySelector('.c3-spark'),
         fx: host.querySelector('.fx-layer'),
+        sparkGold: host.querySelector('[id$="-spark-gold"]'),
+        sparkWhite: host.querySelector('[id$="-spark-white"]'),
       };
     },
     updatePuppet(inst, t, dt) {
@@ -850,117 +132,127 @@ const PARTNERS = [
       const poke = inst.poke || 0;
       const pokeWave = poke > 0.01 ? Math.sin(poke * Math.PI * 3.5) * poke : 0;
       const s = inst.anim;
+      const S = 5.12; // 1024 / 200 scale factor
 
       const mx = Math.max(-1, Math.min(1, inst.mouseX));
       const my = Math.max(-1, Math.min(1, inst.mouseY));
       const breeze = Math.sin(t * 2.1) + Math.sin(t * 3.7) * 0.35;
 
-      let tTx = mx * 0.9;
-      let tTy = Math.sin(t * 1.8) * 0.85 + my * 0.55;
+      let tTx = mx * 0.9 * S;
+      let tTy = (Math.sin(t * 1.8) * 0.85 + my * 0.55) * S;
       let tHeadRot = mx * 1.75 + Math.sin(t * 1.5) * 0.65 + pokeWave * 3.0;
-      let tHairRot = tHeadRot * 0.90 + breeze * 0.72 + pokeWave * 0.9;
-      let tHairSkew = breeze * 0.42;
-      let tEarRot = -tHeadRot * 1.45 + Math.sin(t * 2.1 - 0.9) * 4.8 + pokeWave * 13;
-      let tFxX = mx * 0.72;
-      let tFxY = my * 0.42;
-      let tBangX = mx * 0.32;
-      let tBangY = my * 0.16;
-      let tBangRot = breeze * 0.45 + mx * 0.18;
+      let tHairSway = breeze * 1.15 + pokeWave * 1.5;
+      let tHairSkew = breeze * 1.05;
+      let tBangRot = tHairSway * 0.93;
+      let tEarRot = -tHeadRot * 1.45 + Math.sin(t * 2.1 - 0.9) * 5.4 + pokeWave * 14;
+      let tFxX = mx * 0.72 * S;
+      let tFxY = my * 0.42 * S;
 
       if (st === 'thinking') {
-        // #08-inspired graceful upward-thinking head tilt (hairBack + hairNeck + head + bangs unified 1:1, ZERO separation!)
         tHeadRot = -5.4 + Math.sin(t * 1.35) * 1.4;
-        tTy = -1.2 + Math.sin(t * 1.5) * 1.0;
-        tFxX = 0.9 + Math.sin(t * 1.2) * 0.35;
-        tFxY = -0.9;
-        tBangX = 0;
-        tBangY = 0;
-        tHairRot = tHeadRot + Math.sin(t * 1.6) * 0.65;
-        tBangRot = Math.sin(t * 1.6) * 0.35;
-        tEarRot = -tHeadRot * 1.25 + Math.sin(t * 1.8 - 0.6) * 4.2;
+        tTy = (-1.2 + Math.sin(t * 1.5) * 1.0) * S;
+        tFxX = (0.85 + Math.sin(t * 1.2) * 0.32) * S;
+        tFxY = -0.85 * S;
+        tHairSway = Math.sin(t * 1.6) * 1.15;
+        tHairSkew = Math.sin(t * 1.6 - 0.3) * 0.95;
+        tBangRot = tHairSway * 0.93;
+        tEarRot = -tHeadRot * 1.25 + Math.sin(t * 1.8 - 0.6) * 4.6;
       } else if (st === 'coding') {
-        // Focused lean-in coding posture: snappy typing-cadence nod, code-scanning gaze, hair bounce & ">" earring swing!
         const beat = Math.abs(Math.sin(t * 6.4));
-        tTx = 2.0 + Math.sin(t * 3.2) * 1.8;
-        tTy = 1.6 + beat * 4.2;
-        tHeadRot = 5.2 + Math.sin(t * 6.4) * 3.0;
-        tFxX = 1.0 + Math.sin(t * 3.2) * 0.75;
-        tFxY = 1.1 + beat * 0.65;
-        tBangX = 0;
-        tBangY = 0;
-        tHairRot = tHeadRot + Math.sin(t * 6.4 - 0.5) * 2.0;
-        tHairSkew = Math.sin(t * 6.4 - 0.4) * 2.2;
-        tBangRot = Math.sin(t * 6.4 - 0.3) * 1.8;
-        tEarRot = -tHeadRot * 1.4 + Math.sin(t * 6.4 - 0.55) * 24.0;
+        tTx = (1.6 + Math.sin(t * 3.2) * 1.5) * S;
+        tTy = (0.6 + beat * 2.8) * S;
+        tHeadRot = 4.6 + Math.sin(t * 6.4) * 2.8;
+        tFxX = (0.9 + Math.sin(t * 3.2) * 0.65) * S;
+        tFxY = (0.9 + beat * 0.55) * S;
+        tHairSway = Math.sin(t * 6.4 - 0.45) * 2.25;
+        tHairSkew = Math.sin(t * 6.4 - 0.40) * 2.15;
+        tBangRot = tHairSway * 0.94;
+        tEarRot = -tHeadRot * 1.4 + Math.sin(t * 6.4 - 0.55) * 18.0;
       } else if (st === 'done') {
         const hop = Math.abs(Math.sin(t * 4.8));
-        tTy = -hop * 2.2;
+        tTy = (-hop * 2.2) * S;
         tHeadRot = -1.4 + hop * 2.1;
-        tHairRot = tHeadRot * 0.92 + Math.sin(t * 4.8) * 1.0;
-        tBangRot = Math.sin(t * 4.8) * 0.50;
-        tEarRot = Math.sin(t * 5.2 - 0.7) * 9.0;
+        tHairSway = Math.sin(t * 4.8 - 0.3) * 1.55;
+        tHairSkew = Math.sin(t * 4.8 - 0.3) * 1.30;
+        tBangRot = tHairSway * 0.93;
+        tEarRot = Math.sin(t * 5.2 - 0.7) * 9.5;
       } else if (st === 'oops') {
         const sh = Math.sin(t * 28) * 1.5;
-        tTx = sh;
+        tTx = sh * S;
         tHeadRot = -1.5 + sh * 0.75;
-        tHairRot = tHeadRot * 0.95;
-        tBangRot = -sh * 0.25;
-        tEarRot = -sh * 3.6;
+        tHairSway = -sh * 0.65;
+        tHairSkew = -sh * 0.55;
+        tBangRot = tHairSway * 0.94;
+        tEarRot = -sh * 3.8;
       }
 
-      const k = Math.min(1, dt * (st === 'coding' ? 15 : 11));
+      const k = 1 - Math.exp(-(st === 'coding' ? 15 : 11) * dt);
       s.tx += (tTx - s.tx) * k; s.ty += (tTy - s.ty) * k;
       s.headRot += (tHeadRot - s.headRot) * k;
-      s.hairRot += (tHairRot - s.hairRot) * k;
+      s.hairSway += (tHairSway - s.hairSway) * k;
       s.hairSkew += (tHairSkew - s.hairSkew) * k;
+      s.bangRot += (tBangRot - s.bangRot) * k;
       s.earRot += (tEarRot - s.earRot) * k;
       s.fxX += (tFxX - s.fxX) * k; s.fxY += (tFxY - s.fxY) * k;
-      s.bangX += (tBangX - s.bangX) * k; s.bangY += (tBangY - s.bangY) * k;
-      s.bangRot += (tBangRot - s.bangRot) * k;
 
       const isBlink = (st !== 'done' && st !== 'oops' && (t % 4.1) > 3.96);
-      const browLift = st === 'oops' ? -1.15 : st === 'done' ? -0.8 : st === 'thinking' ? -1.35 : (st === 'coding' ? (1.7 + Math.sin(t * 6.4) * 0.35) : 0);
-      const scanPh = (t * 0.92) % 1;
-      const codeScanX = scanPh < 0.82 ? (-2.0 + (scanPh / 0.82) * 4.1) : (2.1 - ((scanPh - 0.82) / 0.18) * 4.1);
+      const browLift = (st === 'oops' ? -1.15 : st === 'done' ? -0.75 : st === 'thinking' ? -1.25 : (st === 'coding' ? (1.45 + Math.sin(t * 6.4) * 0.30) : 0)) * S;
+      const codeScanX = Math.sin(t * 3.2) * 0.30 * S;
+
       for (const r of inst.rigs) {
-        r.root.setAttribute('transform', `translate(${s.tx.toFixed(2)}, ${s.ty.toFixed(2)})`);
-        const hairXf = `translate(110, 134) rotate(${s.hairRot.toFixed(2)}) skewX(${s.hairSkew.toFixed(2)}) translate(-110, -134)`;
+        r.root.setAttribute('transform', `translate(${(-62 + s.tx).toFixed(2)}, ${s.ty.toFixed(2)})`);
+        const headXf = `translate(563, 686) rotate(${s.headRot.toFixed(2)}) translate(-563, -686)`;
+        const hairXf = `${headXf} translate(553, 92) rotate(${s.hairSway.toFixed(2)}) skewX(${s.hairSkew.toFixed(2)}) translate(-553, -92)`;
+        const bangXf = `translate(553, 92) rotate(${s.bangRot.toFixed(2)}) skewX(${(s.hairSkew * 0.93).toFixed(2)}) translate(-553, -92)`;
         r.hairBack.setAttribute('transform', hairXf);
         if (r.hairNeck) r.hairNeck.setAttribute('transform', hairXf);
-        r.head.setAttribute('transform', `translate(110, 134) rotate(${s.headRot.toFixed(2)}) translate(-110, -134)`);
-        r.earring.setAttribute('transform', `translate(84.5, 107.0) rotate(${s.earRot.toFixed(2)}) translate(-84.5, -107.0)`);
+        r.head.setAttribute('transform', headXf);
+        if (r.subEarLock) r.subEarLock.setAttribute('transform', bangXf);
+        if (r.leftFlyaway) r.leftFlyaway.setAttribute('transform', bangXf);
+        r.bangs.setAttribute('transform', bangXf);
+        r.earring.setAttribute('transform', `translate(431.5, 531.5) rotate(${s.earRot.toFixed(2)}) translate(-431.5, -531.5)`);
         r.face.setAttribute('transform', `translate(${s.fxX.toFixed(2)}, ${s.fxY.toFixed(2)})`);
-        r.bangs.setAttribute('transform', `translate(${s.bangX.toFixed(2)}, ${s.bangY.toFixed(2)}) translate(136, 22) rotate(${s.bangRot.toFixed(2)}) translate(-136, -22)`);
         if (r.brows) r.brows.setAttribute('transform', `translate(${s.fxX.toFixed(2)}, ${(s.fxY + browLift).toFixed(2)})`);
-        const isThink = (st === 'thinking') && !isBlink;
-        r.eyesOpen.setAttribute('opacity',  (st !== 'done' && st !== 'oops' && !isThink && !isBlink) ? '1' : '0');
-        r.eyesThink.setAttribute('opacity', isThink ? '1' : '0');
-        const igx = st === 'coding' ? codeScanX : (s.fxX * 0.45);
-        const igy = st === 'coding' ? (1.45 + Math.sin(t * 6.4) * 0.30) : (s.fxY * 0.35);
-        r.irisL.setAttribute('transform', `translate(${(128.5 + igx).toFixed(2)}, ${(89.0 + igy).toFixed(2)}) rotate(12)`);
-        r.irisR.setAttribute('transform', `translate(${(163.0 + igx * 0.55).toFixed(2)}, ${(104.0 + igy * 0.80).toFixed(2)}) rotate(30)`);
-        const tgx = Math.sin(t * 1.6) * 0.9;
-        r.thinkIrisL.setAttribute('transform', `translate(${(131.4 + tgx).toFixed(2)}, 87.6) rotate(12)`);
-        r.thinkIrisR.setAttribute('transform', `translate(${(164.6 + tgx * 0.55).toFixed(2)}, 102.6) rotate(30)`);
+
+        // Eyes visibility & iris gaze/scale (reusing Cindy-vector.svg's full-detail gradient irises!)
+        const showOpen = (st !== 'done' && !isBlink);
+        r.eyesOpen.setAttribute('opacity', showOpen ? '1' : '0');
         r.eyesBlink.setAttribute('opacity', isBlink ? '1' : '0');
         r.eyesHappy.setAttribute('opacity', st === 'done' ? '1' : '0');
-        r.eyesOops.setAttribute('opacity',  st === 'oops' ? '1' : '0');
+
+        if (st === 'thinking') {
+          const tgx = (2.2 + Math.sin(t * 1.6) * 0.95) * S;
+          r.irisL.setAttribute('transform', `translate(${tgx.toFixed(2)}, -11.50)`);
+          r.irisR.setAttribute('transform', `translate(${(tgx * 0.55).toFixed(2)}, -9.20)`);
+        } else if (st === 'oops') {
+          const jx = Math.sin(t * 32) * 1.4;
+          r.irisL.setAttribute('transform', `translate(${(681 + jx).toFixed(2)}, 441) scale(0.86) translate(-681, -441)`);
+          r.irisR.setAttribute('transform', `translate(${(856 + jx * 0.7).toFixed(2)}, 535) scale(0.86) translate(-856, -535)`);
+        } else {
+          const igx = st === 'coding' ? codeScanX : (s.fxX * 0.45);
+          const igy = st === 'coding' ? (0.70 + Math.sin(t * 3.2 - 0.45) * 0.045) * S : (s.fxY * 0.35);
+          r.irisL.setAttribute('transform', `translate(${igx.toFixed(2)}, ${igy.toFixed(2)})`);
+          r.irisR.setAttribute('transform', `translate(${(igx * 0.55).toFixed(2)}, ${(igy * 0.80).toFixed(2)})`);
+        }
+
+        // Mouths
         r.mouthNorm.setAttribute('opacity',  (st !== 'done' && st !== 'oops' && st !== 'thinking' && st !== 'coding') ? '1' : '0');
         r.mouthThink.setAttribute('opacity', st === 'thinking' ? '1' : '0');
-        if (r.mouthCoding) r.mouthCoding.setAttribute('opacity', st === 'coding' ? '1' : '0');
+        r.mouthCoding.setAttribute('opacity', st === 'coding' ? '1' : '0');
         r.mouthHappy.setAttribute('opacity', st === 'done' ? '1' : '0');
         r.mouthOops.setAttribute('opacity',  st === 'oops' ? '1' : '0');
-        r.spark.setAttribute('opacity', '0');
+
+        // Done sparks (built directly into Cindy-vector.svg!)
         if (st === 'done') {
+          r.fx.setAttribute('opacity', '1');
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(36, 44) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(168, 144) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          if (r.sparkGold) r.sparkGold.setAttribute('transform', `translate(184, 225) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          if (r.sparkWhite) r.sparkWhite.setAttribute('transform', `translate(804, 737) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          r.fx.setAttribute('opacity', '0');
         }
       }
     },
@@ -2056,11 +1348,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(34, 44) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ff6d5d" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 146) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#34c5ff" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ff6d5d" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#34c5ff" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(34, 44) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 146) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -2937,11 +2231,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 4.8));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 4.8));
-          r.fx.innerHTML = `
-            <g transform="translate(30, 38) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe2ab" stroke="#2b4578" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(170, 128) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#2b4578" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe2ab" stroke="#2b4578" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#2b4578" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(30, 38) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(170, 128) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -2951,7 +2247,7 @@ const PARTNERS = [
     no: '#03',
     clientAvatarIndex: 3,
     name: '黑猫',
-    sub: '暖杏底 · 歪头酷萌 · 红项圈银牌 · 左蓝右红光',
+    sub: '珊瑚红底 · 歪头酷萌 · 红项圈银牌 · 左蓝右橙光',
     refUri: '',
     copy: {
       idle:     '喵，安静陪在你旁边',
@@ -2970,11 +2266,16 @@ const PARTNERS = [
     createSVG(uid) {
       return `<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
         <defs>
-          <linearGradient id="cat-bg-${uid}" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#fbe3c5"/>
-            <stop offset="55%" stop-color="#fddfba"/>
-            <stop offset="100%" stop-color="#fedaa6"/>
+          <!-- Cindy signature crimson-red backdrop (matching Cindy #00 & red-backdrop companions) -->
+          <linearGradient id="cat-bg-${uid}" x1="0.06" y1="0" x2="0.94" y2="1">
+            <stop offset="0%" stop-color="#f73056"/>
+            <stop offset="50%" stop-color="#ee244d"/>
+            <stop offset="100%" stop-color="#e21944"/>
           </linearGradient>
+          <radialGradient id="cat-bg-glow-${uid}" cx="15%" cy="20%" r="60%">
+            <stop offset="0%" stop-color="#ff4e6e" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#ee244d" stop-opacity="0"/>
+          </radialGradient>
           <radialGradient id="cat-fur-${uid}" gradientUnits="userSpaceOnUse" cx="-4" cy="-42" r="98">
             <stop offset="0%" stop-color="#28252e"/>
             <stop offset="68%" stop-color="#1d1b22"/>
@@ -3035,12 +2336,13 @@ const PARTNERS = [
         </defs>
 
         <rect width="200" height="200" fill="url(#cat-bg-${uid})"/>
+        <rect width="200" height="200" fill="url(#cat-bg-glow-${uid})"/>
 
         <g class="cat-root">
           <!-- LAYER 1: Chest & Shoulders (follows head gently + inner neck bridge so head NEVER detaches at extreme mouse angles!) -->
           <g class="cat-body">
             <use href="#cat-body-path-${uid}" fill="#1dc0ff" transform="translate(-4.0, -0.8)"/>
-            <use href="#cat-body-path-${uid}" fill="#fa4652" transform="translate(3.6, 0.2)"/>
+            <use href="#cat-body-path-${uid}" fill="#ff8874" transform="translate(3.6, 0.2)"/>
             <use href="#cat-body-path-${uid}" fill="url(#cat-fur-${uid})"/>
             <!-- Hidden inner dark neck bridge tucked behind chin & collar: guarantees zero background gap during head tilt/parallax -->
             <ellipse cx="98" cy="148" rx="40" ry="15" fill="url(#cat-fur-${uid})"/>
@@ -3067,17 +2369,17 @@ const PARTNERS = [
 
           <!-- LAYER 3: Tilted Head Bone (physically ABOVE collar, chin ends cleanly at y=155.8 leaving full 9.5px red collar visible!) -->
           <g class="cat-head" transform="translate(98, 144)">
-            <!-- BACK RIM PASS (outer-only cyan-blue left & coral-red right rims, zero internal seams!) -->
+            <!-- BACK RIM PASS (outer-only cyan-blue left & luminous coral-salmon right rims for crisp pop on crimson backdrop!) -->
             <g class="cat-ear-l-rim" transform="translate(-35, -74)">
               <use href="#cat-ear-l-path-${uid}" fill="#1dc0ff" transform="translate(-3.8, -1.2)"/>
-              <use href="#cat-ear-l-path-${uid}" fill="#fa4652" transform="translate(3.2, -1.0)"/>
+              <use href="#cat-ear-l-path-${uid}" fill="#ff8874" transform="translate(3.2, -1.0)"/>
             </g>
             <g class="cat-ear-r-rim" transform="translate(46.0, -61.2)">
               <use href="#cat-ear-r-path-${uid}" fill="#1dc0ff" transform="translate(-3.2, -1.2)"/>
-              <use href="#cat-ear-r-path-${uid}" fill="#fa4652" transform="translate(3.8, -0.8)"/>
+              <use href="#cat-ear-r-path-${uid}" fill="#ff8874" transform="translate(3.8, -0.8)"/>
             </g>
             <use href="#cat-head-path-${uid}" fill="#1dc0ff" transform="translate(-4.0, -0.5)"/>
-            <use href="#cat-head-path-${uid}" fill="#fa4652" transform="translate(3.6, -1.6)"/>
+            <use href="#cat-head-path-${uid}" fill="#ff8874" transform="translate(3.6, -1.6)"/>
 
             <!-- FRONT SEAMLESS FILL PASS (solid matte black head + seamless overlapping ears!) -->
             <use href="#cat-head-path-${uid}" fill="url(#cat-fur-${uid})"/>
@@ -3169,7 +2471,7 @@ const PARTNERS = [
                       <circle cx="-2.6" cy="-2.6" r="2.4" fill="#ffffff"/>
                     </g>
                     <path d="M 13.0 -8.4 L -13.0 -2.8 L -13.0 -13.0 L 13.0 -13.0 Z" fill="#1e1c22"/>
-                    <path d="M 12.4 -8.0 L -12.4 -2.6" fill="none" stroke="#fa4652" stroke-width="1.0" stroke-linecap="round" opacity="0.55"/>
+                    <path d="M 12.4 -8.0 L -12.4 -2.6" fill="none" stroke="#ff8874" stroke-width="1.0" stroke-linecap="round" opacity="0.62"/>
                   </g>
                 </g>
 
@@ -3241,9 +2543,9 @@ const PARTNERS = [
               <circle cx="0"    cy="-9.6" r="2.8" fill="#ff9e94" opacity="0.92"/>
               <circle cx="7.2"  cy="-7.6" r="2.7" fill="#ff9e94" opacity="0.92"/>
             </g>
-            <!-- Right typing black cat paw (vivid coral-red right rim + soft pink paw beans!) -->
+            <!-- Right typing black cat paw (luminous coral-salmon right rim + soft pink paw beans!) -->
             <g class="cat-paw-r" transform="translate(144, 188)">
-              <path d="M -19 26 C -21 4, -17 -14, 0 -16 C 17 -14, 21 4, 19 26 Z" fill="#fa4652" transform="translate(3.4, -1.2)"/>
+              <path d="M -19 26 C -21 4, -17 -14, 0 -16 C 17 -14, 21 4, 19 26 Z" fill="#ff8874" transform="translate(3.4, -1.2)"/>
               <path d="M -19 26 C -21 4, -17 -14, 0 -16 C 17 -14, 21 4, 19 26 Z" fill="url(#cat-fur-${uid})"/>
               <ellipse cx="0" cy="-1.5" rx="6.4" ry="4.6" fill="#ff9e94" opacity="0.92"/>
               <circle cx="-7.2" cy="-7.6" r="2.7" fill="#ff9e94" opacity="0.92"/>
@@ -3365,14 +2667,14 @@ const PARTNERS = [
         tagRot += Math.sin(poke * 18) * poke * 22;
       }
 
-      const k = Math.min(1, dt * 11);
+      const k = 1 - Math.exp(-11 * dt);
       // Apply full translation to cat-root (body+collar+head together!) while pinning head to neck pivot (98,144) so head NEVER detaches!
       s.tx += (tx + mx * 3.6 - s.tx) * k;
       s.ty += (ty + my * 2.4 - s.ty) * k;
       s.rot += (rot + mx * 4.2 - s.rot) * k;
       s.sx += (sx - s.sx) * k;
       s.sy += (sy - s.sy) * k;
-      const earK = st === 'coding' ? Math.min(1, dt * 9.5) : Math.min(1, dt * 7.5);
+      const earK = 1 - Math.exp(-(st === 'coding' ? 9.5 : 7.5) * dt);
       s.earL += (earL - mx * 2.8 - s.earL) * earK;
       s.earR += (earR - mx * 2.8 - s.earR) * (earK * 0.96);
       s.tagRot += (tagRot - mx * 9.0 - s.tagRot) * k;
@@ -3428,23 +2730,30 @@ const PARTNERS = [
           const y1 = 27 + Math.sin(t * 4.8) * 3.2;
           const y2 = 21 + Math.sin(t * 4.8 + 1.15) * 3.6;
           const y3 = 27 + Math.sin(t * 4.8 + 2.3) * 3.2;
-          r.fx.innerHTML = `
-            <circle cx="104" cy="${y1.toFixed(1)}" r="4.0" fill="#1dc0ff" stroke="#ffffff" stroke-width="1.3"/>
-            <circle cx="118" cy="${y2.toFixed(1)}" r="5.1" fill="#f32b3c" stroke="#ffffff" stroke-width="1.4"/>
-            <circle cx="132" cy="${y3.toFixed(1)}" r="4.0" fill="#fdde43" stroke="#ffffff" stroke-width="1.3"/>`;
+          const fx = effectNodes(r.fx, `
+            <circle cx="104" r="4.0" fill="#4ad6ff" stroke="#b81236" stroke-width="1.7" paint-order="stroke"/>
+            <circle cx="118" r="5.1" fill="#ffffff" stroke="#b81236" stroke-width="1.8" paint-order="stroke"/>
+            <circle cx="132" r="4.0" fill="#ffe86b" stroke="#b81236" stroke-width="1.7" paint-order="stroke"/>`);
+          fx[0].setAttribute('cy', y1.toFixed(1));
+          fx[1].setAttribute('cy', y2.toFixed(1));
+          fx[2].setAttribute('cy', y3.toFixed(1));
         } else if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(170, 58) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#f32b3c" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(32, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#52daff" stroke="#c9183e" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(170, 58) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(32, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
           const dsy = (t * 20) % 15;
-          r.fx.innerHTML = `<path d="M 174 ${(56 + dsy).toFixed(1)} Q 179 ${(64 + dsy).toFixed(1)}, 174 ${(69 + dsy).toFixed(1)} Q 169 ${(64 + dsy).toFixed(1)}, 174 ${(56 + dsy).toFixed(1)} Z" fill="#1dc0ff" opacity="${(1 - dsy / 15).toFixed(2)}"/>`;
+          const fx = effectNodes(r.fx, `<path fill="#4ad6ff" stroke="#ffffff" stroke-width="1.2" stroke-linejoin="round" paint-order="stroke"/>`);
+          fx[0].setAttribute('d', `M 174 ${(56 + dsy).toFixed(1)} Q 179 ${(64 + dsy).toFixed(1)}, 174 ${(69 + dsy).toFixed(1)} Q 169 ${(64 + dsy).toFixed(1)}, 174 ${(56 + dsy).toFixed(1)} Z`);
+          fx[0].setAttribute('opacity', (1 - dsy / 15).toFixed(2));
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -3883,11 +3192,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e85a47" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e85a47" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -4901,11 +4212,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.62 + 0.58 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.62 + 0.58 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(36, 44) scale(${sc1.toFixed(2)})"><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -14 L4.4 -4.4 L14 0 L4.4 4.4 L0 14 L-4.4 4.4 L-14 0 L-4.4 -4.4 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(36, 44) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -5270,11 +4583,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e8453a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#e8453a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2f5aa8" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -5652,9 +4967,10 @@ const PARTNERS = [
         }
         if (st === 'done') {
           const sc = 0.65 + 0.55 * Math.abs(Math.sin(t * 4.6));
-          r.fx.innerHTML = `<g transform="translate(32, 38) scale(${sc.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd614f" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `<g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd614f" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(32, 38) scale(${sc.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -6068,11 +5384,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#3d518a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#3d518a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#3d518a" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#3d518a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -6453,7 +5771,7 @@ const PARTNERS = [
 
       // Subtle active Sonar pulse arcs radiating ahead of Sonar's visor into upper sky (NO bubbles!)
       const rate = (st === 'coding' || st === 'done') ? 1.35 : (st === 'thinking' ? 1.0 : 0.6);
-      let waveSvg = '';
+      const waves = [];
       const numWaves = (st === 'idle') ? 2 : 3;
       for (let i = 0; i < numWaves; i++) {
         const phase = (t * rate + i / numWaves) % 1;
@@ -6465,7 +5783,7 @@ const PARTNERS = [
         const a1 = Math.PI * 1.04, a2 = Math.PI * 1.58;
         const x1 = cx + Math.cos(a1) * rad, y1 = cy + Math.sin(a1) * rad;
         const x2 = cx + Math.cos(a2) * rad, y2 = cy + Math.sin(a2) * rad;
-        waveSvg += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rad.toFixed(1)} ${rad.toFixed(1)} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linecap="round" opacity="${op.toFixed(2)}"/>`;
+        waves.push({ d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rad.toFixed(1)} ${rad.toFixed(1)} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`, col, sw, opacity: op.toFixed(2) });
       }
 
       for (const r of inst.rigs) {
@@ -6473,7 +5791,14 @@ const PARTNERS = [
         r.fin.setAttribute('transform', `translate(-4, 10) rotate(${s.finRot.toFixed(2)})`);
         r.tail.setAttribute('transform', `translate(68, -22) rotate(${s.tailRot.toFixed(2)})`);
         r.face.setAttribute('transform', `translate(${s.fxX.toFixed(2)}, ${s.fxY.toFixed(2)})`);
-        r.waves.innerHTML = waveSvg;
+        const arcs = effectNodes(r.waves, numWaves === 2 ? SONAR_TWO_ARCS : SONAR_THREE_ARCS);
+        for (let i = 0; i < numWaves; i++) {
+          const arc = arcs[i];
+          arc.setAttribute('d', waves[i].d);
+          arc.setAttribute('stroke', waves[i].col);
+          arc.setAttribute('stroke-width', waves[i].sw);
+          arc.setAttribute('opacity', waves[i].opacity);
+        }
         r.ledGrid.setAttribute('opacity', ledOp.toFixed(2));
         r.pulseLine.setAttribute('opacity', ledOp.toFixed(2));
         r.eyeOpen.setAttribute('opacity',  (st !== 'done' && st !== 'oops' && !isBlink) ? '1' : '0');
@@ -6883,12 +6208,15 @@ const PARTNERS = [
                   + `M ${(cx + br - arm).toFixed(1)} ${(cy - br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy - br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy - br + arm).toFixed(1)} `
                   + `M ${(cx - br).toFixed(1)} ${(cy + br - arm).toFixed(1)} L ${(cx - br).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx - br + arm).toFixed(1)} ${(cy + br).toFixed(1)} `
                   + `M ${(cx + br - arm).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy + br).toFixed(1)} L ${(cx + br).toFixed(1)} ${(cy + br - arm).toFixed(1)}`;
-          r.fx.innerHTML = `<g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="${op}">
-            <path d="${d}" stroke="#18274c" stroke-width="11.8" opacity="0.82"/>
-            <path d="${d}" stroke="#ffe23b" stroke-width="7.4"/>
-          </g>`;
+          const fx = effectNodes(r.fx, `<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="#18274c" stroke-width="11.8" opacity="0.82"/>
+            <path stroke="#ffe23b" stroke-width="7.4"/>
+          </g>`);
+          fx[0].setAttribute('opacity', op);
+          fx[0].children[0].setAttribute('d', d);
+          fx[0].children[1].setAttribute('d', d);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -7107,36 +6435,48 @@ const PARTNERS = [
 
         if (st === 'thinking') {
           const p = Math.floor(t * 5) % 3;
-          r.scrFx.innerHTML = [-12, 2, 16].map((x, i) =>
-            `<circle cx="${x}" cy="20" r="${i === p ? 4.2 : 2.8}" fill="${i === p ? '#fc5263' : '#7ce4ff'}" opacity="${i === p ? 1 : 0.65}"/>`
-          ).join('');
+          const dots = effectNodes(r.scrFx, '<circle cx="-12" cy="20"/><circle cx="2" cy="20"/><circle cx="16" cy="20"/>');
+          for (let i = 0; i < 3; i++) {
+            dots[i].setAttribute('r', i === p ? '4.2' : '2.8');
+            dots[i].setAttribute('fill', i === p ? '#fc5263' : '#7ce4ff');
+            dots[i].setAttribute('opacity', i === p ? '1' : '0.65');
+          }
           const by = 22 + Math.sin(t * 4.5) * 4;
-          r.fx.innerHTML = `<circle cx="152" cy="${by.toFixed(1)}" r="5" fill="#ffffff" opacity="0.85"/><circle cx="166" cy="${(by - 8).toFixed(1)}" r="3.5" fill="#fc5263"/>`;
+          const fx = effectNodes(r.fx, `<circle cx="152" r="5" fill="#ffffff" opacity="0.85"/><circle cx="166" r="3.5" fill="#fc5263"/>`);
+          fx[0].setAttribute('cy', by.toFixed(1));
+          fx[1].setAttribute('cy', (by - 8).toFixed(1));
         } else if (st === 'coding') {
           const w1 = 22 + Math.sin(t * 12) * 14;
           const w2 = 30 + Math.cos(t * 14) * 16;
           const cur = (Math.floor(t * 8) % 2 === 0) ? 1 : 0.2;
-          r.scrFx.innerHTML = `
-            <rect x="-32" y="14" width="${w1.toFixed(1)}" height="4" rx="2" fill="#62e6fe" opacity="0.9"/>
-            <rect x="-32" y="22" width="${w2.toFixed(1)}" height="4" rx="2" fill="#fc5263" opacity="0.9"/>
-            <rect x="${(-29 + w2).toFixed(1)}" y="21" width="4" height="6" rx="1" fill="#ffffff" opacity="${cur}"/>`;
-          r.fx.innerHTML = '';
+          const scrFx = effectNodes(r.scrFx, `
+            <rect x="-32" y="14" height="4" rx="2" fill="#62e6fe" opacity="0.9"/>
+            <rect x="-32" y="22" height="4" rx="2" fill="#fc5263" opacity="0.9"/>
+            <rect y="21" width="4" height="6" rx="1" fill="#ffffff"/>`);
+          scrFx[0].setAttribute('width', w1.toFixed(1));
+          scrFx[1].setAttribute('width', w2.toFixed(1));
+          scrFx[2].setAttribute('x', (-29 + w2).toFixed(1));
+          scrFx[2].setAttribute('opacity', cur);
+          clearEffect(r.fx);
         } else if (st === 'done') {
-          r.scrFx.innerHTML = `<path d="M -8 18 Q 2 25, 12 18" fill="none" stroke="#7ce4ff" stroke-width="3.2" stroke-linecap="round"/>`;
+          effectNodes(r.scrFx, `<path d="M -8 18 Q 2 25, 12 18" fill="none" stroke="#7ce4ff" stroke-width="3.2" stroke-linecap="round"/>`);
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 36) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#fc5263" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 42) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2e6cf6" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#fc5263" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#2e6cf6" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 36) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 42) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
-          r.scrFx.innerHTML = `<rect x="-20" y="16" width="44" height="5" rx="2.5" fill="#ff6a76" opacity="0.85"/>`;
+          effectNodes(r.scrFx, `<rect x="-20" y="16" width="44" height="5" rx="2.5" fill="#ff6a76" opacity="0.85"/>`);
           const jy = Math.sin(t * 28) * 2;
-          r.fx.innerHTML = `<text x="150" y="${(42 + jy).toFixed(1)}" fill="#fc5263" font-size="24" font-weight="900" font-family="ui-monospace,monospace">!</text>`;
+          const fx = effectNodes(r.fx, `<text x="150" fill="#fc5263" font-size="24" font-weight="900" font-family="ui-monospace,monospace">!</text>`);
+          fx[0].setAttribute('y', (42 + jy).toFixed(1));
         } else {
-          r.scrFx.innerHTML = '';
-          r.fx.innerHTML = '';
+          clearEffect(r.scrFx);
+          clearEffect(r.fx);
         }
       }
     },
@@ -7433,24 +6773,29 @@ const PARTNERS = [
         if (st === 'coding') {
           const sx1 = Math.sin(t * 26) > 0 ? -34 : 34;
           const col1 = Math.sin(t * 26) > 0 ? '#76c2ff' : '#ff6b7c';
-          r.kbSparks.innerHTML = `<circle cx="${sx1}" cy="-12" r="4.5" fill="${col1}" opacity="0.92"/><circle cx="${sx1 + 8}" cy="-18" r="2.2" fill="#ffffff" opacity="0.88"/>`;
+          const kbSparks = effectNodes(r.kbSparks, `<circle cy="-12" r="4.5" opacity="0.92"/><circle cy="-18" r="2.2" fill="#ffffff" opacity="0.88"/>`);
+          kbSparks[0].setAttribute('cx', sx1);
+          kbSparks[0].setAttribute('fill', col1);
+          kbSparks[1].setAttribute('cx', sx1 + 8);
         } else if (st === 'done') {
-          r.kbSparks.innerHTML = `<circle cx="-20" cy="-11" r="3" fill="#76c2ff"/><circle cx="22" cy="-11" r="3" fill="#ff6b7c"/>`;
+          effectNodes(r.kbSparks, `<circle cx="-20" cy="-11" r="3" fill="#76c2ff"/><circle cx="22" cy="-11" r="3" fill="#ff6b7c"/>`);
         } else if (st === 'oops') {
-          r.kbSparks.innerHTML = `<path d="M -6 -11 L 0 -21 L 6 -11" fill="none" stroke="#ff6b7c" stroke-width="2.6" stroke-linecap="round"/>`;
+          effectNodes(r.kbSparks, `<path d="M -6 -11 L 0 -21 L 6 -11" fill="none" stroke="#ff6b7c" stroke-width="2.6" stroke-linecap="round"/>`);
         } else {
-          r.kbSparks.innerHTML = '';
+          clearEffect(r.kbSparks);
         }
         if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -7851,11 +7196,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ff5569" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#2ac4ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(158, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(38, 44) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -8557,7 +7904,7 @@ const PARTNERS = [
         r.eyeBlink.setAttribute('opacity', (st !== 'done' && st !== 'oops' && blink) ? '1' : '0');
         r.eyeHappy.setAttribute('opacity', st === 'done' ? '1' : '0');
         r.eyeOops.setAttribute('opacity', st === 'oops' ? '1' : '0');
-        r.fx.innerHTML = '';
+        clearEffect(r.fx);
       }
     },
   },
@@ -8785,8 +8132,7 @@ const PARTNERS = [
         glintL: host.querySelector('.lux-glint-l'),
         glintR: host.querySelector('.lux-glint-r'),
         face: host.querySelector('.lux-face'),
-        bgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-bgs-${i}`)),
-        fgStars: [1, 2, 3, 4, 5].map(i => host.querySelector(`.lux-fgs-${i}`)),
+        ...Object.fromEntries(LUX_STAR_KEYS.flat().map(key => [key, host.querySelector(`.${key}`)])),
         trails: host.querySelector('.lux-trails'),
         eyesCool: host.querySelector('.lux-eyes-cool'),
         eyesBlink: host.querySelector('.lux-eyes-blink'),
@@ -8892,9 +8238,10 @@ const PARTNERS = [
         const streamLanes = [
           [148, 8, 0.0], [202, 42, 0.2], [204, 132, 0.42], [188, 162, 0.64], [116, 10, 0.82]
         ];
-        for (let i = 0; i < 5; i++) {
-          const el = r.bgStars[i];
-          const fg = r.fgStars ? r.fgStars[i] : null;
+        for (let i = 0; i < LUX_STAR_KEYS.length; i++) {
+          const [backgroundKey, foregroundKey] = LUX_STAR_KEYS[i];
+          const el = r[backgroundKey];
+          const fg = r[foregroundKey];
           if (!el) continue;
           const [bx, by, br] = baseStars[i];
           if (st === 'thinking') {
@@ -8935,7 +8282,7 @@ const PARTNERS = [
             el.setAttribute('transform', `translate(${bx}, ${(by + Math.sin(t * 2.0 + i) * 2.2).toFixed(1)}) rotate(${(br + Math.sin(t * 1.8 + i) * 6).toFixed(1)}) scale(${sc.toFixed(2)})`);
           }
         }
-        r.fx.innerHTML = '';
+        clearEffect(r.fx);
       }
     },
   },
@@ -9253,11 +8600,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 40) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fff4a3" stroke="#d94f30" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#2e548a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fff4a3" stroke="#d94f30" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#2e548a" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 40) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -9487,20 +8836,27 @@ const PARTNERS = [
 
         if (st === 'thinking') {
           const y1 = 28 + Math.sin(t * 5) * 4, y2 = 22 + Math.sin(t * 5 + 1.2) * 4, y3 = 28 + Math.sin(t * 5 + 2.4) * 4;
-          r.fx.innerHTML = `<circle cx="144" cy="${y1.toFixed(1)}" r="4.5" fill="#62e6fe"/><circle cx="158" cy="${y2.toFixed(1)}" r="5.5" fill="#fa6756"/><circle cx="172" cy="${y3.toFixed(1)}" r="4.5" fill="#fdde43"/>`;
+          const fx = effectNodes(r.fx, `<circle cx="144" r="4.5" fill="#62e6fe"/><circle cx="158" r="5.5" fill="#fa6756"/><circle cx="172" r="4.5" fill="#fdde43"/>`);
+          fx[0].setAttribute('cy', y1.toFixed(1));
+          fx[1].setAttribute('cy', y2.toFixed(1));
+          fx[2].setAttribute('cy', y3.toFixed(1));
         } else if (st === 'done') {
           const sc1 = 0.62 + 0.60 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(154, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fa6756" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(42, 46) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#fa6756" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#1dc0ff" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(154, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(42, 46) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else if (st === 'oops') {
           const dy = (t * 22) % 16;
-          r.fx.innerHTML = `<path d="M 152 ${(46 + dy).toFixed(1)} Q 157 ${(54 + dy).toFixed(1)}, 152 ${(60 + dy).toFixed(1)} Q 147 ${(54 + dy).toFixed(1)}, 152 ${(46 + dy).toFixed(1)} Z" fill="#62e6fe" opacity="${(1 - dy / 16).toFixed(2)}"/>`;
+          const fx = effectNodes(r.fx, `<path fill="#62e6fe"/>`);
+          fx[0].setAttribute('d', `M 152 ${(46 + dy).toFixed(1)} Q 157 ${(54 + dy).toFixed(1)}, 152 ${(60 + dy).toFixed(1)} Q 147 ${(54 + dy).toFixed(1)}, 152 ${(46 + dy).toFixed(1)} Z`);
+          fx[0].setAttribute('opacity', (1 - dy / 16).toFixed(2));
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -9898,11 +9254,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.2));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.2));
-          r.fx.innerHTML = `
-            <g transform="translate(26, 36) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd5a56" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(174, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#35c4fe" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#fd5a56" stroke="#ffffff" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#35c4fe" stroke="#ffffff" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(26, 36) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(174, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -10414,11 +9772,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#784f7b" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#784f7b" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#784f7b" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#62e6fe" stroke="#784f7b" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -10655,11 +10015,13 @@ const PARTNERS = [
           const sc2 = 0.62 + 0.60 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 10).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 10).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#6e4488" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#6e4488" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -16.5 L5.2 -5.2 L16.5 0 L5.2 5.2 L0 16.5 L-5.2 5.2 L-16.5 0 L-5.2 -5.2 Z" fill="#ffe86b" stroke="#6e4488" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -12.5 L4.0 -4.0 L12.5 0 L4.0 4.0 L0 12.5 L-4.0 4.0 L-12.5 0 L-4.0 -4.0 Z" fill="#ffffff" stroke="#6e4488" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(160, 42) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(36, 48) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -11092,11 +10454,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(28, 36) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(172, 46) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe86b" stroke="#c9183e" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#c9183e" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(28, 36) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(172, 46) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -11691,11 +11055,13 @@ const PARTNERS = [
           const sc2 = 0.72 + 0.62 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 12).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 12).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(154, 34) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#2ee3ff" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(46, 36) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#ffe838" stroke="#5a2638" stroke-width="3.0" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#2ee3ff" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#ffe838" stroke="#5a2638" stroke-width="3.0" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(154, 34) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(46, 36) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12181,11 +11547,13 @@ const PARTNERS = [
           const sc2 = 0.72 + 0.62 * Math.abs(Math.cos(t * 5.2));
           const r1 = (Math.sin(t * 5.2) * 12).toFixed(1);
           const r2 = (-Math.cos(t * 5.2) * 12).toFixed(1);
-          r.fx.innerHTML = `
-            <g transform="translate(156, 38) rotate(${r1}) scale(${sc1.toFixed(2)})"><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#ffe838" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
-            <g transform="translate(42, 42) rotate(${r2}) scale(${sc2.toFixed(2)})"><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#3ee0ff" stroke="#ffffff" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -20.5 L6.4 -6.4 L20.5 0 L6.4 6.4 L0 20.5 L-6.4 6.4 L-20.5 0 L-6.4 -6.4 Z" fill="#ffe838" stroke="#ffffff" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/></g>
+            <g><path d="M0 -16.0 L5.0 -5.0 L16.0 0 L5.0 5.0 L0 16.0 L-5.0 5.0 L-16.0 0 L-5.0 -5.0 Z" fill="#3ee0ff" stroke="#ffffff" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(156, 38) rotate(${r1}) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(42, 42) rotate(${r2}) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12510,11 +11878,13 @@ const PARTNERS = [
         if (st === 'done') {
           const sc1 = 0.65 + 0.55 * Math.abs(Math.sin(t * 5.0));
           const sc2 = 0.65 + 0.55 * Math.abs(Math.cos(t * 5.0));
-          r.fx.innerHTML = `
-            <g transform="translate(34, 42) scale(${sc1.toFixed(2)})"><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe2ab" stroke="#223760" stroke-width="2.2" paint-order="stroke"/></g>
-            <g transform="translate(166, 152) scale(${sc2.toFixed(2)})"><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#223760" stroke-width="2.0" paint-order="stroke"/></g>`;
+          const fx = effectNodes(r.fx, `
+            <g><path d="M0 -13 L4.1 -4.1 L13 0 L4.1 4.1 L0 13 L-4.1 4.1 L-13 0 L-4.1 -4.1 Z" fill="#ffe2ab" stroke="#223760" stroke-width="2.2" paint-order="stroke"/></g>
+            <g><path d="M0 -11 L3.5 -3.5 L11 0 L3.5 3.5 L0 11 L-3.5 3.5 L-11 0 L-3.5 -3.5 Z" fill="#ffffff" stroke="#223760" stroke-width="2.0" paint-order="stroke"/></g>`);
+          fx[0].setAttribute('transform', `translate(34, 42) scale(${sc1.toFixed(2)})`);
+          fx[1].setAttribute('transform', `translate(166, 152) scale(${sc2.toFixed(2)})`);
         } else {
-          r.fx.innerHTML = '';
+          clearEffect(r.fx);
         }
       }
     },
@@ -12581,6 +11951,8 @@ export function mapAgentEventToAvatarState(event) {
 
 let uidSeq = 1;
 let sharedRafId = null;
+let sharedDue = Infinity;
+let sharedScheduler = null;
 let sharedVisibilityBound = false;
 let sharedFocusBound = false;
 const activeDrivers = new Set();
@@ -12603,7 +11975,6 @@ function toIntervalMs(rate) {
 function wrapRigElement(el) {
   if (!el) return el;
   const attrCache = Object.create(null);
-  let htmlCache = el.childNodes && el.childNodes.length === 0 ? '' : null;
   return {
     setAttribute(name, value) {
       const next = String(value);
@@ -12611,14 +11982,17 @@ function wrapRigElement(el) {
       attrCache[name] = next;
       el.setAttribute(name, next);
     },
-    get innerHTML() {
-      return el.innerHTML;
+    get children() {
+      return el.children;
+    },
+    get firstChild() {
+      return el.firstChild;
     },
     set innerHTML(value) {
-      const next = String(value);
-      if (htmlCache === next) return;
-      htmlCache = next;
-      el.innerHTML = next;
+      el.innerHTML = value;
+    },
+    replaceChildren() {
+      el.replaceChildren();
     },
   };
 }
@@ -12633,6 +12007,8 @@ function wrapRig(rig) {
 
 function runSharedTick(now) {
   sharedRafId = null;
+  sharedDue = Infinity;
+  sharedScheduler = null;
   const snapshot = Array.from(activeDrivers);
   for (const driver of snapshot) {
     if (!activeDrivers.has(driver)) continue;
@@ -12643,13 +12019,18 @@ function runSharedTick(now) {
 
 function syncSharedTicker() {
   if (typeof requestAnimationFrame === 'undefined') return;
-  let wantsFrame = false;
+  let due = Infinity;
+  let scheduler = null;
   let wantsVisibility = false;
   let wantsFocus = false;
   for (const driver of activeDrivers) {
     if (driver.needsVisibility()) wantsVisibility = true;
     if (driver.needsFocus()) wantsFocus = true;
-    if (driver.wantsFrame()) wantsFrame = true;
+    const next = driver.nextFrame();
+    if (next < due) {
+      due = next;
+      scheduler = driver.frameScheduler;
+    }
   }
   if (typeof document !== 'undefined') {
     if (wantsVisibility && !sharedVisibilityBound) {
@@ -12671,15 +12052,24 @@ function syncSharedTicker() {
       sharedFocusBound = false;
     }
   }
-  if (wantsFrame) {
-    if (sharedRafId === null) {
-      sharedRafId = requestAnimationFrame(runSharedTick);
-    }
-  } else if (sharedRafId !== null) {
-    if (typeof cancelAnimationFrame !== 'undefined') {
-      cancelAnimationFrame(sharedRafId);
-    }
+  if (due === sharedDue && scheduler === sharedScheduler) return;
+  if (sharedRafId !== null) {
+    if (sharedScheduler) sharedScheduler.cancel(sharedRafId);
+    else if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(sharedRafId);
     sharedRafId = null;
+  }
+  sharedDue = due;
+  sharedScheduler = scheduler;
+  if (due !== Infinity) {
+    sharedRafId = scheduler ? scheduler.requestAt(runSharedTick, due) : requestAnimationFrame(runSharedTick);
+  }
+}
+
+const initialClocks = Object.fromEntries(PARTNER_IDS.map((id, i) => [id, i * 0.42]));
+
+function pruneSlots(slots) {
+  for (let i = slots.length - 1; i >= 0; i--) {
+    if (!slots[i].host.isConnected) slots.splice(i, 1);
   }
 }
 
@@ -12688,6 +12078,7 @@ export function createCindyAvatarHub(options = {}) {
     parallax = true,
     pauseWhenHidden = true,
     pauseIdleWhenUnfocused = false,
+    frameScheduler = null,
     fps = 24,
     idleFps = 12,
     defaultState = 'idle',
@@ -12703,13 +12094,12 @@ export function createCindyAvatarHub(options = {}) {
   let mouseX = 0;
   let mouseY = 0;
 
-  const states = Object.fromEntries(PARTNER_IDS.map(id => [id, defaultState]));
-  const animState = Object.fromEntries(PARTNER_IDS.map(id => [id, PARTNER_MAP[id].initPuppetState()]));
-  const clocks = Object.fromEntries(PARTNER_IDS.map((id, i) => [id, i * 0.42]));
-  const pokes = Object.fromEntries(PARTNER_IDS.map(id => [id, 0]));
+  const states = Object.create(null);
+  const animState = Object.create(null);
+  const clocks = Object.create(null);
+  const pokes = Object.create(null);
   const settleTimers = {};
-  const liveSlots = Object.fromEntries(PARTNER_IDS.map(id => [id, []]));
-  const calmSlots = [];
+  const mounted = new Map();
   const listeners = new Set();
 
   function notify(pid) {
@@ -12739,125 +12129,88 @@ export function createCindyAvatarHub(options = {}) {
 
   syncPointerListener();
 
-  function hasMountedSlots() {
-    if (calmSlots.length > 0) return true;
-    for (const pid of PARTNER_IDS) {
-      if (liveSlots[pid].length > 0) return true;
-    }
-    return false;
-  }
-
   function hasActiveNonIdleSlot() {
-    for (const pid of PARTNER_IDS) {
-      if (liveSlots[pid].length === 0) continue;
-      if ((states[pid] || 'idle') !== 'idle' || pokes[pid] > 0) return true;
+    for (const [pid, slots] of mounted) {
+      if (slots.live.length && (states[pid] !== 'idle' || pokes[pid] > 0)) return true;
     }
     return false;
-  }
-
-  function pruneDisconnected() {
-    for (const pid of PARTNER_IDS) {
-      const list = liveSlots[pid];
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (!list[i].host || !list[i].host.isConnected) list.splice(i, 1);
-      }
-    }
-    for (let i = calmSlots.length - 1; i >= 0; i--) {
-      if (!calmSlots[i].host || !calmSlots[i].host.isConnected) calmSlots.splice(i, 1);
-    }
   }
 
   const driver = {
+    frameScheduler,
     needsVisibility() {
-      return !destroyed && pauseWhenHidden && hasMountedSlots();
+      return !destroyed && pauseWhenHidden && mounted.size > 0;
     },
     needsFocus() {
-      return !destroyed && pauseIdleWhenUnfocused && hasMountedSlots();
+      return !destroyed && pauseIdleWhenUnfocused && mounted.size > 0;
     },
-    wantsFrame() {
-      if (destroyed || !hasMountedSlots()) return false;
-      if (pauseWhenHidden && isDocHidden()) {
+    nextFrame() {
+      if (destroyed || !mounted.size) return Infinity;
+      const active = hasActiveNonIdleSlot();
+      if ((pauseWhenHidden && isDocHidden()) || (pauseIdleWhenUnfocused && !active && !isDocFocused())) {
         lastTs = null;
         lastRenderTs = null;
-        return false;
+        return Infinity;
       }
-      if (pauseIdleWhenUnfocused && !isDocFocused() && !hasActiveNonIdleSlot()) {
-        lastTs = null;
-        lastRenderTs = null;
-        return false;
-      }
-      return true;
+      if (forceRender || lastRenderTs === null) return 0;
+      return lastRenderTs + (active ? activeIntervalMs : idleIntervalMs);
     },
     step(now) {
       if (destroyed) {
         activeDrivers.delete(driver);
         return;
       }
-      if (pauseWhenHidden && isDocHidden()) {
-        lastTs = null;
-        lastRenderTs = null;
-        return;
+      for (const [pid, slots] of mounted) {
+        pruneSlots(slots.live);
+        pruneSlots(slots.calm);
+        if (!slots.live.length && !slots.calm.length) mounted.delete(pid);
       }
-      pruneDisconnected();
-      if (!hasMountedSlots()) {
-        lastTs = null;
-        lastRenderTs = null;
+      if (!mounted.size) {
         activeDrivers.delete(driver);
         return;
       }
-      const active = hasActiveNonIdleSlot();
-      if (pauseIdleWhenUnfocused && !isDocFocused() && !active) {
-        lastTs = null;
-        lastRenderTs = null;
+      const due = driver.nextFrame();
+      if (now + 0.001 < due) return;
+      const intervalMs = hasActiveNonIdleSlot() ? activeIntervalMs : idleIntervalMs;
+      if (!forceRender && intervalMs > 0 && lastRenderTs === null) {
+        lastTs = now;
+        lastRenderTs = now;
         return;
       }
-      const intervalMs = active ? activeIntervalMs : idleIntervalMs;
-      if (!forceRender && intervalMs > 0) {
-        if (lastRenderTs === null) {
-          lastTs = now;
-          lastRenderTs = now;
-          return;
-        }
-        if (now >= lastRenderTs && now - lastRenderTs < intervalMs - 1) {
-          return;
-        }
-      }
       forceRender = false;
-      const dt = lastTs === null ? 0.016 : Math.min(0.1, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = lastTs === null ? 0.016 : Math.min(0.12, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      lastRenderTs = now;
+      lastRenderTs = due > 0 && now - due < intervalMs ? due : now;
 
       const mx = parallaxEnabled ? mouseX : 0;
       const my = parallaxEnabled ? mouseY : 0;
 
-      for (const pid of PARTNER_IDS) {
-        const slots = liveSlots[pid];
+      for (const [pid, slots] of mounted) {
         if (pokes[pid] > 0) pokes[pid] = Math.max(0, pokes[pid] - dt * 1.6);
-        const st = states[pid] || 'idle';
+        const st = states[pid];
         clocks[pid] += dt * (TEMPO_SCALE[st]?.[pid] ?? 1.0);
-        if (slots.length > 0) {
+        if (slots.live.length) {
           PARTNER_MAP[pid].updatePuppet({
             id: pid,
             state: st,
             poke: pokes[pid],
             mouseX: mx,
             mouseY: my,
-            rigs: slots.map(s => s.rig),
+            rigs: slots.live.map(s => s.rig),
             anim: animState[pid],
           }, clocks[pid], dt);
         }
-      }
-
-      for (const item of calmSlots) {
-        PARTNER_MAP[item.pid].updatePuppet({
-          id: item.pid,
-          state: 'idle',
-          poke: 0,
-          mouseX: mx * 0.5,
-          mouseY: my * 0.5,
-          rigs: [item.rig],
-          anim: item.anim,
-        }, clocks[item.pid], dt);
+        for (const item of slots.calm) {
+          PARTNER_MAP[pid].updatePuppet({
+            id: pid,
+            state: 'idle',
+            poke: 0,
+            mouseX: mx * 0.5,
+            mouseY: my * 0.5,
+            rigs: [item.rig],
+            anim: item.anim,
+          }, clocks[pid], dt);
+        }
       }
     },
   };
@@ -12865,7 +12218,7 @@ export function createCindyAvatarHub(options = {}) {
   function ensureRunning(immediate = false) {
     if (destroyed) return;
     if (immediate) forceRender = true;
-    if (!hasMountedSlots()) {
+    if (!mounted.size) {
       activeDrivers.delete(driver);
       syncSharedTicker();
       return;
@@ -12890,7 +12243,7 @@ export function createCindyAvatarHub(options = {}) {
     }
     states[pid] = valid;
     if (opts.poke !== false && valid !== 'idle') {
-      pokes[pid] = Math.max(pokes[pid], 0.45);
+      pokes[pid] = Math.max(pokes[pid] ?? 0, 0.45);
     }
     if (opts.settleMs && opts.settleMs > 0) {
       settleTimers[pid] = setTimeout(() => {
@@ -12915,12 +12268,12 @@ export function createCindyAvatarHub(options = {}) {
 
   function poke(partnerId, strength = 1.0) {
     const pid = normalizePartnerId(partnerId);
-    pokes[pid] = Math.max(pokes[pid], Math.min(1.0, Math.max(0.1, strength)));
+    pokes[pid] = Math.max(pokes[pid] ?? 0, Math.min(1.0, Math.max(0.1, strength)));
     ensureRunning(true);
   }
 
   function pokeAll(strength = 1.0) {
-    for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid], strength);
+    for (const pid of PARTNER_IDS) pokes[pid] = Math.max(pokes[pid] ?? 0, strength);
     ensureRunning(true);
   }
 
@@ -12938,19 +12291,15 @@ export function createCindyAvatarHub(options = {}) {
         clickHandler = null;
       }
       if (!slotRecord) return;
-      if (mode === 'calm') {
-        const idx = calmSlots.indexOf(slotRecord);
-        if (idx !== -1) calmSlots.splice(idx, 1);
-      } else {
-        const list = liveSlots[currentPid];
+      const slots = mounted.get(currentPid);
+      if (slots) {
+        const list = slots[mode];
         const idx = list.indexOf(slotRecord);
         if (idx !== -1) list.splice(idx, 1);
+        if (!slots.live.length && !slots.calm.length) mounted.delete(currentPid);
       }
       slotRecord = null;
-      if (!hasMountedSlots()) {
-        activeDrivers.delete(driver);
-        syncSharedTicker();
-      }
+      ensureRunning();
     }
 
     function attach(pid) {
@@ -12971,13 +12320,13 @@ export function createCindyAvatarHub(options = {}) {
         hostEl.style.height = px;
       }
       const rig = wrapRig(p.bindRig(hostEl));
-      if (mode === 'calm') {
-        slotRecord = { pid: currentPid, host: hostEl, rig, anim: p.initPuppetState() };
-        calmSlots.push(slotRecord);
-      } else {
-        slotRecord = { pid: currentPid, host: hostEl, rig };
-        liveSlots[currentPid].push(slotRecord);
-      }
+      states[currentPid] ??= defaultState;
+      clocks[currentPid] ??= initialClocks[currentPid];
+      pokes[currentPid] ??= 0;
+      const anim = mode === 'calm' ? p.initPuppetState() : (animState[currentPid] ??= p.initPuppetState());
+      slotRecord = { host: hostEl, rig, anim };
+      if (!mounted.has(currentPid)) mounted.set(currentPid, { live: [], calm: [] });
+      mounted.get(currentPid)[mode].push(slotRecord);
       if (pokeOnClick) {
         hostEl.style.cursor = 'pointer';
         clickHandler = () => poke(currentPid, 1.0);
@@ -12990,7 +12339,7 @@ export function createCindyAvatarHub(options = {}) {
         mouseX: 0,
         mouseY: 0,
         rigs: [rig],
-        anim: mode === 'calm' ? slotRecord.anim : animState[currentPid],
+        anim,
       }, clocks[currentPid], 0.016);
       lastTs = null;
       lastRenderTs = null;
@@ -13023,7 +12372,7 @@ export function createCindyAvatarHub(options = {}) {
   return {
     mount,
     setState,
-    getState: (pid) => states[normalizePartnerId(pid)] || 'idle',
+    getState: (pid) => states[normalizePartnerId(pid)] ?? defaultState,
     dispatchEvent,
     poke,
     pokeAll,
@@ -13045,8 +12394,7 @@ export function createCindyAvatarHub(options = {}) {
         delete settleTimers[k];
       }
       syncPointerListener();
-      for (const pid of PARTNER_IDS) liveSlots[pid].length = 0;
-      calmSlots.length = 0;
+      mounted.clear();
       listeners.clear();
     },
   };

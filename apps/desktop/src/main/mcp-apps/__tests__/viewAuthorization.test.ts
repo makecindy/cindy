@@ -2055,6 +2055,41 @@ it.each(withRetentionModes([{ caller: 'renderer:1', limit: 16 }, { caller: 'devi
   },
 );
 
+it.each(retentionModes)('evicts the least recently used retained view when the foreground asks for a slot (v2=$retentionV2)', async ({ retentionV2 }) => {
+  const caller = 'renderer:1';
+  const sessionId = 'task';
+  const disposeDocument = vi.fn();
+  const f = await fixture(caller, true, undefined, { uninitialized: true, retentionV2, disposeDocument });
+  const open = (id: string) => f.host.open(caller, sessionId, id, {});
+  const older = await open('older-interaction');
+  for (let index = 2; index < 16; index++) await open(String(index));
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  vi.useFakeTimers();
+  const since = Date.now();
+  const observeRelease = vi.fn();
+  for (const [viewId, lastInteractionAt] of [[f.viewId, since - 1], [older.viewId, since - 10]] as const) {
+    await f.host.setSuspended(caller, sessionId, viewId, true);
+    void f.host.waitForRetentionRelease(caller, sessionId, viewId, since, false, lastInteractionAt)
+      .then(evicted => observeRelease(viewId, evicted));
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).not.toHaveBeenCalled();
+
+  const stop = f.host.requestRetainedViewSlot(caller);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observeRelease).toHaveBeenCalledExactlyOnceWith(older.viewId, true);
+  expect(disposeDocument).not.toHaveBeenCalled();
+  await expect(open('foreground')).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+
+  await f.host.teardown(caller, sessionId, older.viewId);
+  expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(older.viewId);
+  await expect(open('foreground')).resolves.toHaveProperty('viewId');
+  await f.host.setSuspended(caller, sessionId, f.viewId, false);
+  expect(observeRelease.mock.calls).toEqual([[older.viewId, true], [f.viewId, false]]);
+  stop();
+});
+
 it.each(withRetentionModes(['reply', 'timeout', 'owner switch'].map(ending => ({ ending }))))(
   'matches saved drafts and actual disposal during retained close with $ending (v2=$retentionV2)', async ({ ending, retentionV2 }) => {
   let visible = true;

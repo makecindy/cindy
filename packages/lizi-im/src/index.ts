@@ -227,6 +227,8 @@ export {
   decodeLaneUserId as decodeDingTalkLaneUserId,
   encodeLaneUserId as encodeDingTalkLaneUserId,
 } from './dingtalk/codec.js';
+export { DEFAULT_DINGTALK_CARD_TEMPLATES } from './dingtalk/cards.js';
+export type { DingTalkCardTemplates } from './dingtalk/cards.js';
 
 export type {
   IdentityKey,

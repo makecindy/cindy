@@ -23,12 +23,23 @@ export function isMcpAppSandboxNotification(message: AppRpc): message is McpAppS
 }
 
 export const mcpAppSandboxCommand = {
+  composerPet: 'cindy:composer-pet',
   colorScheme: 'cindy:sandbox-color-scheme',
   windowPaused: 'cindy:sandbox-window-paused',
   closeRetained: 'cindy:sandbox-close-retained',
 } as const;
 
 export type McpAppSandboxCommand =
+  | { type: typeof mcpAppSandboxCommand.composerPet; version: 1; event: Record<string, unknown> }
   | { type: typeof mcpAppSandboxCommand.colorScheme; scheme: 'light' | 'dark' }
   | { type: typeof mcpAppSandboxCommand.windowPaused; paused: boolean }
   | { type: typeof mcpAppSandboxCommand.closeRetained };
+
+export const mcpAppSandboxPetNotice = {
+  position: 'cindy:pet-position',
+  visibility: 'cindy:pet-visibility',
+} as const;
+
+export type McpAppSandboxPetNotification =
+  | { type: typeof mcpAppSandboxPetNotice.position; left: number; lift: number; settled?: boolean }
+  | { type: typeof mcpAppSandboxPetNotice.visibility; visible: boolean };

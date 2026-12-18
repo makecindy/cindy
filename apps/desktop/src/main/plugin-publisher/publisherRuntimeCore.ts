@@ -12,7 +12,7 @@ import type { PluginPublisherApiCore, PluginPublisherApiDeps } from './apiCore.j
 import type { createPutLocalFile } from './putObjectCore.js';
 import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
 import { loadPublisherAudienceContext } from './audienceContext.js';
-import { PluginPublisherConfirmBridge } from './confirmBridge.js';
+import { PluginPublisherConfirmBridge, type MobileConfirmTarget } from './confirmBridge.js';
 import {
   createPluginPublisherOrchestrator,
   type PluginPublisherOrchestrator,
@@ -254,6 +254,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
     requester: PublisherRequester | null = null,
     sourceBinding?: PluginPublisherSourceBinding,
     audienceHint?: PublisherAudienceHint,
+    task?: { isCurrent(): boolean; mobile(owner: DataOwnerPushStamp): MobileConfirmTarget },
   ) {
     const identity = currentPublisherIdentity();
     if (!identity) {
@@ -264,6 +265,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
       ...(sourceBinding ? { sourceBinding } : {}),
       ...(audienceHint ? { audienceHint } : {}),
       confirm: (facts, signal, audience) => {
+        if (task && !task.isCurrent()) return Promise.resolve({ confirmed: false });
         const ownerStamp = ports.ownerStamp();
         const requesterId = requester && requester.isLive() ? requester.id : 0;
         if (requester && requester.isLive()) trackPublisherConfirmRequester(requester);
@@ -282,6 +284,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
           },
           signal,
           audience,
+          task?.mobile(ownerStamp),
         );
       },
     });
@@ -292,6 +295,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
     expected: ContributionInstallationBinding | undefined,
     requester: PublisherRequester,
     scope?: PublisherRuntimeScope,
+    progress?: (progress: PluginPublisherProgress) => void,
   ) {
     scope?.assertCurrent();
     const captured = captureInstalledPublisher({
@@ -315,7 +319,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
         entry.pinned = true;
         return entry.filePath;
       },
-      start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
+      start: (file, binding) => startPluginPublish(file, requester, { ...binding, ...(progress ? { onProgress: progress } : {}), network: installedPublishNetwork(assertCurrent, publisher, {
         fetch: ports.installed.fetch, pluginBaseUrl: ports.installed.pluginBaseUrl, authBaseUrl: ports.installed.authBaseUrl,
         clientVersion: () => ports.clientVersion(), ownerKey: () => ports.installed.organizationLease(),
         audience: publisherAudience(orgSlug), publisher: deps => ports.createApi(deps),

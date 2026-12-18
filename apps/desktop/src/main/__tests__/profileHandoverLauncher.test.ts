@@ -1,8 +1,9 @@
+import { profileWitnessScope } from '../profileHandoverRecoveryCore';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -22,8 +23,25 @@ import {
   validateManagedServe, runManagedCoordinator, waitForRetiringDesktop, type ProfileHandoverPorts,
 } from '../profileHandoverLauncher';
 
+const alias = vi.hoisted(() => ({ raw: '', actual: '' }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  function redirect<T extends (...args: never[]) => unknown>(fn: T) {
+    return new Proxy(fn, { apply(target, self, args) {
+      const path = args[0];
+      if (alias.raw && typeof path === 'string' && (path === alias.raw || path.startsWith(alias.raw + '/')))
+        args[0] = alias.actual + path.slice(alias.raw.length);
+      return Reflect.apply(target, self, args);
+    } });
+  }
+  return { ...fs, lstatSync: redirect(fs.lstatSync), realpathSync: new Proxy(fs.realpathSync, {
+    get(target, key) { return key === 'native' ? redirect(target.native) : Reflect.get(target, key); },
+  }) };
+});
+
 const dispose: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
+  alias.raw = alias.actual = '';
   vi.useRealTimers();
   for (const close of dispose.splice(0).reverse()) await close();
 });
@@ -642,4 +660,80 @@ posix.each(['bad-proof', 'busy-http', 'busy-lock', 'corrupt-endpoint'] as const)
   });
   expect(outcome).toBe(mode === 'busy-http' || mode === 'busy-lock' ? 'BUSY' : 'VERIFY');
   expect(starts).toBe(0);
+});
+
+async function windowsAlias() {
+  const f = await fixture('win32');
+  const input = f.ports.current();
+  alias.actual = input.appData;
+  alias.raw = input.appData.replace(/handover-[^/]+$/, 'RUNNER~1');
+  const source = linuxCutoverPaths(alias.raw, input.region).source;
+  expect(source).not.toBe(f.source);
+  return { ...f, input, sourceAlias: source, fileAlias: join(source, 'handover-reboot.sqlite') };
+}
+
+posix('Windows profile alias publishes the physical transport receipt', async () => {
+  const f = await windowsAlias();
+  publishWindowsTransportClose(f.sourceAlias, f.input.boot, 'owner', 2, () => {});
+  expect(readManagedReceipt(f.file, true).transport.scope).toBe(cutoverScope(f.source));
+});
+
+posix('Windows profile alias reads the same single-link SQLite receipt', async () => {
+  const f = await windowsAlias();
+  publishWindowsTransportClose(f.source, f.input.boot, 'owner', 2, () => {});
+  expect(retirementFileIdentity(f.fileAlias, 1n, true)).toBe(retirementFileIdentity(f.file, 1n, true));
+  expect(readManagedReceipt(f.fileAlias, true)).toEqual(readManagedReceipt(f.file, true));
+});
+
+posix('Windows profile alias matches the Host reboot witness and binding', async () => {
+  const f = await windowsAlias();
+  const current = f.ports.current;
+  f.ports.current = () => ({ ...current(), source: f.sourceAlias });
+  expect(await f.launch()).toEqual({ stage: 'awaiting_system_reboot' });
+  expect(managedBinding(f.ports.current())).toBe(managedBinding(current()));
+  alias.raw = alias.actual.replace(/handover-([^/]+)$/, 'HANDOVER-$1');
+  f.ports.current = () => ({ ...current(), source: linuxCutoverPaths(alias.raw, f.input.region).source, appData: alias.raw });
+  expect(await f.launch()).toEqual({ stage: 'awaiting_system_reboot' });
+});
+
+posix('Windows profile alias cannot move to another root during publication', async () => {
+  const f = await windowsAlias();
+  const next = await fixture('win32');
+  let checks = 0;
+  expect(() => publishWindowsTransportClose(f.sourceAlias, f.input.boot, 'owner', 2, () => {
+    if (++checks === 3) alias.actual = next.state.appData;
+  })).toThrow();
+  expect(checks).toBe(3);
+  for (const path of [f.file, next.file]) expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+  publishWindowsTransportClose(next.source, next.state.boot, 'other', 3, () => {});
+  expect(() => managedBinding({ ...f.input, source: f.sourceAlias })).toThrow();
+});
+
+posix('Windows profile alias cannot retarget the managed lock', async () => {
+  const f = await windowsAlias();
+  const next = await fixture('win32');
+  const lock = acquireManagedLock({ ...f.input, source: f.sourceAlias, appData: alias.raw });
+  expect(lock).not.toBeNull();
+  try {
+    lock!.assertCurrent();
+    expect(acquireManagedLock(f.input)).toBeNull();
+    alias.actual = next.state.appData;
+    expect(() => lock!.assertCurrent()).toThrow();
+  } finally { lock?.release(); }
+});
+
+posix('Windows profile alias preserves a literal dev~1 and rejects a symbolic ancestor', async () => {
+  const f = await windowsAlias();
+  const literal = join(f.source, 'dev~1');
+  mkdirSync(literal);
+  publishWindowsTransportClose(literal, f.input.boot, 'owner', 2, () => {});
+  const link = join(f.source, 'linked');
+  symlinkSync(literal, link);
+  expect(readManagedReceipt(join(literal, 'handover-reboot.sqlite'), true).transport.owner).toBe('owner');
+  expect(() => readManagedReceipt(join(link, 'handover-reboot.sqlite'), true)).toThrow();
+});
+
+posix('Windows profile alias has one recovery scope across spellings', async () => {
+  const f = await windowsAlias();
+  expect(profileWitnessScope(f.sourceAlias, 'win32')).toBe(profileWitnessScope(f.source, 'win32'));
 });

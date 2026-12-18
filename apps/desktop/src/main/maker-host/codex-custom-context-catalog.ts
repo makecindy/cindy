@@ -393,7 +393,13 @@ async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string | 
   }
 }
 
-async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
+async function catalogWithModels(
+  base: CodexModelCatalog,
+  bundled: CodexModelCatalog,
+  modelIds: readonly string[],
+  binaryPath: string,
+  options?: { allowFallbackApplyPatch?: boolean },
+): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
     if (base.models.some(model => model.slug === modelId)) continue;
@@ -406,9 +412,18 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
       instructions = await readVerifiedFallbackPrompt(binaryPath);
       if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
     }
-    base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };
+    const fallback = nativeCodexFallbackModel(modelId, instructions);
+    const descriptor = options?.allowFallbackApplyPatch
+      ? { ...fallback, apply_patch_tool_type: 'freeform' }
+      : fallback;
+    base = { ...base, models: [...base.models, descriptor] };
   }
   return base;
+}
+
+export async function prepareCodexAccountReadCatalog(userDataDir: string): Promise<string[]> {
+  const content = JSON.stringify({ models: [nativeCodexFallbackModel('cindy-account-probe', '')] });
+  return buildCodexModelCatalogSpawnArgs(await persistCatalog(userDataDir, content));
 }
 
 export async function prepareCodexGuestModelCatalog(params: {
@@ -432,6 +447,7 @@ export async function prepareCodexCustomContextCatalog(params: {
   modelIds?: readonly string[];
   declareFastMode?: boolean;
   declareUltrafastMode?: boolean;
+  allowFallbackApplyPatch?: boolean;
   resolveContextWindow?: (modelId: string) => number | null;
   resolveCompactionPct?: (modelId: string) => number | null;
   baseCatalog?: unknown;
@@ -440,7 +456,13 @@ export async function prepareCodexCustomContextCatalog(params: {
   let base = params.baseCatalog === undefined
     ? bundled
     : normalizeNativeCatalog(parseCodexModelCatalog(JSON.stringify(params.baseCatalog)));
-  base = await catalogWithModels(base, bundled, [params.modelId, ...(params.modelIds ?? [])], params.binaryPath);
+  base = await catalogWithModels(
+    base,
+    bundled,
+    [params.modelId, ...(params.modelIds ?? [])],
+    params.binaryPath,
+    { allowFallbackApplyPatch: params.allowFallbackApplyPatch ?? true },
+  );
   const patched = params.contextWindow === undefined
     ? base
     : patchCodexModelMaxContextWindow(base, params.modelId, params.contextWindow);

@@ -33,16 +33,16 @@ export function AnimatedCompanionPortrait({
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const previousState = useRef<CompanionAvatarState | null>(null);
   const [binding, setBinding] = useState<PortraitBinding | null>(null);
-  const [inView, setInView] = useState(true);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const windowShown = useWindowShown();
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => setInView(entries.some((entry) => entry.isIntersecting)),
-      { rootMargin: '128px 0px' },
-    );
+    const observer = new IntersectionObserver((entries) => {
+      const latest = entries.at(-1);
+      if (latest) setInView(latest.isIntersecting);
+    });
     observer.observe(host);
     return () => observer.disconnect();
   }, []);
@@ -58,10 +58,15 @@ export function AnimatedCompanionPortrait({
         const host = hostRef.current;
         const partnerId = portraitPartnerId(sdk, portraitIndex);
         if (!active || !host || !partnerId) return;
+        const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+        const stage = document.createElement('span');
+        stage.style.display = 'contents';
+        root.append(stage);
         const hub = acquireCompanionPortraitHub(sdk, ownerKey);
-        const handle = hub.mount(host, partnerId, { mode: 'live', pokeOnClick });
+        const handle = hub.mount(stage, partnerId, { mode: 'live', pokeOnClick });
         release = () => {
           handle.unmount();
+          stage.remove();
           releaseCompanionPortraitHub(ownerKey);
         };
         setBinding({ hub, partnerId });

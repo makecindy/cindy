@@ -144,9 +144,12 @@ it.each([
   vi.advanceTimersByTime(keepMs - 501);
   expect(onClose).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
+  const closeKind = hidden ? 'retained' : 'ordinary';
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, closeKind);
+
   scheduler.finishRetention(tag, 'host-eviction');
   vi.advanceTimersByTime(60_000);
-  expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, hidden ? 'retained' : 'ordinary');
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(tag, closeKind);
 });
 
 it('shares two window positions with custom MCP and closes in interaction and timer order', () => {
@@ -191,11 +194,16 @@ it.each([
   scheduler.finishRetention({ ...current, mount: {} }, 'host-eviction');
   vi.advanceTimersByTime(29_000);
   expect(onClose).not.toHaveBeenCalled();
-  for (const event of events) {
+  const [firstEvent, ...lateEvents] = events;
+  const deliver = (event: typeof events[number]) => {
     if (event === 'timer') vi.advanceTimersByTime(1_000);
     else scheduler.finishRetention(current, event);
-  }
-  expect(onClose).toHaveBeenCalledExactlyOnceWith(current,
-    events[0] === 'hidden-activity' || events[0] === 'host-unavailable' ? 'ordinary' : 'retained');
+  };
+  const closeKind = firstEvent === 'hidden-activity' || firstEvent === 'host-unavailable' ? 'ordinary' : 'retained';
+  deliver(firstEvent);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(current, closeKind);
+
+  lateEvents.forEach(deliver);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(current, closeKind);
   expect(scheduler.observe(current, hidden, 0).entry).toBeUndefined();
 });

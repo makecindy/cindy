@@ -102,7 +102,11 @@
     "removeTitle": "Remover título",
     "managersOnlyTopicNotice": "Apenas o dono do grupo e os administradores podem criar novos tópicos. Abra um tópico existente para responder.",
     "newTopic": "Novo tópico",
-    "closeNewTopic": "Fechar editor de tópico"
+    "closeNewTopic": "Fechar editor de tópico",
+    "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
+    "slowmodeTopicActive": "Modo lento: 1 novo tópico a cada {{duration}}",
+    "slowmodeCooldown": "Modo lento · aguarde {{duration}} para enviar",
+    "slowmodeTopicCooldown": "Modo lento · aguarde {{duration}} para criar um tópico"
   },
   "timeline": {
     "newMessages_one": "{{count}} nova mensagem",
@@ -396,7 +400,18 @@
     "topicPostPermission": "Quem pode criar novos tópicos",
     "topicPostPermissionAll": "Todos os membros",
     "topicPostPermissionManagers": "Apenas dono do grupo e administradores",
-    "replyModeTopicAllNote": "No modo tópicos, a resposta automática vale apenas para novos tópicos no feed principal. Respostas dentro de um tópico ainda exigem @menção ou citação."
+    "replyModeTopicAllNote": "No modo tópicos, a resposta automática vale apenas para novos tópicos no feed principal. Respostas dentro de um tópico ainda exigem @menção ou citação.",
+    "slowmodeSection": "Modo lento",
+    "slowmodeOff": "Desativado",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalo de mensagens",
+    "messageSlowmodeHint": "Espera mínima entre mensagens para membros. Dono do grupo, admins e amigos estão isentos.",
+    "topicPostSlowmode": "Intervalo de novos tópicos",
+    "topicPostSlowmodeHint": "Espera mínima para novos tópicos e respostas. Dono do grupo, admins e amigos estão isentos.",
+    "topicReplySlowmode": "Intervalo de respostas em tópicos",
+    "topicReplySlowmodeHint": "Espera mínima entre respostas em tópicos. Dono do grupo, admins e amigos estão isentos."
   },
   "errors": {
     "memberLimit": "Uma conversa em grupo precisa de 2 a 6 amigos",
@@ -430,7 +445,10 @@
     "topicPostForbidden": "Apenas o dono do grupo e os administradores podem criar novos tópicos.",
     "threadShareForbidden": "Compartilhar respostas no feed principal não está disponível no modo tópicos.",
     "topicRootDeleted": "Este tópico foi excluído e não aceita mais respostas.",
-    "messageDeleteForbidden": "Você não tem permissão para excluir esta mensagem."
+    "messageDeleteForbidden": "Você não tem permissão para excluir esta mensagem.",
+    "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo terminar antes de enviar novamente.",
+    "topicLocked": "Este tópico está bloqueado e não aceita mais respostas.",
+    "topicLockForbidden": "Apenas o dono do grupo ou admins podem bloquear ou desbloquear tópicos."
   },
   "followUp": {
     "next": "Plano · Próxima etapa",
@@ -564,7 +582,14 @@
     "deleteMessageBody": "Esta mensagem será removida permanentemente para todos no grupo.",
     "deleteTopicTitle": "Excluir este tópico?",
     "deleteTopicMessage": "O tópico original será removido permanentemente. As respostas existentes ficarão somente leitura.",
-    "deleteMessageConfirm": "Excluir"
+    "deleteMessageConfirm": "Excluir",
+    "lockTopic": "Bloquear tópico",
+    "unlockTopic": "Desbloquear tópico",
+    "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+    "chatModeSwitchedToTopic": "O modo tópico começa aqui",
+    "chatModeSwitchedToStandard": "O chat padrão continua aqui",
+    "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para o chat padrão"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -820,7 +845,10 @@
     "loadReactorsFailed": "Não foi possível carregar quem reagiu",
     "unknownMember": "Membro",
     "you": "Você",
-    "formerMember": "Ex-membro"
+    "formerMember": "Ex-membro",
+    "remaining_many": "e mais {{count}} pessoas",
+    "remaining_one": "e mais {{count}} pessoa",
+    "remaining_other": "e mais {{count}} pessoas"
   },
   "failureHint": {
     "title": "Respostas com falha",
@@ -831,6 +859,8 @@
   "topicCard": {
     "replyTopic": "Responder ao tópico",
     "expand": "Expandir",
-    "collapse": "Recolher"
+    "collapse": "Recolher",
+    "lockedBadge": "Bloqueado",
+    "viewTopic": "Ver tópico"
   }
 }

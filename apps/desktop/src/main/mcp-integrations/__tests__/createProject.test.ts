@@ -1,4 +1,4 @@
-import { mkdir, realpath, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,11 @@ const h = vi.hoisted(() => ({
   dialogueRoot: '',
   historicalRoots: [] as string[],
   inaccessibleRoots: {} as Record<string, string>,
+  duringValidation: undefined as ((directory: string) => Promise<void>) | undefined,
   owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+  ownerRoot: '',
+  profile: '',
+  visibilityReady: true,
   boundary: false,
   ready: true,
   query: vi.fn(),
@@ -35,6 +39,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     realpath: async (target: Parameters<typeof actual.realpath>[0]) => {
+      await h.duringValidation?.(String(target));
       const code = h.inaccessibleRoots[path.normalize(String(target))];
       if (code) throw Object.assign(new Error('workspace unavailable'), { code });
       return actual.realpath(target);
@@ -58,6 +63,7 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ ...h.owner }),
   isAppSessionBoundaryPending: () => h.boundary,
 }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => h.profile }));
 vi.mock('../../localDb/client/current.js', async () => {
   const { botSessionLinks } = await import('../../localDb/schema.js');
   const client = {
@@ -94,11 +100,14 @@ vi.mock('../../sidebarSettingsStoreCore.js', () => ({
   restoreLocalProjectVisibility: h.restore,
   setLocalProjectHidden: h.visibility,
   loadSidebarSettingsSnapshot: () => ({ ...h.owner, hiddenProjectKeys: h.hiddenKeys }),
+  inspectSidebarHiddenProjectKeys: () => h.visibilityReady ? h.hiddenKeys : null,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../projects-root-settings.js', () => ({ readProjectsRootDirectory: () => h.projectsRoot }));
 
 import { projectForNewTask, validateGroupProjectDir } from '../projectManagementCore.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import { recoverWorkspaceMovesAtStartup, requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
 import { createProject } from '../createProject.js';
 import { listProjects, renameProject, removeProject, resolveSessionProject, readCurrentSessionProject } from '../projectManagement.js';
 
@@ -111,6 +120,10 @@ describe('createProject', () => {
     h.historicalRoots = [];
     h.inaccessibleRoots = {};
     h.owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    h.profile = directory;
+    h.ownerRoot = ownerScopedPath(directory, h.owner.dataOwnerId);
+    h.visibilityReady = true;
+    h.duringValidation = undefined;
     h.boundary = false;
     h.ready = true;
     h.query.mockResolvedValue([{ id: 'caller', remoteHostId: null }]);
@@ -244,6 +257,112 @@ describe('createProject', () => {
     h.botLinks.mockResolvedValue([{ botId: 'bot-1', role: 'canonical' }]);
     expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: home });
     h.botLinks.mockResolvedValue([{ botId: 'bot-1', role: 'group' }]);
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
+  });
+
+  async function restartAfterMoveRequest() {
+    const journal = path.join(h.ownerRoot, 'workspace-migrations');
+    const file = path.join(journal, (await readdir(journal)).find(name => name.endsWith('.json'))!);
+    const receipt = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...receipt, processToken: 'previous-process', pid: 2147483000 }));
+    await recoverWorkspaceMovesAtStartup(h.ownerRoot, true);
+  }
+
+  async function movedBuddy() {
+    const botId = 'bot-1';
+    const home = path.join(h.ownerRoot, 'bots', botId, 'workspace');
+    const destination = path.join(directory, 'moved');
+    await mkdir(home, { recursive: true });
+    await requestWorkspaceMove(h.ownerRoot, botId, destination, () => {});
+    await restartAfterMoveRequest();
+    const target = (await realpath(home)).replaceAll('\\', '/');
+    expect(target).toBe(destination.replaceAll('\\', '/'));
+    const caller = { id: 'caller', source: 'bot', workspaceKind: 'dialogue', workingDir: home };
+    h.query.mockResolvedValue([caller]);
+    h.botLinks.mockResolvedValue([{ botId, role: 'canonical' }]);
+    h.registered = [{ path: target }];
+    return { home, target, caller, botId };
+  }
+
+  it('defaults a private handoff to the registered moved root, preserving explicit choices and the logical root', async () => {
+    const { home, target } = await movedBuddy();
+    const resolve = (options: { projectDir?: string | null; workingDir?: string } = {}) =>
+      resolveSessionProject({ callerSessionId: 'caller', ...options });
+    expect(await resolve()).toEqual({ ok: true, projectDir: target });
+    expect(await resolve({ projectDir: null })).toEqual({ ok: true, projectDir: null });
+    expect(await resolve({ workingDir: home })).toEqual({ ok: true, projectDir: null });
+    h.registered.push({ path: home });
+    expect(await resolve()).toEqual({ ok: true, projectDir: home });
+    expect(await resolve({ projectDir: target })).toEqual({ ok: true, projectDir: target });
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it('requires a matching local private caller and a unique visible workspace root', async () => {
+    const { caller, botId, target, home } = await movedBuddy();
+    const resolve = () => resolveSessionProject({ callerSessionId: 'caller' });
+    const independent = { ok: true, projectDir: null };
+    h.botLinks.mockResolvedValue([{ botId, role: 'group' }]);
+    expect(await resolve()).toEqual(independent);
+    h.botLinks.mockResolvedValue([{ botId: 'other', role: 'canonical' }]);
+    expect(await resolve()).toEqual(independent);
+    h.botLinks.mockResolvedValue([{ botId, role: 'canonical' }]);
+    h.query.mockResolvedValue([{ ...caller, source: 'desktop' }]);
+    expect(await resolve()).toEqual(independent);
+    h.query.mockResolvedValue([{ ...caller, remoteHostId: 'ssh' }]);
+    expect(await resolve()).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    h.query.mockResolvedValue([{ ...caller, workingDir: ownerScopedPath(directory, 'owner-b', 'bots', botId, 'workspace') }]);
+    expect(await resolve()).toEqual(independent);
+    h.query.mockResolvedValue([caller]);
+    h.visibilityReady = false;
+    expect(await resolve()).toEqual(independent);
+    h.visibilityReady = true;
+    h.hiddenKeys = [`local:${target}`];
+    expect(await resolve()).toEqual(independent);
+    h.hiddenKeys = [];
+    h.registered.push({ path: target + '/' });
+    expect(await resolve()).toEqual(independent);
+    h.registered = [{ path: path.dirname(target) }, { path: path.dirname(home) }];
+    expect(await resolve()).toEqual(independent);
+    expect(h.restore).not.toHaveBeenCalled();
+    expect(h.upsert).not.toHaveBeenCalled();
+  });
+
+  it.each(['account', 'junction'] as const)('rechecks the %s after validating the registered target', async change => {
+    const { home, target } = await movedBuddy();
+    h.duringValidation = async dir => {
+      if (dir !== target) return;
+      if (change === 'account') h.owner.ownerGeneration++;
+      else await unlink(home);
+    };
+    const result = await resolveSessionProject({ callerSessionId: 'caller' });
+    if (change === 'account') expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    else expect(result).toEqual({ ok: true, projectDir: null });
+  });
+
+  it('rejects replaced targets, redirected links and an unrecorded junction even when registered', async () => {
+    const { home, target } = await movedBuddy();
+    const resolve = () => resolveSessionProject({ callerSessionId: 'caller' });
+    const other = path.join(directory, 'other');
+    await rename(target, other);
+    await mkdir(target);
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+    await unlink(home);
+    await symlink(other, home, process.platform === 'win32' ? 'junction' : 'dir');
+    h.registered.push({ path: other });
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+    await rename(path.join(h.ownerRoot, 'workspace-migrations'), path.join(directory, 'saved'));
+    expect(await resolve()).toEqual({ ok: true, projectDir: null });
+  });
+
+  it('does not infer a project from the previous target while another move is pending or failed', async () => {
+    const { botId } = await movedBuddy();
+    const next = path.join(directory, 'next');
+    await requestWorkspaceMove(h.ownerRoot, botId, next, () => {});
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
+    await mkdir(next);
+    await restartAfterMoveRequest();
+    expect(await workspaceMoveStatus(h.ownerRoot, botId)).toMatchObject({ phase: 'failed', error: 'TARGET_EXISTS' });
     expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
   });
 

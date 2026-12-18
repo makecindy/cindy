@@ -563,7 +563,7 @@ function isKnownRuntimeIdentityRepair(
   );
 }
 
-function runtimeIdentityMatches(
+export function runtimeIdentityMatches(
   applied: MigrationRuntimeIdentity,
   canonical: MigrationRuntimeIdentity,
 ): boolean {

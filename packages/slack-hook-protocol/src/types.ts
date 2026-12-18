@@ -104,7 +104,25 @@ export interface TaskDispatchOptions {
   effort?: string | null;
 }
 
+export const DISCORD_EXTENDED_UPLOAD_FEATURE = 'discord-upload-25m-v1';
+export const DISCORD_STANDARD_UPLOAD_LIMIT = 20 * 1024 * 1024;
+export const ATTACHMENT_UPLOAD_FEATURE = 'attachment-upload-v1';
+export const MAX_ATTACHMENT_UPLOADS = 128;
+export const ATTACHMENT_LIMITS = {
+  telegram: 50 * 1024 * 1024,
+  discord: 25 * 1024 * 1024 - 1,
+  wecom: 50 * 1024 * 1024,
+  dingtalk: 20 * 1024 * 1024,
+  feishu: 30 * 1024 * 1024,
+  slack: 1_000_000_000,
+} as const;
+export const TELEGRAM_UPLOAD_FEATURE = 'telegram-upload-v1';
+export const TELEGRAM_UPLOAD_CHUNK = 1024 * 1024;
+export const TELEGRAM_UPLOAD_LIMIT = ATTACHMENT_LIMITS.telegram;
+
 export interface TaskAttachment {
+  telegramUploadId?: string;
+  attachmentUploadId?: string;
   name: string | null;
   mimeType: string;
   dataBase64: string;
@@ -308,7 +326,7 @@ export interface BindStatePayload {
   communications?: (BindStateEntry & { enabled: boolean })[];
 }
 
-export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord'] as const;
+export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const;
 export type HookProvider = (typeof HOOK_PROVIDERS)[number];
 
 export const PROVIDER_BIND_STATES = [
@@ -646,6 +664,10 @@ export const HOOK_FEATURE_PROVIDER_X = 'provider:x';
 export const HOOK_FEATURE_PROVIDER_FEISHU = 'provider:feishu';
 
 export const HOOK_FEATURE_PROVIDER_DISCORD = 'provider:discord';
+
+export const HOOK_FEATURE_PROVIDER_WECOM = 'provider:wecom';
+
+export const HOOK_FEATURE_PROVIDER_DINGTALK = 'provider:dingtalk';
 
 export const HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT = 'lifecycle-announcement-v1';
 

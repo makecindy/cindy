@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { MobilePluginPreview, readMobilePreview } from '../mobilePreview.js';
@@ -69,5 +70,41 @@ describe('mobile preview resource tunnel', () => {
       'http://localhost:1234/page',
       expect.objectContaining({ credentials: 'omit', redirect: 'manual' }),
     );
+  });
+});
+
+describe('conditional phone preview reads', () => {
+  const ghost = { manifest: { preview: { hosts: ['127.0.0.1'] } } } as InstalledGhost;
+  const url = 'http://127.0.0.1:8020/app.js';
+  const request = { url, offset: 0, revalidate: true, acceptGzip: true };
+
+  it('refreshes the same intent without re-sending unchanged scripts or mixing revisions', async () => {
+    const original = Buffer.from('const video = 1;'.repeat(6000));
+    let bytes = original;
+    const preview = new MobilePluginPreview(url, async () => ({
+      status: 200, mime: 'text/javascript', bytes, cacheable: true,
+    }));
+    const first = await preview.fetch(ghost, request, () => {});
+    expect(first.encoding).toBe('gzip');
+    expect(first.transferSize).toBeLessThan(49152);
+    expect(gunzipSync(Buffer.from(first.base64, 'base64'))).toEqual(original);
+    const conditional = { ...request, ifSha256: first.sha256 };
+    expect(await preview.fetch(ghost, conditional, () => {})).toMatchObject({ notModified: true, base64: '' });
+    bytes = Buffer.from('new content');
+    expect(await preview.fetch(ghost, conditional, () => {})).toMatchObject({ base64: bytes.toString('base64') });
+    await expect(preview.fetch(ghost, { url, revision: first.revision, offset: 1 }, () => {})).rejects.toThrow('PREVIEW_CHANGED');
+    await expect(preview.fetch(ghost, conditional, () => { throw new Error('closed'); })).rejects.toThrow('closed');
+  });
+
+  it('keeps no-store responses out of the phone cache and plain bytes for older callers', async () => {
+    const bytes = Buffer.alloc(78000, 45);
+    const preview = new MobilePluginPreview(url, async () => readMobilePreview(url, () => {}, async () =>
+      new Response(bytes, { headers: { 'content-type': 'text/javascript', 'cache-control': 'private, no-store' } })));
+    const first = await preview.fetch(ghost, request, () => {});
+    expect(first.sha256).toBeUndefined();
+    const legacy = await preview.fetch(ghost, { url, offset: 0 }, () => {});
+    expect(legacy.encoding).toBeUndefined();
+    expect(legacy.nextOffset).toBe(49152);
+    expect(Buffer.from(legacy.base64, 'base64')).toEqual(bytes.subarray(0, 49152));
   });
 });

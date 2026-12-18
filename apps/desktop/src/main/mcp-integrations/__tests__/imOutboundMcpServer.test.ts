@@ -6,14 +6,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { registerImOutboundBridge, unregisterImOutboundBridge, type ImOutboundBridge } from '../../hook-control/imOutboundBridge.js';
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
+import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
+import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
   encodeImTargetId,
   evaluateImOutboundCallerPolicy,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   ImOutboundError,
   inferMimeType,
   parseImTargetId,
@@ -58,6 +62,8 @@ describe('cindy_im caller authorization policy', () => {
       'discord-hook',
       'slack',
       'wecom',
+      'wecom-hook',
+      'dingtalk-hook',
       'dingtalk',
       'wechat',
       'imessage',
@@ -362,6 +368,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     remoteHostId?: string;
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
     adapter?: Partial<ImOutboundAdapter>;
+    peer?: PeerOutboundPort;
   } = {}) {
     let valid = true;
     const adapter: ImOutboundAdapter = {
@@ -483,6 +490,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       }),
       authorizeFile,
       adapter,
+      ...(options.peer ? { peer: options.peer } : {}),
     });
     const client = new Client({ name: 'cindy-im-test', version: '2.0.0' });
     const [tx, sx] = InMemoryTransport.createLinkedPair();
@@ -500,6 +508,34 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     };
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
+
+  it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
+    const h = await createHarness({
+      adapter: {
+        listTargets: async () => ({
+          targets: [],
+          channels: [
+            { channel: 'feishu', transport: 'personal', available: true, formatting: IM_CHANNEL_FORMATTING.feishu },
+            { channel: 'feishu', transport: 'official', available: true },
+            { channel: 'telegram', transport: 'official', available: true },
+            { channel: 'discord', transport: 'official', available: true },
+            { channel: 'feishu', transport: 'official', available: true, formatting: officialChannelFormatting('feishu', true) },
+            { channel: 'telegram', transport: 'official', available: true, formatting: officialChannelFormatting('telegram', true) },
+            { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true) },
+            { channel: 'discord', transport: 'personal', available: true },
+            { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true, 25 * 1024 ** 2 - 1) },
+            { channel: 'wecom', transport: 'personal', available: true },
+            { channel: 'wechat', transport: 'personal', available: true },
+            { channel: 'slack', transport: 'official', available: true },
+            { channel: 'slack', transport: 'personal', available: true },
+          ],
+        }),
+      },
+    });
+    const { body } = await h.call('list_targets');
+    expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
+      .toEqual([30, 20, 20, 8, 30, 50, 20, 25, 25, 50, null, 1_000_000_000 / (1024 * 1024), 20]);
+  });
 
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
     const h = await createHarness();
@@ -520,7 +556,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(listed.isError).toBe(false);
     expect(listed.body.targets).toHaveLength(1);
     expect(listed.body.targets[0].capabilities.sendPoll).toBe(true);
-    expect(listed.body.channels[0].formatting).toEqual(IM_CHANNEL_FORMATTING.telegram);
+    expect(listed.body.channels[0].formatting).toEqual({ ...IM_CHANNEL_FORMATTING.telegram, max_file_mb: 20 });
     expect(listed.body.channels[0].formatting.supports_tables).toBe(true);
 
     const targetId = 'official:telegram:bind-1:group:-100888';
@@ -614,6 +650,161 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const revoked = await h.call('list_targets');
     expect(revoked.isError).toBe(true);
     expect(revoked.body.errorCode).toBe('CALLER_CHANGED');
+  });
+
+  it('sends a large WeChat snapshot once and removes it after delivery', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-wechat-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'large.bin');
+    const length = 20 * 1024 ** 2 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    const connected = vi.spyOn(wechatIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'wx' });
+    const peer = vi.spyOn(wechatIm, 'getMostRecentPeerId').mockResolvedValue('peer');
+    let snapshot = '';
+    const send = vi.spyOn(wechatIm, 'sendFile').mockImplementation(async (_, temp) => {
+      snapshot = temp;
+      expect((await fs.stat(temp)).size).toBe(length);
+      return { ok: true, messageId: 'file' };
+    });
+    try {
+      const h = await createHarness({ workingDir: root, adapter: createDesktopImOutboundAdapter(fetch) });
+      const args = { path: file, target_id: 'personal:wechat:default:dm:peer', idempotency_key: 'wechat-file' };
+      expect((await h.call('send_file', args)).body).toMatchObject({ ok: true, messageId: 'file' });
+      expect(snapshot).not.toBe(file);
+      await expect(fs.stat(snapshot)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await h.call('send_file', args)).body.ok).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+      peer.mockRestore();
+      connected.mockRestore();
+    }
+  });
+
+  it('accepts the WeCom boundary and rejects files beyond the channel request limit before sending', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-limit-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    await fs.writeFile(file, 'x');
+    const h = await createHarness({ workingDir: root });
+    const args = { path: file, target_id: 'personal:wecom:bot:dm:peer' };
+    await fs.truncate(file, 50 * 1024 ** 2);
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+    await fs.truncate(file, 50 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    await fs.truncate(file, 25 * 1024 ** 2);
+    expect((await h.call('send_file', { ...args, target_id: 'personal:discord:bot:dm:123' })).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    expect(h.adapter.sendFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the official connection limit negotiated for Discord before reading the file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-official-limit-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    await fs.writeFile(file, 'x');
+    const avail = { connected: true, serverSupportsAttachmentUpload: true, attachmentMaxBytes: 20 * 1024 ** 2 };
+    registerImOutboundBridge({ availability: () => ({ discord: avail }) } as unknown as ImOutboundBridge);
+    cleanups.push(async () => unregisterImOutboundBridge());
+    const h = await createHarness({ workingDir: root });
+    h.adapter.maxFileBytes = createDesktopImOutboundAdapter(fetch).maxFileBytes;
+    const args = { path: file, target_id: 'official:discord:bind:dm:123' };
+
+    await fs.truncate(file, 20 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    avail.serverSupportsAttachmentUpload = false;
+    await fs.truncate(file, 8 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    expect(h.adapter.sendFile).not.toHaveBeenCalled();
+    await fs.truncate(file, 8 * 1024 ** 2);
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+  });
+
+  it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'large.bin');
+    const length = 20 * 1024 * 1024 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    let mutate = false;
+    let lost = false;
+    let received = 0;
+    const h = await createHarness({ workingDir: root, adapter: {
+      async sendFile(target, params) {
+        if (lost) throw new Error('no acknowledgement');
+        const stream = params.fileStream!;
+        if (mutate) {
+          const writable = await fs.open(file, 'r+');
+          try { await writable.write('other', 0); } finally { await writable.close(); }
+        }
+        const reader = stream.open().getReader();
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          received += chunk.value.byteLength;
+        }
+        stream.verify();
+        return { ok: true, deliveryState: 'sent', channel: target.channel, transport: target.transport,
+          messageId: 'file', target_id: encodeImTargetId(target) };
+      },
+    } });
+    const args = { path: file, target_id: 'official:slack:T01:channel:C01234567' };
+    expect((await h.call('send_file', args)).isError).toBe(false);
+    expect(received).toBe(length);
+    mutate = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_READ_FAILED');
+    lost = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('DELIVERY_UNKNOWN');
+  });
+
+  it('lists the Cindy channel next to IM targets and sends cindy targets through it only', async () => {
+    const peerTarget = 'cindy:00000000-0000-4000-8000-000000000002';
+    const peer: PeerOutboundPort = {
+      list: vi.fn(async () => ({
+        targets: [{
+          target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, kind: 'dm' as const, name: 'Lin',
+          chat_id: '00000000-0000-4000-8000-000000000002', thread_id: null, scope_id: 'cindy' as const, scope_name: null,
+          can_send_text: true as const, can_send_file: false as const,
+        }],
+        channel: {
+          channel: 'cindy' as const, transport: 'personal' as const, available: true,
+          formatting: { format: 'plain_text' as const, supports_tables: false as const, max_chars_per_message: 8000, max_file_mb: 0 as const, guidance: 'to their Cindy' },
+        },
+      })) as unknown as PeerOutboundPort['list'],
+      send: vi.fn(async () => ({
+        ok: true as const, deliveryState: 'sent' as const, messageId: 'm-1', target_id: peerTarget, channel: 'cindy' as const, transport: 'personal' as const, note: 'reply comes back',
+      })),
+    };
+    const h = await createHarness({ peer });
+
+    const all = await h.call('list_targets', { query: 'lin' });
+    expect(all.isError).toBe(false);
+    expect(all.body.targets.map((target: { channel: string }) => target.channel)).toEqual(['telegram', 'cindy']);
+    expect(all.body.channels.map((channel: { channel: string }) => channel.channel)).toContain('cindy');
+    expect(peer.list).toHaveBeenCalledWith('lin');
+
+    const only = await h.call('list_targets', { channel: 'cindy' });
+    expect(only.body.targets.map((target: { target_id: string }) => target.target_id)).toEqual([peerTarget]);
+    expect(h.adapter.listTargets).toHaveBeenCalledTimes(1);
+
+    const official = await h.call('list_targets', { transport: 'official' });
+    expect(official.body.targets.map((target: { channel: string }) => target.channel)).toEqual(['telegram']);
+
+    const sent = await h.call('send_message', { target_id: peerTarget, text: '  when is the release?  ', idempotency_key: 'release-check' });
+    expect(sent.isError).toBe(false);
+    expect(sent.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'm-1', channel: 'cindy' });
+    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1', idempotencyKey: 'release-check' }, expect.any(Function));
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+
+    const read = await h.call('read_messages', { target_id: peerTarget });
+    expect(read.isError).toBe(true);
+    expect(read.body.errorCode).toBe('UNSUPPORTED_ON_CHANNEL');
+
+    const bare = await createHarness();
+    const missing = await bare.call('send_message', { target_id: peerTarget, text: 'hi' });
+    expect(missing.isError).toBe(true);
+    expect(missing.body.errorCode).toBe('CHANNEL_UNAVAILABLE');
   });
 
   it('enforces local path security and forwards v2 send_file options', async () => {
@@ -906,5 +1097,98 @@ describe('Slack adapter for cindy_im', () => {
     expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
       method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
     }));
+  });
+});
+
+describe('personal Telegram MP4 delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { asDocument: false, kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: true, kind: 'document', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: undefined, kind: 'document', fileName: 'notes.txt', mimeType: 'text/plain' },
+  ])('uses $kind for $fileName and rechecks the topic before posting', async ({ asDocument, kind, fileName, mimeType }) => {
+    vi.spyOn(telegramIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: '123' });
+    vi.spyOn(telegramIm, 'botContextId', 'get').mockReturnValue('123');
+    vi.spyOn(telegramIm, 'getOwnerUserId').mockReturnValue('111');
+    const send = vi.spyOn(telegramIm, 'sendMedia').mockResolvedValue({ messageId: '7' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const target = {
+      transport: 'personal' as const, channel: 'telegram' as const, scopeId: '123',
+      kind: 'group' as const, chatId: '-100888', threadId: '42',
+    };
+    const params = {
+      bytes: Buffer.from('video'), fileName, mimeType,
+      threadId: '42', idempotencyKey: 'clip', asDocument,
+    };
+    expect(await adapter.sendFile(target, params, vi.fn())).toMatchObject({ ok: true, messageId: '7' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('g/-100888/42', expect.objectContaining({ kind, assertCurrent: expect.any(Function) }));
+    await adapter.sendFile(target, {
+      ...params, caption: '成片', replyToMessageId: '6', silent: true, idempotencyKey: 'clip-with-caption',
+    }, vi.fn());
+    expect(send).toHaveBeenLastCalledWith('g/-100888/42', expect.objectContaining({
+      kind, caption: '成片', replyToMessageId: '6', disableNotification: true,
+    }));
+  });
+});
+
+describe('personal DingTalk Markdown and file delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const connect = (owner = 'owner-1') => {
+    vi.spyOn(dingtalkIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'ding-app' });
+    vi.spyOn(dingtalkIm, 'getPublicState').mockReturnValue({ appKey: 'ding-app' } as ReturnType<typeof dingtalkIm.getPublicState>);
+    return vi.spyOn(dingtalkIm, 'getOwnerUserId').mockReturnValue(owner);
+  };
+  const dm = { transport: 'personal' as const, channel: 'dingtalk' as const, scopeId: 'ding-app', kind: 'dm' as const, chatId: 'owner-1', threadId: null };
+  const group = { ...dm, kind: 'group' as const, chatId: 'cid/1' };
+
+  it('renders Markdown unless plain text is requested and keeps DMs owner-only', async () => {
+    connect();
+    const markdown = vi.spyOn(dingtalkIm, 'sendMarkdownText').mockResolvedValue({ messageId: 'md' });
+    const plain = vi.spyOn(dingtalkIm, 'sendText').mockResolvedValue({ messageId: 'plain' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    expect(await adapter.sendMessage(group, { text: '**hi**', threadId: null, idempotencyKey: 'a' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'md', renderedMode: 'markdown' });
+    expect(markdown).toHaveBeenCalledExactlyOnceWith('g/cid%2F1', '**hi**', { assertCurrent: expect.any(Function) });
+    expect(await adapter.sendMessage(dm, { text: '**hi**', threadId: null, idempotencyKey: 'b', format: 'plain' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'plain', renderedMode: 'plain_text' });
+    expect(plain).toHaveBeenCalledExactlyOnceWith('owner-1', '**hi**', { assertCurrent: expect.any(Function) });
+    expect(await adapter.sendMessage({ ...dm, chatId: 'someone-else' }, { text: 'x', threadId: null, idempotencyKey: 'c' }, vi.fn()))
+      .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it('sends files with a caption and rechecks the owner before delivery', async () => {
+    const owner = connect();
+    let seenBytes = '';
+    const sendFile = vi.spyOn(dingtalkIm, 'sendFile').mockImplementation(async (_lane, absPath, _name, opts) => {
+      seenBytes = await fs.readFile(absPath, 'utf8');
+      expect(opts?.deliveryCurrent?.()).toBe(true);
+      return { ok: true, messageId: 'file-1' };
+    });
+    const caption = vi.spyOn(dingtalkIm, 'sendMarkdownText').mockResolvedValue({ messageId: 'caption' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const params = { bytes: Buffer.from('report'), fileName: 'report.pdf', mimeType: 'application/pdf', threadId: null };
+    expect(await adapter.sendFile(dm, { ...params, caption: '**Q4**', idempotencyKey: 'f1' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'file-1', channel: 'dingtalk', captionDelivered: true });
+    expect(seenBytes).toBe('report');
+    expect(sendFile).toHaveBeenCalledExactlyOnceWith('owner-1', expect.stringMatching(/report\.pdf$/), 'report.pdf', {
+      deliveryCurrent: expect.any(Function),
+    });
+    expect(caption).toHaveBeenCalledExactlyOnceWith('owner-1', '**Q4**', { assertCurrent: expect.any(Function) });
+
+    sendFile.mockImplementationOnce(async (_lane, _absPath, _name, opts) => {
+      owner.mockReturnValue('owner-2');
+      opts?.deliveryCurrent?.();
+      return { ok: true, messageId: 'never' };
+    });
+    owner.mockReturnValue('owner-1');
+    const changed = await adapter.sendFile(dm, { ...params, idempotencyKey: 'f2' }, vi.fn());
+    expect(changed).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+
+    owner.mockReturnValue('owner-1');
+    sendFile.mockResolvedValueOnce({ ok: false, reason: 'TOO_LARGE' });
+    const tooLarge = await adapter.sendFile(group, { ...params, idempotencyKey: 'f3' }, vi.fn());
+    expect(tooLarge).toMatchObject({ ok: false, errorCode: 'SEND_FAILED', error: expect.stringContaining('TOO_LARGE') });
   });
 });

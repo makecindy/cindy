@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Sidebar } from '@/components/sidebar/Sidebar';
@@ -7,6 +8,7 @@ import {
 } from '@/state/headerProjectMenu';
 import type { ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 
+vi.mock('@/features/peer-inbox/usePeerInbox', () => ({ usePeerInbox: () => ({ snapshot: null }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useSidebarMaterial', () => ({ useSidebarMaterial: () => {} }));
 vi.mock('@/hooks/useMacFullscreen', () => ({ useMacFullscreen: () => ({ isMac: true, isFullscreen: false }) }));
@@ -45,7 +47,7 @@ afterEach(() => {
   setProjectSettings(null);
 });
 it('keeps the hidden secondary-window owner through the menu-to-settings transition and releases it on close', () => {
-  render(<Sidebar isCollapsed />);
+  render(<Sidebar isCollapsed />, { wrapper: MemoryRouter });
   expect(screen.queryByTestId('feature-owner')).toBeNull();
   act(() => setHeaderProjectMenu({ project, anchor: document.createElement('button') }));
   fireEvent.click(screen.getByText('Open settings'));

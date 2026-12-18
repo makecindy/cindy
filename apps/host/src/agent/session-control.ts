@@ -92,7 +92,8 @@ export function createHostSessionControl(ports: {
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
-    releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
+    releaseQueueHold: (sessionId, gate, clientId) =>
+      ports.input.setHold(sessionId, null, clientId === undefined ? gate : { ...gate, releaseClientId: clientId }),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,
@@ -122,7 +123,11 @@ export function createHostSessionControl(ports: {
     ),
     getSessionRuntimeDetails: async id => {
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
-      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(
+        id,
+        taskId => getLive(taskId) ?? undefined,
+        ports.runtime.pendingSwitches.get(id),
+      );
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),

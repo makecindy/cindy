@@ -10,7 +10,7 @@ import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
 import { prewarmMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
 import { getMobileVoiceInputHistoryForHost } from '@/session/mobileVoiceHistoryStore';
-import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
+import { isMobileVoiceAsrRateLimitOrConcurrencyError } from '@/session/mobileVoiceInput';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
   createMobileCindyVoiceCredential,
@@ -26,6 +26,7 @@ export type PrewarmedMobileVoiceAsr = {
 type PendingPrewarm = {
   deviceId: string;
   createdAt: number;
+  cancelled: boolean;
   promise: Promise<PrewarmedMobileVoiceAsr | null>;
   expireTimer: ReturnType<typeof setTimeout>;
 };
@@ -51,15 +52,16 @@ export function prewarmMobileVoiceStart(
     return;
   }
   discardPendingPrewarm();
-  const promise = buildPrewarm(deviceId, options);
   const entry: PendingPrewarm = {
     deviceId,
     createdAt: Date.now(),
-    promise,
+    cancelled: false,
+    promise: Promise.resolve(null),
     expireTimer: setTimeout(() => {
       if (pendingPrewarm === entry) discardPendingPrewarm();
     }, PREWARM_MAX_AGE_MS),
   };
+  entry.promise = buildPrewarm(deviceId, () => entry.cancelled, options);
   pendingPrewarm = entry;
 }
 
@@ -78,6 +80,7 @@ export function takePrewarmedMobileVoiceAsr(
 export function discardPendingPrewarm(): void {
   const entry = pendingPrewarm;
   if (!entry) return;
+  entry.cancelled = true;
   pendingPrewarm = null;
   clearTimeout(entry.expireTimer);
   void entry.promise
@@ -87,13 +90,14 @@ export function discardPendingPrewarm(): void {
 
 async function buildPrewarm(
   deviceId: string,
+  isCancelled: () => boolean,
   auth?: {
     getAccessToken: () => Promise<string | null>;
     refreshAccessToken: () => Promise<string | null>;
     apiFetch: <T>(path: string, options: Omit<ApiFetchOptions, 'token'>) => Promise<T>;
   },
 ): Promise<PrewarmedMobileVoiceAsr | null> {
-  if (!auth) return null;
+  if (!auth || isCancelled()) return null;
   try {
     const credential = createMobileCindyVoiceCredential(deviceId);
     const voiceContext = new MobileCindyVoiceRunContext(
@@ -107,6 +111,7 @@ async function buildPrewarm(
       deviceId,
       credential.settings?.voiceInputHistory,
     ).catch(() => undefined);
+    if (isCancelled()) return null;
     const rawHints = buildAsrRecognitionHints({
       dictionaryEntries: readCachedMobileVoiceDictionary(deviceId),
       recentHistory,
@@ -168,7 +173,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
             return undefined;
           },
           (error: unknown) => {
-            if (stopped || isMobileVoiceRateLimited(error) || !settledBeforeClaim) {
+            if (stopped || isMobileVoiceAsrRateLimitOrConcurrencyError(error) || !settledBeforeClaim) {
               throw error;
             }
             return provider.start();

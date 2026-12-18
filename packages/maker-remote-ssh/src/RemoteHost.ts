@@ -3,12 +3,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
+import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
+import { loadSsh2 } from './loadSsh2.js';
 
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
+import { dialTimeoutError } from './dialTimeout.js';
 
 export interface RemoteHostDeps {
   logger: {
@@ -1304,6 +1306,7 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let ssh2: typeof import('ssh2');
     let assertReconnectCurrent: (() => void) | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
@@ -1318,6 +1321,8 @@ export class RemoteHost {
         if (!isCurrentAttempt()) throw cancelledError();
         return passphrase ?? null;
       } : undefined);
+      if (!isCurrentAttempt()) throw cancelledError();
+      ssh2 = await loadSsh2();
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1342,10 +1347,12 @@ export class RemoteHost {
       attemptConfig.hostKeyAlias,
     );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
-    const client = new Client();
+    const client = new ssh2.Client();
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;
+    let tcpConnected = false;
+    let handshakeCompleted = false;
     const canVerify = () => {
       if (!isCurrentAttempt() || this.client !== client) return false;
       if (accepted) return true;
@@ -1413,6 +1420,13 @@ export class RemoteHost {
       };
 
       const onError = (err: Error, refusedBeforeDial = false) => {
+        const dialTimeout = dialTimeoutError({
+          cause: err,
+          tcpConnected,
+          handshakeCompleted,
+          host: attemptConfig.hostname,
+          port: attemptConfig.port,
+        });
         handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
@@ -1444,15 +1458,22 @@ export class RemoteHost {
             ? agentError.message
             : this.lastAuthFailure
               ? formatAuthFailureHint(this.lastAuthFailure)
-              : err.message;
+              : dialTimeout
+                ? dialTimeout.message
+                : err.message;
         this.client = null;
         this.setStatus('failed');
-        this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
+        this.log.warn('ssh connect failed', {
+          id: this.id,
+          error: err.message,
+          ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
+          ...connectFailureHint(err),
+        });
         if (refusedBeforeDial) {
           reject(err);
           return;
         }
-        const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
+        const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
         (rejectErr as Error & { cause?: unknown }).cause = err;
         reject(rejectErr);
       };
@@ -1479,7 +1500,11 @@ export class RemoteHost {
         this.handlePostReadyClose();
       };
 
+      client.on('connect', () => {
+        tcpConnected = true;
+      });
       client.on('handshake', () => {
+        handshakeCompleted = true;
         if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
       });
       client.on('ready', onReady);

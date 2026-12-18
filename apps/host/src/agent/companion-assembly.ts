@@ -1,6 +1,7 @@
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
@@ -71,6 +72,7 @@ export function createHostCompanionAssembly(ports: {
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  peerInboxChanged: RuntimePorts['peerInboxChanged'];
   accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
@@ -251,6 +253,7 @@ export function createHostCompanionAssembly(ports: {
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
+        peerInboxChanged: () => { if (current()) ports.peerInboxChanged(); },
         accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
         async removeRetired(botId, disposition, assertRetired) {
           await local.removeRetired(botId, disposition, assertRetired);
@@ -272,7 +275,7 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -289,7 +292,11 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
       throw new Error('session is not active');
     const { botId } = stored;
-    const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff)
+      ? await snapshot.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]) : null;
+    if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
+      (forFeishuCard || !forHandoff && !forUserInput) && isHostRunnableCompanionLane(stored);
     const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
       && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';

@@ -1626,6 +1626,45 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
   });
 
+  it.each(['browse', 'search', 'legacy search'])('recovers the %s catalog and signs two continuations after retry', async mode => {
+    const plugin = summary({ scope: 'public' });
+    const h = harness([plugin]);
+    const browsing = mode === 'browse';
+    const sort = browsing ? 'updated' : 'relevance';
+    const sortFields = mode === 'legacy search' ? {} : { sort, sorts: [{ key: sort, label: sort }] };
+    const response = { schemaVersion: 2 as const, plugins: [plugin], counts: null, ...sortFields, currentOrganization: null };
+    const prefix = mode === 'search' ? 's4.' : '';
+    h.api.catalog.mockResolvedValueOnce({ ...response, nextCursor: 'before-outage' })
+      .mockRejectedValueOnce(mode === 'search' ? new ServerApiError('HTTP_400', 400, 'Invalid cursor') : new Error('fetch failed'))
+      .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:1` })
+      .mockResolvedValueOnce({ ...response, nextCursor: `${prefix}after-outage:2` })
+      .mockResolvedValueOnce({ ...response, nextCursor: null });
+    const input = { scope: 'public', query: browsing ? '' : 'test', counts: false } as const;
+    const head = { ...input, ...(browsing ? { sort: 'default' } : {}) };
+    const continuation = { ...input, ...(browsing ? { sort } : {}) };
+
+    const before = await h.service.query(head);
+    expect(before.unavailableReason).toBeNull();
+    const unavailable = await h.service.query(mode === 'search' ? { ...continuation, cursor: before.nextCursor } : head);
+    expect(unavailable).toMatchObject({ items: [], counts: null, nextCursor: null, unavailableReason: 'unavailable' });
+    expect(unavailable).not.toHaveProperty('sort');
+    expect(unavailable).not.toHaveProperty('sorts');
+    const first = await h.service.query(head);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await h.service.query({ ...continuation, cursor: first.nextCursor });
+    expect(second.nextCursor).not.toBeNull();
+    const third = await h.service.query({ ...continuation, cursor: second.nextCursor });
+    expect(third).toMatchObject({ nextCursor: null, unavailableReason: null });
+    if (browsing) expect(third.sort).toBe(sort);
+    else {
+      expect(third).not.toHaveProperty('sort');
+      for (const [request] of h.api.catalog.mock.calls) expect(request).not.toHaveProperty('sort');
+    }
+    expect(h.api.catalog.mock.calls.map(([request]) => [request?.sort, request?.cursor]))
+      .toEqual([[head.sort, null], [head.sort, mode === 'search' ? 'before-outage' : null], [head.sort, null],
+        [continuation.sort, `${prefix}after-outage:1`], [continuation.sort, `${prefix}after-outage:2`]]);
+  });
+
   it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
     const h = harness([]);
     h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
@@ -2861,11 +2900,13 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  it('projects the published package size into catalog and detail items', async () => {
-    const item = summary();
+  it('projects the published package size and context into catalog and detail items', async () => {
+    const whenToUse = 'Read project schedules and availability';
+    const item = summary({ whenToUse });
     const h = harness([item]);
-    await expect(h.service.query()).resolves.toMatchObject({ items: [{ sizeBytes: item.currentRelease.sizeBytes }] });
-    await expect(h.service.detail(item.id)).resolves.toMatchObject({ sizeBytes: item.currentRelease.sizeBytes });
+    const projection = { sizeBytes: item.currentRelease.sizeBytes, whenToUse };
+    await expect(h.service.query()).resolves.toMatchObject({ items: [projection] });
+    await expect(h.service.detail(item.id)).resolves.toMatchObject(projection);
   });
 
   it('passes exact server download statistics through snapshots and details', async () => {
