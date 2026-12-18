@@ -27,10 +27,15 @@ for (const file of files.sort((a, b) => byDuration(b) - byDuration(a))) {
 }
 
 const selected = shards[index - 1].files;
-const pinnedTermination = 'src/assembly/agent-termination-executor.test.ts';
-const batches = process.platform === 'win32' && selected.length > 1 && selected.includes(pinnedTermination)
-  ? [selected.filter(file => file !== pinnedTermination), [pinnedTermination]]
-  : [selected];
+const windowsLiveTermination = new Set([
+  'src/assembly/agent-termination-executor.test.ts',
+  'src/assembly/wave4-worker-lifecycle.test.ts',
+]);
+const isolate = (file: string) => process.platform === 'win32' && windowsLiveTermination.has(file);
+const batches = [
+  selected.filter(file => !isolate(file)),
+  ...selected.filter(isolate).map(file => [file]),
+].filter(batch => batch.length > 0);
 const signals = ['SIGINT', 'SIGTERM'] as const;
 const started = performance.now();
 const warning = setTimeout(() => {
