@@ -731,3 +731,105 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
     db.close();
   }
 });
+
+it('attributes cloud companion hits to their own direct session under status, clear, and dedupe boundaries', async () => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({
+    hits: [], vectorUsed: false, vectorSkipReason: 'disabled', nextOffset: null,
+    hasMore: false, poolSize: 0, poolCapped: false,
+  });
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
+      INSERT INTO sessions (id, title, status, source, agent_kind, created_at, updated_at) VALUES
+        ('bot-old', '归档旧任务', 'archived', 'desktop', 'cc', 1000, 4000),
+        ('bot-new', '当前活动任务', 'active', 'desktop', 'cc', 4000, 6000);
+      INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-cloud', '云朵', 'active');
+      INSERT INTO bot_session_links (session_id, bot_id, role) VALUES
+        ('bot-old', 'bot-cloud', 'history'), ('bot-new', 'bot-cloud', 'canonical');
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
+        ('old-local', 'ordinary-1', 'bot-old', 'assistant', 'espresso local archived', 3200, NULL),
+        ('old-removed', 'ordinary-2', 'bot-old', 'user', 'espresso removed archived', 3100, 3300);
+    `);
+    const cloudHits = [
+      { teammateId: 'bot-cloud', messageId: 'c-old-source', role: 'assistant' as const, text: 'espresso old cloud clue', createdAt: 3000, sourceSessionId: 'bot-old' },
+      { teammateId: 'bot-cloud', messageId: 'c-old-local-duplicate', role: 'assistant' as const, text: 'espresso duplicate archived', createdAt: 3200, sourceSessionId: 'bot-old' },
+      { teammateId: 'bot-cloud', messageId: 'c-old-rewound', role: 'user' as const, text: 'espresso rewound archived', createdAt: 3100, sourceSessionId: 'bot-old' },
+      { teammateId: 'bot-cloud', messageId: 'c-old-cleared', role: 'assistant' as const, text: 'espresso earlier archived', createdAt: 2500, sourceSessionId: 'bot-old' },
+      { teammateId: 'bot-cloud', messageId: 'c-new-source', role: 'assistant' as const, text: 'espresso new cloud clue', createdAt: 5000, sourceSessionId: 'bot-new' },
+      { teammateId: 'bot-cloud', messageId: 'c-unknown', role: 'assistant' as const, text: 'espresso unknown clue', createdAt: 6000 },
+    ];
+    const queried: string[][] = [];
+    const searchCloudCompanions = async (botIds: readonly string[]) => {
+      queried.push([...botIds]);
+      return cloudHits;
+    };
+
+    const all = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword' },
+      { readClient: () => client, searchCloudCompanions },
+    );
+    expect(all.results.map(item => item.session.id).sort()).toEqual(['bot-new', 'bot-old']);
+    expect(all.results.find(item => item.session.id === 'bot-old')?.contentHits.map(hit => hit.messageId)).toEqual([
+      'cloud:c-old-source',
+      'cloud:c-old-cleared',
+    ]);
+    expect(all.results.find(item => item.session.id === 'bot-new')?.contentHits.map(hit => hit.messageId)).toEqual([
+      'cloud:c-new-source',
+    ]);
+
+    const active = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword', filters: { status: 'active' } },
+      { readClient: () => client, searchCloudCompanions },
+    );
+    expect(active.results.map(item => item.session.id)).toEqual(['bot-new']);
+    expect(active.results[0]?.contentHits.map(hit => hit.messageId)).toEqual(['cloud:c-new-source']);
+
+    const archived = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword', filters: { status: 'archived' } },
+      { readClient: () => client, searchCloudCompanions },
+    );
+    expect(archived.results.map(item => item.session.id)).toEqual(['bot-old']);
+    expect(archived.results[0]?.contentHits.map(hit => hit.messageId)).toEqual([
+      'cloud:c-old-source',
+      'cloud:c-old-cleared',
+    ]);
+    expect(queried.every(ids => ids.length === 1 && ids[0] === 'bot-cloud')).toBe(true);
+
+    const explicit = await searchConversations(
+      { query: '"espresso old cloud clue"', semanticMode: 'keyword', filters: { status: 'archived' } },
+      { readClient: () => client, searchCloudCompanions },
+    );
+    expect(explicit.results.map(item => item.session.id)).toEqual(['bot-old']);
+    expect(explicit.results[0]?.contentHits.map(hit => hit.messageId)).toEqual(['cloud:c-old-source']);
+
+    db.exec("UPDATE sessions SET cleared_at = 2600 WHERE id = 'bot-old'");
+    const cleared = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword', filters: { status: 'archived' } },
+      { readClient: () => client, searchCloudCompanions },
+    );
+    expect(cleared.results.map(item => item.session.id)).toEqual(['bot-old']);
+    expect(cleared.results[0]?.contentHits.map(hit => hit.messageId)).toEqual(['cloud:c-old-source']);
+
+    db.exec("UPDATE sessions SET cleared_at = NULL WHERE id = 'bot-old'");
+    const history = await searchCompanionHistory(
+      { client, assertCurrent: () => undefined },
+      'bot-cloud',
+      'espresso',
+      10,
+      { searchCloudCompanions: async () => cloudHits },
+    );
+    expect(history.results.find(item => item.session.id === 'bot-old')).toMatchObject({
+      session: { title: '归档旧任务' },
+      contentHits: [{ messageId: 'cloud:c-old-source' }, { messageId: 'cloud:c-old-cleared' }],
+    });
+    expect(history.results.find(item => item.session.id === 'bot-new')?.contentHits.map(hit => hit.messageId)).toEqual([
+      'cloud:c-new-source',
+    ]);
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});

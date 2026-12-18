@@ -435,3 +435,45 @@ describe('cursor safety', () => {
     expect(t.imported().at(-1)!.map(m => m.content[0]!.text)).toEqual(['typed after']);
   });
 });
+
+it('records imported cloud message ids by source session from the import response', async () => {
+  const rows = [user('remembered')];
+  const { api } = fakeApi((route, method, data) => {
+    if (route === '/conversations' && method === 'POST') return { id: ROOM };
+    if (route.endsWith('/import')) {
+      const messages = (data as { messages: Array<{ sourceId: string }> }).messages;
+      return { messages: messages.map((message, index) => ({ sourceId: message.sourceId, id: `cloud-${index + 1}` })) };
+    }
+    throw new Error(`unexpected ${route}`);
+  });
+  const { state } = memoryState();
+  const mirror = createCompanionMirror({
+    api, state, humanActorId: () => 'human',
+    canonicalSession: async () => 'session-1',
+    rowsAfter: async () => rows,
+    latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
+  });
+  await mirror.syncBot('bot', 'actor', 'Mia');
+  expect(state.bot('bot')?.mirrorMessageSessions).toEqual({ 'cloud-1': 'session-1' });
+});
+
+it('records positional import ids when the import response omits sourceId fields', async () => {
+  const rows = [user('positional')];
+  const { api } = fakeApi((route, method, data) => {
+    if (route === '/conversations' && method === 'POST') return { id: ROOM };
+    if (route.endsWith('/import')) {
+      const messages = (data as { messages: unknown[] }).messages;
+      return messages.map((_message, index) => ({ id: `cloud-positional-${index + 1}` }));
+    }
+    throw new Error(`unexpected ${route}`);
+  });
+  const { state } = memoryState();
+  const mirror = createCompanionMirror({
+    api, state, humanActorId: () => 'human',
+    canonicalSession: async () => 'session-1',
+    rowsAfter: async () => rows,
+    latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
+  });
+  await mirror.syncBot('bot', 'actor', 'Mia');
+  expect(state.bot('bot')?.mirrorMessageSessions).toEqual({ 'cloud-positional-1': 'session-1' });
+});

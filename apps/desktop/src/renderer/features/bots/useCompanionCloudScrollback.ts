@@ -71,7 +71,16 @@ export function mergeCloudPrependMessages(
     if (cloudId) seenCloudIds.add(cloudId);
     kept.push(message);
   }
-  return kept.length === 0 ? (localMessages as ChatMessage[]) : [...kept, ...localMessages];
+  return kept.length === 0 ? (localMessages as ChatMessage[]) : chronologicalMessages([...kept, ...localMessages]);
+}
+
+function chronologicalMessages(messages: ChatMessage[]): ChatMessage[] {
+  const stamps = messages.map(message => Date.parse(message.createdAt ?? ''));
+  if (!stamps.every(Number.isFinite)) return messages;
+  return messages
+    .map((message, index) => ({ message, index, at: stamps[index]! }))
+    .sort((a, b) => a.at - b.at || a.index - b.index)
+    .map(entry => entry.message);
 }
 
 export interface CompanionCloudScrollbackState {
@@ -82,10 +91,12 @@ export interface CompanionCloudScrollbackState {
   offlineNotice: boolean;
   loadMore: () => Promise<boolean>;
   retry: () => Promise<boolean>;
+  locateMessage: (cloudId: string, createdAtMs?: number | null) => Promise<string | null>;
 }
 
 export function useCompanionCloudScrollback(input: {
   enabled: boolean;
+  locateEnabled?: boolean;
   botId: string | null;
   sessionId: string | undefined;
   localHasMore: boolean;
@@ -93,6 +104,12 @@ export function useCompanionCloudScrollback(input: {
 }): CompanionCloudScrollbackState {
   const cloud = useCompanionCloud();
   const eligible = input.enabled && isCompanionCloudScrollbackEligible(cloud, input.botId);
+  const locateReady = Boolean(
+    input.locateEnabled !== false && input.botId && cloud.enabled && cloud.selfDeviceId
+    && !cloud.demotedBotIds.includes(input.botId)
+    && !cloud.localOnly?.some(entry => entry.botId === input.botId)
+    && cloud.actors.some(actor => actor.externalId === input.botId && actor.homeDeviceId === cloud.selfDeviceId),
+  );
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [exhausted, setExhausted] = useState(false);
@@ -103,8 +120,14 @@ export function useCompanionCloudScrollback(input: {
   const messagesRef = useRef<ChatMessage[]>(messages);
   messagesRef.current = messages;
   const epochRef = useRef(0);
+  const stateKey = `${Boolean(eligible)}|${input.botId ?? ''}|${input.sessionId ?? ''}`;
+  const stateKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (stateKeyRef.current === stateKey) return;
+    const initial = stateKeyRef.current === null;
+    stateKeyRef.current = stateKey;
+    if (initial) return;
     epochRef.current += 1;
     loadingRef.current = false;
     nextBeforeRef.current = undefined;
@@ -112,7 +135,7 @@ export function useCompanionCloudScrollback(input: {
     setLoading(false);
     setExhausted(false);
     setLoadFailed(false);
-  }, [eligible, input.botId, input.sessionId]);
+  }, [stateKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -179,6 +202,54 @@ export function useCompanionCloudScrollback(input: {
 
   const loadMore = useCallback(() => fetchOlder(false), [fetchOlder]);
   const retry = useCallback(() => fetchOlder(true), [fetchOlder]);
+  const locateMessage = useCallback(async (cloudId: string, createdAtMs?: number | null): Promise<string | null> => {
+    if (!locateReady || !input.botId) return null;
+    const api = companionCloudApi();
+    if (!api || typeof api.getCompanionTranscript !== 'function') return null;
+    const targetClientId = `${CLOUD_HISTORY_CLIENT_PREFIX}${cloudId}`;
+    const localMessages = input.sessionId ? makerChatStore.getSnapshot(input.sessionId).messages : [];
+    if (messagesRef.current.some(message => message.clientId === targetClientId)
+      || localMessages.some(message => message.clientId === targetClientId)) return targetClientId;
+    const epoch = epochRef.current;
+    const owner = getDataOwnerGeneration();
+    const { knownIds, presentKeys } = buildLocalDedupeSets(localMessages);
+    for (const existing of messagesRef.current) {
+      const existingId = cloudMessageIdOf(existing);
+      if (existingId) knownIds.add(existingId);
+    }
+    let cursor = typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) ? String(createdAtMs + 1) : undefined;
+    const added: ChatMessage[] = [];
+    for (let pageIndex = 0; pageIndex < MAX_OVERLAP_SKIP_PAGES; pageIndex += 1) {
+      const page = await api.getCompanionTranscript(input.botId, cursor);
+      if (epochRef.current !== epoch || !isDataOwnerGenerationCurrent(owner)) return null;
+      let found = false;
+      const pageAdded: ChatMessage[] = [];
+      for (const item of page.messages) {
+        if (item.id === cloudId) found = true;
+        if (input.clearedAtMs !== null && item.createdAt <= input.clearedAtMs) continue;
+        if (knownIds.has(item.id) || presentKeys.has(`${item.role}:${item.createdAt}`)) continue;
+        const mapped = cloudTranscriptMessageToChatMessage(item);
+        if (!mapped.content) continue;
+        knownIds.add(item.id);
+        pageAdded.push(mapped);
+      }
+      added.unshift(...pageAdded);
+      if (found) {
+        if (added.some(message => message.clientId === targetClientId)) {
+          setMessages(prev => [...added, ...prev]);
+          return targetClientId;
+        }
+        return null;
+      }
+      if (!page.nextBefore || page.nextBefore === cursor) break;
+      cursor = page.nextBefore;
+    }
+    if (added.length > 0) setMessages(prev => [...added, ...prev]);
+    return null;
+  }, [locateReady, input.botId, input.sessionId, input.clearedAtMs]);
   const offlineNotice = eligible && !input.localHasMore && !exhausted && (loadFailed || browserOffline);
-  return { eligible, messages, loading, hasMoreCloud: eligible && !exhausted && !offlineNotice, offlineNotice, loadMore, retry };
+  return {
+    eligible, messages, loading, hasMoreCloud: eligible && !exhausted && !offlineNotice, offlineNotice,
+    loadMore, retry, locateMessage,
+  };
 }

@@ -66,6 +66,7 @@ const bot = z.object({
   cloudClear: z.object({ stage: z.enum(['values', 'room']), before: z.string().optional(), disablePending: z.literal(true).optional() }).optional(),
   cloudCleared: z.boolean().optional(),
   localPrunedBefore: z.number().optional(),
+  mirrorMessageSessions: z.record(z.string(), z.string()).optional(),
 });
 const file = z.object({ version: z.literal(1), bots: z.record(z.string(), bot) });
 

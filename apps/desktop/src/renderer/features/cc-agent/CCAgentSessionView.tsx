@@ -1569,6 +1569,11 @@ function CCAgentSessionContent({
   const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
   const isBotSearch = Boolean(botChatIdentity);
+  const cloudLocateRef = useRef<(cloudId: string, createdAtMs?: number | null) => Promise<string | null>>(async () => null);
+  const locateCloudMessage = useCallback(
+    (cloudId: string, createdAtMs?: number | null) => cloudLocateRef.current(cloudId, createdAtMs),
+    [],
+  );
   const {
     focusedMessageTarget,
     requestFocusMessage,
@@ -1578,7 +1583,7 @@ function CCAgentSessionContent({
     locateNavRailTarget,
     jumpToSearchHit,
   } =
-    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
+    useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch, locateCloudMessage);
 
   useEffect(() => {
     if (!sessionId || !searchJump) return;
@@ -6972,13 +6977,16 @@ function CCAgentSessionContent({
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudCompanionId = botChatIdentity?.id ?? session?.companion?.id ?? null;
   const cloudScrollback = useCompanionCloudScrollback({
     enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
-    botId: botChatIdentity?.id ?? null,
+    locateEnabled: Boolean(cloudCompanionId && !readOnly && !sideChatCreatedAt && !botChatIdentity?.deviceId),
+    botId: cloudCompanionId,
     sessionId: confirmedSessionId,
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
   });
+  cloudLocateRef.current = cloudScrollback.locateMessage;
   const handleLoadMoreMessages = useCallback(
     (automatic?: boolean) => (hasMoreMessages ? loadOlderMessages(automatic) : cloudScrollback.loadMore()),
     [hasMoreMessages, loadOlderMessages, cloudScrollback.loadMore],

@@ -20,6 +20,7 @@ export function useSessionMessageNavigation(
   clearedAt: string | null | undefined,
   searchBoundary: number | undefined,
   isBotSearch: boolean,
+  locateCloudMessage?: (cloudId: string, createdAtMs?: number | null) => Promise<string | null>,
 ) {
   const { t } = useTranslation();
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
@@ -174,6 +175,23 @@ export function useSessionMessageNavigation(
       finish(jump.messageClientId);
       return;
     }
+    if (jump.messageClientId.startsWith('cloud-history:')) {
+      if (!locateCloudMessage) {
+        finish();
+        return;
+      }
+      const cloudId = jump.messageClientId.slice('cloud-history:'.length);
+      const createdMs = jump.createdAt ? Date.parse(jump.createdAt) : Number.NaN;
+      void locateCloudMessage(cloudId, Number.isFinite(createdMs) ? createdMs : null).then(
+        clientId => finish(clientId ?? undefined),
+        error => {
+          if (cancelled) return;
+          if (generation === searchGeneration.current) log.warn('Failed to locate cloud search hit:', error);
+          finish();
+        },
+      );
+      return () => { cancelled = true; };
+    }
     const loadAround = jump.messageIdKind === 'clientId'
       ? makerChatStore.loadAroundMessageClientId
       : makerChatStore.loadAroundMessage;
@@ -186,7 +204,7 @@ export function useSessionMessageNavigation(
       },
     );
     return () => { cancelled = true; };
-  }, [sessionId, changeReadingLocation, requestFocusMessage, t]);
+  }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   return {
     focusedMessageTarget,

@@ -272,3 +272,18 @@ describe('reading companion room history for history tools', () => {
     }
   });
 });
+
+it('carries mirror source session ids from room search hits when the server returns them', async () => {
+  const { api } = fakeApi(() => [
+    { id: 'm-sourced', seq: '1', authorId: 'human', sourceId: 'cindy:session-old:row-1', createdAt: new Date(1_000).toISOString(), content: [{ type: 'text', text: 'needle old' }] },
+    { id: 'm-plain', seq: '2', authorId: 'human', createdAt: new Date(2_000).toISOString(), content: [{ type: 'text', text: 'needle new' }] },
+    { id: 'm-part', seq: '3', authorId: 'human', sourceId: 'cindy:session-new:row-2:p1', createdAt: new Date(3_000).toISOString(), content: [{ type: 'text', text: 'needle part' }] },
+    { id: 'cindy:session-id-only:row-4', seq: '4', authorId: 'human', createdAt: new Date(4_000).toISOString(), content: [{ type: 'text', text: 'needle id' }] },
+  ]);
+  const result = await searchCompanionRooms(api, [{ id: 'actor-1', externalId: 'bot-1', name: 'Mia', room: async () => 'room-1' }], 'needle');
+  const byId = new Map(result.hits.map(hit => [hit.messageId, hit.sourceSessionId]));
+  expect(byId.get('m-sourced')).toBe('session-old');
+  expect(byId.get('m-part')).toBe('session-new');
+  expect(byId.get('cindy:session-id-only:row-4')).toBe('session-id-only');
+  expect(byId.get('m-plain')).toBeUndefined();
+});
