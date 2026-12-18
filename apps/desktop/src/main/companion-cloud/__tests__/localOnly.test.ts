@@ -1885,4 +1885,30 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:r-new']);
     expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
   });
+
+  it('includes pruned local-home companions in searchOtherRooms and supports searchLocalRooms while excluding localOnly', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [{ id: 's-old', seq: '100', authorId: 'human', createdAt: new Date(now - 86_400_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] }];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await t.runtime.searchOtherRooms('needle', {})).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+    expect((await t.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+
+    const off = setup({ sync: { off: true } });
+    off.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
+    expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
+  });
 });

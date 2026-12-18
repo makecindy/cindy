@@ -488,6 +488,45 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         });
       }
 
+      let otherHits: typeof ownHits = otherResult?.hits ?? [];
+      if (otherHits.length > 0) {
+        const localLinks = await db.drizzle
+          .select({ botId: botSessionLinks.botId, session: { id: sessions.id, workingDir: sessions.workingDir, agentKind: sessions.agentKind, title: sessions.title } })
+          .from(botSessionLinks)
+          .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(
+            inArray(botSessionLinks.botId, [...new Set(otherHits.map((hit) => hit.teammateId))]),
+            inArray(botSessionLinks.role, ['canonical', 'history']),
+            sql`(${botSessionLinks.routeKey} IS NULL OR ${botSessionLinks.routeKey} NOT LIKE 'delegation:%')`,
+            sql`NOT EXISTS (SELECT 1 FROM bot_delegations d WHERE d.child_session_id = ${botSessionLinks.sessionId} AND d.target_bot_id = ${botSessionLinks.botId})`,
+          ))
+          .orderBy(sql`CASE WHEN ${botSessionLinks.role} = 'canonical' AND ${botSessionLinks.archivedAt} IS NULL THEN 0 WHEN ${botSessionLinks.role} = 'canonical' THEN 1 ELSE 2 END`, desc(botSessionLinks.createdAt));
+        if (!deps.isScopeCurrent(db)) return null;
+        if (localLinks.length > 0) {
+          const linksByBot = new Map<string, CloudHistorySessionMeta[]>();
+          for (const row of localLinks) (linksByBot.get(row.botId) ?? linksByBot.set(row.botId, []).get(row.botId)!).push(row.session);
+          const filtered: typeof ownHits = [];
+          const hitsByBot = new Map<string, typeof ownHits>();
+          for (const hit of otherHits) {
+            if (!linksByBot.has(hit.teammateId)) { filtered.push(hit); continue; }
+            (hitsByBot.get(hit.teammateId) ?? hitsByBot.set(hit.teammateId, []).get(hit.teammateId)!).push(hit);
+          }
+          for (const [botId, botHits] of hitsByBot) {
+            const botSessions = linksByBot.get(botId) ?? [];
+            const room: SelectedRoom = { sessions: new Map(botSessions.map((s) => [s.id, s])), sessionIds: botSessions.map((s) => s.id), fallbackSession: botSessions[0] ?? null };
+            const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })), historyWindowMatcher(filter), localCandidateIds);
+            if (!deps.isScopeCurrent(db)) return null;
+            const matcher = buildLocalCloudMessageMatcher(localRows);
+            for (const hit of botHits) {
+              if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) continue;
+              const session = resolveSource(hit.messageId)?.session;
+              filtered.push(session ? { ...hit, sessionId: session.id } : hit);
+            }
+          }
+          otherHits = filtered;
+        }
+      }
+
       try {
         groupAssertCurrent?.();
       } catch {
@@ -499,7 +538,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       const useOwnRoom = ownBotId !== undefined && deps.getRuntime(ownBotId) === runtime;
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
-      const hits = [...(useOwnRoom ? ownHits : []), ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+      const hits = [...(useOwnRoom ? ownHits : []), ...otherHits].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
       const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
       return { hits, failed, incomplete };
