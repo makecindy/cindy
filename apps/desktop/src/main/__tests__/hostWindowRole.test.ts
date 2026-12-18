@@ -193,7 +193,7 @@ it('lets only the original document sign a contribution handoff bound to its Hos
   const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
   const binding = handoff.binding();
   expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
-  const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', handoffId: 'handoff',
+  const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
     journalDigest: 'none', sealedAt: 1 };
   const proof = handoff.signContributionHandoff(unsigned);
   expect(verify(null, Buffer.from(contributionHandoffMessage(unsigned)), nativeWindowPublicKey, Buffer.from(proof, 'base64url'))).toBe(true);

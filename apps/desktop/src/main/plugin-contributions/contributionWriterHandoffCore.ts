@@ -1,6 +1,7 @@
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   clearHandoffMarker,
+  contributionHandoffChallengeSchema,
   contributionHandbackAckSchema,
   contributionHandoffBindingSchema,
   contributionHandoffReceiptSchema,
@@ -74,8 +75,10 @@ export function createContributionWriterHandoff(ports: ContributionWriterHandoff
     }
   }
 
-  async function seal(window: ContributionHandoffWindow, account: { accountDigest: string; profile: string }): Promise<ContributionHandoffReceipt> {
+  async function seal(window: ContributionHandoffWindow, account: { accountDigest: string; profile: string },
+    hostChallenge: string): Promise<ContributionHandoffReceipt> {
     if (restore() !== 'open') throwIpcError('PRECONDITION_FAILED', 'Contribution writer handoff already in progress');
+    const challenge = contributionHandoffChallengeSchema.parse(hostChallenge);
     window.assertCurrent();
     const bound = contributionHandoffBindingSchema.parse({ ...window.binding(), ...account });
     state = 'sealing';
@@ -84,7 +87,7 @@ export function createContributionWriterHandoff(ports: ContributionWriterHandoff
       window.assertCurrent();
       const journal = ports.journalFile();
       flushContributionJournal(journal);
-      const unsigned = { version: 1 as const, ...bound, handoffId: ports.randomId(),
+      const unsigned = { version: 1 as const, ...bound, challenge, handoffId: ports.randomId(),
         journalDigest: contributionJournalDigest(journal), sealedAt: ports.now() };
       const next = contributionHandoffReceiptSchema.parse({ ...unsigned, proof: window.signContributionHandoff(unsigned) });
       window.assertCurrent();

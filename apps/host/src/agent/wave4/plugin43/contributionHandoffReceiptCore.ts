@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import {
   contributionHandoffMessage,
@@ -38,6 +39,13 @@ interface Held {
   holdGeneration: number;
 }
 
+interface Issued {
+  document: ContributionHandoffDocument;
+  dataOwnerId: string;
+  ownerGeneration: number;
+  holdGeneration: number;
+}
+
 function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Desktop contribution writers have not been handed off');
 }
@@ -45,6 +53,32 @@ function unavailable(): never {
 export function createContributionHandoffReceipts(ports: ContributionHandoffReceiptPorts) {
   let held: Held | null = null;
   const returned = new Set<string>();
+  const issued = new Map<string, Issued>();
+  const watched = new WeakSet<AbortSignal>();
+
+  function sameDocument(left: ContributionHandoffDocument, right: ContributionHandoffDocument): boolean {
+    return left.signal === right.signal && left.documentId === right.documentId && left.streamId === right.streamId &&
+      left.connectionGeneration === right.connectionGeneration && left.windowRole === right.windowRole;
+  }
+
+  function forget(signal: AbortSignal): void {
+    for (const [challenge, grant] of issued) if (grant.document.signal === signal) issued.delete(challenge);
+  }
+
+  function issue(document: ContributionHandoffDocument): { version: 1; instance: string; challenge: string } | null {
+    const owner = ports.current();
+    if (!owner || document.signal.aborted) return null;
+    forget(document.signal);
+    const challenge = randomBytes(32).toString('base64url');
+    issued.set(challenge, { document, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration,
+      holdGeneration: owner.holdGeneration });
+    if (!watched.has(document.signal)) {
+      watched.add(document.signal);
+      const { signal } = document;
+      signal.addEventListener('abort', () => forget(signal), { once: true });
+    }
+    return { version: 1, instance: ports.instance, challenge };
+  }
 
   function bound(receipt: ContributionHandoffReceipt, document: ContributionHandoffDocument, owner: ContributionHandoffOwner): boolean {
     return receipt.instance === ports.instance && receipt.streamId === document.streamId &&
@@ -58,13 +92,17 @@ export function createContributionHandoffReceipts(ports: ContributionHandoffRece
     const parsed = contributionHandoffReceiptSchema.safeParse(raw);
     if (!parsed.success || document.signal.aborted) return false;
     const receipt = parsed.data;
+    const grant = issued.get(receipt.challenge);
+    issued.delete(receipt.challenge);
+    if (!grant || !sameDocument(grant.document, document)) return false;
     if (returned.has(receipt.handoffId) || (held && held.receipt.handoffId !== receipt.handoffId)) return false;
     const owner = ports.current();
-    if (!owner || !bound(receipt, document, owner)) return false;
+    if (!owner || owner.holdGeneration !== grant.holdGeneration || owner.ownerGeneration !== grant.ownerGeneration ||
+        owner.dataOwnerId !== grant.dataOwnerId || !bound(receipt, document, owner)) return false;
     const { proof, ...unsigned } = receipt;
     if (!ports.verify(contributionHandoffMessage(unsigned), proof)) return false;
     if (ports.journalDigest() !== receipt.journalDigest) return false;
-    const entry: Held = { receipt, document, holdGeneration: owner.holdGeneration };
+    const entry: Held = { receipt, document, holdGeneration: grant.holdGeneration };
     held = entry;
     document.signal.addEventListener('abort', () => {
       if (held === entry) held = null;
@@ -88,6 +126,7 @@ export function createContributionHandoffReceipts(ports: ContributionHandoffRece
   }
 
   return {
+    issue,
     accept,
     assertDesktopDrained,
     handback,

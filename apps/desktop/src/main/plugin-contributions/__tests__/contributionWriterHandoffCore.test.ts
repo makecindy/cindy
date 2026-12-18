@@ -9,6 +9,7 @@ import { createContributionWriterHandoff, type ContributionHandoffWindow } from 
 let root = '';
 const keys = generateKeyPairSync('ed25519');
 const account = { accountDigest: 'a'.repeat(64), profile: 'profile-1' };
+const challenge = 'H'.repeat(43);
 
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'contribution-handoff-')); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -46,7 +47,7 @@ it('signs the handoff only after accepted IPC, device and AI writes settle and t
   const handoff = createContributionWriterHandoff(ports());
   const ipc = handoff.enter(), device = handoff.enter(), ai = handoff.enter();
   let sealed: ContributionHandoffReceipt | undefined;
-  const sealing = handoff.seal(window(), account).then(value => { sealed = value; });
+  const sealing = handoff.seal(window(), account, challenge).then(value => { sealed = value; });
   await Promise.resolve();
   expect(handoff.current().state).toBe('sealing');
   expect(() => handoff.enter()).toThrow('Contribution writes moved to the execution Host');
@@ -58,7 +59,7 @@ it('signs the handoff only after accepted IPC, device and AI writes settle and t
   ai();
   await sealing;
   expect(sealed).toMatchObject({ version: 1, handoffId: 'handoff-1', instance: 'host-1', documentId: 'doc-1',
-    dataOwnerId: 'owner-1', ownerGeneration: 3, ...account, journalDigest: contributionJournalDigest(ports().journalFile()) });
+    dataOwnerId: 'owner-1', ownerGeneration: 3, ...account, challenge, journalDigest: contributionJournalDigest(ports().journalFile()) });
   expect(sealed!.journalDigest).not.toBe('none');
   expect(verified(sealed!)).toBe(true);
   expect(JSON.parse(fs.readFileSync(ports().markerFile(), 'utf8'))).toEqual(sealed);
@@ -67,11 +68,11 @@ it('signs the handoff only after accepted IPC, device and AI writes settle and t
 
 it('keeps writers sealed across a Desktop restart until the same Host hands the receipt back', async () => {
   const first = createContributionWriterHandoff(ports());
-  const receipt = await first.seal(window(), account);
+  const receipt = await first.seal(window(), account, challenge);
   const restarted = createContributionWriterHandoff(ports('handoff-2'));
   expect(() => restarted.enter()).toThrow('Contribution writes moved to the execution Host');
   expect(restarted.current().receipt).toEqual(receipt);
-  await expect(restarted.seal(window(), account)).rejects.toThrow('already in progress');
+  await expect(restarted.seal(window(), account, challenge)).rejects.toThrow('already in progress');
   expect(restarted.handback({ version: 1, handoffId: 'handoff-2', instance: 'host-1', drained: true })).toBe(false);
   expect(restarted.handback({ version: 1, handoffId: 'handoff-1', instance: 'host-2', drained: true })).toBe(false);
   expect(restarted.handback({ version: 1, handoffId: 'handoff-1', instance: 'host-1' })).toBe(false);
@@ -85,7 +86,7 @@ it('reopens writers without leaving a receipt when the original window retires d
   const handoff = createContributionWriterHandoff(ports());
   const state = { current: true };
   const leave = handoff.enter();
-  const sealing = handoff.seal(window(state), account);
+  const sealing = handoff.seal(window(state), account, challenge);
   state.current = false;
   leave();
   await expect(sealing).rejects.toThrow('Original Host window retired');
@@ -96,7 +97,7 @@ it('reopens writers without leaving a receipt when the original window retires d
 
 it('releases after a Host exit only for the receipt instance, and an unreadable marker only once no Host remains', async () => {
   const handoff = createContributionWriterHandoff(ports());
-  await handoff.seal(window(), account);
+  await handoff.seal(window(), account, challenge);
   expect(handoff.hostExited('host-2')).toBe(false);
   expect(handoff.hostExited('host-1')).toBe(true);
   handoff.enter()();

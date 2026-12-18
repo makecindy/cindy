@@ -25,9 +25,10 @@ function fixture(t: TestContext) {
   const doc = new AbortController();
   const document = { signal: doc.signal, documentId: 'doc-1', streamId: 'stream-1', connectionGeneration: 1, windowRole: 'main' as 'main' | 'secondary' };
   const markerFile = path.join(root, 'plugin-contributions', 'writer-handoff.v1.json');
+  let handoffs = 0;
   const desktop = createContributionWriterHandoff({
     markerFile: () => markerFile,
-    journalFile: () => journal, now: () => 5, randomId: () => 'handoff-1',
+    journalFile: () => journal, now: () => 5, randomId: () => 'handoff-' + ++handoffs,
   });
   const window = {
     assertCurrent() {},
@@ -42,7 +43,8 @@ function fixture(t: TestContext) {
     current: () => ({ ...owner }),
     journalDigest: () => contributionJournalDigest(journal),
   });
-  const seal = () => desktop.seal(window, { accountDigest, profile: 'profile-1' });
+  const seal = (receipts: ReturnType<typeof host>, from = document) =>
+    desktop.seal(window, { accountDigest, profile: 'profile-1' }, receipts.issue(from)!.challenge);
   return { owner, doc, document, desktop, host, seal, journal, markerFile };
 }
 
@@ -50,9 +52,11 @@ test('Host writes only behind a verified Desktop receipt, and Desktop reopens on
   const { desktop, host, seal, document } = fixture(t);
   const receipts = host();
   assert.throws(() => receipts.assertDesktopDrained(), /have not been handed off/);
-  const receipt = await seal();
+  const receipt = await seal(receipts);
   assert.throws(() => desktop.enter(), /moved to the execution Host/);
   assert.equal(receipts.accept(receipt, document), true);
+  receipts.assertDesktopDrained();
+  assert.equal(receipts.accept(receipt, document), false, 'a repeated acceptance is refused');
   receipts.assertDesktopDrained();
   let drained = false;
   const ack = await receipts.handback(receipt.handoffId, async () => {
@@ -69,48 +73,86 @@ test('Host writes only behind a verified Desktop receipt, and Desktop reopens on
 });
 
 test('Host rejects receipts bound to another Host, stream, window, account, profile, owner generation or journal state', async t => {
-  const { host, seal, document, journal } = fixture(t);
-  const receipt = await seal();
-  const receipts = host();
-  const tampered: Array<[string, unknown, typeof document?]> = [
-    ['instance', { ...receipt, instance: 'host-2' }],
-    ['stream', receipt, { ...document, streamId: 'stream-2' }],
-    ['generation', receipt, { ...document, connectionGeneration: 2 }],
-    ['document', receipt, { ...document, documentId: 'doc-2' }],
-    ['role', receipt, { ...document, windowRole: 'secondary' as const }],
-    ['account', { ...receipt, accountDigest: 'd'.repeat(64) }],
-    ['profile', { ...receipt, profile: 'profile-2' }],
-    ['owner generation', { ...receipt, ownerGeneration: 3 }],
-    ['signature', { ...receipt, journalDigest: 'none' }],
-    ['shape', { ...receipt, extra: true }],
+  const cases: Array<[string, (receipt: ContributionHandoffReceipt) => unknown, Partial<{ streamId: string; connectionGeneration: number; documentId: string; windowRole: 'secondary' }>?]> = [
+    ['instance', receipt => ({ ...receipt, instance: 'host-2' })],
+    ['stream', receipt => receipt, { streamId: 'stream-2' }],
+    ['generation', receipt => receipt, { connectionGeneration: 2 }],
+    ['document', receipt => receipt, { documentId: 'doc-2' }],
+    ['role', receipt => receipt, { windowRole: 'secondary' }],
+    ['account', receipt => ({ ...receipt, accountDigest: 'd'.repeat(64) })],
+    ['profile', receipt => ({ ...receipt, profile: 'profile-2' })],
+    ['owner generation', receipt => ({ ...receipt, ownerGeneration: 3 })],
+    ['signature', receipt => ({ ...receipt, journalDigest: 'none' })],
+    ['challenge', receipt => ({ ...receipt, challenge: 'Z'.repeat(43) })],
+    ['shape', receipt => ({ ...receipt, extra: true })],
   ];
-  for (const [label, value, doc] of tampered) {
-    assert.equal(receipts.accept(value, doc ?? document), false, label);
+  for (const [label, tamper, other] of cases) {
+    const { host, seal, document } = fixture(t);
+    const receipts = host();
+    const receipt = await seal(receipts);
+    assert.equal(receipts.accept(tamper(receipt), { ...document, ...other }), false, label);
     assert.throws(() => receipts.assertDesktopDrained(), /have not been handed off/, label);
   }
+  const { host, seal, document, journal } = fixture(t);
+  const receipts = host();
+  const receipt = await seal(receipts);
   fs.writeFileSync(journal, JSON.stringify([]));
   assert.equal(receipts.accept(receipt, document), false, 'journal changed after the Desktop flush');
-  assert.equal(host('host-2').accept(receipt, document), false, 'a restarted Host instance must not adopt the receipt');
+  const restarted = host('host-2');
+  assert.equal(restarted.accept(receipt, document), false, 'a restarted Host instance must not adopt the receipt');
+  const foreign = fixture(t);
+  const unissued = await foreign.seal(foreign.host());
+  assert.equal(receipts.accept({ ...unissued }, document), false, 'a challenge this Host never issued is refused');
 });
 
 test('Host stops writing when the original window retires, the account generation moves or a hold starts', async t => {
   for (const change of ['window', 'owner', 'hold'] as const) {
     const { owner, doc, document, host, seal } = fixture(t);
-    const receipt = await seal();
     const receipts = host();
+    const receipt = await seal(receipts);
     assert.equal(receipts.accept(receipt, document), true, change);
     receipts.assertDesktopDrained();
     if (change === 'window') doc.abort();
     if (change === 'owner') owner.ownerGeneration++;
     if (change === 'hold') owner.holdGeneration++;
     assert.throws(() => receipts.assertDesktopDrained(), /have not been handed off/, change);
+    assert.equal(receipts.accept(receipt, document), false, change + ': the same signed receipt cannot be accepted again');
+    assert.throws(() => receipts.assertDesktopDrained(), /have not been handed off/, change);
   }
+});
+
+test('a receipt signed before a hold generation change is refused at its first acceptance', async t => {
+  const { owner, host, seal, document, desktop } = fixture(t);
+  const receipts = host();
+  const receipt = await seal(receipts);
+  owner.holdGeneration++;
+  assert.equal(receipts.accept(receipt, document), false);
+  assert.throws(() => receipts.assertDesktopDrained(), /have not been handed off/);
+  assert.throws(() => desktop.enter(), /moved to the execution Host/, 'a failed acceptance keeps Desktop sealed');
+  const ack = await receipts.handback(receipt.handoffId, async () => {});
+  assert.ok(ack);
+  assert.equal(desktop.handback(ack), true);
+  const fresh = await seal(receipts);
+  assert.equal(receipts.accept(fresh, document), true, 'a new handoff in the current generation is accepted');
+  receipts.assertDesktopDrained();
+});
+
+test('only the latest challenge issued to the document is valid, and only once', async t => {
+  const { host, document, seal } = fixture(t);
+  const receipts = host();
+  const stale = receipts.issue(document)!.challenge;
+  const receipt = await seal(receipts);
+  assert.notEqual(receipt.challenge, stale);
+  assert.equal(receipts.accept({ ...receipt, challenge: stale }, document), false, 'a replaced challenge is refused');
+  assert.equal(receipts.accept(receipt, document), true);
+  assert.equal(receipts.accept(receipt, document), false);
+  receipts.assertDesktopDrained();
 });
 
 test('a Desktop restarted before the handback stays sealed until the original Host instance drains and answers', async t => {
   const { host, seal, document, markerFile, journal } = fixture(t);
-  const receipt = await seal();
   const original = host();
+  const receipt = await seal(original);
   assert.equal(original.accept(receipt, document), true);
   const restarted = createContributionWriterHandoff({ markerFile: () => markerFile, journalFile: () => journal,
     now: () => 6, randomId: () => 'handoff-2' });

@@ -508,7 +508,7 @@ describe('community submission', () => {
       binding: () => ({ instance: 'host-1', streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
         windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
       signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
-    }, { accountDigest, profile: 'profile-1' }).then(receipt => { sealed = true; return receipt; });
+    }, { accountDigest, profile: 'profile-1' }, 'C'.repeat(43)).then(receipt => { sealed = true; return receipt; });
     await expect(prepareAgain()).rejects.toThrow('Contribution writes moved to the execution Host');
     await expect(host.discardContribution('prepared-1')).rejects.toThrow('Contribution writes moved to the execution Host');
     await new Promise(resolve => setImmediate(resolve));

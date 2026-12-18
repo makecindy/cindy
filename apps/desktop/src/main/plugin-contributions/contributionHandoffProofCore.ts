@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 const key = z.string().min(1).max(512);
+export const contributionHandoffChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const digest = z.string().regex(/^(none|[0-9a-f]{64})$/);
 
 export const contributionHandoffBindingSchema = z.object({
@@ -20,6 +21,7 @@ export const contributionHandoffBindingSchema = z.object({
 
 export const contributionHandoffReceiptSchema = contributionHandoffBindingSchema.extend({
   version: z.literal(1),
+  challenge: contributionHandoffChallengeSchema,
   handoffId: key,
   journalDigest: digest,
   sealedAt: z.number().int().min(0),
@@ -40,7 +42,7 @@ export type ContributionHandbackAck = z.infer<typeof contributionHandbackAckSche
 export function contributionHandoffMessage(receipt: Omit<ContributionHandoffReceipt, 'proof'>): string {
   return JSON.stringify(['cindy-contribution-handoff', receipt.version, receipt.instance, receipt.streamId,
     receipt.connectionGeneration, receipt.documentId, receipt.windowRole, receipt.dataOwnerId, receipt.ownerGeneration,
-    receipt.accountDigest, receipt.profile, receipt.handoffId, receipt.journalDigest, receipt.sealedAt]);
+    receipt.accountDigest, receipt.profile, receipt.challenge, receipt.handoffId, receipt.journalDigest, receipt.sealedAt]);
 }
 
 export function contributionAccountDigest(accountKey: string): string {
