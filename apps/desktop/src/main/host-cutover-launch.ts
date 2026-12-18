@@ -1,3 +1,4 @@
+import { desktopTaskWriter, pluginTaskRetirementSql } from './maker-ipc/pluginTaskWriterCore.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 import {
   cutoverProofV2,
@@ -300,7 +301,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   let proof: void | Surrender;
   let expired!: () => void;
   try {
-    proof = await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
+    proof = await Promise.race([Promise.all([desktopTaskWriter.retire(), closeTransports()]).then(([, result]) => result), new Promise<never>((_, reject) => {
       expired = () => reject(new AdmissionError('HANDOVER_UNVERIFIED'));
       deadline.addEventListener('abort', expired, { once: true });
     })]);
@@ -330,7 +331,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
       timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
-    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared));
+    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());
     await write;
     const current = owner();
     if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)

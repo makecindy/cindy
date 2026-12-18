@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { withSessionRestartLock, withSendToSessionLock, sendToSessionLocks } from '../sendToSessionLock.js';
 import { isPluginTaskPermissionAllowed, PluginTaskError } from '../pluginTaskService.js';
 import { stampDirectDeviceInput } from '../directDeviceInput.js';
+import { PluginTaskWriter } from '../pluginTaskWriterCore.js';
 import { PluginWriteAccessGate } from '../pluginWriteAccessGate.js';
 import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
@@ -63,7 +64,7 @@ const settingJs = ts.transpileModule(permissionGuard + permissionCommitSource + 
 function fixture() {
  let identity = 'owner-epoch-install';
  let usesDefaults = true;
- const gate = new PluginWriteAccessGate();
+ const gate = new PluginWriteAccessGate(new PluginTaskWriter());
  let cfg: Record<string, unknown> = { permissionMode: 'plan', model: 'old' };
  const history = { input: false, startedAt: null as number | null, endedAt: null as number | null, permissionMode: 'plan', planModeEnabled: false };
  const messages = {id:'message-id',sessionId:'session-id',role:'role'}, sessions = {id:'session-id',activeTurnStartedAt:'started',lastTurnEndedAt:'ended'};
@@ -172,7 +173,7 @@ describe('plugin write confirmation interleavings', () => {
    return true;
   });
   await expect(f.run('auto')).resolves.toMatchObject({ granted: true });
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto');
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto', expect.any(Function));
   expect(f.write).not.toHaveBeenCalled();
   expect(f.config()).toEqual({ permissionMode: 'bypassPermissions', model: 'changed' });
  });
@@ -187,7 +188,7 @@ describe('plugin write confirmation interleavings', () => {
  it('grants Auto to a task without reducing the plugin full-access ceiling', async () => {
   const f=fixture();f.change({permissionMode:'bypassPermissions'});
   await expect(f.run('auto')).resolves.toMatchObject({granted:true});
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto');
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto', expect.any(Function));
   expect(f.config().permissionMode).toBe('bypassPermissions');
   expect(f.write).not.toHaveBeenCalled();
  });
@@ -241,8 +242,8 @@ describe('plugin write confirmation interleavings', () => {
  it('persists the confirmed Full access mode for the task and the plugin', async () => {
   const f = fixture();
   await expect(f.run('bypassPermissions')).resolves.toMatchObject({ granted: true });
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
-  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' });
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions', expect.any(Function));
+  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' }, undefined, expect.any(Function));
   expect(f.write).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions', model: 'old' });
  });
 
@@ -316,7 +317,7 @@ describe('plugin write confirmation interleavings', () => {
    .mockImplementationOnce(async()=>({taskId:'task',revision:1,status:'active',permissionMode:'plan'}))
    .mockImplementationOnce(async()=>{revoke();return {taskId:'task',revision:1,status:'active',permissionMode:'auto'};});
   await expect(f.run('auto')).rejects.toMatchObject({code:'PERMISSION_DENIED'});
-  expect(f.live.setPermissionMode.mock.calls).toEqual([['auto'],['plan']]);
+  expect(f.live.setPermissionMode.mock.calls).toEqual([['auto',expect.any(Function)],['plan']]);
   expect(f.epoch.client.tx).toHaveBeenLastCalledWith('bots.persistSessionPermission',{sessionId:'task',mode:'plan'});
   expect(f.config()).toEqual({permissionMode:'acceptEdits',model:'new'});
   expect(f.write).not.toHaveBeenCalled();expect(f.slots.size).toBe(0);
@@ -604,4 +605,53 @@ describe('new user input waits outside execution fences',()=>{
   if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}
   else expect(dispatch).toHaveBeenCalledOnce();
  });
+});
+
+it.each([false, true])('retirement fences a waiting desktop prompt (retry %s) and every later request', async retry => {
+  const f = fixture();
+  if (retry) {
+    f.confirmInWindow.mockResolvedValueOnce(false);
+    await expect(f.run()).resolves.toEqual({ granted: false });
+  }
+  let allow!: () => void;
+  f.confirmInWindow.mockImplementationOnce(() => new Promise(resolve => { allow = () => resolve(true); }));
+  const refused = expect(f.run('acceptEdits', retry)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await vi.waitFor(() => expect(allow).toBeTypeOf('function'));
+  const writer = f.gate.writer;
+  const first = writer.retire();
+  expect(writer.retire()).toBe(first);
+  let drained = false;
+  void first.then(() => { drained = true; });
+  await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(drained).toBe(false);
+  allow();
+  await refused;
+  await first;
+  expect(drained).toBe(true);
+  expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).not.toHaveBeenCalled();
+  expect(f.write).not.toHaveBeenCalled();
+});
+
+it('waits for compensation after a concurrent desktop database write and never certifies a lost reply', async () => {
+  const f = fixture();
+  let drained!: Promise<void>;
+  let done = false;
+  f.epoch.client.tx.mockImplementationOnce(async () => {
+    drained = f.gate.writer.retire();
+    void drained.then(() => { done = true; });
+    return { updated: true };
+  }).mockImplementationOnce(async () => {
+    expect(done).toBe(false);
+    return { updated: true };
+  });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await drained;
+  expect(done).toBe(true);
+  expect(f.epoch.client.tx.mock.calls.map(args => args[1]?.mode)).toEqual(['auto', 'plan']);
+  expect(f.write).not.toHaveBeenCalled();
+  const lost = fixture();
+  lost.epoch.client.tx.mockRejectedValueOnce(new Error('reply lost'));
+  await expect(lost.run()).rejects.toThrow('reply lost');
+  await expect(lost.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
 });
