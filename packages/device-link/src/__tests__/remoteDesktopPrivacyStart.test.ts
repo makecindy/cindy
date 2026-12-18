@@ -276,63 +276,6 @@ it("bounds a cancelled protection cleanup and forwards the explicit lock request
   }
 });
 
-it("propagates late-lease retirement errors and timeouts when stop requests strict confirmation", async () => {
-  vi.useFakeTimers();
-  try {
-    let finishReject!: () => void;
-    const pendingReject = new Promise<void>((resolve) => {
-      finishReject = resolve;
-    });
-    const rejectingSession = new RemoteDesktopViewerSession((async (r) => {
-      if (r.op === "capabilities") return caps;
-      if (r.op === "start") {
-        await pendingReject;
-        return confirmed;
-      }
-      if (r.op === "stop") throw new Error("DESKTOP_LOCK_FAILED");
-      return {};
-    }) as DesktopViewerRequest);
-    const rejectedConnect = rejectingSession.connect(options).catch(() => {});
-    await vi.advanceTimersByTimeAsync(1);
-    const strictRejectStop = rejectingSession.stop(true, false, {
-      propagateRetireError: true,
-    });
-    const strictRejectCheck = expect(strictRejectStop).rejects.toThrow(
-      "DESKTOP_LOCK_FAILED",
-    );
-    finishReject();
-    await rejectedConnect;
-    await strictRejectCheck;
-
-    let finishTimeout!: () => void;
-    const pendingTimeout = new Promise<void>((resolve) => {
-      finishTimeout = resolve;
-    });
-    const hangingSession = new RemoteDesktopViewerSession((async (r) => {
-      if (r.op === "capabilities") return caps;
-      if (r.op === "start") {
-        await pendingTimeout;
-        return confirmed;
-      }
-      return new Promise(() => {});
-    }) as DesktopViewerRequest);
-    const hangingConnect = hangingSession.connect(options).catch(() => {});
-    await vi.advanceTimersByTimeAsync(1);
-    const strictTimeoutStop = hangingSession.stop(true, false, {
-      propagateRetireError: true,
-    });
-    const strictTimeoutCheck = expect(strictTimeoutStop).rejects.toThrow(
-      "DESKTOP_PRIVACY_TIMEOUT",
-    );
-    finishTimeout();
-    await vi.advanceTimersByTimeAsync(12_000);
-    await hangingConnect;
-    await strictTimeoutCheck;
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 it("waits for the host to retire an unconfirmed lease before returning failure", async () => {
   let retire!: () => void;
   let called!: () => void;

@@ -534,7 +534,13 @@ export function RemoteDesktopControls({
               <View style={styles.divider} />
               <Pressable
                 onPress={onOpenRemoteTerminal}
-                style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                disabled={!connected}
+                accessibilityState={{ disabled: !connected }}
+                style={({ pressed }) => [
+                  styles.row,
+                  pressed && styles.pressed,
+                  !connected && styles.disabled,
+                ]}
                 testID="remoteDesktop.remoteTerminal"
                 accessibilityRole="button"
                 accessibilityLabel={t("remoteTerminal.title")}
