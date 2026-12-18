@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "远方之机暂无回应，后台差事未止，请稍后再试"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 之 Cindy 所致",
+    "sourcePeerUnnamed": "Cindy 之讯一则",
     "sourceLocalApp": "此机应用程序「{{name}}」所遣",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",

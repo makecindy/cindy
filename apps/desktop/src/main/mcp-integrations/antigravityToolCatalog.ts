@@ -155,6 +155,32 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   };
   const candidates = compacted.filter(tool => Number.isFinite(rank(tool.name)))
     .sort((a, b) => rank(a.name) - rank(b.name));
+  if (serverName === 'cindy_helper') {
+    const gateway = candidates.filter(tool => tool.name === 'list_tools' || tool.name === 'call_tool');
+    const questions = candidates.filter(tool => tool.name === 'ask_user_question_async');
+    const fallback = [describeDeclaration, runDeclaration];
+    if (sum([...gateway, ...questions, ...fallback]) > budgetBytes) {
+      const selected: Tool[] = [];
+      let remaining = budgetBytes;
+      for (const group of [fallback, questions, gateway]) {
+        const minimal = group.map(tool => ({ ...tool, description: undefined }));
+        const bytes = sum(minimal);
+        if (bytes > remaining) break;
+        remaining -= bytes;
+        selected.unshift(...minimal);
+      }
+      for (const tool of selected) {
+        const description = summaries.get(tool.name) ?? fallback.find(entry => entry.name === tool.name)?.description;
+        const extra = declarationBytes({ ...tool, description }) - declarationBytes(tool);
+        if (extra <= remaining) {
+          tool.description = description;
+          remaining -= extra;
+        }
+      }
+      const declared = new Set(selected.map(tool => tool.name));
+      return { tools: selected, hidden: own.filter(tool => !declared.has(tool.name)).map(tool => tool.name) };
+    }
+  }
   let used = declarationBytes(describeDeclaration) + declarationBytes(runDeclaration);
   const direct = new Set<string>();
   for (const tool of candidates) {
@@ -319,8 +345,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   private localResult(name: unknown, args: Record<string, unknown>) {
     if (name === DESCRIBE_TOOL) {
       if (args.name === undefined) {
+        const preferred = this.serverName === 'cindy_helper' ? PREFERRED.cindy_helper : undefined;
         return textResult(JSON.stringify([...this.definitions.values()].map(tool => ({
-          name: tool.name, summary: summarize(tool.description), declared: !this.hidden.has(tool.name),
+          name: tool.name,
+          summary: preferred?.find(([name]) => name === tool.name)?.[1] ?? summarize(tool.description),
+          declared: !this.hidden.has(tool.name),
         }))));
       }
       const definition = typeof args.name === 'string' ? this.definitions.get(args.name) : undefined;

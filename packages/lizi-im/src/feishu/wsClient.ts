@@ -1,4 +1,5 @@
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 
 import { ConflictDetector } from './conflictDetector.js';
@@ -425,7 +426,18 @@ export async function start(
   );
   const pendingAccount = { appId: creds.appId, service: creds.service };
   S().pendingStartAccount = pendingAccount;
+  let sdk = getFeishuSdk();
   try {
+    if (!sdk) {
+      const generation = S().lifecycleGeneration;
+      sdk = await loadFeishuSdk();
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
+      if (S().lifecycleGeneration !== generation) {
+        S().pendingStartAccount = null;
+        return 'error';
+      }
+      scope.requestGuard?.assertCurrent();
+    }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
@@ -455,16 +467,16 @@ export async function start(
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
   const httpInstance = scope.redactRestErrors || scope.requestGuard
     ? createFeishuRestHttp(
-        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
         { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
       )
     : undefined;
-  const client = new Lark.WSClient({
+  const client = new sdk.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
-    domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: creds.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(httpInstance && { httpInstance }),
-    loggerLevel: Lark.LoggerLevel.info,
+    loggerLevel: sdk.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {
       pingTimeout: FEISHU_WS_PING_TIMEOUT_SECONDS,
@@ -494,7 +506,7 @@ export async function start(
 
   outbound.bindClient(creds);
 
-  const eventDispatcher = new Lark.EventDispatcher({}).register({
+  const eventDispatcher = new sdk.EventDispatcher({}).register({
     'im.message.receive_v1': async (data: unknown) => {
       await runInScope(scope, async () => {
         try {
