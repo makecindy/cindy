@@ -35,7 +35,7 @@ interface SettlementState {
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
-  taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'pendingCards'>;
+  taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'discardPendingByExecution' | 'pendingCards'>;
 }
 
 function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'): { messageId: string; revision: number } | null {
@@ -209,23 +209,34 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     pending.retryAt = 0;
     return true;
   }
-  async function preparePublicTasks(run: Running, pending: Settlement): Promise<Running['attachedTasks']> {
-    const items = (run.startedTasks ?? []).filter(item => item.visibility === 'public');
+  async function preparePublicTasks(
+    run: Running,
+    pending: Settlement,
+    includeCompact: boolean,
+  ): Promise<Running['attachedTasks']> {
+    const items = (run.startedTasks ?? []).filter(item =>
+      item.visibility === 'public-card' || (includeCompact && item.visibility === 'public-compact'));
     const first = items[0];
     if (!first) return;
+    const primary = items.find(item => item.visibility === 'public-card') ?? first;
     const views: BotGroupLiveTaskView[] = [];
     for (const item of items) {
-      const live = await deps.readGroupTaskStatus?.(item.taskId).catch(() => null);
+      const compact = item.visibility === 'public-compact';
+      const live = await deps.readGroupTaskStatus?.(item.taskId, { deviceId: item.deviceId }).catch(() => undefined);
       if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
       views.push({
-        taskId: item.taskId, deviceId: item.deviceId ?? ports.selfDeviceId ?? null, title: live?.title || item.title,
-        state: live?.state ?? 'running', requesterName: item.requesterName, botName: item.botName,
-        ...(live?.prUrl ? { prUrl: live.prUrl } : {}),
+        taskId: item.taskId,
+        deviceId: item.deviceId ?? ports.selfDeviceId ?? null,
+        title: live?.title || item.title,
+        state: live?.state ?? 'running',
+        requesterName: compact ? '' : item.requesterName,
+        botName: item.botName,
+        ...(compact ? { presentation: 'compact' as const } : live?.prUrl ? { prUrl: live.prUrl } : {}),
       });
     }
-    const quote = await first.quote?.catch(() => undefined);
+    const quote = primary.visibility === 'public-card' ? await primary.quote?.catch(() => undefined) : undefined;
     if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-    return { views, threadRootId: first.threadRootId, requesterId: first.requesterId, ...(quote ? { quote } : {}) };
+    return { views, threadRootId: primary.threadRootId, requesterId: primary.requesterId, ...(quote ? { quote } : {}) };
   }
 
   async function postTaskCards(roomId: string, botId: string, executionId: string, epoch: number,
@@ -241,14 +252,17 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
   async function attachPublicTasks(run: Running, pending: Settlement, tasks: NonNullable<Running['attachedTasks']>) {
     const { views, threadRootId, requesterId, quote, completeReceipt } = tasks;
     const { conversation_id: roomId, bot_id: botId, id: executionId, epoch } = run.execution;
+    const effectiveViews = completeReceipt ? views : views.filter(view => view.presentation !== 'compact');
+    if (!completeReceipt) taskCards.discardPendingByExecution(executionId, epoch, true);
+    if (!effectiveViews.length) return;
     const message = tasks.message ?? (completeReceipt
       ? parseSettledMessage(completeReceipt.response, 'execution')
-        ?? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(views.map(view => view.taskId)), run.execution.context_seq)
-      : await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views));
+        ?? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(effectiveViews.map(view => view.taskId)), run.execution.context_seq)
+      : await postTaskCards(roomId, botId, executionId, epoch, threadRootId, effectiveViews));
     if (message) tasks.message = message;
     if (!message || !current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
     await taskCards.attach({ ...message, roomId, botId, threadRootId, openerTaskId: run.sessionId, requesterId, execution: { executionId, epoch },
-      ...(quote ? { quote } : {}), tasks: views });
+      ...(quote ? { quote } : {}), tasks: effectiveViews });
   }
 
   const warnRecovery = (error: unknown) =>
@@ -285,17 +299,33 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const row = rows.find(item => item.id === executionId && item.bot_id === botId && item.epoch >= epoch);
           if (!row || !['succeeded', 'failed', 'cancelled'].includes(row.status)) continue;
           try {
-            const views = cards.map(({ reply: { taskId, deviceId, title, requesterName, botName, state } }) =>
-              ({ taskId, deviceId, title, requesterName, botName, state }));
-            const taskIds = new Set(views.map(view => view.taskId));
+            const views: BotGroupLiveTaskView[] = cards.map(({ reply: { taskId, deviceId, title, requesterName, botName, state, presentation } }) =>
+              ({
+                taskId,
+                deviceId,
+                title,
+                requesterName: presentation === 'compact' ? '' : requesterName,
+                botName,
+                state,
+                ...(presentation ? { presentation } : {}),
+              }));
+            const standaloneViews = views.filter(view => view.presentation !== 'compact');
             const receiptMessageId = row.epoch === epoch ? parseSettledMessage(row, 'execution')?.messageId : undefined;
             const contextSeq = reply.contextSeq ?? (row.epoch === epoch ? row.context_seq : undefined);
-            let message = await findSettledMessage(roomId, botId, executionId, threadRootId, taskIds, contextSeq, receiptMessageId);
+            let message = row.status === 'succeeded'
+              ? await findSettledMessage(roomId, botId, executionId, threadRootId, new Set(views.map(view => view.taskId)), contextSeq, receiptMessageId)
+              : null;
             if (!current() || running.has(executionId)) continue;
-            if (!message && (row.epoch > epoch || row.status !== 'succeeded'))
-              message = await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views);
+            let viewsToAttach = views;
+            if (!message) {
+              taskCards.discardPendingByExecution(executionId, epoch, true);
+              if (standaloneViews.length && (row.epoch > epoch || row.status !== 'succeeded')) {
+                message = await postTaskCards(roomId, botId, executionId, epoch, threadRootId, standaloneViews);
+                viewsToAttach = standaloneViews;
+              }
+            }
             if (message && current() && !running.has(executionId))
-              await taskCards.attach({ ...message, roomId, botId, threadRootId, requesterId, openerTaskId, execution: { executionId, epoch }, tasks: views });
+              await taskCards.attach({ ...message, roomId, botId, threadRootId, requesterId, openerTaskId, execution: { executionId, epoch }, tasks: viewsToAttach });
           } catch (error) { warnRecovery(error); }
         }
       }
@@ -408,10 +438,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const privateTaskRefs = startedTasks
             .filter(item => item.visibility === 'owner-only')
             .map(item => ({ taskId: item.taskId, ...(item.deviceId ? { deviceId: item.deviceId } : {}) }));
-          run.attachedTasks ??= await preparePublicTasks(run, pending);
-          const publicTaskViews = run.attachedTasks?.views ?? [];
+          const hasFullPublicTask = startedTasks.some(item => item.visibility === 'public-card');
           const noReplyText = isBotGroupNoReplyText(text);
-          const hasPublicContent = !noReplyText || files.length > 0 || publicTaskViews.length > 0;
+          const hasPublicContent = !noReplyText || files.length > 0 || hasFullPublicTask;
+          run.attachedTasks ??= await preparePublicTasks(run, pending, terminal.outcome !== 'error' && hasPublicContent);
+          const publicTaskViews = run.attachedTasks?.views ?? [];
           const textBlocks = noReplyText && !files.length ? [] : [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }];
           const taskBlocks = publicTaskViews.map(view => taskCards.cardBlock(view));
           const processBlock = botGroupProcessCard({
@@ -461,9 +492,10 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-        if (action === 'cancel') run.attachedTasks ??= await preparePublicTasks(run, pending);
+        if (action === 'cancel') run.attachedTasks ??= await preparePublicTasks(run, pending, false);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
+        else taskCards.discardPendingByExecution(run.execution.id, run.execution.epoch, true);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);

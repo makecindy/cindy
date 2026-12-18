@@ -1653,7 +1653,10 @@ for (const silent of [false, true]) {
     assert.deepEqual(completions()[1].body, completions()[0].body);
     if (silent) {
       assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-result:')), false);
-      assert.equal(completions()[0].body.content.some(block => readBotGroupLiveTaskCard(block)), false);
+      const cards = completions()[0].body.content.map(readBotGroupLiveTaskCard).filter(Boolean);
+      assert.equal(cards.length, 1);
+      assert.equal(cards[0].presentation, 'compact');
+      assert.equal(cards[0].requesterName, '');
       return;
     }
     const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');

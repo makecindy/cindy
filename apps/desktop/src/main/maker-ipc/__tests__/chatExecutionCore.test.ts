@@ -468,6 +468,206 @@ describe('group task card refresh', () => {
     expect(cards.ofThread('room', singleMessageId)?.taskId).toBe('child-a');
   });
 
+  it('isolates compact status cards and silent turns from group outbox, summary, PR, hasRecentCard, and thread routing', async () => {
+    const journal = taskCardJournal();
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const messages = new Map<string, { content: unknown[]; revision: number }>();
+    const post = vi.fn(async () => ({ id: 'posted-1' }));
+    const edit = vi.fn(async (_room: string, msgId: string, _actor: string, body: { expectedRevision: number; content: unknown[] }) => {
+      const nextRev = body.expectedRevision + 1;
+      messages.set(msgId, { content: body.content, revision: nextRev });
+      return { revision: nextRev };
+    });
+    let currentStatus: { title: string; state?: 'running' | 'waiting' | 'idle' | 'failed'; prUrl?: string; archived?: boolean; activeOrQueued?: boolean } | null = {
+      title: 'Shared task', state: 'running', prUrl: 'https://github.com/makecindy/cindy/pull/55',
+    };
+    const readTask = vi.fn(async () => currentStatus);
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post,
+      competingMentionLabels: async () => [],
+      edit,
+      readMessage: async (_room, msgId) => messages.get(msgId),
+      refusal: () => ({ final: false, gone: false }),
+      readTask,
+      inputSender: async () => null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+
+    const compactFirstMsg = '70000000-0000-4000-8000-000000000031';
+    const compactView = {
+      taskId: 'shared-task', deviceId: 'desktop', title: 'Shared task', state: 'running' as const,
+      requesterName: '', botName: 'Cindy', presentation: 'compact' as const,
+    };
+    messages.set(compactFirstMsg, { content: [{ type: 'text', text: 'Quiet start' }, cards.cardBlock(compactView)], revision: 1 });
+    await cards.attach({
+      messageId: compactFirstMsg, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
+      openerTaskId: 'opener', requesterId: null, tasks: [compactView],
+    });
+    expect(cards.hasRecentCard('room', 'shared-task')).toBe(false);
+    expect(cards.ofThread('room', compactFirstMsg)).toBeNull();
+
+    const publicMsg = '70000000-0000-4000-8000-000000000032';
+    const publicView = {
+      taskId: 'shared-task', deviceId: 'desktop', title: 'Shared task', state: 'running' as const,
+      requesterName: 'Owner', botName: 'Cindy',
+    };
+    messages.set(publicMsg, { content: [{ type: 'text', text: 'Public start' }, cards.cardBlock(publicView)], revision: 1 });
+    await cards.attach({
+      messageId: publicMsg, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
+      openerTaskId: 'opener', requesterId: 'req-1', tasks: [publicView],
+    });
+    expect(cards.hasRecentCard('room', 'shared-task')).toBe(true);
+    expect(cards.ofThread('room', publicMsg)).toMatchObject({ taskId: 'shared-task', messageId: publicMsg });
+
+    await cards.sync(false);
+    readTask.mockClear();
+    await cards.sync(true);
+    expect(readTask).toHaveBeenCalledTimes(1);
+
+    readTask.mockClear();
+    currentStatus = { title: 'Shared task', state: undefined, archived: true, activeOrQueued: false };
+    await cards.noteTurn({
+      sessionId: 'shared-task', activeInputClientId: 'in-silent', outcome: 'done',
+      resultText: 'TOP SECRET SILENT OUTPUT', resultMessageClientId: 'out-silent', silent: true,
+    }, false);
+    await cards.sync(false);
+
+    expect(post).not.toHaveBeenCalled();
+    expect(readTask).toHaveBeenCalledTimes(1);
+    const compactServer = messages.get(compactFirstMsg)!.content[1] as { data: Record<string, unknown>; fallback: string };
+    expect(compactServer.data).toMatchObject({ taskId: 'shared-task', state: 'idle', presentation: 'compact', requesterName: '' });
+    expect(compactServer.data).not.toHaveProperty('summary');
+    expect(compactServer.data).not.toHaveProperty('prUrl');
+    expect(compactServer.fallback).not.toContain('TOP SECRET');
+    const publicServer = messages.get(publicMsg)!.content[1] as { data: Record<string, unknown>; fallback: string };
+    expect(publicServer.data).toMatchObject({ taskId: 'shared-task', state: 'idle' });
+    expect(publicServer.data).not.toHaveProperty('summary');
+    expect(publicServer.fallback).not.toContain('TOP SECRET');
+  });
+
+  it('retires superseded compact cards cleanly on attach (0 patches if idle, retireOnIdle if running) and avoids false idle during queued startup', async () => {
+    const journal = taskCardJournal();
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const messages = new Map<string, { content: unknown[]; revision: number }>();
+    const editedMessages: string[] = [];
+    const edit = vi.fn(async (_room: string, msgId: string, _actor: string, body: { expectedRevision: number; content: unknown[] }) => {
+      editedMessages.push(msgId);
+      const nextRev = body.expectedRevision + 1;
+      messages.set(msgId, { content: body.content, revision: nextRev });
+      return { revision: nextRev };
+    });
+    let currentStatus: { title: string; state?: 'running' | 'waiting' | 'idle' | 'failed'; archived?: boolean; activeOrQueued?: boolean } = {
+      title: 'Long session', state: undefined, activeOrQueued: true,
+    };
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post: vi.fn(async () => ({ id: 'unused' })),
+      competingMentionLabels: async () => [],
+      edit,
+      readMessage: async (_room, msgId) => messages.get(msgId),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => currentStatus,
+      inputSender: async () => null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+
+    const compact = {
+      taskId: 'long-task', deviceId: 'desktop', title: 'Long session', state: 'running' as const,
+      requesterName: '', botName: 'Cindy', presentation: 'compact' as const,
+    };
+    const msg1 = '70000000-0000-4000-8000-000000000041';
+    const msg2 = '70000000-0000-4000-8000-000000000042';
+    const msg3 = '70000000-0000-4000-8000-000000000043';
+    for (const id of [msg1, msg2, msg3]) {
+      messages.set(id, { content: [{ type: 'text', text: 'Update' }, cards.cardBlock(compact)], revision: 1 });
+    }
+    await cards.attach({ messageId: msg1, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null, openerTaskId: 'o', requesterId: null, tasks: [compact] });
+    await cards.sync(true);
+    expect(editedMessages).toEqual([]);
+    expect(stored[`${msg1}:long-task`]?.state).toBe('running');
+
+    await cards.attach({ messageId: msg2, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null, openerTaskId: 'o', requesterId: null, tasks: [compact] });
+    expect(stored[`${msg1}:long-task`]?.retireOnIdle).toBe(true);
+    expect(editedMessages).toEqual([]);
+
+    currentStatus = { title: 'Long session', state: 'idle' };
+    await cards.sync(true);
+    expect(editedMessages).toEqual([msg1, msg2]);
+    expect(stored[`${msg1}:long-task`]).toBeUndefined();
+    expect(stored[`${msg2}:long-task`]?.state).toBe('idle');
+
+    editedMessages.length = 0;
+    await cards.attach({ messageId: msg3, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null, openerTaskId: 'o', requesterId: null, tasks: [compact] });
+    expect(stored[`${msg2}:long-task`]).toBeUndefined();
+    expect(editedMessages).toEqual([]);
+    expect(stored[`${msg3}:long-task`]?.state).toBe('running');
+  });
+
+  it('syncs cross-device remote cards in batches, keeps last state when offline, skips settled remote cards on resting polls, and deletes only on confirmed null', async () => {
+    const journal = taskCardJournal();
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const messages = new Map<string, { content: unknown[]; revision: number }>();
+    const edit = vi.fn(async (_room: string, msgId: string, _actor: string, body: { expectedRevision: number; content: unknown[] }) => {
+      const nextRev = body.expectedRevision + 1;
+      messages.set(msgId, { content: body.content, revision: nextRev });
+      return { revision: nextRev };
+    });
+    let remoteMap = new Map<string, { title: string; state?: 'running' | 'waiting' | 'idle' | 'failed' } | null>();
+    const readRemoteTasks = vi.fn(async (_deviceId: string, _ids: readonly string[]) => remoteMap);
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'mac-a',
+      post: vi.fn(async () => ({ id: 'unused' })),
+      competingMentionLabels: async () => [],
+      edit,
+      readMessage: async (_room, msgId) => messages.get(msgId),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => null,
+      readRemoteTasks,
+      inputSender: async () => null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+
+    const msgId = '70000000-0000-4000-8000-000000000051';
+    const remoteView = {
+      taskId: 'remote-task', deviceId: 'mac-b', title: 'Remote build', state: 'running' as const,
+      requesterName: '', botName: 'Cindy', presentation: 'compact' as const,
+    };
+    messages.set(msgId, { content: [{ type: 'text', text: 'Remote started' }, cards.cardBlock(remoteView)], revision: 1 });
+    await cards.attach({ messageId: msgId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null, openerTaskId: 'o', requesterId: null, tasks: [remoteView] });
+    expect(cards.hasFollowedCards()).toBe(true);
+
+    remoteMap = new Map();
+    await cards.sync(false);
+    expect(stored[`${msgId}:remote-task`]?.state).toBe('running');
+
+    remoteMap = new Map([['remote-task', { title: 'Remote build', state: 'idle' }]]);
+    await cards.sync(false);
+    expect(stored[`${msgId}:remote-task`]?.state).toBe('idle');
+    expect(cards.hasFollowedCards()).toBe(false);
+
+    readRemoteTasks.mockClear();
+    await cards.sync(false);
+    await cards.sync(true);
+    expect(readRemoteTasks).not.toHaveBeenCalled();
+
+    remoteMap = new Map([['remote-task', null]]);
+    await cards.sync(true, 'remote-task');
+    expect(stored[`${msgId}:remote-task`]).toBeUndefined();
+  });
+
   it('keeps overlapping group tool authorities isolated by clientId without clobbering active runs', () => {
     const registry = createGroupToolAuthorityRegistry(temporary => new GroupToolDenial('denied', temporary));
     const firstTasks: string[] = [];

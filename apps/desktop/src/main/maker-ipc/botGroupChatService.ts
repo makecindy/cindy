@@ -93,10 +93,20 @@ export interface BotGroupLaneTerminal {
   outcome: 'done' | 'error';
   resultText: string;
   resultMessageClientId?: string | null;
+  silent?: boolean;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   undispatched?: boolean;
   imageBudgetRejected?: boolean;
+}
+
+export interface GroupTaskStatusSnapshot {
+  title: string;
+  state?: 'running' | 'waiting' | 'idle' | 'failed';
+  prUrl?: string;
+  model?: string;
+  archived?: boolean;
+  activeOrQueued?: boolean;
 }
 
 export async function settleBotGroupLaneTerminal(
@@ -162,7 +172,15 @@ export interface BotGroupChatServiceDeps {
   decidePlan?: (input: PlanDecisionInput, signal: AbortSignal) => Promise<PlanDecision | null>;
   workDir?: Pick<BotGroupWorkDir, 'prepare' | 'snapshot' | 'changedFiles' | 'trashGroupFolder'>;
   validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false; message: string; errorCode?: 'PROJECT_NOT_REGISTERED' | 'INVALID_PARAMS' }>;
-  readGroupTaskStatus?: (taskId: string, options?: { model?: boolean }) => Promise<{ title: string; state?: 'running' | 'waiting' | 'idle' | 'failed'; prUrl?: string; model?: string } | null>;
+  readGroupTaskStatus?: (
+    taskId: string,
+    options?: { model?: boolean; deviceId?: string | null },
+  ) => Promise<GroupTaskStatusSnapshot | null | undefined>;
+  readRemoteGroupTaskStatuses?: (
+    deviceId: string,
+    taskIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, GroupTaskStatusSnapshot | null | undefined>>;
+  watchGroupTaskActivity?: (listener: (sessionId: string) => void) => () => void;
   isGroupInputLive?: (sessionId: string, clientId: string) => boolean;
   readInputSenderTask?: (sessionId: string, inputClientId: string) => Promise<string | null>;
   findProjectDirsForRepo?: (repository: GroupRepository) => Promise<string[]>;

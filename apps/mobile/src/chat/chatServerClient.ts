@@ -794,7 +794,7 @@ export function chatGroupView(
         authorName: available ? authorName(source) : '', sharedByAuthor: !!available && source.authorId === message.authorId,
         ...(available ? { mentions: chatMessageMentions(source) } : {}),
         content: available ? contentText(source) : '', attachments: available ? chatMessageAttachments(source) : [],
-        createdAt: available ? Date.parse(source.createdAt) : null, edited: !!available && (source.revision ?? 1) > 1,
+        createdAt: available ? Date.parse(source.createdAt) : null, edited: !!available && source.author.kind === 'human' && !source.maskAttribution && (source.revision ?? 1) > 1,
         ...(replyCount !== undefined ? { replyCount } : {}), ...(threadPreview ? { threadPreview } : {}),
         ...(threadUnreadFor(card.threadRootId) ? { threadUnread: threadUnreadFor(card.threadRootId) } : {}) } satisfies BotGroupThreadShareView;
     }

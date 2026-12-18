@@ -1029,7 +1029,8 @@ import { groupTaskName } from './groupTaskNaming.desktop.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
+import { readRemoteGroupTaskStatusesCore, resolveLocalGroupTaskStatus } from './groupTaskStatusCore.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
@@ -17848,6 +17849,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     isGroupInputLive: (sessionId, clientId) => agentInputCoordinatorHolder?.isInputLive(sessionId, clientId) ?? false,
     readGroupTaskStatus: async (taskId, options) => {
+      if (options?.deviceId && options.deviceId !== getSelfDeviceId()) {
+        const remote = await readRemoteGroupTaskStatusesCore({
+          canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+          isPeerLocallyOffline,
+          listDevices: listCompanionDevices,
+          invoke: remoteBackgroundInvoke,
+        }, options.deviceId, [taskId]);
+        return remote.get(taskId);
+      }
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })
         .from(sessions).where(eq(sessions.id, taskId)).limit(1);
       if (!row || row.status === 'deleted') return null;
@@ -17856,9 +17866,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const runtime = await tryGetOrcaCollabService()?.getSessionRuntime({ targetSessionId: taskId }).catch(() => undefined);
       const phase = runtime?.ok && typeof runtime.runtime.phase === 'string' ? runtime.runtime.phase : 'idle';
       const pr = (await listPrRefs(taskId).catch(() => [])).find(ref => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(ref.url));
-      const state = botGroupLiveTaskStateOfPhase(phase);
-      return { title: row.title, ...(state ? { state } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(model ? { model } : {}) };
+      const pendingQueue = agentInputCoordinatorHolder?.getQueueControlSnapshot(taskId).pendingQueue.length ?? 0;
+      const activeOrQueued = phase === 'running' || phase === 'provisioning' || phase === 'needs-interaction'
+        || (runtime?.ok && runtime.runtime.currentTurnActive === true) || pendingQueue > 0;
+      return resolveLocalGroupTaskStatus({
+        title: row.title,
+        status: row.status,
+        phase,
+        activeOrQueued,
+        prUrl: pr?.url,
+        model,
+      });
     },
+    readRemoteGroupTaskStatuses: (deviceId, taskIds) => readRemoteGroupTaskStatusesCore({
+      canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+      isPeerLocallyOffline,
+      listDevices: listCompanionDevices,
+      invoke: remoteBackgroundInvoke,
+    }, deviceId, taskIds),
+    watchGroupTaskActivity: (listener) => getAgentIslandService()?.subscribeSessionActivity((transition) => {
+      if (transition.previous?.phase !== transition.current?.phase) listener(transition.sessionId);
+    }) ?? (() => {}),
 
     findProjectDirsForRepo: async (repo) => {
       const listed = await listVisibleRegisteredProjectPaths();

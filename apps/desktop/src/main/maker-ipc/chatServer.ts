@@ -3237,6 +3237,7 @@ function createChatServer(
   const heartbeat = setInterval(executionCore.heartbeat, 15000);
   timer.unref(); heartbeat.unref();
   const stopConnectivityWatch = deps.watchConnectivity?.(connectivityChanged);
+  const stopTaskActivityWatch = deps.watchGroupTaskActivity?.(sessionId => executionCore.notifyTaskActivity(sessionId));
   const safe = <T>(fn: () => Promise<T>, failure = chatGroupFailure): Promise<T | BotGroupFailure> => fn().catch(error => {
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
@@ -3913,7 +3914,7 @@ function createChatServer(
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
       threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); edits.dispose();
-      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); histories.clear(); transcriptViews.clear(); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
+      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); histories.clear(); transcriptViews.clear(); stopConnectivityWatch?.(); stopTaskActivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
       attachmentRefreshes.clear();

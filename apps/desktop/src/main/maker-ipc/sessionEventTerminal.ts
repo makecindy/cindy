@@ -62,6 +62,7 @@ import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
 import {
   isEventMarkedSilentCompletion,
+  isPresetSilentTurn,
   type QuietTurnArchivePolicy,
   type TurnNotificationRegistry,
 } from './turnNotificationState.js';
@@ -152,7 +153,7 @@ export interface FinishSessionTerminalEventDeps {
     ReturnType<typeof createWorkerTurnStartSequencer>,
     'waitForStart'
   >;
-  readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced' | 'settleTurn'> | null;
+  readonly turnNotificationRegistry?: (Pick<TurnNotificationRegistry, 'isSilenced' | 'settleTurn'> & Partial<Pick<TurnNotificationRegistry, 'getActiveRecord'>>) | null;
   readonly onQuietSilentTurnArchive?: (
     sessionId: string,
     policy: QuietTurnArchivePolicy,
@@ -266,12 +267,14 @@ export function finishSessionTerminalEvent(
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
+    const groupTerminalSilent = isPresetSilentTurn(deps.turnNotificationRegistry, session.id, attributedEvent);
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
       outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
+      ...(groupTerminalSilent ? { silent: true } : {}),
       ...(isTerminalTurnErrorEvent(event) ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),

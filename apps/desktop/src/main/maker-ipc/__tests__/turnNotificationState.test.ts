@@ -4,6 +4,7 @@ import {
   buildSilentTurnWireNote,
   createTurnNotificationRegistry,
   isEventMarkedSilentCompletion,
+  isPresetSilentTurn,
   isSilencedTurnEvent,
   setTurnSilenceProbe,
   stampTurnCompletionPolicy,
@@ -372,5 +373,19 @@ describe('queued silent script delivery', () => {
     queue.length = 0;
     registry.beginTurn('task', { ...silent, clientId: reason === 'replaced' ? 'replacement' : next.clientId });
     expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
+  });
+
+  it('identifies preset-silent turns without false positives from muted projects or leaks after user view', () => {
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    registry.beginTurn('public-task', { mode: 'notify', projectKey: 'local:/work', turnGeneration: 1 });
+    expect(registry.isSilenced('public-task', { sessionTurnGeneration: 1 })).toBe(true);
+    expect(isPresetSilentTurn(registry, 'public-task', { sessionTurnGeneration: 1 })).toBe(false);
+
+    registry.beginTurn('silent-task', { mode: 'silent', presetSilent: true, turnGeneration: 2 });
+    expect(isPresetSilentTurn(registry, 'silent-task', { sessionTurnGeneration: 2 })).toBe(true);
+    registry.onUserAction('silent-task');
+    expect(registry.isSilenced('silent-task', { sessionTurnGeneration: 2 })).toBe(false);
+    expect(isPresetSilentTurn(registry, 'silent-task', { sessionTurnGeneration: 2 })).toBe(true);
+    expect(isPresetSilentTurn(registry, 'silent-task', { sessionTurnGeneration: 3 })).toBe(false);
   });
 });
