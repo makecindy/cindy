@@ -128,7 +128,11 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
   void work.finally(() => { if (inflight.get(key) === work) inflight.delete(key); }).catch(() => undefined);
   return work;
 }
-export async function backupUnreadableOfficialAgentNetIdentity(assertOperation?: () => void): Promise<boolean> {
+function enrolledForAnotherIdentity(slot: string, secrets: RelaySecrets): boolean {
+  try { identity(slot, secrets); return false; }
+  catch (error) { return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_MISMATCH'; }
+}
+export async function backupUnusableOfficialAgentNetIdentity(assertOperation?: () => void): Promise<boolean> {
   if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId() || !secureStorageAvailable()) return false;
   const base = officialAgentNetBase();
   if (!base) return false;
@@ -147,8 +151,9 @@ export async function backupUnreadableOfficialAgentNetIdentity(assertOperation?:
     if (!secureStorageAvailable()) return false;
     const file = relayDataPath('secrets', slot + '.enc');
     if (!existsSync(file)) return false;
-    if (readRelaySecrets(slot, { fresh: true })) return false;
-    const backup = `${file}.unreadable-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
+    const readable = readRelaySecrets(slot, { fresh: true });
+    if (readable && !enrolledForAnotherIdentity(slot, readable)) return false;
+    const backup = `${file}.${readable ? 'mismatched' : 'unreadable'}-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
     assertOperation?.();
     await fs.rename(file, backup);
     invalidateRelayConfigCache();

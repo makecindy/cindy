@@ -199,7 +199,7 @@ export interface SelfHostedRelayState {
   agentNetRemoved?: boolean;
   agentNetIdentityRefused?: boolean;
   agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'identity-unreadable' | 'refused';
-  agentNetLocalCredentialsUnreadable?: { identity: boolean; sharingVault: boolean } | null;
+  agentNetLocalCredentialsUnreadable?: { identity: boolean; sharingVault: boolean; identityMismatch?: boolean } | null;
   available: boolean;
   mode: 'official' | 'self-hosted';
   relay: {

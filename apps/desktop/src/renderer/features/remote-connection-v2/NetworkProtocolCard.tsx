@@ -112,6 +112,7 @@ export function NetworkProtocolCard({
       v2.identityRefusedReason === 'identity-unreadable');
   const showIdentityRefused =
     !showCredentialsUnreadable && v2.enabled && v2.identityRefused === true;
+  const identityMismatch = v2.localCredentialsUnreadable?.identityMismatch === true;
   const handleConfirmReset = async () => {
     if (v2.resetUnreadableCredentials) {
       return v2.resetUnreadableCredentials();
@@ -157,9 +158,11 @@ export function NetworkProtocolCard({
         <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
         <span className="min-w-0 leading-[1.5]">
           {t(
-            v2.onlyEncrypted
-              ? 'settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'
-              : 'settings.remoteControl.v2.unreadableCredentials.cardHint',
+            identityMismatch
+              ? 'settings.remoteControl.v2.unreadableCredentials.cardHintIdentityMismatch'
+              : v2.onlyEncrypted
+                ? 'settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'
+                : 'settings.remoteControl.v2.unreadableCredentials.cardHint',
           )}
         </span>
       </span>
@@ -273,6 +276,7 @@ export function NetworkProtocolCard({
         open={recoveryOpen}
         onOpenChange={setRecoveryOpen}
         onlyEncrypted={v2.onlyEncrypted === true}
+        identityMismatch={identityMismatch}
         onConfirmReset={handleConfirmReset}
       />
     </SettingsSection>

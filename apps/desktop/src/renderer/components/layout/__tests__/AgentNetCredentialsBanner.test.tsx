@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   credentialStoreUnavailable: false,
   onlyEncrypted: false,
-  localCredentialsUnreadable: null as { identity: boolean; sharingVault: boolean } | null,
+  localCredentialsUnreadable: null as { identity: boolean; sharingVault: boolean; identityMismatch?: boolean } | null,
   resetUnreadableCredentials: vi.fn(async () => 'rejoined' as const),
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
@@ -90,5 +90,39 @@ describe('AgentNetCredentialsBanner', () => {
         'settings.remoteControl.v2.unreadableCredentials.resetDone',
       ),
     );
+  });
+
+  it('explains a certificate issued to another computer and offers the same backup-reset confirmation', async () => {
+    state.localCredentialsUnreadable = { identity: true, sharingVault: false, identityMismatch: true };
+    state.onlyEncrypted = true;
+    render(<AgentNetCredentialsBanner />);
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.bannerMessageIdentityMismatch'),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('settings.remoteControl.v2.unreadableCredentials.bannerMessageOnlyEncrypted'),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.bannerAction',
+      }),
+    );
+    expect(
+      await screen.findByText('settings.remoteControl.v2.unreadableCredentials.dialogIntroIdentityMismatch'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.dialogStepBackupIdentityMismatch'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.dialogOnlyEncryptedNote'),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+      }),
+    );
+    await waitFor(() => expect(state.resetUnreadableCredentials).toHaveBeenCalledTimes(1));
   });
 });

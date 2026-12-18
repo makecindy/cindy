@@ -10,11 +10,13 @@ export function AgentNetCredentialsRecoveryDialog({
   open,
   onOpenChange,
   onlyEncrypted = false,
+  identityMismatch = false,
   onConfirmReset,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onlyEncrypted?: boolean;
+  identityMismatch?: boolean;
   onConfirmReset: () => Promise<AgentNetCredentialResetOutcome | void>;
 }) {
   const { t } = useTranslation();
@@ -71,12 +73,22 @@ export function AgentNetCredentialsRecoveryDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={t('settings.remoteControl.v2.unreadableCredentials.dialogTitle')}
-      description={t('settings.remoteControl.v2.unreadableCredentials.dialogIntro')}
+      description={t(
+        identityMismatch
+          ? 'settings.remoteControl.v2.unreadableCredentials.dialogIntroIdentityMismatch'
+          : 'settings.remoteControl.v2.unreadableCredentials.dialogIntro',
+      )}
       contentSelectable
       content={
         <div className="space-y-3 text-13 leading-relaxed text-[var(--confirm-desc)]">
           <ul className="flex list-disc flex-col gap-1.5 pl-5">
-            <li>{t('settings.remoteControl.v2.unreadableCredentials.dialogStepBackup')}</li>
+            <li>
+              {t(
+                identityMismatch
+                  ? 'settings.remoteControl.v2.unreadableCredentials.dialogStepBackupIdentityMismatch'
+                  : 'settings.remoteControl.v2.unreadableCredentials.dialogStepBackup',
+              )}
+            </li>
             <li>{t('settings.remoteControl.v2.unreadableCredentials.dialogStepRegenerate')}</li>
             <li>{t('settings.remoteControl.v2.unreadableCredentials.dialogStepReshare')}</li>
           </ul>

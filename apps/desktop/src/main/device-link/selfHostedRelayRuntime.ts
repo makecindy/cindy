@@ -96,7 +96,7 @@ import {
   forgetAgentNetSharingRelay,
   onAgentNetSharingVaultUnreadableChange,
 } from './agentNetSharing.js';
-import { backupUnreadableOfficialAgentNetIdentity } from './agentNetOfficial.js';
+import { backupUnusableOfficialAgentNetIdentity } from './agentNetOfficial.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -133,6 +133,7 @@ import {
   agentNetIdentityRefusalReason,
   agentNetIdentityRefused,
   agentNetIdentityUnreadable,
+  agentNetIdentityMismatched,
   agentNetReenrollmentApprovalRequired,
   approveAgentNetMember,
   clearAgentNetLocalIdentityRefusal,
@@ -242,10 +243,15 @@ export function getState(): SelfHostedRelayState {
   const reenrollmentApproval = !relay && settings.agentNetEnabled === true && agentNetReenrollmentApprovalRequired();
   const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
   const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
+  const mismatchedIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityMismatched();
   const unreadableSharingVault = agentNetSharingVaultUnreadable();
   const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
-    && (unreadableIdentity || unreadableSharingVault)
-    ? { identity: unreadableIdentity, sharingVault: unreadableSharingVault }
+    && (unreadableIdentity || mismatchedIdentity || unreadableSharingVault)
+    ? {
+        identity: unreadableIdentity || mismatchedIdentity,
+        sharingVault: unreadableSharingVault,
+        ...(mismatchedIdentity && !unreadableIdentity ? { identityMismatch: true } : {}),
+      }
     : null;
   return {
     agentNetEnabled: settings.agentNetEnabled === true,
@@ -257,7 +263,7 @@ export function getState(): SelfHostedRelayState {
           agentNetIdentityRefused: true,
           agentNetIdentityRefusedReason: reenrollmentApproval || refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
             ? 'reenrollment-approval' as const
-            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
+            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE' || refusalCode === 'AGENT_NET_IDENTITY_MISMATCH'
               ? 'identity-unreadable' as const
               : 'refused' as const,
         }
@@ -1942,7 +1948,7 @@ function relayOperations(): RelayOperations {
       let identityBackedUp = false;
       let vaultsBackedUp = 0;
       try {
-        identityBackedUp = await backupUnreadableOfficialAgentNetIdentity(assertOwner);
+        identityBackedUp = await backupUnusableOfficialAgentNetIdentity(assertOwner);
         assertOwner();
         vaultsBackedUp = backupUnreadableAgentNetSharingVaults();
         assertOwner();

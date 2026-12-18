@@ -50,9 +50,11 @@ export function AgentNetCredentialsBanner() {
         />
         <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-primary)]">
           {t(
-            onlyEncrypted
-              ? 'settings.remoteControl.v2.unreadableCredentials.bannerMessageOnlyEncrypted'
-              : 'settings.remoteControl.v2.unreadableCredentials.bannerMessage',
+            localCredentialsUnreadable.identityMismatch
+              ? 'settings.remoteControl.v2.unreadableCredentials.bannerMessageIdentityMismatch'
+              : onlyEncrypted
+                ? 'settings.remoteControl.v2.unreadableCredentials.bannerMessageOnlyEncrypted'
+                : 'settings.remoteControl.v2.unreadableCredentials.bannerMessage',
           )}
         </span>
         <button
@@ -77,6 +79,7 @@ export function AgentNetCredentialsBanner() {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         onlyEncrypted={onlyEncrypted}
+        identityMismatch={localCredentialsUnreadable.identityMismatch === true}
         onConfirmReset={resetUnreadableCredentials}
       />
     </>

@@ -120,20 +120,20 @@ it('keeps the original lease through the identity backup lock', async () => {
     },
   }));
   try {
-    const { backupUnreadableOfficialAgentNetIdentity, officialAgentNetSlot } = await import('../agentNetOfficial.js');
+    const { backupUnusableOfficialAgentNetIdentity, officialAgentNetSlot } = await import('../agentNetOfficial.js');
     const secrets = path.join(dir, 'secrets');
     await mkdir(secrets);
     const fileName = officialAgentNetSlot() + '.enc';
     await writeFile(path.join(secrets, fileName), 'synthetic');
     let live = true;
-    const pending = backupUnreadableOfficialAgentNetIdentity(() => { if (!live) throw new Error('retired'); });
+    const pending = backupUnusableOfficialAgentNetIdentity(() => { if (!live) throw new Error('retired'); });
     await entered.promise;
     live = false;
     resume.resolve();
     await expect(pending).rejects.toThrow('retired');
     expect(await readdir(secrets)).toEqual([fileName]);
     const valid = vi.fn();
-    expect(await backupUnreadableOfficialAgentNetIdentity(valid)).toBe(true);
+    expect(await backupUnusableOfficialAgentNetIdentity(valid)).toBe(true);
     const files = await readdir(secrets);
     expect(files).toHaveLength(1);
     expect(files[0].endsWith('.bak')).toBe(true);
