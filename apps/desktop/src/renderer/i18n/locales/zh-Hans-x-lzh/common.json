@@ -3226,6 +3226,18 @@
       "description": "此应用与所纳 Agent 之运行版本。",
       "appVersionLabel": "应用版号",
       "desktopClientVersionLabel": "桌面端版本",
+      "checkForUpdates": {
+        "button": "察新版",
+        "checking": "察验中…",
+        "downloading": "后台取新中",
+        "downloadingProgress": "后台取新中 {{progress}}%",
+        "ready": "新版已就",
+        "tooltip": "即刻察验可有新版",
+        "downloadingTooltip": "新版方于后台取之，毕后可于主界面重启更新",
+        "downloadingTooltipVersion": "新版 {{version}} 方于后台取之，毕后可于主界面重启更新",
+        "readyTooltip": "新版已就，可于主界面重启以竟更新",
+        "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，此版暂不能经窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版号",
@@ -12750,8 +12762,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "哼，已是新版矣。",
-      "downloading": "方取新版，请稍候…",
-      "ready": "新版已就，点侧边栏以竟更新，乘风而上。",
+      "downloading": "已得新版，方于后台取之，毕后可于主界面重启更新",
+      "downloadingVersion": "已得新版 {{version}}，方于后台取之，毕后可于主界面重启更新",
+      "ready": "新版已就，可于主界面重启以竟更新",
+      "readyVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
       "manifestFailed": "查更新未成，请检查网络",
       "downloadFailed": "新版下载未成，稍后再试",
       "manualDownload": "于应用程序内下载，再择重新启动之时。唯系统 .deb 安装需系统密码。"
@@ -17908,7 +17922,9 @@
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
-      "heldHint": "此条及后续暂不发送，当前任务照常完成"
+      "heldHint": "此条及后续暂不发送，当前任务照常完成",
+      "heldStatus": "已暂止",
+      "heldMessageHint": "唯此条暂不发送，余者依序照发"
     },
     "newChatView": {
       "missing": {
@@ -18857,11 +18873,7 @@
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
-      "attachmentOnly_other": "附卷 {{count}} 件",
-      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
-      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
-      "hiddenEarlier_one": "其前尚有 {{count}} 问",
-      "hiddenEarlier_other": "其前尚有 {{count}} 问"
+      "attachmentOnly_other": "附卷 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "录此讯",
@@ -19037,6 +19049,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点「再试」。若仍未成，请辞出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若此后仍未成，请辞出后重新登录",
       "modelAccessDenied": "今所用模型供方账号无权用此型。请更他型，或向供方核权",
+      "claudeRefusalFallbackUnavailable": "原模型之答为安全之策所阻。Claude Code 自动复试，供方无备用模型可用。",
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所请，或易他模型复试",
       "switchModelAndRetry": "易模型复试",
       "switchModelAndRetryTitle": "择他模型复试此轮",

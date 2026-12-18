@@ -16,23 +16,17 @@ export interface DeviceInformationNativeListProps {
     feedback: string | null;
     submitting: boolean;
     blocked: string | null;
-    onCheckAgain(): void;
+    onCheckAgain?(): void;
     policy?: MobilePeerUpdatePolicy;
     onSavePolicy(patch: MobilePeerUpdatePolicyPatch): Promise<boolean>;
     onRequestUpdate(): void;
   } | null;
   agentNetUpgrade?: ReactElement | null;
-  liveStatus: {
-    content: ReactElement;
-    canRefresh: boolean;
-    refreshing: boolean;
-    onRefresh(): void;
-  } | null;
+  liveStatus: ReactElement | null;
   appVersion: {
     value: string;
     eligible: boolean;
     entry: PeerUpdateEntry | undefined;
-    onCheckAgain(): void;
     onRequestUpdate(): void;
   };
   fields: Array<{ key: string; label: string; value: string }>;

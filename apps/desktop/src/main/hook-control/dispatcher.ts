@@ -109,7 +109,7 @@ import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
 import { composeXPrompt } from './xPrompt.js';
 import type { HookRequestLedger, HookTerminalRecord } from './requestLedger.js';
-import { createBackgroundResults } from './backgroundResults.js';
+import { createBackgroundResults, type ResolveOfficialFeishuBackgroundTarget } from './backgroundResults.js';
 import { createXMediaRelay } from './xMediaRelay.js';
 
 export interface HookSessionRunner {
@@ -269,6 +269,7 @@ export interface HookDispatcherDeps {
   resolveInteraction?: (interactionId: string, buttonId: string) => boolean;
   subscribeUiContinuation?: (listener: (sessionId: string, clientId: string) => void) => () => void;
   subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched', source?: ChannelTurnSource) => void) => () => void;
+  resolveFeishuBackgroundTarget?: ResolveOfficialFeishuBackgroundTarget;
   subscribeUiSessionIntervention?: (listener: (sessionId: string) => void) => () => void;
   subscribeUiTurnDispatching?: (
     listener: (sessionId: string, clientId: string) => void,
@@ -1444,6 +1445,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     allowed: (connectionId, dir) => accountActive && dirStillAllowed(connectionId, dir),
     sender: (connectionId) => accountActive && serverFeatures.get(connectionId)?.includes(HOOK_FEATURE_SESSION_RESULT)
       ? sendFns.get(connectionId) : undefined,
+    resolveFeishuTarget: deps.resolveFeishuBackgroundTarget
+      ? (connectionId, externalKey, sessionId, workingDir) => accountActive
+        ? deps.resolveFeishuBackgroundTarget!(connectionId, externalKey, sessionId, workingDir)
+        : Promise.resolve(null)
+      : undefined,
   });
   const unsubscribeBackgroundResults = deps.subscribeChannelTurn?.((sessionId, dir, phase, source) => {
     if (phase === 'starting') backgroundResults.start(sessionId, dir, source);
