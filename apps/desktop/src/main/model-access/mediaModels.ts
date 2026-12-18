@@ -4,7 +4,7 @@ import { configureMediaModelServerAccess } from './mediaModelsCore.js';
 
 configureMediaModelServerAccess({
   serverApiFetch: (path, options) => serverApiFetch(path, options),
-  ServerApiError,
+  get ServerApiError() { return ServerApiError; },
   modelAccessApiBaseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
 });
 

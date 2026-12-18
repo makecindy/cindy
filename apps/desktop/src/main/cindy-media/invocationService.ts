@@ -17,15 +17,15 @@ configureMediaInvocationRuntime({
     getActiveAuthRealm: () => authManager.getActiveAuthRealm(),
   },
   resolveGatewayConnection: providerId => resolveGatewayConnection(providerId),
-  ServerApiError,
+  get ServerApiError() { return ServerApiError; },
   outboundFetch: (...args) => outboundFetch(...args),
   mediaModels: {
     fetchMediaInvocationGuide: (...args) => mediaModels.fetchMediaInvocationGuide(...args),
     getMediaGuide: (...args) => mediaModels.getMediaGuide(...args),
     listAvailableMediaModels: (...args) => mediaModels.listAvailableMediaModels(...args),
     listExecutableMediaModels: (...args) => mediaModels.listExecutableMediaModels(...args),
-    MediaGuideCompatibilityError: mediaModels.MediaGuideCompatibilityError,
-    MediaModelCatalogError: mediaModels.MediaModelCatalogError,
+    get MediaGuideCompatibilityError() { return mediaModels.MediaGuideCompatibilityError; },
+    get MediaModelCatalogError() { return mediaModels.MediaModelCatalogError; },
   },
   blobStore: {
     parseBlobUrl: (...args) => blobStore.parseBlobUrl(...args),
