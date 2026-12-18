@@ -116,10 +116,61 @@ interface SpawnedHost {
   readonly child: ChildProcess;
   readonly pid: number;
   output(): string;
-  stopClean(label: string): Promise<{ stopAckMs: number; exitMs: number }>;
+  stopClean(label: string, afterAck?: () => Promise<void>): Promise<{ stopAckMs: number; exitMs: number }>;
 }
 
-async function spawnHost(context: TestContext, env: HostProfile, label: string): Promise<SpawnedHost> {
+async function spawnRefusedHost(env: HostProfile, label: string): Promise<{ pid: number; code: number | null }> {
+  const host = launchHost(env, label, {});
+  const [code] = await host.exited;
+  assert.notEqual(code, 0, `Host (${label}) must not start over an unretired writer\n${host.output()}`);
+  assert.match(host.output(), /WRITER_RESTART_REQUIRED/);
+  assert.notEqual(readHostEndpoint(env.profile)?.pid, host.child.pid);
+  return { pid: host.child.pid!, code };
+}
+
+async function spawnHost(context: TestContext, env: HostProfile, label: string, extraEnv: Record<string, string> = {}): Promise<SpawnedHost> {
+  const { profile } = env;
+  const { child, exited, output } = launchHost(env, label, extraEnv);
+  const stdout = child.stdout!;
+  const lines = createInterface({ input: stdout });
+  try {
+    for await (const [line] of on(lines, 'line', { signal: context.signal, close: ['close'] })) {
+      if (line.startsWith('cindy-host listening on ')) break;
+    }
+  } finally {
+    lines.close();
+    stdout.resume();
+  }
+  assert.equal(readHostEndpoint(profile)?.pid, child.pid, `Host (${label}) did not publish its endpoint\n${output()}${excerpt(profile)}`);
+  while (true) {
+    assert.ok(child.exitCode === null && child.signalCode === null, `Host (${label}) exited early\n${output()}${excerpt(profile)}`);
+    const status = await readHostProcessStatus(profile);
+    const runtime = 'runtime' in status ? status.runtime : undefined;
+    if (runtime?.state === 'ready') break;
+    assert.ok(!['blocked', 'error'].includes(runtime?.state), JSON.stringify(runtime));
+    // real-wait: wait for the real Host child startup state to become ready.
+    await delay(50, undefined, { signal: context.signal });
+  }
+
+  return {
+    child,
+    pid: child.pid!,
+    output,
+    async stopClean(stopLabel, afterAck) {
+      const requested = performance.now();
+      await requestHostStop(profile);
+      const acked = performance.now();
+      await afterAck?.();
+      const [code, signal] = await exited;
+      const done = performance.now();
+      const timing = { stopAckMs: Math.round(acked - requested), exitMs: Math.round(done - requested) };
+      assert.equal(code, 0, `Host (${stopLabel}) exited with code=${code} signal=${signal} ${JSON.stringify(timing)}\n${output()}${excerpt(profile)}`);
+      return timing;
+    },
+  };
+}
+
+function launchHost(env: HostProfile, label: string, extraEnv: Record<string, string>) {
   const { profile, appData, endpoints, home, events, t } = env;
   const slowFs = process.env.CINDY_TEST_SLOW_FS === '1';
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -151,6 +202,7 @@ async function spawnHost(context: TestContext, env: HostProfile, label: string):
       XDT_DEVICE_ID_OVERRIDE: `fixture-shared-skills-${label}`,
       XDT_DISABLE_MODELS_FETCH: '1',
       GIT_NO_LAZY_FETCH: '1',
+      ...extraEnv,
     },
   });
   const exited = once(child, 'exit').then(([code, signal]) => [code as number | null, signal as NodeJS.Signals | null] as const);
@@ -173,41 +225,7 @@ async function spawnHost(context: TestContext, env: HostProfile, label: string):
   assert.ok(stdout && stderr);
   for (const stream of [stdout, stderr]) stream.on('data', chunk => { output = (output + chunk.toString()).slice(-12_000); });
 
-  const lines = createInterface({ input: stdout });
-  try {
-    for await (const [line] of on(lines, 'line', { signal: context.signal, close: ['close'] })) {
-      if (line.startsWith('cindy-host listening on ')) break;
-    }
-  } finally {
-    lines.close();
-    stdout.resume();
-  }
-  assert.equal(readHostEndpoint(profile)?.pid, child.pid, `Host (${label}) did not publish its endpoint\n${output}${excerpt(profile)}`);
-  while (true) {
-    assert.ok(child.exitCode === null && child.signalCode === null, `Host (${label}) exited early\n${output}${excerpt(profile)}`);
-    const status = await readHostProcessStatus(profile);
-    const runtime = 'runtime' in status ? status.runtime : undefined;
-    if (runtime?.state === 'ready') break;
-    assert.ok(!['blocked', 'error'].includes(runtime?.state), JSON.stringify(runtime));
-    // real-wait: wait for the real Host child startup state to become ready.
-    await delay(50, undefined, { signal: context.signal });
-  }
-
-  return {
-    child,
-    pid: child.pid!,
-    output: () => output,
-    async stopClean(stopLabel) {
-      const requested = performance.now();
-      await requestHostStop(profile);
-      const acked = performance.now();
-      const [code, signal] = await exited;
-      const done = performance.now();
-      const timing = { stopAckMs: Math.round(acked - requested), exitMs: Math.round(done - requested) };
-      assert.equal(code, 0, `Host (${stopLabel}) exited with code=${code} signal=${signal} ${JSON.stringify(timing)}\n${output}${excerpt(profile)}`);
-      return timing;
-    },
-  };
+  return { child, exited, output: () => output };
 }
 
 async function waitFor(context: TestContext, host: SpawnedHost, profile: string, label: string, ready: () => boolean) {
@@ -229,6 +247,24 @@ function assertIsolated(env: HostProfile, pids: readonly number[]) {
   const blocked = events.filter(event => String(event.type).startsWith('blocked_'));
   assert.deepEqual([...new Set(blocked.map(event => `${event.type}:${event.host ?? event.origin}`))].filter(entry => entry !== 'blocked_connect:fixture.invalid'), [],
     'the Host child only reaches the synthetic endpoint, and the fixture refuses it before any socket opens');
+}
+
+function hostEvents(env: HostProfile, pid: number, type: string): Array<Record<string, unknown>> {
+  return readHostProcessEvents(env.events).filter(event => event.pid === pid && event.type === type);
+}
+
+function companionEntriesTouchedSince(profile: string, since: number): string[] {
+  const bots = path.join(ownerScopedPath(profile, OWNER_ID), 'bots');
+  if (!fs.existsSync(bots)) return [];
+  return fs.readdirSync(bots, { recursive: true }).map(String).filter(entry => {
+    const stat = fs.lstatSync(path.join(bots, entry));
+    return stat.birthtimeMs >= since || (!stat.isDirectory() && stat.mtimeMs >= since);
+  });
+}
+
+function companionOffered(profile: string): boolean {
+  const bots = path.join(ownerScopedPath(profile, OWNER_ID), 'bots');
+  return fs.existsSync(path.join(bots, '.initial-companion')) && !fs.existsSync(path.join(bots, '.initial-companion.lock'));
 }
 
 function companionSettled(profile: string): boolean {
@@ -305,4 +341,57 @@ test('a Host stopped while shared Skill preparation holds the projection lock dr
   await holding;
   assertIsolated(env, [h1.pid, h2.pid]);
   context.diagnostic(JSON.stringify({ h1, h2 }));
+});
+
+async function stopDuringCompanionPreparation(context: TestContext, label: string, stableProjection: boolean) {
+  const env = await createHostProfile(context, label, stableProjection);
+  const gate = path.join(env.root, 'companion-gate');
+  const projectionLock = path.join(env.profile, 'ghost-skill-projection-boundary.json.lock');
+  const bots = path.join(ownerScopedPath(env.profile, OWNER_ID), 'bots');
+  const h1 = await spawnHost(context, env, `${label}-h1`, { CINDY_HOST_TEST_COMPANION_GATE: gate });
+  await waitFor(context, h1, env.profile, 'default companion preparation reaching its workspace', () =>
+    hostEvents(env, h1.pid, 'companion_gate_waiting').length === 1
+      && (!stableProjection || (builtInLinks(env.profile).size >= 4 && !fs.existsSync(projectionLock))));
+  const links = builtInLinks(env.profile);
+  assert.equal(links.size, stableProjection ? 4 : 0);
+  assert.ok(fs.existsSync(path.join(bots, '.initial-companion.lock')), 'the first Host is inside default companion preparation');
+  const stop1 = await h1.stopClean(`${label}-h1`, () => writeFile(gate, ''));
+  const [released] = hostEvents(env, h1.pid, 'companion_gate_released');
+  assert.ok(released, 'shutdown waited for the in-flight preparation instead of exiting under it');
+  assert.deepEqual(companionEntriesTouchedSince(env.profile, Number(released.at)), [], 'no companion entry was written after the stop was acknowledged');
+  assert.equal(fs.existsSync(path.join(bots, 'cindy-default', 'workspace')), false);
+  assert.equal(fs.existsSync(path.join(bots, '.initial-companion.lock')), false);
+
+  const h2 = await spawnHost(context, env, `${label}-h2`);
+  await waitFor(context, h2, env.profile, 'successor default companion offer', () => companionOffered(env.profile));
+  const stop2 = await h2.stopClean(`${label}-h2`);
+  assert.deepEqual(builtInLinks(env.profile), links);
+  assert.doesNotMatch(hostLogs(env.profile), /cindy-host shutdown failed/);
+  assertIsolated(env, [h1.pid, h2.pid]);
+  context.diagnostic(JSON.stringify({ links: links.size, h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
+}
+
+test('a Host stopped mid default companion preparation without Skill links waits for it and the successor completes the default companion offer', darwinOnly, async context => {
+  await stopDuringCompanionPreparation(context, 'companion-none', false);
+});
+
+test('a Host stopped mid default companion preparation with prepared Skill links waits for it and the successor completes the default companion offer', darwinOnly, async context => {
+  await stopDuringCompanionPreparation(context, 'companion-prepared', true);
+});
+
+test('a Host killed while holding the default companion lock leaves its successor refused instead of admitted', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'companion-killed', false);
+  const gate = path.join(env.root, 'companion-gate');
+  const bots = path.join(ownerScopedPath(env.profile, OWNER_ID), 'bots');
+  const h1 = await spawnHost(context, env, 'companion-killed-h1', { CINDY_HOST_TEST_COMPANION_GATE: gate });
+  await waitFor(context, h1, env.profile, 'default companion preparation reaching its workspace', () =>
+    hostEvents(env, h1.pid, 'companion_gate_waiting').length === 1);
+  assert.ok(fs.existsSync(path.join(bots, '.initial-companion.lock')));
+  h1.child.kill('SIGKILL');
+  assert.deepEqual(await once(h1.child, 'exit'), [null, 'SIGKILL']);
+  const h2 = await spawnRefusedHost(env, 'companion-killed-h2');
+  assert.equal(fs.existsSync(path.join(bots, 'cindy-default', 'workspace')), false);
+  assert.equal(fs.existsSync(path.join(bots, '.initial-companion')), false);
+  assertIsolated(env, [h1.pid, h2.pid]);
+  context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, signal: 'SIGKILL' }, h2 }));
 });

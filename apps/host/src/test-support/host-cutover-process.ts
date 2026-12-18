@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import * as nodeModule from 'node:module';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { isMainThread } from 'node:worker_threads';
 import { useSynchronousHooks } from '../loaders/hook-mode.mjs';
@@ -59,10 +60,43 @@ function installLoopbackOnlyNetwork(): void {
   } as typeof net.Socket.prototype.connect;
 }
 
+const COMPANION_OFFER = `${path.sep}bots${path.sep}.initial-companion`;
+const COMPANION_WORKSPACE = `${path.sep}bots${path.sep}cindy-default${path.sep}workspace`;
+
+async function waitForCompanionGate(gate: string): Promise<void> {
+  while (!fs.existsSync(gate)) {
+    // real-wait: the parent test opens this gate only after the Host acknowledged its stop request.
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+function observeDefaultCompanion(): void {
+  const promises = fs.promises as unknown as Record<'access' | 'lstat', (...args: unknown[]) => Promise<unknown>>;
+  const access = promises.access;
+  const lstat = promises.lstat;
+  const gate = process.env.CINDY_HOST_TEST_COMPANION_GATE;
+  let gated = false;
+  promises.access = function (this: unknown, ...args: unknown[]) {
+    if (String(args[0]).endsWith(COMPANION_OFFER)) logHostProcessEvent({ type: 'companion_offer_probe', at: Date.now() });
+    return access.apply(this, args);
+  };
+  promises.lstat = async function (this: unknown, ...args: unknown[]) {
+    if (gate && !gated && String(args[0]).endsWith(COMPANION_WORKSPACE)) {
+      gated = true;
+      logHostProcessEvent({ type: 'companion_gate_waiting', at: Date.now() });
+      await waitForCompanionGate(gate);
+      logHostProcessEvent({ type: 'companion_gate_released', at: Date.now() });
+    }
+    return lstat.apply(this, args);
+  };
+  syncBuiltinESMExports();
+}
+
 if (isMainThread && process.execArgv.some(arg => arg.includes('host-cutover-process'))) {
   const slowFs = (globalThis as Record<symbol, unknown>)[Symbol.for('cindy.testSlowFs')] as { seed?: number } | undefined;
   logHostProcessEvent({ type: 'process_boot', slowFsSeed: slowFs?.seed ?? null });
   installLoopbackOnlyNetwork();
+  observeDefaultCompanion();
   const registerHooks = (nodeModule as unknown as {
     registerHooks?: (hooks: { resolve: typeof resolve; load: typeof load }) => void;
   }).registerHooks;

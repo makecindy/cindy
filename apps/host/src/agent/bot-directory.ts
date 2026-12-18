@@ -14,6 +14,7 @@ import { readBotReadStateSnapshotAt } from '../../../desktop/src/main/maker-ipc/
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../desktop/src/shared/botTemplatePreset.js';
 import { throwIpcError, requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from './companion-local.js';
+import { createRetiringWork } from './retiringWorkCore.js';
 
 function captureOwner(signal?: AbortSignal): BotDirectoryOwner {
   const snapshot = getCurrentDbClientSnapshot();
@@ -38,19 +39,21 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
   readProviderViews?(): Promise<ProviderView[]>;
   modelProjection(config: Record<string, unknown>, options: { readProviders: () => Promise<ProviderView[]> }): Promise<Awaited<ReturnType<HostCompanionProfilePorts['readEffectiveBotModelChain']>>>;
 }) {
-  let preparation: { scope: string; hold: number; work: Promise<void> } | undefined;
+  let preparation: { scope: string; hold: number; generation: number; work: Promise<void> } | undefined;
+  const retiring = createRetiringWork();
 
   function prepareDefault(): Promise<void> | undefined {
+    const generation = retiring.current();
     const snapshot = getCurrentDbClientSnapshot();
-    if (!ports.canProvision() || isAppSessionBoundaryPending() || !snapshot
+    if (generation === null || !ports.canProvision() || isAppSessionBoundaryPending() || !snapshot
       || snapshot.userId !== getActiveDataOwnerPushStamp().dataOwnerId) return;
     const scope = activeOwnerScopeKey();
     const hold = ports.holdGeneration();
-    if (preparation?.scope === scope && preparation.hold === hold) return preparation.work;
+    if (preparation?.scope === scope && preparation.hold === hold && preparation.generation === generation) return preparation.work;
     const owner = captureOwner();
     const assertCurrent = () => {
       owner.assertCurrent();
-      if (!ports.canProvision() || hold !== ports.holdGeneration()) {
+      if (!retiring.admits(generation) || !ports.canProvision() || hold !== ports.holdGeneration()) {
         throwIpcError('PRECONDITION_FAILED', 'Companion profile is held');
       }
     };
@@ -72,7 +75,8 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
         ports.log.warn('initial companion deferred', { error: error instanceof Error ? error.name : typeof error });
       }
     });
-    preparation = { scope, hold, work };
+    preparation = { scope, hold, generation, work };
+    retiring.track(work);
     return work;
   }
 
@@ -98,6 +102,8 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
 
   return {
     prepareDefault,
+    open: retiring.open,
+    drain: retiring.drain,
     async list(raw: unknown, ctx: HostIpcHandlerContext) {
       const owner = captureOwner(ctx.signal);
       const readRows = () => owner.client.drizzle.select().from(botProfiles).orderBy(desc(botProfiles.updatedAt));
