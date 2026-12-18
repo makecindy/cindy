@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
-import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData } from '../../types/events.js';
+import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData, UsageSnapshot } from '../../types/events.js';
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
@@ -737,6 +737,7 @@ interface TranslateContext {
   modelUsageCumulativeStartsAtZero?: () => boolean;
   getLogTitle: () => string | undefined;
   tracker: UsageTracker;
+  preserveUnmeasuredContext?: boolean;
   onTurnEnd?: () => void;
   onToolUseStart?: (
     toolUseId: string,
@@ -761,6 +762,18 @@ interface TranslateContext {
   getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   onUsageUpdate?: (contextTokens: number, contextWindow: number) => void;
   onCompactBoundary?: () => void;
+}
+
+// A resumed handle starts without a context sample. Omitting the placeholder
+// from Done lets persistence retain the last measured context across restarts.
+export function claudeDoneUsageSnapshot(
+  tracker: UsageTracker,
+  preserveUnmeasuredContext?: boolean,
+  snapshot = tracker.snapshot(),
+): Omit<UsageSnapshot, 'contextTokens'> & { contextTokens?: number } {
+  if (!preserveUnmeasuredContext || tracker.hasMeasuredContext) return snapshot;
+  const { contextTokens, ...remainingUsage } = snapshot;
+  return remainingUsage;
 }
 
 export function translateSdkMessage(
@@ -2613,13 +2626,13 @@ function handleResult(
     type: 'status',
     data: {
       status: 'Done',
-      ...attachLiveGeneration(endSnapshot, {
+      ...claudeDoneUsageSnapshot(ctx.tracker, ctx.preserveUnmeasuredContext, attachLiveGeneration(endSnapshot, {
         tokenSpeed: liveGeneration.tokenSpeed.snapshot(),
         outputTokens: liveTurnOutput,
         durationMs: liveGeneration.outputDurationMs,
         openStartedAt: null,
         reliable: liveGeneration.reliable,
-      }),
+      })),
       isRunning: false,
     },
     source: 'claude-code',
