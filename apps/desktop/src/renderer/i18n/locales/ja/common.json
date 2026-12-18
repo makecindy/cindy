@@ -661,7 +661,7 @@
         "removeAria": "{{name}} との共有を削除",
         "expandAria": "{{name}} のモデル別使用量を展開",
         "collapseAria": "{{name}} のモデル別使用量を折りたたむ",
-        "empty": "まだ誰とも共有していません。共有リンクを作成して相手に送ってください。相手が申請し、あなたが承認するとここに表示されます。",
+        "empty": "まだ誰にも共有していません。共有リンクを作成して送ると、相手がリンクを開いたときにそのまま参加し、ここからいつでも一時停止・削除できます。",
         "table": {
           "turns": "メッセージ",
           "input": "入力",
@@ -705,6 +705,11 @@
         "save": "メモを保存",
         "saving": "メモを保存中…",
         "saveFailed": "メモを保存できませんでした"
+      },
+      "unusedLinks": {
+        "title": "未使用の共有リンク",
+        "createdAt": "{{time}}に作成",
+        "revoke": "取り消す"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "{{name}} の申請を拒否しました。リンクは無効になりました",
       "paused": "{{name}} との共有を一時停止しました。実行中のタスクは停止されました",
       "resumed": "{{name}} との共有を再開しました",
-      "removed": "{{name}} との共有を削除しました"
+      "removed": "{{name}} との共有を削除しました",
+      "linkRevoked": "共有リンクを取り消しました。このリンクは無効です"
     },
     "link": {
       "title": "{{provider}} の共有リンクを作成しました",
-      "description": "相手にリンクを送り、届いた申請を承認すると共有が有効になります。",
+      "description": "リンクを送ったらこのウィンドウは閉じて構いません。相手がリンクを開くとそのまま参加できます。メンバーの一時停止や削除は管理画面からいつでも行えます。",
       "fieldLabel": "共有リンク",
       "copy": "リンクをコピー",
       "copied": "コピーしました",
@@ -725,10 +731,15 @@
       "expired": "期限切れ",
       "regenerateHint": "期限切れ後に再作成できます",
       "generating": "リンクを作成中…",
-      "back": "管理ページに戻る",
+      "back": "完了",
       "regenerate": "リンクを再作成",
       "regenerated": "新しいリンクを作成しました",
-      "copyFailed": "リンクをコピーできませんでした。選択して手動でコピーしてください"
+      "copyFailed": "リンクをコピーできませんでした。選択して手動でコピーしてください",
+      "validFor24Hours": "24 時間有効",
+      "expiresInHours": "{{hours}} 時間後に期限切れ",
+      "expiresInHoursMinutes": "{{hours}} 時間 {{minutes}} 分後に期限切れ",
+      "revokedStatus": "取り消し済み（使用不可）",
+      "currentBadge": "現在"
     },
     "pairing": {
       "label": "ペアリングコード",
@@ -757,9 +768,9 @@
       "factFilesDetail": "あなたのタスクの権限が適用されます",
       "factPrivacy": "チャットの内容と Agent が読み取ったファイルの内容は {{name}} のパソコンを経由し、実際にタスクを実行するパソコンに保存されます",
       "factPrivacyDetail": "{{name}} と、同意が必要なほかのパソコンの持ち主に表示されるのは、あなたのニックネームとアバターだけです",
-      "factApproval": "申請を送った後、{{name}} が承認すると有効になります",
-      "factApprovalDetail": "{{name}} はこの共有をいつでも停止または削除できます",
-      "send": "申請を送信",
+      "factApproval": "受け入れると承認待ちなしですぐに参加できます",
+      "factApprovalDetail": "{{name}} はいつでもこの共有を一時停止または削除できます",
+      "send": "共有を受け入れる",
       "cancel": "キャンセル",
       "waitTitle": "{{name}} の承認を待っています…",
       "waitTitleGeneric": "承認を待っています…",
@@ -768,15 +779,15 @@
       "close": "ウィンドウを閉じる",
       "withdraw": "申請を取り消す",
       "withdrawn": "申請を取り消しました。リンクは無効になりました",
-      "doneTitle": "{{name}} が {{provider}} の共有を承認しました",
-      "doneTitleGeneric": "共有が承認されました",
+      "doneTitle": "{{name}} が共有した {{provider}} に参加しました",
+      "doneTitleGeneric": "共有に参加しました",
       "doneDescription": "モデル一覧のリモートプロバイダーに「{{label}}」が表示されます。",
       "doneDescriptionGeneric": "モデル一覧のリモートプロバイダーに表示されます。",
       "newTask": "新規タスク",
       "later": "あとで",
       "usedTitle": "この共有リンクは無効です",
-      "usedDescription": "共有リンクは 1 回だけ使え、作成から 5 分間有効です。このリンクは使用済みか期限切れです。{{name}} に新しいリンクを作成してもらってください。",
-      "usedDescriptionGeneric": "共有リンクは 1 回だけ使え、作成から 5 分間有効です。このリンクは使用済みか期限切れです。共有した人に新しいリンクを作成してもらってください。",
+      "usedDescription": "共有リンクは 1 回限りで、作成から 24 時間有効です。使用済み、取り消し済み、または期限切れの可能性があります。{{name}} に新しいリンクを依頼してください。",
+      "usedDescriptionGeneric": "共有リンクは 1 回限りで、作成から 24 時間有効です。使用済み、取り消し済み、または期限切れの可能性があります。共有者に新しいリンクを依頼してください。",
       "selfTitle": "これはあなた自身のプロバイダーです",
       "selfDescription": "あなたの他のパソコンから直接使えます。申請は不要です。",
       "memberTitle": "この共有はすでに利用中です",
@@ -817,7 +828,7 @@
       "left": "{{name}} から共有された {{provider}} から退出しました",
       "pasteDialog": {
         "title": "共有リンクを入力",
-        "description": "受け取ったプロバイダーの共有リンクを貼り付けてください。内容を確認してから申請するかどうか決められます。",
+        "description": "受け取ったプロバイダーの共有リンクをここに貼り付けてください。内容を確認してから受け入れるか決められます。",
         "label": "共有リンク",
         "placeholder": "ここにリンクを貼り付け",
         "empty": "先に共有リンクを貼り付けてください",
@@ -1484,6 +1495,8 @@
     "privacyActive": "プライバシースクリーンがオンです。パソコンの前でクリックやキー操作があると、切断するかどうかを確認します。",
     "privacyStarting": "プライバシースクリーンをオンにしています",
     "privacyStartFailed": "すべての画面が覆われたことを確認できないため、接続を停止しました。リモートパソコンのバージョンと権限を確認してください。",
+    "privacyStartUnsupported": "このパソコンは接続前のプライバシースクリーン自動有効化にまだ対応していないため、接続を停止しました。",
+    "privacyConnectWithoutHint": "現地の画面を隠したい場合は接続しないままにしてください。プライバシースクリーンなしで接続すると、リモートパソコンの画面が現地で見える状態になります。",
     "privacyStartTimeout": "プライバシースクリーンの確認がタイムアウトしたため、接続を停止しました。",
     "connectWithoutPrivacy": "プライバシースクリーンをオフにして接続",
     "privacyFailed": "プライバシースクリーンをオンにできませんでした。パソコンの画面が見えている可能性があります。",
@@ -1603,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "モデルは切り替わっていません。Agent を実行するパソコンに接続できません。オンラインでリモート操作を許可していることを確認してから、もう一度お試しください。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "モデルは切り替わっていません。そのパソコンにこのモデルがないか、このプロバイダーの「リモート利用を許可」がオンになっていません。別のモデルを選んでください。",
     "PROVIDER_SHARE_LINK_USED": "この共有リンクはすでに使用されています。リンクは 1 回しか使えないため、共有した人に新しいリンクを作成してもらってください。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "この共有リンクは期限切れです。リンクの有効期間は作成から 5 分間です。共有した人に新しいリンクを作成してもらってください。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "この共有リンクは期限切れです。リンクの有効期間は作成から 24 時間です。共有した人に新しいリンクを作成してもらってください。",
     "PROVIDER_SHARE_SELF": "これはあなた自身のプロバイダーです。他のパソコンから直接使えます。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "この共有はすでに利用中です。再度申請する必要はありません。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "アカウントを確認できませんでした。もう一度サインインしてからお試しください。",
@@ -2587,6 +2600,10 @@
           "mark": "Cindy シンボル"
         }
       },
+      "liveView": {
+        "label": "配信用ウィンドウ",
+        "hint": "現在の画面を読み取り専用のウィンドウに同期します。サイドバーや未送信の下書きも表示されるため、配信前に個人情報が映っていないか確認してください。"
+      },
       "sidebarAndPanels": "サイドバーとパネル",
       "themeLabel": "テーマ",
       "createTheme": {
@@ -3224,6 +3241,18 @@
       "description": "アプリと統合された Agent のランタイムバージョン。",
       "appVersionLabel": "アプリのバージョン",
       "desktopClientVersionLabel": "デスクトップクライアントのバージョン",
+      "checkForUpdates": {
+        "button": "更新を確認",
+        "checking": "確認中…",
+        "downloading": "バックグラウンドで取得中",
+        "downloadingProgress": "取得中 {{progress}}%",
+        "ready": "更新の準備完了",
+        "tooltip": "新しいバージョンを今すぐ確認",
+        "downloadingTooltip": "新しいバージョンをバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
+        "downloadingTooltipVersion": "新しいバージョン {{version}} をバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
+        "readyTooltip": "更新の準備ができました。メイン画面から再起動して適用できます",
+        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます"
+      },
       "hostVersionLabel": "バックグラウンドサービスの {{name}} バージョン",
       "hostHarnessUpdateUnavailable": "エンジンは Cindy バックグラウンドサービスが更新します。このバージョンではデスクトップから更新できません。",
       "claudeCodeVersionLabel": "Claude Code バージョン",
@@ -5340,7 +5369,7 @@
           "not-found": "そのモデルが見つかりません。ライブラリ名かリンクを確認してください。",
           "unauthorized": "このモデルをダウンロードするには Hugging Face へのログインが必要です。",
           "refused": "ローカルモデルサービスに接続できません。Ollama が起動しているか確認してください。",
-          "generic": "モデルをダウンロードできませんでした"
+          "generic": "モデルをダウンロードできませんでした。ネットワーク接続とディスクの空き容量を確認してから、もう一度お試しください。"
         },
         "added": "Cindy に追加しました",
         "status": {
@@ -10422,7 +10451,7 @@
         "hostTools_terminal": "ターミナルとコマンド",
         "codeDetailFiles": "プラグインのページは隔離されたままです。許可したファイル操作は、選択したディレクトリ内で Cindy が実行します。",
         "hostTools_discovery": "ホストの機能を確認",
-        "hostTools_discoveryDetail": "実行するコンピュータのサービスと、このプラグインが宣言し許可されたツール群を読み取ります。他のプラグインのインストール、無効化、権限取り消しはできません。",
+        "hostTools_discoveryDetail": "実行するコンピュータのサービス、同一アカウントのコンピュータの稼働状況、およびこのプラグインが宣言し許可されたツール群を読み取ります。他のプラグインのインストール、無効化、権限取り消しはできません。",
         "hostTools_browser": "ブラウザ操作",
         "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「自分のブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
         "hostTools_computer": "コンピュータ操作",
@@ -12748,8 +12777,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "すでに最新版です",
-      "downloading": "新バージョンをダウンロード中、少しお待ちください…",
-      "ready": "新バージョン準備完了 — サイドバーをクリックして更新を完了",
+      "downloading": "新しいバージョンが見つかりました。バックグラウンドでダウンロード中です。完了後にメイン画面から再起動して更新できます。",
+      "downloadingVersion": "新しいバージョン {{version}} が見つかりました。バックグラウンドでダウンロード中です。完了後にメイン画面から再起動して更新できます。",
+      "ready": "新しいバージョンの準備ができました。メイン画面から再起動して更新できます。",
+      "readyVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して更新できます。",
       "manifestFailed": "更新確認に失敗しました。ネットワークを確認してください",
       "downloadFailed": "新バージョンのダウンロードに失敗しました。後でもう一度お試しください",
       "manualDownload": "アプリ内でダウンロード後、再起動するタイミングを選んでください。システムの .deb インストールのみパスワードが必要です。"
@@ -14723,6 +14754,10 @@
         "reactionCount": "{{emoji}} · {{count}} 件のリアクション",
         "reactionTotal": "{{emoji}} · {{count}} 件のリアクション",
         "reactionWho": "{{emoji}} · {{count}} 件のリアクション：{{names}}",
+        "reactionPeople_other": "{{count}} 人がリアクション",
+        "reactorsShown_other": "{{count}} 人を表示",
+        "reactorsRemaining_other": "ほか {{count}} 人",
+        "reactorsLoadFailed": "名前を読み込めませんでした",
         "reactorSelf": "あなた",
         "reactorFormer": "{{name}}（現在はグループにいません）",
         "reactorsUnavailable_one": "ほか {{count}} 人のメンバー情報は表示できません",
@@ -17902,7 +17937,9 @@
       "holdAction": "送信を一時停止",
       "releaseHoldAction": "送信を再開",
       "heldRowLabel": "このメッセージから一時停止",
-      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。"
+      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。",
+      "heldStatus": "一時停止中",
+      "heldMessageHint": "このメッセージだけ送信を保留し、ほかは順番どおりに送信します。"
     },
     "newChatView": {
       "missing": {
@@ -18860,11 +18897,7 @@
       "aria": "質問ナビゲーション",
       "jumpAria": "{{index}} 番目の質問へ移動：{{preview}}",
       "attachmentOnly_one": "添付ファイル {{count}} 件",
-      "attachmentOnly_other": "添付ファイル {{count}} 件",
-      "hiddenEarlierOwn_one": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlierOwn_other": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlier_one": "これより前に {{count}} 件の質問",
-      "hiddenEarlier_other": "これより前に {{count}} 件の質問"
+      "attachmentOnly_other": "添付ファイル {{count}} 件"
     },
     "messageActionBar": {
       "copy": "メッセージをコピー",
@@ -19040,6 +19073,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI の認証情報が無効になりました。「再試行」をクリックしてください。繰り返す場合はサインアウトしてから再ログインしてください",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI の認証情報が無効になりました。繰り返す場合はサインアウトしてから再ログインしてください",
       "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
+      "claudeRefusalFallbackUnavailable": "安全ポリシーにより元のモデルの回答がブロックされました。Claude Code が再試行しましたが、このプロバイダーでは代替モデルを利用できませんでした。",
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",
@@ -27915,7 +27949,18 @@
         "off": "設定しない (0%)",
         "option": "{{percent}}% を残す",
         "optionRecommended": "{{percent}}% を残す（推奨）",
-        "summary": "クォータ ≥{{percent}}% 維持"
+        "summary": "クォータ ≥{{percent}}% 維持",
+        "hintOff": "使い切るまで制限しません · 従量課金ソースには適用されません",
+        "hintActive": "残りクォータが {{percent}}% 以下でそのソースを停止 · 従量課金ソースには適用されません",
+        "rangeError": "0〜99 の整数を入力してください（100% は全サブスクリプションソースを停止します）",
+        "presetOff": "設定しない",
+        "presetRecommended": "{{percent}}% 推奨",
+        "customBadge": "カスタム · {{percent}}%",
+        "decrease": "1% 減らす",
+        "increase": "1% 増やす",
+        "sliderAria": "最低保留クォータのスライダー",
+        "presetsAria": "クォータ保留のプリセット",
+        "scaleOff": "0%（設定しない）"
       },
       "newRoute": "ルートを作成",
       "newRouteName": "新しいルート",
@@ -28608,5 +28653,137 @@
     "routeBrowserXvfbHint": "この仮想ディスプレイでヘッドレスブラウザを実行するには DISPLAY {{display}} を使用してください。",
     "routeBrowserMissing": "実行中の Cindy 管理ブラウザが見つかりません。先にブラウザ自動化を開始してください。",
     "permissionRequired": "フォーカスを奪わずにウィンドウを移動するには、システム設定でアクセシビリティ権限を許可してください。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} さんの Cindy から",
+    "messageSourceUnnamed": "Cindy メッセージ",
+    "title": "メッセージ",
+    "taskTitle": "{{name}} からのメッセージ",
+    "bell": {
+      "new": "新着メッセージあり"
+    },
+    "list": {
+      "open": "未処理",
+      "done": "処理済み",
+      "emptyTitle": "メッセージはまだありません",
+      "emptyHint": "同僚や友だちの Cindy から届いたメッセージがここに表示されます。"
+    },
+    "summary": {
+      "ask": "受信後はあなたが判断",
+      "scheduled": "{{n}} 分ごとに処理",
+      "now": "受信後すぐに処理"
+    },
+    "status": {
+      "recalled": "送信者が取り消しました",
+      "working": "Cindy が処理中",
+      "requested": "まもなく処理を開始",
+      "requestedOn": "{{device}} での処理待ち",
+      "failed": "処理できませんでした。あなたの判断待ち",
+      "capped": "この 1 時間の上限に達しました。あなたの判断待ち",
+      "ask": "あなたの判断待ち",
+      "scheduled": "次の定期処理待ち",
+      "now": "処理待ち",
+      "replied": "返信済み",
+      "noReply": "処理済み（返信不要）",
+      "manual": "処理済みにしました"
+    },
+    "request": {
+      "status": "友だち追加のリクエスト",
+      "body": "{{name}} さんが友だち追加をリクエストしています。承認すると、相手の Cindy からメッセージが届くようになります。",
+      "accept": "承認",
+      "decline": "拒否"
+    },
+    "detail": {
+      "mine": "自分の Cindy",
+      "handle": "Cindy に任せる",
+      "handleOn": "{{device}} で処理",
+      "markDone": "処理済みにする",
+      "markOpen": "未処理に戻す",
+      "openTask": "タスクを開く",
+      "recalled": "このメッセージは送信者が取り消しました。"
+    },
+    "note": {
+      "person": "Cindy に任せると、{{name}} さんのタスクで処理します。",
+      "message": "Cindy に任せると、このメッセージ用に新しいタスクを開きます。"
+    },
+    "arrival": {
+      "label": "受信後",
+      "ask": "自分で判断",
+      "scheduled": "定期的に処理",
+      "now": "すぐに処理",
+      "default": "既定に従う（{{value}}）"
+    },
+    "settings": {
+      "title": "メッセージ設定",
+      "receive": "メッセージを受信",
+      "modeLabel": "受信したメッセージの受け方",
+      "device": "処理するパソコン",
+      "thisDevice": "このパソコン",
+      "otherDevice": "別のパソコン",
+      "useThis": "このパソコンに変更",
+      "every": "間隔",
+      "minutes": "{{n}} 分",
+      "cap": "1 人あたりの自動処理上限",
+      "capValue": "1 時間に {{n}} 回",
+      "hint": "処理するのはこのパソコンだけで、変更は手動でのみ行えます。受信後の動作は相手ごとに設定できます。"
+    },
+    "mode": {
+      "person": "相手ごとに 1 つのタスク",
+      "personHint": "相手ごとにタスクを 1 つ開き、以降のメッセージもそこに入ります",
+      "message": "メッセージごとに 1 つのタスク",
+      "messageHint": "メッセージごとに個別のタスクを開きます"
+    },
+    "welcome": {
+      "title": "メッセージをオンにする",
+      "body": "オンにすると、同僚や友だちの Cindy からメッセージが届くようになります。届いたメッセージはあなたの判断を待ち、処理するのはこのパソコンだけです。",
+      "enable": "オンにする",
+      "hint": "あとでメッセージ画面の上部から変更できます。"
+    },
+    "unavailable": {
+      "title": "現在メッセージを利用できません",
+      "body": "Cindy アカウントにログインし、ネットワーク接続を確認してからもう一度お試しください。"
+    },
+    "people": {
+      "title": "連絡先",
+      "add": "追加",
+      "search": "同僚を検索",
+      "friends": "友だち",
+      "pending": "相手の承認待ち",
+      "colleagues": "同僚",
+      "emptyTitle": "連絡できる相手がまだいません",
+      "emptyHint": "名刺コードを相手に送るか、相手の名刺コードを貼り付けて追加します。",
+      "receiving": "受信オン",
+      "notReceiving": "まだ受信をオンにしていません",
+      "send": "Cindy にメッセージを送らせる",
+      "remove": "友だちを削除",
+      "removeConfirm": "削除を確定",
+      "recent": "最近のやり取り",
+      "noRecent": "やり取りはまだありません",
+      "back": "メッセージに戻る",
+      "sendDraft": "{{name}} さんに Cindy メッセージを送って："
+    },
+    "add": {
+      "myCode": "自分の名刺コード",
+      "copy": "コピー",
+      "copied": "コピーしました",
+      "theirCode": "相手の名刺コード",
+      "find": "検索",
+      "request": "リクエストを送信",
+      "requested": "リクエスト済み。相手の承認待ち",
+      "already": "すでにメッセージを送り合えます",
+      "self": "これはあなた自身の名刺コードです",
+      "notFound": "この名刺コードは見つかりません",
+      "hint": "このコードを相手に送ってください。相手がリクエストしたら、メッセージで承認します。"
+    },
+    "error": {
+      "UNAVAILABLE": "現在メッセージを利用できません",
+      "RATE_LIMITED": "操作が多すぎます。しばらくしてからお試しください",
+      "NOT_FOUND": "この項目はもうありません",
+      "CONFLICT": "すでに処理されています",
+      "NOT_HANDLING_DEVICE": "このパソコンはメッセージを処理するパソコンではありません",
+      "DEVICE_REQUIRED": "このパソコンではまだメッセージを処理できません",
+      "OFFLINE": "接続できません。しばらくしてからお試しください",
+      "FAILED": "うまくいきませんでした。しばらくしてからお試しください"
+    }
   }
 }

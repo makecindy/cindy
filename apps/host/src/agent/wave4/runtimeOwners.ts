@@ -1,7 +1,8 @@
 import { createPluginReviewSource } from './plugin43/reviews.js';
 import { captureContributionScope } from './pluginContributionScopeCore.js';
+import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
+  type PluginPublisherTransferSource } from './pluginPublisherExecutionCore.js';
 import { z } from 'zod';
-import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
 import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -11,6 +12,7 @@ import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type 
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
+import type { Snapshot } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
 import { createHelpAskRuntime } from './helpAskRuntime.js';
@@ -31,6 +33,7 @@ import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { openSelectedCindyFile } from './cindyFileImportCore.js';
 import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
 import { createMemberControlRuntime } from './memberControlRuntime.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
@@ -909,6 +912,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
     if (area === 'deviceOps') {
       switch (name) {
+        case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
         case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
@@ -973,6 +977,7 @@ export interface BatchThreePorts {
   issues: Omit<Params<typeof createUserIssuesRuntime>, 'admission' | 'holdGeneration'>;
   ssh: Params<typeof createSshPendingRuntime>;
   plugin: (life: AbortSignal) => HostPluginContribPorts;
+  publisherTransfers?: PluginPublisherTransferSource;
   groupEntry: Rooms['groupEntry'];
   reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
   readIdentity(check: Check, signal: AbortSignal): Promise<ChatReadsIdentity>;
@@ -985,7 +990,8 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
   'maker:chat-server:reply', 'maker:chat-server:shareToMain',
 ];
-const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
+const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
+  reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;
 const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
   ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
   ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
@@ -999,7 +1005,7 @@ const installed = z.object({ instanceId: id, expected: z.object({
 const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
 
 function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
-  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>,
+  prepared: Map<string, DocumentRegistration>,
   transferScope: () => ReturnType<typeof captureContributionScope>): RequestOperation | null {
   const scope = name === 'plugin-contributions:prepare' || name === 'plugin-contributions:submit'
     ? transferScope() : { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
@@ -1039,19 +1045,6 @@ function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
       const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
       return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
     };
-    case 'plugin-publisher:start-installed': return raw => {
-      const { instanceId, expected } = installed.parse(raw);
-      return get().publisher.startInstalledPluginPublish(instanceId, expected, requester(), scope);
-    };
-    case 'plugin-publisher:resolve-confirm': return async raw => {
-      const payload = z.object({ requestId: z.string().min(1).max(128), confirmed: z.boolean(),
-        visibilityAudience: visibilityAudienceSchema.optional() }).parse(raw);
-      const sender = requester();
-      const { publisher } = get();
-      publisher.trackPublisherConfirmRequester(sender);
-      grant.assertBeforeCommit();
-      return { handled: publisher.confirmBridge.resolve(sender.id, payload.requestId, payload.confirmed, payload.visibilityAudience) };
-    };
     default: return null;
   }
 }
@@ -1080,7 +1073,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
   const prepared = new Map<string, DocumentRegistration>();
-  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture'] };
+  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture']; snapshot?: Snapshot };
   const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
   function window(grant: Wave4Scope) {
@@ -1107,6 +1100,29 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
+  const executionLease = { ...lease, profile: lease.profile,
+    assertCurrent() { verify(); lease.assertCurrent(); }, assertDeliveryCurrent: verify };
+  const publisherExecution = createPluginPublisherExecutionCore({
+    runtime: publisher,
+    pluginSource,
+    authority: ports,
+    lease: executionLease,
+    admission: () => (life.aborted ? null : executionLease),
+    captureDocument: ports.captureDocument,
+    life,
+    source: input.publisherTransfers,
+    requester,
+    sendWindow(registration, channel, payload) {
+      const send = roles.get(registration)?.send;
+      if (!send) return false;
+      send(channel, payload);
+      return true;
+    },
+    captureDismiss(registration) {
+      const send = roles.get(registration)?.send;
+      return send ? requestId => send('plugin-publisher:confirm', { dismissed: requestId }) : null;
+    },
+  });
   function documentRole(key: string) {
     const registration = registrations.get(key);
     return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
@@ -1166,6 +1182,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   });
   const queries = createChatServerReadsRuntime({
     ...input.reads, identity: () => roomCalls.getStore()?.identity ?? null,
+    reactorSnapshot: room => {
+      const snapshot = roomCalls.getStore()?.snapshot;
+      if (snapshot?.room.id !== room) return retired();
+      return snapshot;
+    },
     session() {
       const connection = input.groupEntry()?.captureConnectionLifetime();
       if (!connection) return null;
@@ -1182,7 +1203,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     previewWarnings.set(code, now + 30_000);
     input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
   }
-  async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
+  async function readChat(method: typeof reads[keyof typeof reads], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
     const room = method === 'previewInvite' ? undefined : request.groupId ?? retired();
@@ -1217,17 +1238,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
       const command = roomCommands.find(key => key === name);
-      const method = reads.find(key => name === 'maker:chat-server:' + key);
+      const readName = (Object.keys(reads) as Array<keyof typeof reads>).find(key => name === 'maker:chat-server:' + key);
+      const method = readName && reads[readName];
       if (!command && !method) return null;
       return payload => {
         const state: RoomCall = { grant };
         return roomCalls.run(state, async () => {
           const prefetch = window(grant).captureRoom ?? retired();
           const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
-          const channel = command ?? `maker:chat-server:${method ?? retired()}` as const;
+          const channel = command ?? `maker:chat-server:${readName ?? retired()}` as const;
           const prepared = await prefetch(ctx, grant, channel, args[0]);
           grant.assertBeforeCommit();
           state.capture = prepared.capture;
+          state.snapshot = prepared.snapshot;
           return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
         });
       };
@@ -1240,7 +1263,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
           profileHoldGeneration: holdGeneration });
         return raw => (review(name, req, grant) ?? retired())(raw);
       }
-      return bindContribution(publisher, name, grant, () => requester(grant, req), prepared,
+      if (isPluginPublisherExecutionChannel(name)) return publisherExecution.bind(name, req, grant);
+      return bindContribution(publisher, name, grant, prepared,
         () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
     }
     if (area === 'sessionTools') {
@@ -1348,6 +1372,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   }
   return { bind: originalDocument, schedule, async close() {
     maintenance?.retire();
+    publisherExecution.retire();
     const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
     for (const result of done) if (result.status === 'rejected') throw result.reason;
   } };

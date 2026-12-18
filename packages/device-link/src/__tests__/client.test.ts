@@ -14,6 +14,7 @@ import {
   type Envelope,
   type InvokePayload,
   type InvokeResultPayload,
+  type PushPayload,
   type LinkClosePayload,
   type LinkAcceptPayload,
 } from '../protocol.js';
@@ -1481,7 +1482,7 @@ function makeRelayClient(
   relay: MemoryRelay,
   deviceId: string,
   timing?: ConstructorParameters<typeof DeviceLinkClient>[0]['timing'],
-  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
+  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'coalesceControllerOpens' | 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
     & { remoteControlEnabled?: boolean; retainDirectPathsOnRelayLoss?: boolean; isPeerBusy?: (peer: string) => boolean },
 ): DeviceLinkClient {
   return new DeviceLinkClient({
@@ -13634,6 +13635,87 @@ describe('confirmed duplicate-open gap repair', () => {
       f.ack(undefined, 1);
       expect(copies()).toBe(1);
     } finally { f.h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('mobile control handshakes on one relay', () => {
+  const offer = { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+
+  it('keeps one confirmation owner when foreground readers race and a second accept would be delayed', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', { requestTimeoutMs: 15_000 }, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opened = new Set<string>();
+    const pushes: unknown[] = [];
+    host.onFrame(e => {
+      if (e.kind !== 'link-open' || !e.src || !e.id) return;
+      opened.add(e.id);
+      if (opened.size > 1) relay.dropNext((src, reply) => src === 'host' && reply.kind === 'link-accept' && reply.id === e.id);
+      host.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    phone.onFrame(e => {
+      if (e.kind === 'push' && (e.payload as PushPayload).channel === 'test:state') pushes.push(e.payload);
+    });
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const first = phone.openLink('host', offer);
+      await vi.advanceTimersByTimeAsync(7);
+      const results = Promise.allSettled([first, phone.openLink('host', { ...offer })]);
+      await pump();
+      host.sendInvokeResult('phone', 'sample', { ok: true, result: 1 });
+      host.sendPush('phone', 'test:state', { value: 1 });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await pump();
+      expect(pushes).toHaveLength(1);
+      expect(opened.size).toBe(1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      expect((await results).map(r => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds sharing by peer, offer, guards, deadline, settled state and local close', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const other = makeRelayClient(relay, 'other');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    try {
+      for (const target of [phone, host, other]) target.start();
+      await pump();
+      const changed = { ...offer, capabilities: ['v2'] };
+      const pending = Promise.allSettled([
+        phone.openLink('host', offer), phone.openLink('host', offer), phone.openLink('other', offer),
+        phone.openLink('host', changed), phone.openLink('host', changed, 900),
+        phone.openLink('host', changed, undefined, { preSend: () => {} }),
+      ]);
+      await pump();
+      const count = (id: string) => relay.deliveredTo.get(id)?.filter(e => e.kind === 'link-open').length;
+      expect(count('host')).toBe(4);
+      expect(count('other')).toBe(1);
+      phone.closeLink('host', 'user');
+      phone.closeLink('other', 'user');
+      expect((await pending).every(r => r.status === 'rejected')).toBe(true);
+      for (const n of [5, 6]) {
+        const result = phone.openLink('host', changed).catch(e => e.code);
+        await pump();
+        expect(count('host')).toBe(n);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(await result).toBe('INVOKE_TIMEOUT');
+      }
+    } finally {
+      for (const target of [phone, host, other]) target.stop();
+      vi.useRealTimers();
+    }
   });
 });
 

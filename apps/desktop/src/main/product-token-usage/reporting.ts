@@ -7,10 +7,12 @@ import {
   clearPinnedTokenGrants,
   clearTokenGrants,
   deleteTokenReportingWindow,
+  resolveRevocationDbOwner,
   TOKEN_GRANTS_FILE,
 } from './revocationCore.js';
 import { reportingAccountKey } from './reportingAccountCore.js';
 import path from 'node:path';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getActiveAttachedClientData, resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManager.js';
 import { isAnalyticsAllowed } from '../analytics-settings-store.js';
@@ -65,12 +67,14 @@ export function revokeAllTokenReporting() {
   interruptTokenReporting();
   const dir = profileDir();
   const snapshot = getCurrentDbClientSnapshot();
-  if (snapshot && snapshot.userId !== getCurrentUserId()) throw new Error('Statistics account changed');
+  const readOwner = () => resolveRevocationDbOwner(getCurrentUserId(), isLocalMode(), isAppSessionBoundaryPending());
+  const owner = readOwner();
+  if (snapshot && snapshot.userId !== owner) throw new Error('Statistics account changed');
   const hadCleanup = cleanupRequired !== undefined;
   const pending = requireRevocation();
   const verifyScope = () => {
     if (profileDir() !== dir) throw new Error('Statistics profile changed');
-    if (snapshot !== getCurrentDbClientSnapshot() || identity() !== pending.account) {
+    if (snapshot !== getCurrentDbClientSnapshot() || identity() !== pending.account || readOwner() !== owner) {
       throw new Error('Statistics account changed');
     }
   };
