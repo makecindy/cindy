@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { __resetTabGroupsForTest, getGroupActiveTabId, setGroupActiveTabId } from '../../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '../../tabGroups';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   patched: new Set<(payload: any, stamp?: any) => void>(),
   remote: new Set<(push: any, stamp?: any) => void>(),
   bucketListeners: new Set<(sessionId: string) => void>(),
+  activeTabId: null as string | null,
   hydrated: true,
   untrackedCreate: null as ((parentId: string) => Promise<unknown>) | null,
 }));
@@ -48,7 +49,7 @@ vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, info: mocks.info } 
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('../../store', () => ({
   addTab: mocks.add, closeTab: mocks.close, setActiveTab: mocks.activate, patchTabState: mocks.patchTab,
-  ensureHydrated: vi.fn(), getBucket: () => ({ tabs: mocks.tabs, hydrated: mocks.hydrated }),
+  ensureHydrated: vi.fn(), getBucket: () => ({ tabs: mocks.tabs, activeTabId: mocks.activeTabId, hydrated: mocks.hydrated }),
   subscribe: (listener: (sessionId: string) => void) => {
     mocks.bucketListeners.add(listener); return () => mocks.bucketListeners.delete(listener);
   },
@@ -83,6 +84,7 @@ describe('side chat task entry', () => {
     mocks.created.clear(); mocks.patched.clear(); mocks.remote.clear();
     mocks.bucketListeners.clear(); mocks.hydrated = true; mocks.untrackedCreate = null;
     mocks.device = null;
+    mocks.activeTabId = null;
     mocks.tabs = [];
     mocks.create.mockResolvedValue({ id: 'child' });
     mocks.list.mockResolvedValue([{ id: 'child' }]);
@@ -749,6 +751,33 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(2));
     expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
     expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
+  });
+
+  it.each(['left', 'right'] as const)('handles async fork rollback with a competing %s task tab', async groupId => {
+    mocks.tabs = [
+      { id: 'old-right', kind: 'file-browser', state: null },
+      { id: 'other-task', kind: 'file-browser', state: null },
+    ];
+    setTabGroup('other-task', groupId);
+    setActiveSidebarSessionId('parent');
+    const plugin = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', plugin.id);
+    setActiveGlobalTabId(plugin.id);
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-2');
+    if (groupId === 'left') setGroupActiveTabId('left', 'parent', 'other-task');
+    mocks.activeTabId = 'other-task';
+    failFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-2', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBe(groupId === 'left' ? plugin.id : null);
+    if (groupId === 'left') {
+      expect(getGroupActiveTabId('right', 'parent')).toBe(plugin.id);
+      expect(getGroupActiveTabId('left', 'parent')).toBe('other-task');
+    }
   });
 
   it('does not clear another task active global plugin tab when switching tasks mid-open', async () => {

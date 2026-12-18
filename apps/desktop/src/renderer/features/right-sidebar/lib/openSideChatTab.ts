@@ -417,7 +417,12 @@ export async function openSideChatTab(
     if (getGroupActiveTabId(previousGroupActive.groupId, sessionId) !== revealedTabId) return;
     if (restoreOptions?.requireBucketActive) {
       const bucketActive = getBucket(sessionId).activeTabId;
-      if (bucketActive !== undefined && bucketActive !== null && bucketActive !== revealedTabId) return;
+      if (
+        bucketActive !== undefined &&
+        bucketActive !== null &&
+        bucketActive !== revealedTabId &&
+        getTabGroup(bucketActive) === previousGroupActive.groupId
+      ) return;
     }
     pendingReveal.previousGroupActive = null;
     const clearedGlobalTabId = pendingReveal.clearedGlobalTabId;
