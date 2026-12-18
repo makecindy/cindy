@@ -26720,6 +26720,86 @@ describe('queue message hold (single message)', () => {
     expect(queuedIds(h, sid)).toEqual(['held', 'next']);
     expect(heldIds(h, sid)).toEqual(['held']);
   });
+
+  it('restores an unreserved host send behind the paused row when Stop lands in the sending window', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    const sendEntered = deferred<void>();
+    const sendResult = deferred<AgentInputSendResult>();
+    h.reconcileTurnIdle.mockReturnValueOnce(true);
+    h.sendToAgent.mockImplementationOnce(async () => {
+      sendEntered.resolve();
+      return sendResult.promise;
+    });
+
+    finishTurn(h, sid);
+    await sendEntered.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    sendResult.resolve(sessionDispatchFailure('send'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.releaseHold(sid, 'held');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('held');
+    expect(queuedIds(h, sid)).toEqual(['next']);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent.mock.calls[2]![3].persistUserMessage?.clientId).toBe('next');
+  });
+
+  it('leaves a send with a reserved vendor turn to the late send result instead of restoring it at Stop', async () => {
+    const h = createHarness();
+    h.setAgentKind('pi');
+    const sid = 'hold-reserved-vendor-turn-stop';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('held', 'message held'));
+    h.coordinator.enqueue(sid, makeItem('next', 'message next'));
+    await flush();
+    h.coordinator.hold(sid, 'held');
+    const sendEntered = deferred<void>();
+    const sendResult = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(async (_sessionId, _message, _createOpts, sendOpts) => {
+      sendOpts.onVendorTurnReserved?.(2);
+      sendEntered.resolve();
+      return sendResult.promise;
+    });
+
+    finishTurn(h, sid);
+    await sendEntered.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(queuedIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    sendResult.resolve(sessionDispatchFailure('send'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    h.coordinator.clearSession(sid);
+  });
 });
 
 describe('tail recovery', () => {
