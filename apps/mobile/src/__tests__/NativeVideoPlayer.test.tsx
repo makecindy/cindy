@@ -8,7 +8,12 @@ type Listener = (payload: any) => void;
 const h = vi.hoisted(() => ({
   players: [] as any[],
   frame: () => {},
+  screenReader: false,
+  dimensions: { width: 400, height: 800 },
   log: vi.fn(),
+  health: vi.fn(),
+  lifecycle: new Set<(state: string) => void>(),
+  appState: 'active',
 }));
 
 function createPlayer() {
@@ -16,6 +21,9 @@ function createPlayer() {
   const player = {
     status: 'idle',
     duration: 0,
+    currentTime: 0,
+    playing: false,
+    muted: false,
     bufferedPosition: -1,
     pause: vi.fn(),
     play: vi.fn(),
@@ -32,15 +40,34 @@ function createPlayer() {
   return player;
 }
 
+vi.mock('@/debug/structuredDiagnosticEvents', () => ({ recordMobileHealth: h.health }));
 vi.mock('react-native', () => {
   const box = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
   return {
+    AppState: {
+      get currentState() { return h.appState; },
+      addEventListener: (_name: string, listener: (state: string) => void) => {
+        h.lifecycle.add(listener);
+        return { remove: () => h.lifecycle.delete(listener) };
+      },
+    },
     Platform: { OS: 'ios' },
     View: box,
+    useWindowDimensions: () => h.dimensions,
+    Pressable: ({ onPress, accessibilityLabel, children, disabled }: any) =>
+      el('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children),
     ActivityIndicator: () => null,
     StyleSheet: { create: (value: unknown) => value, absoluteFill: {}, hairlineWidth: 1 },
   };
 });
+vi.mock('@/hooks/useScreenReaderEnabled', () => ({ useScreenReaderEnabled: () => h.screenReader }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ left: 0, right: 0, bottom: 0 }) }));
+vi.mock('lucide-react-native', () => ({
+  Maximize: () => null, Pause: () => null, Play: () => null, RotateCcw: () => null,
+  RotateCw: () => null, Volume2: () => null, VolumeX: () => null,
+}));
+vi.mock('@/theme', () => ({ ThemeOverrideProvider: ({ children }: any) => children }));
+vi.mock('@/session/AudioPlayerScrubber', () => ({ AudioPlayerScrubber: () => null }));
 vi.mock('expo', () => ({
   useEvent: (player: any, event: string, initial: any) => {
     const [value, setValue] = useState(initial);
@@ -83,7 +110,7 @@ import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { visible: boolean; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
       timing: props.timing,
@@ -92,6 +119,7 @@ function render(props: { visible: boolean; url?: string; timing?: MessageImageOp
       url: props.url ?? 'https://example.test/movie.mp4',
       visible: props.visible,
       autoPlay: props.autoPlay,
+      preview: props.preview,
     }));
   });
   return h.players[h.players.length - 1];
@@ -103,7 +131,11 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   h.players.length = 0;
+  h.dimensions = { width: 400, height: 800 };
+  h.screenReader = false;
   h.log.mockClear();
+  h.health.mockClear();
+  h.appState = 'active';
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -114,6 +146,50 @@ afterEach(() => {
 });
 
 describe('NativeVideoPlayer', () => {
+  it('keeps the same playing or paused preview, mute and position across rotation and hides chrome only while playing', () => {
+    const onControlsVisible = vi.fn();
+    const props = { visible: true, preview: { onControlsVisible } };
+    const click = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+    const player = render(props);
+    player.duration = 90;
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    click('message.richAnswer.playVideo');
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    player.currentTime = 51;
+    act(() => player.emit('timeUpdate', { currentTime: 51 }));
+    click('message.attachmentPreview.audioMute');
+    expect(player.muted).toBe(true);
+    h.dimensions = { width: 800, height: 400 };
+    expect(render(props)).toBe(player);
+    expect(container.textContent).toContain('00:51');
+    expect(player.pause).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(false);
+    expect(player.timeUpdateEventInterval).toBe(0);
+    click('files.preview.videoControls');
+    expect(player.timeUpdateEventInterval).toBe(0.25);
+    click('files.preview.pauseVideo');
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    click('message.attachmentPreview.audioBackTen');
+    h.dimensions = { width: 400, height: 800 };
+    expect(render(props)).toBe(player);
+    expect(player.currentTime).toBe(41);
+    expect(player.pause).toHaveBeenCalledOnce();
+    expect(player.play).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+  });
+
+  it('leaves controls available during screen reader navigation', () => {
+    h.screenReader = true;
+    const onControlsVisible = vi.fn();
+    const player = render({ visible: true, preview: { onControlsVisible } });
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => vi.advanceTimersByTime(5000));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+    expect(container.querySelector('[aria-label="files.preview.pauseVideo"]')).not.toBeNull();
+  });
+
   it.each(['ready', 'hidden', 'paused', 'seek', 'slow', 'playing', 'noFrame', 'short'])(
     'only shortens initial iOS waits with a decoded frame and sufficient contiguous throughput (%s)', mode => {
       const url = 'http://127.0.0.1:5678/' + 'z'.repeat(43);
@@ -138,6 +214,144 @@ describe('NativeVideoPlayer', () => {
       expect(options.mock.calls.map(([value]) => value.waitsToMinimizeStalling)).toEqual(mode === 'ready' ? [false, true] : []);
     },
   );
+
+  it.each(['waiting', 'slow', 'seek', 'hidden', 'noFrame'])(
+    'starts iOS autoplay from initial loading only when the requested frame and bandwidth are ready (%s)', mode => {
+      const url = 'http://127.0.0.1:5678/' + 'y'.repeat(43);
+      const props = { url, visible: true, autoPlay: true };
+      const player = render(props);
+      player.currentTime = 0;
+      player.duration = 10;
+      act(() => player.emit('statusChange', { status: 'loading' }));
+      if (mode !== 'noFrame') h.frame();
+      reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+      if (mode === 'hidden') render({ ...props, visible: false });
+      if (mode === 'seek') reportPeerPlaybackRange(url, 600, 699, 1000, 100);
+      act(() => vi.advanceTimersByTime(mode === 'slow' ? 2400 : 500));
+      reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+      expect(player.play).toHaveBeenCalledTimes(mode === 'waiting' ? 1 : 0);
+      act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      expect(player.play).toHaveBeenCalledTimes(mode === 'hidden' ? 0 : 1);
+    },
+  );
+
+  it.each(['loading', 'left', 'playing', 'suspended'])('reports prolonged foreground video startup only (%s)', mode => {
+    const props = { url: 'http://127.0.0.1:5678/' + 'x'.repeat(43), visible: true, autoPlay: true };
+    const player = render(props);
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    if (mode === 'left') render({ ...props, visible: false });
+    if (mode === 'playing') act(() => player.emit('playingChange', { isPlaying: true }));
+    if (mode === 'suspended') h.lifecycle.forEach(listener => listener('background'));
+    act(() => vi.advanceTimersByTime(10000));
+    if (mode === 'loading') expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+    else expect(h.health).not.toHaveBeenCalled();
+  });
+
+  it('starts exactly once when the contiguous data arrives before the first frame', () => {
+    const url = 'http://127.0.0.1:5678/' + 'w'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    expect(player.play).not.toHaveBeenCalled();
+    h.frame();
+    h.frame();
+    expect(player.play).toHaveBeenCalledOnce();
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it.each(['frameFirst', 'frameLast'])('starts when the download completes before playback is eligible (%s)', mode => {
+    const url = 'http://127.0.0.1:5678/' + 'e'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    if (mode === 'frameFirst') h.frame();
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 999, 1000, 100);
+    expect(player.play).toHaveBeenCalledTimes(mode === 'frameFirst' ? 1 : 0);
+    h.frame();
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('starts after returning to the foreground when the frame arrived while inactive', () => {
+    const url = 'http://127.0.0.1:5678/' + 'f'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    h.frame();
+    expect(player.play).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(60000));
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('counts neither inactive time nor inactive bytes toward the startup throughput gate', () => {
+    const url = 'http://127.0.0.1:5678/' + 'g'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    act(() => vi.advanceTimersByTime(60000));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(player.play).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 300, 599, 1000, 100);
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('does not count a long inactive period against data that already arrived in the foreground', () => {
+    const url = 'http://127.0.0.1:5678/' + 'h'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    h.frame();
+    act(() => vi.advanceTimersByTime(60000));
+    expect(player.play).not.toHaveBeenCalled();
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('resumes the video startup measurement without counting time in the background', () => {
+    const url = 'http://127.0.0.1:5678/' + 'r'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(6000));
+    h.lifecycle.forEach(listener => listener('background'));
+    act(() => vi.advanceTimersByTime(60000));
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(h.health).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(4000));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+  });
 
   it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {
     const timing = startMessageMediaOpen('video', true);

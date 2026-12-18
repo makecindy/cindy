@@ -76,6 +76,25 @@ function renderStandalone(): { confirm: Confirm; setOpen: (open: boolean) => voi
   return { confirm, ...ctl };
 }
 
+it('嵌套确认高于设置面板，取消后下一项恢复普通层级', async () => {
+  const { confirm } = renderProvider();
+  let nested!: Promise<boolean>;
+  let regular!: Promise<boolean>;
+  act(() => {
+    nested = confirm({ title: '移除连接？', cancelText: '取消', layer: 'modal-nested' });
+    regular = confirm({ title: '继续操作？', confirmText: '继续' });
+  });
+  const first = await screen.findByRole('alertdialog', { name: '移除连接？' });
+  expect(Number(first.style.zIndex)).toBe(Z_INDEX_LAYERS['modal-nested']);
+  expect(Number(first.style.zIndex)).toBeGreaterThan(Z_INDEX_LAYERS['modal-raised']);
+  fireEvent.click(within(first).getByRole('button', { name: '取消' }));
+  await expect(nested).resolves.toBe(false);
+  const second = await screen.findByRole('alertdialog', { name: '继续操作？' });
+  expect(Number(second.style.zIndex)).toBe(Z_INDEX_LAYERS.modal);
+  fireEvent.click(within(second).getByRole('button', { name: '继续' }));
+  await expect(regular).resolves.toBe(true);
+});
+
 describe('confirm({ blocking: true })', () => {
   it('普通确认在队头时立即显示，画在 modal-blocking 层；关闭后普通确认仍在且焦点回到它', async () => {
     const { confirm } = renderProvider();

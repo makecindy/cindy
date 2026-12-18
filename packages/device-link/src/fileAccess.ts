@@ -111,6 +111,13 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     if (direct) return direct;
   }
   const needsFallback = mediaStream || (options.stream && options.peerResultIsTransient);
+  if (prepared.playbackPreview && !needsFallback) {
+    if (!options.revalidate) throw new Error('FILE_PEER_CHANGED');
+    prepared = await options.revalidate();
+    if (!active()) return discardCancelled(prepared);
+    if (prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
+    if (prepared.transferRequired !== true) return prepared;
+  }
   const direct = needsFallback ? null : await options.peer(prepared);
   if (direct && !active()) return discardCancelled(direct);
   else assertActive();

@@ -4,6 +4,7 @@ import {
   FILE_PEER_WRITE_BATCH_BYTES as BLOCK, validFileVersion,
   type DeviceFileResult, type FilePeerRange,
 } from '@cindy/device-link';
+import type { VideoRangeCache } from './videoRangeCache';
 import { decodePeerAttachmentChunkBase64 } from './peerFileBase64';
 import { playbackRateSampler } from './peerVideoQuality';
 import { createMediaReadWindow } from './peerReadWindow';
@@ -29,10 +30,14 @@ type Block = { controller: AbortController; bytes: Promise<Uint8Array | null>; r
 export function createPlaybackReader(
   device: string, prepared: DeviceFileResult, trace: number,
   current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal, background?: boolean, dispatched?: () => void) => Promise<DeviceFileResult>,
+  cache?: VideoRangeCache, cachedPrefix?: Uint8Array,
 ): FastMediaRead | undefined {
   const { version, size } = prepared;
-  if (!validFileVersion(version) || prepared.playbackBase64 === undefined) return;
-  const prefix = decodeBlock(prepared, 0, Math.min(size, FILE_PEER_START_BYTES));
+  if (!validFileVersion(version)) return;
+  const length = Math.min(size, FILE_PEER_START_BYTES);
+  const prefix = prepared.playbackBase64 !== undefined ? decodeBlock(prepared, 0, length) : cachedPrefix;
+  if (!prefix || prefix.length !== length) return;
+  cache?.write(0, prefix);
   const blocks = new Map<number, Block>();
   const probes = new Set<number>();
   const replay = new Map<number, Uint8Array>();
@@ -48,7 +53,6 @@ export function createPlaybackReader(
     if (existing) return existing;
     const controller = new AbortController();
     const end = Math.min(start + BLOCK, size) - 1;
-    const started = Date.now();
     const sample = window;
     const { path, limit } = sample;
     const background = path === 'relay' ? ahead : undefined;
@@ -57,32 +61,39 @@ export function createPlaybackReader(
     const dispatched = probe && path === 'relay' ? () => {
       if (probes.size < 2 && !controller.signal.aborted) probes.add(start);
     } : undefined;
-    const bytes = hit ? Promise.resolve(hit) : fetch({ start, end, version }, controller.signal, background, dispatched).then(result => {
+    const request = () => {
       check(controller.signal);
-      if (result.size !== size || result.version !== version || result.playbackPreview !== prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
-      if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
-        legacy = true;
-        return null;
-      }
-      const data = decodeBlock(result, start, end - start + 1);
-      const ms = Date.now() - started;
-      if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) {
-        sample.observe(ms, background);
-        if (path === 'relay') measure(data.length, started, started + ms);
-      }
-      if (replay.size >= 12) {
-        for (const offset of replay.keys()) {
-          if (offset < prefix.length + 2 * BLOCK || offset + BLOCK >= size) continue;
-          replay.delete(offset);
-          break;
+      const started = Date.now();
+      return fetch({ start, end, version }, controller.signal, background, dispatched).then(result => {
+        check(controller.signal);
+        if (result.size !== size || result.version !== version || result.playbackPreview !== prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
+        if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
+          legacy = true;
+          return null;
         }
-      }
-      replay.set(start, data);
-      mobileDebugLog('debug', 'files', 'playback block', {
-        trace, path, size: data.length, offset: start, ms, limit, quality: prepared.playbackPreview ?? 'original',
-      });
-      return data;
-    }).finally(() => { if (dispatched) probes.delete(start); });
+        const data = decodeBlock(result, start, end - start + 1);
+        const ms = Date.now() - started;
+        if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) {
+          sample.observe(ms, background);
+          if (path === 'relay') measure(data.length, started, started + ms);
+        }
+        if (replay.size >= 12) {
+          for (const offset of replay.keys()) {
+            if (offset < prefix.length + 2 * BLOCK || offset + BLOCK >= size) continue;
+            replay.delete(offset);
+            break;
+          }
+        }
+        replay.set(start, data);
+        cache?.write(start, data);
+        mobileDebugLog('debug', 'files', 'playback block', {
+          trace, path, size: data.length, offset: start, ms, limit, quality: prepared.playbackPreview ?? 'original',
+        });
+        return data;
+      }).finally(() => { if (dispatched) probes.delete(start); });
+    };
+    const local = hit ? Promise.resolve(hit) : cache?.read(start, end);
+    const bytes = local ? local.catch(request) : request();
     const entry = { bytes, controller, readers: 0 };
     blocks.set(start, entry);
     void bytes.catch(() => {

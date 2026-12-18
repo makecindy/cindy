@@ -435,6 +435,10 @@
     "moveUp": "한 칸 앞으로",
     "moveDown": "한 칸 뒤로",
     "cancelSend": "전송 취소",
+    "hold": "전송 일시 정지",
+    "releaseHold": "전송 다시 시작",
+    "held": "일시 정지됨",
+    "heldCount": "{{n}}개 일시 정지됨 · 메시지 아래 ‘일시 정지됨’을 눌러 다시 시작",
     "collapseQueued": "대기 중인 메시지 접기",
     "expandRemainingQueued": "남은 {{n}}개의 대기 중인 메시지 펼치기",
     "collapse": "접기",
@@ -569,7 +573,8 @@
       "syntheticHint": "시스템이 자동 생성한 지시입니다. 취소할 수 있지만 편집하거나 끼어들기로 보낼 수는 없습니다.",
       "steeringHint": "현재 턴에 끼어들기를 보내는 중이어서 아직 편집하거나 이동할 수 없습니다.",
       "editHint": "이 메시지를 편집하는 동안 데스크톱 자동 전송이 일시 중지됩니다.",
-      "interactionHint": "큐 순서를 변경하거나 다른 작업이 진행 중이어서 아직 편집할 수 없습니다."
+      "interactionHint": "큐 순서를 변경하거나 다른 작업이 진행 중이어서 아직 편집할 수 없습니다.",
+      "heldSteerDisabled": "이 메시지는 일시 정지되어 있습니다. 끼어들기 전에 다시 시작하세요."
     }
   },
   "payloadPresentation": {

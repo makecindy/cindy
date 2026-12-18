@@ -26,7 +26,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createMediaReadWindow } from "./peerReadWindow";
 import { createPeerFileCache } from './peerFileCache';
-import { createPeerFileResumeStore } from './peerFileResume';
+import { peerDownloadResumes } from './peerFileResume';
 import { observeTransportAppState } from "./transportAppState";
 import { getEffectiveAppState } from "@/platform/appForegroundState";
 import { View } from "react-native";
@@ -162,12 +162,11 @@ export function PeerFileTransport() {
   const streams = useRef(new Map<string, { device: string; remote: string; path?: string | null }>());
   const epoch = useRef(0);
   const cooldown = useRef(createPeerTransferCooldown());
-  const partialResume = useRef(createPeerFileResumeStore());
   const cacheOwner = JSON.stringify([getActiveMobileSessionRealm(), auth.user?.id]);
   const fileCache = useMemo(() => createPeerFileCache(cacheOwner).catch(() => null), [cacheOwner]);
   const account = `${auth.user?.id ?? ""}:${getActiveMobileSessionRealm()}:${auth.isAuthenticated}:${auth.accountGeneration}`;
   useEffect(() => () => {
-    partialResume.current.clearAll();
+    peerDownloadResumes.clearAll();
   }, [account]);
   const owner = `${account}:${link.connectionEpoch}:${link.status}`;
   const enabled = foreground && auth.isAuthenticated && link.status === "online";
@@ -522,7 +521,7 @@ export function PeerFileTransport() {
     };
     const unregisterReset = installPeerReset((device) => {
       deviceGenerations.set(device, {});
-      partialResume.current.clearForDevice(device);
+      peerDownloadResumes.clearForDevice(device);
       if (connection?.device === device) close(false);
     });
     const transfer = async (
@@ -779,7 +778,7 @@ export function PeerFileTransport() {
         if (range && !connection?.rangeReads) { complete = true; return null; }
         const resumeUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
         const openRpcTimeoutMs = videoCompat ? MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS : undefined;
-        let resumeCandidate = !range && !preview ? partialResume.current.take(cacheOwner, device, resumeUrl) : null;
+        let resumeCandidate = !range && !preview ? peerDownloadResumes.take(cacheOwner, device, resumeUrl) : null;
         if (resumeCandidate && (!connection?.rangeReads || !connection?.rpc)) {
           resumeCandidate.dispose();
           resumeCandidate = null;
@@ -829,7 +828,7 @@ export function PeerFileTransport() {
               });
             } catch (resumeError) {
               if (!current() || signal?.aborted) {
-                if (signal?.aborted && current()) partialResume.current.save(resumeCandidate);
+                if (signal?.aborted && current()) peerDownloadResumes.save(resumeCandidate);
                 else resumeCandidate.dispose();
                 throw resumeError;
               }
@@ -1020,7 +1019,7 @@ export function PeerFileTransport() {
         ) {
           const staged = target;
           const resumeKeyUrl = videoCompat ? `${url}\u0000videoCompat=${videoCompat}` : url;
-          retainedForResume = partialResume.current.save({
+          retainedForResume = peerDownloadResumes.save({
             owner: cacheOwner,
             device,
             url: resumeKeyUrl,
@@ -1103,7 +1102,7 @@ export function PeerFileTransport() {
               if (normalizedPreview) {
                 await cache?.invalidateImagePreview?.(device, cacheUrl, normalizedPreview).catch(() => undefined);
               } else {
-                partialResume.current.discard(cacheOwner, device, cacheUrl);
+                peerDownloadResumes.discard(cacheOwner, device, cacheUrl);
                 await cache?.invalidate(device, cacheUrl).catch(() => undefined);
               }
             }
