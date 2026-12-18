@@ -245,6 +245,32 @@ describe('plugin engine account pool', () => {
       },
     );
 
+    it.each(['cancelled', 'closed'] as const)(
+      'keeps the %s error when the pending recheck then fails', async result => {
+        await writePluginEngineBindings(engine, [task], 'default', providerId);
+        h.status.set('default', original);
+        const send = vi.fn(async () => {});
+        const agent = withPluginEngineAccounts({ kind: 'acp', startSession: async () => ({
+          id: 'native-guarded', send, close: async () => {},
+        }) } as unknown as BaseAgent);
+        const handle = await agent.startSession({ sessionId, providerId, workingDir: '/w' } as StartSessionOptions);
+        h.status.set('default', { state: 'signed-in' });
+        await refresh();
+        const probe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+        const pending = Promise.withResolvers<Awaited<ReturnType<typeof probe>>>();
+        probe.mockClear().mockReturnValueOnce(pending.promise);
+        const controller = new AbortController();
+        const sent = handle.send({ type: 'user', content: 'hello' }, { signal: controller.signal });
+        const rejection = expect(sent).rejects.toThrow(result === 'closed' ? 'closing' : /abort/i);
+        if (result === 'cancelled') controller.abort();
+        else await handle.close();
+        pending.reject(new Error('ETIMEDOUT'));
+        await rejection;
+        expect(send).not.toHaveBeenCalled();
+        if (result !== 'closed') await handle.close();
+      },
+    );
+
     it('requires local settings and two distinct identities on the Google provider', () => {
       expect(() => parseSubscriptionAccountCommand(request, false)).toThrow();
       for (const change of [{ providerId: PROVIDER }, { providerId: 'openai' },
