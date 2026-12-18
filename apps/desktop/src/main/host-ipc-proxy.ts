@@ -1,3 +1,4 @@
+import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
@@ -6,7 +7,9 @@ import {
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
+import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
+import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -67,6 +70,7 @@ export interface HostIpcProxyDeps {
   readonly reconnectModelStream?: () => void;
   readonly readClientVersion?: () => string;
   readonly modelConnection?: () => ModelPageConnection | undefined;
+  readonly waitForGuideConnection?: (signal: AbortSignal) => Promise<ModelPageConnection>;
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
@@ -590,8 +594,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const connected = documentPolicy.requiresDocumentConnection(entry.channel);
-    const stream = connected ? deps.modelConnection?.() : undefined;
+    const scope = documentPolicy.documentScope(entry.channel, args);
+    const connected = scope === 'connection';
+    let stream = connected ? deps.modelConnection?.() : undefined;
+    if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
+        owner.dataOwnerId && owner.canEnterApp && !deps.isOwnerBoundaryPending?.() && deps.waitForGuideConnection) {
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), HOST_IPC_MANIFEST_TIMEOUT_MS);
+      try {
+        stream = await deps.waitForGuideConnection(AbortSignal.any([document.signal, deadline.signal]));
+      } catch {
+        throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+      } finally {
+        clearTimeout(timer);
+      }
+      document.signal.throwIfAborted();
+      const current = deps.readOwner();
+      if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(owner, current))
+        throw createIpcError('OWNER_CHANGED', 'Window account changed');
+    }
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
@@ -670,7 +691,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (isCurrent && !isCurrent(instance)) return;
       let binding: DocumentLease['binding'];
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
-      if (documentPolicy.requiresDocumentLifetime(entry.channel)) {
+      if (scope !== null) {
         if (!caller?.id || !owner.dataOwnerId) throw createIpcError('PERMISSION_DENIED', 'Window authorization required');
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
@@ -679,7 +700,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
-        if (deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
+        const currentOwner = deps.readOwner();
+        if (deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, currentOwner) ||
+            (entry.channel === 'setup-migration:first-run-guide' && !currentOwner.canEnterApp))
           throw createIpcError('OWNER_CHANGED', 'Window account changed');
         lifetime = { documentTicket: document.ticket };
         binding = document.binding;
@@ -943,7 +966,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (access !== 'read' || document?.pickedProject || documentPolicy.requiresDocumentLifetime(entry.channel)) {
+        if (access !== 'read' || document?.pickedProject || documentPolicy.requiresDocumentLifetime(entry.channel, args)) {
           forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }
@@ -1083,6 +1106,7 @@ export function registerHostIpcProxies(input: {
     const { id, abort } = currentDocument(sender);
     return { id, signal: abort.signal };
   });
+  const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
@@ -1142,6 +1166,13 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'cindy-files:open') {
+        return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
+          ticket => input.proxy.invoke(entry, [{ ticket }], document));
+      }
+      if (entry.channel === 'setup-migration:first-run-guide' || entry.channel === 'setup-migration:preview') {
+        return invokeSetupWindow(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
       if (entry.channel.startsWith('maker:provider:oauth:')) {
         return invokeProviderOAuth(event, document, entry.channel, args, (key, body) =>
           input.proxy.invoke(findHostIpcEntry(key, entries)!, [body], document));
@@ -1170,7 +1201,7 @@ export function registerHostIpcProxies(input: {
           dispatch,
         });
       }
-      return dispatch();
+      return privacyDispatch(entry.channel, args, dispatch);
     });
     registered.push(entry.channel);
   }

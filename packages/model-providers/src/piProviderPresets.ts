@@ -3,7 +3,7 @@ import { compatibilityProtocol, selectCompatibilityRoute } from '@cindy/model-co
 import { PI_PROVIDER_PRESET_IDS as existingConnections, sourceProviderForPreset } from './providerPresetIdentity.js';
 import { isRetiredPresetCandidate, PROVIDER_MODEL_CATALOG } from './providerModelCatalog.js';
 import { PI_MODEL_APIS } from './types.js';
-import type { ProviderPreset, PiModelApi } from './types.js';
+import type { ProviderPreset, ProviderRuntimeModelConfig, PiModelApi } from './types.js';
 
 const labels: Record<string, string> = {
   'openai-api': 'OpenAI API', 'anthropic-api': 'Anthropic API', 'xai-api': 'xAI API',
@@ -33,26 +33,42 @@ export function withClaudeProviderRuntime(preset: ProviderPreset): ProviderPrese
 }
 
 export function appendPiProviderPresets(presets: readonly ProviderPreset[]): ProviderPreset[] {
+  const origins = new Map<string, string | null>();
+  const originOf = (url: string) => {
+    if (!origins.has(url)) {
+      try { origins.set(url, new URL(url).origin); } catch { origins.set(url, null); }
+    }
+    return origins.get(url);
+  };
+  const sameOrigin = (left: string, right: string) => {
+    if (left === right) return originOf(left) != null;
+    const origin = originOf(left);
+    return origin != null && origin === originOf(right);
+  };
   const portablePresets = presets.map(withClaudeProviderRuntime);
   const out = portablePresets.map(preset => {
     const sourceId = sourceProviderForPreset(preset.id);
     const rows = PROVIDER_MODEL_CATALOG.providers[sourceId]?.filter(row => !isRetiredPresetCandidate(row));
     if (!rows) return preset;
+    const updateRoutes = sourceId === 'opencode' || sourceId === 'opencode-go' || sourceId === 'google';
+    const rowsById = new Map<string, typeof rows>();
+    if (updateRoutes) for (const row of rows) {
+      const group = rowsById.get(row.id);
+      if (group) group.push(row);
+      else rowsById.set(row.id, [row]);
+    }
     return { ...preset, runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
       const known = new Set(runtime.models.map(model => model.id));
-      const additions = rows.filter(row => !known.has(row.id) && (() => {
-        try { return new URL(row.upstream).origin === new URL(runtime.baseUrl).origin; } catch { return false; }
-      })()).map(row => ({ id: row.id, name: row.name, defaultEnabled: false, api: row.execution.pi.api as PiModelApi,
+      const additions = rows.filter(row => !known.has(row.id) && sameOrigin(row.upstream, runtime.baseUrl)).map(row => ({
+        id: row.id, name: row.name, defaultEnabled: false, api: row.execution.pi.api as PiModelApi,
         ...(agent === 'pi' ? { piApi: row.execution.pi.api as PiModelApi } : {}),
         route: { baseUrl: row.upstream, wireProtocol: wire(row.execution.pi.api) ?? 'openai-chat' },
       }));
       return [agent, { ...runtime, models: [...runtime.models.map(model => {
-        if (sourceId !== 'opencode' && sourceId !== 'opencode-go' && sourceId !== 'google') return model;
-        const candidates = rows.filter(row => row.id === model.id && (() => {
-          try { return new URL(row.upstream).origin === new URL(runtime.baseUrl).origin; } catch { return false; }
-        })());
-        if (candidates.length !== 1) return model;
+        if (!updateRoutes) return model;
+        const candidates = rowsById.get(model.id)?.filter(row => sameOrigin(row.upstream, runtime.baseUrl));
+        if (candidates?.length !== 1) return model;
         const row = candidates[0];
         const api = row.execution.pi.api as PiModelApi;
         return { ...model, api, ...(agent === 'pi' ? { piApi: api } : {}),
@@ -101,7 +117,7 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
       modelsUrl: 'https://inference-api.nousresearch.com/v1/models', models: [],
     }])),
   });
-  return out.map(preset => ({ ...preset, runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => {
+  return out.map(preset => ({ ...preset, runtimes: Object.fromEntries(indexRuntimes(preset).map(({ agent, runtime, headerKey }, _index, indexed) => {
     if (!runtime) return [agent, runtime];
     return [agent, { ...runtime, models: runtime.models.map(originalModel => {
       const model = providerInterfaceModelRoute(originalModel, agent as 'claude-code' | 'codex' | 'pi', preset.id, runtime.baseUrl, true);
@@ -115,14 +131,14 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
       };
       const current = routeOf(runtime, model);
       const candidates = [current];
-      for (const [otherAgent, other] of Object.entries(preset.runtimes)) {
-        if (!other || otherAgent === agent || JSON.stringify(other.headers ?? {}) !== JSON.stringify(runtime.headers ?? {})) continue;
-        const sibling = other.models.find(m => m.id === model.id);
+      for (const { agent: otherAgent, runtime: other, firstById, headerKey: otherKey } of indexed) {
+        if (!other || otherAgent === agent || otherKey !== headerKey) continue;
+        const sibling = firstById.get(model.id);
         if (!sibling) continue;
         const explicit = sibling.api ?? sibling.piApi ?? sibling.route?.wireProtocol ?? other.wireProtocol
           ?? (otherAgent === 'claude-code' ? 'anthropic-messages' : otherAgent === 'codex' ? 'openai-responses' : 'openai-chat');
         const candidate = routeOf(other, { ...sibling, api: explicit === 'openai-chat' ? 'openai-completions' : explicit });
-        try { if (new URL(candidate.route.baseUrl).origin !== new URL(current.route.baseUrl).origin) continue; } catch { continue; }
+        if (!sameOrigin(candidate.route.baseUrl, current.route.baseUrl)) continue;
         candidates.push(candidate);
       }
       const selected = selectCompatibilityRoute(agent as 'claude-code' | 'codex' | 'pi', candidates)!;
@@ -130,4 +146,14 @@ export function appendPiProviderPresets(presets: readonly ProviderPreset[]): Pro
       return { ...selected.model, id: model.id, name: model.name, defaultEnabled: model.defaultEnabled, api: selected.api, ...(agent === 'pi' ? { piApi: selected.api } : {}), route: selected.route };
     }) }];
   })) }));
+}
+
+function indexRuntimes(preset: ProviderPreset) {
+  return Object.entries(preset.runtimes).map(([agent, runtime]) => {
+    const firstById = new Map<string, ProviderRuntimeModelConfig>();
+    for (const model of runtime?.models ?? []) {
+      if (!firstById.has(model.id)) firstById.set(model.id, model);
+    }
+    return { agent, runtime, firstById, headerKey: JSON.stringify(runtime?.headers ?? {}) };
+  });
 }

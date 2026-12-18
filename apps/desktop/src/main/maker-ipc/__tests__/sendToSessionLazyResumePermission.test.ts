@@ -2271,6 +2271,49 @@ describe('idle forwarded request authorization', () => {
     expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
   });
 
+  it.each(['opening', 'queueing', 'current'] as const)('checks the inbox owner during task %s', async stage => {
+    const row = { id: 'new-child', permissionMode: 'default', planModeEnabled: false };
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new Error('OWNER_CHANGED');
+    };
+    const enqueue = vi.fn(async (input: { assertDispatchCurrent?: () => void }) => {
+      if (stage === 'queueing') current = false;
+      input.assertDispatchCurrent?.();
+    });
+    const bootstrap = vi.fn(async () => ({ session: { id: row.id } }));
+    const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
+      openSession: async (input: { assertCurrent?: () => void }, create: (row: object, guard: () => void) => Promise<unknown>) => {
+        await Promise.resolve();
+        if (stage === 'opening') current = false;
+        input.assertCurrent?.();
+        return { row, value: await create(row, () => input.assertCurrent?.()) };
+      },
+      bootstrapSession: bootstrap,
+      noteSharedChannelSession: async () => {},
+      enqueueSendToSessionMessage: enqueue,
+      broadcastSessionCreated: vi.fn(),
+    });
+    const result = await h.sendToSessionInternal({
+      message: 'Inbox input', title: 'Message from a test peer', clientId: 'peer-inbox:message:2',
+      peerInbox: { messageId: 'message' }, assertDispatchCurrent: assertCurrent,
+      createDefaults: { agentKind: 'codex', model: 'fixture', workingDir: '/tmp/fixture', permissionMode: 'default' },
+    });
+    if (stage === 'current') {
+      expect(result).toMatchObject({ ok: true, targetSessionId: row.id });
+    } else {
+      expect(result).toMatchObject({ ok: false, message: 'OWNER_CHANGED' });
+    }
+    if (stage === 'opening') {
+      expect(bootstrap).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+    } else {
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        clientId: 'peer-inbox:message:2', assertDispatchCurrent: assertCurrent,
+      }));
+    }
+  });
+
   it('queues the first verified request of a newly created task', async () => {
     const broadcast = vi.fn();
     const refineTitle = vi.fn();

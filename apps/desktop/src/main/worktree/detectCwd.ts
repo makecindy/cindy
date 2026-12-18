@@ -292,6 +292,17 @@ async function allDotGitAbsent(dirs: readonly string[]): Promise<boolean> {
   return true;
 }
 
+export async function isRepositorySubdirectory(directory: string, repoRoot: string): Promise<boolean> {
+  if (!path.isAbsolute(directory) || !path.isAbsolute(repoRoot) || directory.split(/[\\/]/).includes('..')) return false;
+  if (!listIntermediateDirsToRepoRoot(directory, repoRoot)?.length) return false;
+  return runBoundedValidation(directory, async () => {
+    const [physicalDir, physicalRoot] = await Promise.all([fs.realpath(directory), fs.realpath(repoRoot)]);
+    const dirs = listIntermediateDirsToRepoRoot(physicalDir, physicalRoot);
+    if (!dirs?.length || dirs.some(dir => path.basename(dir).toLowerCase() === '.git')) return false;
+    return (await fs.lstat(physicalDir, { bigint: true })).isDirectory() && allDotGitAbsent(dirs);
+  }, performance.now() + DETECT_CWD_VALIDATION_TIMEOUT_MS, false);
+}
+
 function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boolean {
   const line = headContent.split(/\r?\n/, 1)[0]?.trim() ?? '';
   const refMatch = line.match(/^ref:\s*refs\/heads\/(.+)$/);

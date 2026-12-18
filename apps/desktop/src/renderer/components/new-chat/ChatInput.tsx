@@ -5178,7 +5178,12 @@ export function ChatInput({
             sourceStorageKey,
           });
           if (editorOwnsSource) {
-            await resolveSessionMessageReferencesForSend(editor);
+            let hasMentionChip = false;
+            editor.state.doc.descendants((node) => {
+              if (node.type.name === 'mentionChip') hasMentionChip = true;
+              return !hasMentionChip;
+            });
+            if (hasMentionChip) await resolveSessionMessageReferencesForSend(editor);
             if (sourceSessionId && hasPendingAgentSwitchOperation(sourceSessionId)) return;
             if (
               editorOwnsSourceDraft({

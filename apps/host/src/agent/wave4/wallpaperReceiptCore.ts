@@ -1,10 +1,11 @@
 import { lstatSync, realpathSync, type BigIntStats } from 'node:fs';
-import path from 'node:path';
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import manifest from '../../../../desktop/src/shared/wallpaper-video-manifest.json';
+import { createBlobStore } from '../../../../desktop/src/main/cindy-media/blobStore.js';
+import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { matchesWallpaperVideo } from '../../../../desktop/src/main/wallpaperAssetCore.js';
 import { readBoundedFileNoFollowWithStat } from '../../../../desktop/src/main/utils/readBoundedFile.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { hostBlobStore } from '../../media-store.js';
 
 const scope = 'client-wallpaper';
 
@@ -17,8 +18,9 @@ function identity(stat: BigIntStats) {
   return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
 }
 
-export function createWallpaperReceipts(profile: string) {
-  const root = path.join(realpathSync.native(profile), 'cindy-media', scope);
+export function createWallpaperReceipts({ profile: physicalProfile }: AdmissionLease) {
+  const cache = createBlobStore({ getUserDataDir: () => physicalProfile });
+  const root = cache.getBlobsRoot(scope);
   const reads = new Map<string, Promise<string>>();
 
   async function attest(file: string, asset: { sha256: string; bytes: number }) {
@@ -34,9 +36,10 @@ export function createWallpaperReceipts(profile: string) {
     const entry = manifest[id as keyof typeof manifest];
     const asset = kind === 'image' ? entry.image : 'sha256' in entry ? entry : null;
     const ext = kind === 'image' ? '.webp' : '.mp4';
-    if (entry.delivery !== 'cdn' || !asset || url !== hostBlobStore.blobUrl(asset.sha256, ext, scope)) changed();
-    const { absPath } = hostBlobStore.resolveHashRef(asset.sha256, ext, scope);
-    const currentPath = () => hostBlobStore.getBlobsRoot(scope) === root && realpathSync.native(absPath) === absPath;
+    if (entry.delivery !== 'cdn' || !asset || url !== cache.blobUrl(asset.sha256, ext, scope)) changed();
+    const { absPath } = cache.resolveHashRef(asset.sha256, ext, scope);
+    const currentPath = () => realpathSync.native(getUserDataDir()) === physicalProfile &&
+      realpathSync.native(absPath) === absPath;
     if (!currentPath()) changed();
     let read = reads.get(absPath);
     if (!read) {
