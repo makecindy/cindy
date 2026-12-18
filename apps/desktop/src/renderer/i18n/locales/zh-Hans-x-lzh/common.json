@@ -15405,6 +15405,7 @@
       "loadFailed": "未能读云端言谈",
       "reload": "重读言谈",
       "loadOlder": "载更早之讯",
+      "earlierOfflineNote": "前事存于云端，联网乃可览",
       "unknownDevice": "另一机",
       "loadingDevices": "方读机之名录…",
       "devicesFailed": "未能读机之名录",

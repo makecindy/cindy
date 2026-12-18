@@ -15405,6 +15405,7 @@
       "loadFailed": "未能讀取雲端對話",
       "reload": "重新讀取對話",
       "loadOlder": "載入更早的訊息",
+      "earlierOfflineNote": "更早的紀錄儲存在雲端，連線後可查看",
       "unknownDevice": "另一台電腦",
       "loadingDevices": "正在讀取電腦清單…",
       "devicesFailed": "未能讀取電腦清單",

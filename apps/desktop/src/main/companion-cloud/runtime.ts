@@ -129,6 +129,7 @@ export interface CompanionCloudRuntime {
   arrivalNotices: (botId: string) => CompanionArrivalNotice[];
   profileFailure: (botId: string) => BotProfileSourceFailure | undefined;
   needsModelSetup: (botId: string) => boolean;
+  localPrunedBefore: (botId: string) => number | undefined;
   dismissArrivalNotices: (botId: string) => void;
   attachment: (botId: string, mediaId: string, assertWritable?: () => void) => Promise<CompanionHistoryAttachment>;
   retire: (botId: string, options?: CompanionDeleteOptions) => Promise<void>;
@@ -1957,6 +1958,13 @@ export function startCompanionCloud(input: {
     },
 
     arrivalNotices: botId => state.bot(botId)?.arrivalNotices ?? [],
+    localPrunedBefore: botId => {
+      if (!live() || localOnly(botId)) return undefined;
+      const actor = actorOf(botId);
+      const entry = state.bot(botId);
+      return actor && actor.homeDeviceId === input.selfDeviceId && entry?.actorId === actor.id
+        ? entry.localPrunedBefore : undefined;
+    },
     needsModelSetup: botId => {
       const actor = actorOf(botId);
       return !!actor && live() && !actor.disabled && actor.homeDeviceId === input.selfDeviceId

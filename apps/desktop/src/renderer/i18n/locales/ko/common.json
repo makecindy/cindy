@@ -15405,6 +15405,7 @@
       "loadFailed": "클라우드 대화를 불러오지 못했습니다",
       "reload": "대화 다시 불러오기",
       "loadOlder": "이전 메시지 불러오기",
+      "earlierOfflineNote": "이전 대화 기록은 클라우드에 저장되어 있습니다. 연결 후 확인할 수 있습니다.",
       "unknownDevice": "다른 컴퓨터",
       "loadingDevices": "컴퓨터 목록을 불러오는 중…",
       "devicesFailed": "컴퓨터 목록을 불러오지 못했습니다",

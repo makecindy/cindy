@@ -15477,6 +15477,7 @@
       "loadFailed": "Couldn’t load the cloud conversation",
       "reload": "Reload Conversation",
       "loadOlder": "Load Earlier Messages",
+      "earlierOfflineNote": "Earlier messages are stored in the cloud. Connect to view them.",
       "unknownDevice": "another computer",
       "loadingDevices": "Loading your computers…",
       "devicesFailed": "Couldn’t load your computers",

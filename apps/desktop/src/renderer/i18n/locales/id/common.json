@@ -15458,6 +15458,7 @@
       "loadFailed": "Percakapan cloud tidak dapat dibaca",
       "reload": "Muat Ulang Percakapan",
       "loadOlder": "Muat Pesan Lebih Lama",
+      "earlierOfflineNote": "Pesan sebelumnya tersimpan di cloud. Hubungkan internet untuk melihatnya.",
       "unknownDevice": "komputer lain",
       "loadingDevices": "Memuat daftar komputer…",
       "devicesFailed": "Daftar komputer tidak dapat dibaca",
