@@ -554,6 +554,7 @@ describe('remote provider file paths', () => {
   it('maps a quoted virtual path followed by a variable suffix to the sibling the file tools resolve', async () => {
     const { parent, workspace, executor } = setup();
     const localSibling = agentStyle(path.join(parent, 'p'));
+    const localWorkspace = agentStyle(path.join(parent, 'flash-party-retro'));
     try {
       expect(workspace.mapCommand(`suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
         .toBe(`suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
@@ -562,7 +563,13 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"-backup`))
         .toBe(`printf '%s\\n' "${localSibling}"-backup`);
       expect(workspace.mapCommand(`printf '%s\\n' "${SHADOW}"`))
-        .toBe(`printf '%s\\n' "${agentStyle(path.join(parent, 'flash-party-retro'))}"`);
+        .toBe(`printf '%s\\n' "${localWorkspace}"`);
+      expect(workspace.mapCommand(`PATH="${SHADOW}":$PATH tool`))
+        .toBe(`PATH="${localWorkspace}":$PATH tool`);
+      expect(workspace.mapCommand(`PYTHONPATH="${SHADOW}":/usr/lib python3`))
+        .toBe(`PYTHONPATH="${localWorkspace}":/usr/lib python3`);
+      expect(workspace.mapCommand(`printf '%s\\n' \${dest:-"${SHADOW}"}/marker.txt`))
+        .toBe(`printf '%s\\n' \${dest:-"${localWorkspace}"}/marker.txt`);
       expect(workspace.resolve(SHADOW + '-backup')).toBe(path.join(parent, 'p-backup'));
     } finally {
       await executor.close();
