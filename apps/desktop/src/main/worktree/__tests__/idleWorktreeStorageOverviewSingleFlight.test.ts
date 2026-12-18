@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface GateEntry {
   release: () => void;
@@ -200,7 +200,11 @@ function createRepoWithWorktrees(
   return { repo, worktrees };
 }
 
-beforeAll(() => {
+beforeEach(() => {
+  vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+  invalidateWorktreeSizeCache();
+  state.porcelainByRepo.clear();
+  state.gitDirByWorktree.clear();
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-overview-singleflight-')));
   const a = createRepoWithWorktrees('repo-owner-a', ['idle-a']);
   repoA = a.repo;
@@ -208,15 +212,7 @@ beforeAll(() => {
   const b = createRepoWithWorktrees('repo-owner-b', ['idle-b']);
   repoB = b.repo;
   wtB = b.worktrees[0];
-});
 
-afterAll(() => {
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-beforeEach(() => {
-  vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
-  invalidateWorktreeSizeCache();
   pendingScans = [];
   state.snapshot = { userId: 'owner-a', clientEpoch: 1 };
   state.refsByOwner = new Map([
@@ -253,6 +249,8 @@ afterEach(async () => {
   state.gateWaiters.clear();
   await Promise.allSettled(pendingScans);
   invalidateWorktreeSizeCache();
+  await worktreeProbeQueue.whenIdle();
+  fs.rmSync(root, { recursive: true, force: true });
   vi.restoreAllMocks();
   pendingScans = [];
   worktreeStore._setStoreForTests(null);
@@ -326,9 +324,7 @@ describe('listWorktreeStorageOverview single-flight, DB snapshot sharing, and fa
     expect(candidates.items[0].category).toBe('protected');
   });
 
-  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async ({ onTestFinished }) => {
-    const load = vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
-    onTestFinished(() => { load.mockRestore(); });
+  it('bounds conflictSnapshot .git symlink fallback concurrency and timeout budget in overview and auto-cleanup', async () => {
     const oldDate = new Date(state.oldEpochSec * 1000);
     const r1 = createRepoWithWorktrees('symlink-repo-1', ['w1', 'w2', 'w3', 'w4'], {
       symlinkDotGit: true,

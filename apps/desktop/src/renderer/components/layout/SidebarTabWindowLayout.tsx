@@ -74,6 +74,7 @@ export function SidebarTabWindowLayout() {
   const tearingDown = teardownSeq > 0;
   const tearingDownRef = useRef(false);
 
+  const pendingSelection = useRef<SidebarTabWindowAssignmentPayload | null>(null);
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
     const previousIds = lastAssignedIdsRef.current;
@@ -102,17 +103,17 @@ export function SidebarTabWindowLayout() {
       if (!nextIds.has(id)) reportedGoneRef.current.delete(id);
     }
     for (const id of [...seenRef.current]) if (!nextIds.has(id)) seenRef.current.delete(id);
+    pendingSelection.current = null;
     setAssignment(next);
     if (next.sessionId && next.revealTabId && nextIds.has(next.revealTabId)) {
       if (next.revealStatePatch) {
         const rawPatch = next.revealStatePatch;
         const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
         const filteredPatch: Record<string, unknown> = {};
-        if (targetTab?.kind === 'subagents') {
+        if (!targetTab || targetTab.kind === 'subagents') {
           if (typeof rawPatch.selectedRunId === 'string' && rawPatch.selectedRunId &&
               SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
-            filteredPatch.selectedRunId = rawPatch.selectedRunId;
-            filteredPatch.selectedProvider = rawPatch.selectedProvider;
+            pendingSelection.current = next;
           }
         } else if (targetTab?.kind === 'group-thread') {
           if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
@@ -144,13 +145,15 @@ export function SidebarTabWindowLayout() {
   useEffect(() => {
     if (!api) return;
     let cancelled = false;
+    let receivedAssignment = false;
     const offAssigned = api.onAssigned?.((next) => {
+      receivedAssignment = true;
       if (!cancelled) applyAssignment(next);
     });
     void api
       .getAssignment?.()
       .then((next) => {
-        if (!cancelled && next) applyAssignment(next);
+        if (!cancelled && !receivedAssignment && next) applyAssignment(next);
       })
       .catch((err) => log.warn('getAssignment failed', err));
     void api.rendererReady?.().catch((err) => {
@@ -188,6 +191,21 @@ export function SidebarTabWindowLayout() {
   );
   const getBucketSnapshot = useCallback(() => getBucket(sessionId), [sessionId]);
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
+  useEffect(() => {
+    if (!assignment || pendingSelection.current !== assignment || tearingDownRef.current) return;
+    const { revealTabId, revealStatePatch } = assignment;
+    if (!sessionId || !revealTabId || !revealStatePatch || !bucket.hydrated) return;
+    const tab = bucket.tabs.find((item) => item.id === revealTabId);
+    if (!tab) return;
+    pendingSelection.current = null;
+    if (tab.kind !== 'subagents') return;
+    const { selectedRunId, selectedProvider } = revealStatePatch;
+    void patchTabState(sessionId, revealTabId, (current) => ({
+      ...(current && typeof current === 'object' && !Array.isArray(current) ? current : {}),
+      selectedRunId,
+      selectedProvider,
+    })).catch((err) => log.warn('apply subagent selection failed', { tabId: revealTabId, err }));
+  }, [assignment, bucket, sessionId]);
   const globalTabs = useGlobalTabs();
   const hostedTabIds = useHostedTabIds();
   const needsBucket = assignment?.tabs.some((tab) => tab.sessionId !== null) ?? false;

@@ -1589,7 +1589,7 @@ function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) 
   return assertCurrent;
 }
 
-export function registerProviderShareIpc(): void {
+export function registerProviderShareIpc(options: { hostClientMode?: boolean } = {}): void {
   ipcMain.handle(PROVIDER_SHARE_IPC.READ_NOTES, async (event, owner: unknown) => {
     const assertCurrent = receivedNoteCaller(event, owner);
     const notes = await providerShareReceivedNotes.readStrict();
@@ -1646,7 +1646,7 @@ export function registerProviderShareIpc(): void {
     hasShares: () => getProviderShareHostSnapshot().length > 0,
     denial: providerShareGuestDenial,
   });
-  ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
+  if (!options.hostClientMode) ipcMain.handle(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, async (event, ...args: unknown[]) => {
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Not available to shared tasks');
     if (!context) assertTrustedAppRendererEvent(event);

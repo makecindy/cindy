@@ -1484,6 +1484,8 @@
     "privacyActive": "프라이버시 화면이 켜져 있습니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
     "privacyStarting": "개인정보 보호 화면을 켜는 중",
     "privacyStartFailed": "모든 화면이 가려졌는지 확인할 수 없어 연결을 중단했습니다. 원격 컴퓨터의 버전과 권한을 확인하세요.",
+    "privacyStartUnsupported": "이 컴퓨터는 연결 전 프라이버시 화면 자동 켜기를 아직 지원하지 않아 연결을 중단했습니다.",
+    "privacyConnectWithoutHint": "현장 화면을 가려야 하면 연결을 끊은 상태로 두세요. 프라이버시 화면 없이 연결하면 원격 컴퓨터 화면이 현장에서 보이게 됩니다.",
     "privacyStartTimeout": "개인정보 보호 화면 확인 시간이 초과되어 연결을 중단했습니다.",
     "connectWithoutPrivacy": "개인정보 보호 화면을 끄고 연결",
     "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다.",
@@ -2587,6 +2589,10 @@
           "mark": "Cindy 심볼"
         }
       },
+      "liveView": {
+        "label": "라이브 방송 창",
+        "hint": "읽기 전용 창에 사이드바와 보내지 않은 초안을 포함한 현재 화면이 그대로 표시됩니다. 방송 전에 개인 정보가 보이지 않는지 확인하세요."
+      },
       "sidebarAndPanels": "사이드바 및 패널",
       "themeLabel": "테마",
       "createTheme": {
@@ -3224,6 +3230,18 @@
       "description": "앱 및 통합된 Agent의 런타임 버전입니다.",
       "appVersionLabel": "앱 버전",
       "desktopClientVersionLabel": "데스크톱 클라이언트 버전",
+      "checkForUpdates": {
+        "button": "업데이트 확인",
+        "checking": "확인 중…",
+        "downloading": "백그라운드 다운로드 중",
+        "downloadingProgress": "다운로드 중 {{progress}}%",
+        "ready": "업데이트 준비 완료",
+        "tooltip": "새 버전이 있는지 바로 확인",
+        "downloadingTooltip": "새 버전을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "downloadingTooltipVersion": "새 버전 {{version}}을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltip": "업데이트가 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다"
+      },
       "hostVersionLabel": "백그라운드 서비스의 {{name}} 버전",
       "hostHarnessUpdateUnavailable": "Cindy 백그라운드 서비스가 엔진을 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
       "claudeCodeVersionLabel": "Claude Code 버전",
@@ -12748,8 +12766,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "이미 최신 버전입니다",
-      "downloading": "새 버전을 다운로드하는 중입니다. 잠시만 기다려 주세요…",
-      "ready": "새 버전 준비 완료 — 사이드바를 클릭해 업데이트 완료",
+      "downloading": "새 버전을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "downloadingVersion": "새 버전 {{version}}을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "ready": "새 버전이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "readyVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
       "manifestFailed": "업데이트 확인 실패, 네트워크를 확인하세요",
       "downloadFailed": "새 버전 다운로드 실패, 나중에 다시 시도하세요",
       "manualDownload": "앱에서 다운로드한 뒤 재시작할 때를 선택하세요. 시스템 .deb 설치에만 시스템 비밀번호가 필요합니다."
@@ -17906,7 +17926,9 @@
       "holdAction": "전송 일시 정지",
       "releaseHoldAction": "전송 다시 시작",
       "heldRowLabel": "이 메시지부터 일시 정지",
-      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다."
+      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다.",
+      "heldStatus": "일시 정지됨",
+      "heldMessageHint": "이 메시지만 보내지 않고, 다른 메시지는 순서대로 보냅니다."
     },
     "newChatView": {
       "missing": {
@@ -18864,11 +18886,7 @@
       "aria": "질문 탐색",
       "jumpAria": "{{index}}번째 질문으로 이동: {{preview}}",
       "attachmentOnly_one": "첨부파일 {{count}}개",
-      "attachmentOnly_other": "첨부파일 {{count}}개",
-      "hiddenEarlierOwn_one": "이전 내 질문 {{count}}개",
-      "hiddenEarlierOwn_other": "이전 내 질문 {{count}}개",
-      "hiddenEarlier_one": "이전 질문 {{count}}개",
-      "hiddenEarlier_other": "이전 질문 {{count}}개"
+      "attachmentOnly_other": "첨부파일 {{count}}개"
     },
     "messageActionBar": {
       "copy": "메시지 복사",
@@ -19044,6 +19062,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 다시 시도를 클릭하세요. 반복되면 로그아웃 후 다시 로그인하세요",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 반복되면 로그아웃 후 다시 로그인하세요",
       "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
+      "claudeRefusalFallbackUnavailable": "안전 정책으로 인해 원래 모델의 응답이 차단되었습니다. Claude Code가 다시 시도했지만 이 프로바이더에서 대체 모델을 사용할 수 없었습니다.",
       "providerSafetyRefusal": "모델 프로바이더의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "switchModelAndRetry": "모델 변경 후 재시도",
       "switchModelAndRetryTitle": "다른 모델을 선택해 이번 차례를 다시 시도",

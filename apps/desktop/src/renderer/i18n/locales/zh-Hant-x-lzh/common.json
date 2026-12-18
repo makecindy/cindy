@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
     "privacyStarting": "正啟隱私畫面",
     "privacyStartFailed": "未能確知諸屏皆蔽，已斷連。請察彼機版本及權限。",
+    "privacyStartUnsupported": "彼機暫不支連前啟隱私畫面，已斷連。",
+    "privacyConnectWithoutHint": "欲保現場隱密，宜續斷連；若閉隱私畫面而連，彼機螢幕於現場可見。",
     "privacyStartTimeout": "久候隱私畫面之應而未至，已斷連。",
     "connectWithoutPrivacy": "停用隱私畫面並連接",
     "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",
@@ -2587,6 +2589,10 @@
           "mark": "Cindy 符記"
         }
       },
+      "liveView": {
+        "label": "直播之窗",
+        "hint": "另啟一窗，惟可閱覽。側欄及未發之稿皆隨之而顯，開播前宜察有無私隱。"
+      },
       "sidebarAndPanels": "側欄與面板",
       "themeLabel": "主題",
       "createTheme": {
@@ -3224,6 +3230,18 @@
       "description": "此應用與所納 Agent 之執行版本。",
       "appVersionLabel": "應用版號",
       "desktopClientVersionLabel": "桌面端版本",
+      "checkForUpdates": {
+        "button": "察新版",
+        "checking": "察驗中…",
+        "downloading": "背景取新中",
+        "downloadingProgress": "背景取新中 {{progress}}%",
+        "ready": "新版已就",
+        "tooltip": "即刻察驗可有新版",
+        "downloadingTooltip": "新版方於背景取之，畢後可於主介面重啟更新",
+        "downloadingTooltipVersion": "新版 {{version}} 方於背景取之，畢後可於主介面重啟更新",
+        "readyTooltip": "新版已就，可於主介面重啟以竟更新",
+        "readyTooltipVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新"
+      },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版暫不能經視窗更新。",
       "claudeCodeVersionLabel": "Claude Code 版號",
@@ -12748,8 +12766,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "哼，已是新版矣。",
-      "downloading": "方取新版，請稍候…",
-      "ready": "新版已就，點側邊欄以竟更新，乘風而上。",
+      "downloading": "已得新版，方於背景取之，畢後可於主介面重啟更新",
+      "downloadingVersion": "已得新版 {{version}}，方於背景取之，畢後可於主介面重啟更新",
+      "ready": "新版已就，可於主介面重啟以竟更新",
+      "readyVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新",
       "manifestFailed": "查更新未成，請檢查網路",
       "downloadFailed": "新版下載未成，稍後再試",
       "manualDownload": "於應用程式內下載，再擇重新啟動之時。唯系統 .deb 安裝需系統密碼。"
@@ -17906,7 +17926,9 @@
       "holdAction": "暫止發送",
       "releaseHoldAction": "續發送",
       "heldRowLabel": "自此暫止",
-      "heldHint": "此條及後續暫不發送，當前任務照常完成"
+      "heldHint": "此條及後續暫不發送，當前任務照常完成",
+      "heldStatus": "已暫止",
+      "heldMessageHint": "唯此條暫不發送，餘者依序照發"
     },
     "newChatView": {
       "missing": {
@@ -18855,11 +18877,7 @@
       "aria": "問目導覽",
       "jumpAria": "至第 {{index}} 問：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
-      "attachmentOnly_other": "附卷 {{count}} 件",
-      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 問",
-      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 問",
-      "hiddenEarlier_one": "其前尚有 {{count}} 問",
-      "hiddenEarlier_other": "其前尚有 {{count}} 問"
+      "attachmentOnly_other": "附卷 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "錄此訊",
@@ -19035,6 +19053,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑據已失效。請點「再試」。若仍未成，請辭出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑據已失效。若此後仍未成，請辭出後重新登入",
       "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
+      "claudeRefusalFallbackUnavailable": "原模型之答為安全之策所阻。Claude Code 自動復試，供方無備用模型可用。",
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
       "switchModelAndRetry": "易模型復試",
       "switchModelAndRetryTitle": "擇他模型復試此輪",

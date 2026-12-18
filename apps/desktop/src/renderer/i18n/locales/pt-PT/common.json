@@ -1514,6 +1514,8 @@
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyStarting": "A ativar o ecrã de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todos os ecrãs. A ligação foi interrompida. Verifique a versão e as permissões do computador remoto.",
+    "privacyStartUnsupported": "Este computador ainda não suporta ativar o ecrã de privacidade antes da ligação. Ligação interrompida.",
+    "privacyConnectWithoutHint": "Mantenha desligado se precisar de privacidade no local. Ligar sem o ecrã de privacidade deixa o ecrã do computador remoto visível no local.",
     "privacyStartTimeout": "O prazo para confirmar o ecrã de privacidade expirou. A ligação foi interrompida.",
     "connectWithoutPrivacy": "Desativar o ecrã de privacidade e ligar",
     "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
@@ -2673,6 +2675,10 @@
           "mark": "Símbolo da Cindy"
         }
       },
+      "liveView": {
+        "label": "Janela de transmissão em direto",
+        "hint": "Uma janela só de leitura mostra a vista atual, incluindo a barra lateral e os rascunhos não enviados. Verifique se há informações privadas antes de iniciar a transmissão."
+      },
       "sidebarAndPanels": "Barra lateral e painéis",
       "themeLabel": "Tema",
       "createTheme": {
@@ -3310,6 +3316,18 @@
       "description": "Versões em execução da aplicação e dos Agents integrados.",
       "appVersionLabel": "Versão da aplicação",
       "desktopClientVersionLabel": "Versão do cliente de computador",
+      "checkForUpdates": {
+        "button": "Procurar atualizações",
+        "checking": "A verificar…",
+        "downloading": "A transferir",
+        "downloadingProgress": "A transferir {{progress}}%",
+        "ready": "Atualização pronta",
+        "tooltip": "Verificar agora se existe uma versão mais recente",
+        "downloadingTooltip": "A transferir em segundo plano — reinicie a partir da janela principal quando terminar",
+        "downloadingTooltipVersion": "A transferir {{version}} em segundo plano — reinicie a partir da janela principal quando terminar",
+        "readyTooltip": "Atualização pronta — reinicie a partir da janela principal para aplicar",
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar"
+      },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
@@ -12914,8 +12932,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Está a utilizar a versão mais recente",
-      "downloading": "A transferir a nova versão, aguarde…",
-      "ready": "Nova versão pronta — clique na barra lateral para aplicar",
+      "downloading": "Nova versão encontrada — a transferir em segundo plano. Reinicie a partir da janela principal quando terminar.",
+      "downloadingVersion": "Versão {{version}} encontrada — a transferir em segundo plano. Reinicie a partir da janela principal quando terminar.",
+      "ready": "Atualização pronta — reinicie a partir da janela principal para aplicar.",
+      "readyVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar.",
       "manifestFailed": "Falha ao procurar atualizações. Verifique a sua ligação à rede",
       "downloadFailed": "Falha ao transferir a nova versão. Tente novamente mais tarde",
       "manualDownload": "Transfira na aplicação e escolha quando reiniciar. Apenas as instalações de sistema com .deb exigem uma palavra-passe do sistema."
@@ -18160,7 +18180,9 @@
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Em pausa a partir desta mensagem",
-      "heldHint": "Esta mensagem e as seguintes não são enviadas para já; a tarefa atual termina normalmente."
+      "heldHint": "Esta mensagem e as seguintes não são enviadas para já; a tarefa atual termina normalmente.",
+      "heldStatus": "Em pausa",
+      "heldMessageHint": "Só esta mensagem fica retida; as outras são enviadas por ordem."
     },
     "newChatView": {
       "missing": {
@@ -19112,13 +19134,7 @@
       "jumpAria": "Ir para o pedido {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
-      "hiddenEarlierOwn_one": "{{count}} pergunta anterior tua não apresentada",
-      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores tuas não apresentadas",
-      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores tuas não apresentadas",
-      "hiddenEarlier_one": "{{count}} pedido anterior não apresentado",
-      "hiddenEarlier_other": "{{count}} pedidos anteriores não apresentados",
-      "attachmentOnly_many": "{{count}} anexos",
-      "hiddenEarlier_many": "{{count}} pedidos anteriores não apresentados"
+      "attachmentOnly_many": "{{count}} anexos"
     },
     "messageActionBar": {
       "copy": "Copiar mensagem",
@@ -19302,6 +19318,7 @@
       "gatewayProxyTokenInvalid": "As credenciais do Cindy AI já não são válidas. Clique em Tentar novamente. Se voltar a acontecer, termine sessão e volte a iniciar sessão",
       "gatewayProxyTokenInvalidNoRetry": "As credenciais do Cindy AI já não são válidas. Se voltar a acontecer, termine sessão e volte a iniciar sessão",
       "modelAccessDenied": "A tua conta atual do fornecedor de modelos não tem acesso a este modelo. Muda de modelo ou confirma as permissões.",
+      "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou de novo, mas o modelo alternativo não estava disponível neste fornecedor.",
       "providerSafetyRefusal": "A política de segurança do fornecedor de modelos bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
       "switchModelAndRetry": "Mudar de modelo e tentar novamente",
       "switchModelAndRetryTitle": "Escolher outro modelo e repetir este turno",

@@ -1496,6 +1496,8 @@
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
+    "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
+    "privacyConnectWithoutHint": "Trenne die Verbindung, wenn der Bildschirm vor Ort verdeckt bleiben soll. Ohne Sichtschutz bleibt der Bildschirm des entfernten Computers vor Ort sichtbar.",
     "privacyStartTimeout": "Zeitüberschreitung beim Bestätigen des Sichtschutzes. Die Verbindung wurde beendet.",
     "connectWithoutPrivacy": "Sichtschutz ausschalten und verbinden",
     "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
@@ -2625,6 +2627,10 @@
           "mark": "Cindy-Symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream-Fenster",
+        "hint": "Ein schreibgeschütztes Fenster zeigt die aktuelle Ansicht samt Seitenleiste und ungesendeten Entwürfen. Prüfe vor dem Stream, ob private Informationen sichtbar sind."
+      },
       "sidebarAndPanels": "Seitenleiste und Bereiche",
       "themeLabel": "Design",
       "createTheme": {
@@ -3262,6 +3268,18 @@
       "description": "Laufzeitversionen der App und der integrierten Agents.",
       "appVersionLabel": "App-Version",
       "desktopClientVersionLabel": "Version des Desktop-Clients",
+      "checkForUpdates": {
+        "button": "Nach Updates suchen",
+        "checking": "Wird geprüft…",
+        "downloading": "Wird heruntergeladen",
+        "downloadingProgress": "Download {{progress}}%",
+        "ready": "Update bereit",
+        "tooltip": "Jetzt nach einer neueren Version suchen",
+        "downloadingTooltip": "Wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "downloadingTooltipVersion": "Version {{version}} wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "readyTooltip": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden",
+        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden"
+      },
       "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
       "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
       "claudeCodeVersionLabel": "Claude Code-Version",
@@ -12811,8 +12829,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Du verwendest die neueste Version",
-      "downloading": "Neue Version wird heruntergeladen, bitte warten…",
-      "ready": "Neue Version bereit — zum Anwenden auf die Seitenleiste klicken",
+      "downloading": "Neue Version gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "downloadingVersion": "Version {{version}} gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "ready": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
+      "readyVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
       "manifestFailed": "Update-Prüfung fehlgeschlagen. Prüfe deine Netzwerkverbindung",
       "downloadFailed": "Download der neuen Version fehlgeschlagen. Versuche es später erneut",
       "manualDownload": "Lade das Update in der App herunter und wähle selbst, wann du neu startest. Nur systemweite .deb-Installationen erfordern ein Systempasswort."
@@ -17995,7 +18015,9 @@
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
-      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt.",
+      "heldStatus": "Pausiert",
+      "heldMessageHint": "Nur diese Nachricht wird vorerst nicht gesendet; die übrigen werden weiter der Reihe nach gesendet."
     },
     "newChatView": {
       "missing": {
@@ -18928,11 +18950,7 @@
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
-      "attachmentOnly_other": "{{count}} Anhänge",
-      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
-      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
-      "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
-      "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
+      "attachmentOnly_other": "{{count}} Anhänge"
     },
     "messageActionBar": {
       "copy": "Nachricht kopieren",
@@ -19112,6 +19130,7 @@
       "gatewayProxyTokenInvalid": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Klicke auf „Erneut versuchen“. Falls es erneut passiert, melde dich ab und wieder an",
       "gatewayProxyTokenInvalidNoRetry": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Falls es erneut passiert, melde dich ab und wieder an",
       "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+      "claudeRefusalFallbackUnavailable": "Eine Sicherheitsrichtlinie hat die Antwort des ursprünglichen Modells blockiert. Beim erneuten Versuch mit Claude Code war das Ersatzmodell bei diesem Anbieter nicht verfügbar.",
       "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "switchModelAndRetry": "Modell wechseln & wiederholen",
       "switchModelAndRetryTitle": "Anderes Modell wählen und diesen Zug wiederholen",
