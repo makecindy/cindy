@@ -71,6 +71,25 @@ it('cancels a pull before its opening render without leaving an input blocker', 
   expect(drawer.sessionListDrawerOpen).toBe(false); expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
   act(() => drawer.openSessionListDrawer()); expect(drawer.sessionListDrawerOpen).toBe(true);
 });
+it('commits pull-open synchronously in layout phase so a post-commit cancel runs normal close settlement', () => {
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => { state.gesture.onOpen(); });
+    expect(drawer.sessionListDrawerOpen).toBe(true);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    act(() => { state.gesture.onCancel(); state.gesture.onSettle(false); });
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel')).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel-early')).toBe(false);
+    act(() => drawer.handleSessionListDrawerClosed());
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
 it('rejects navigation during a close-only exit and accepts it after reopening', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
   const next = vi.fn();

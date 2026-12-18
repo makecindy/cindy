@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -210,6 +211,7 @@ const SYNTHETIC_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 const CHANGED_FILES_CAP = 20;
 const COMMANDS_CAP = 10;
 const COMMAND_LINE_CAP = 120;
+const TRUNCATION_SUFFIX = '…(truncated)';
 
 const FILE_EDIT_TOOL_NAMES_LOWER = new Set([
   'edit',
@@ -233,17 +235,22 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'run_command',
 ]);
 
+function sliceWholeCodePoints(text: string, start: number, end = text.length): string {
+  const splitsPair = (at: number) => (text.codePointAt(at - 1) ?? 0) > 0xffff;
+  return text.slice(splitsPair(start) ? start + 1 : start, splitsPair(end) ? end - 1 : end);
+}
+
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
-  return `${text.slice(0, cap)}…(truncated)`;
+  return sliceWholeCodePoints(text, 0, cap) + TRUNCATION_SUFFIX;
 }
 
 function excerpt(text: string, cap: number, marker = '\n…(middle omitted)…\n'): string {
   if (text.length <= cap) return text;
-  if (cap <= marker.length) return text.slice(0, cap);
+  if (cap <= marker.length) return sliceWholeCodePoints(text, 0, cap);
   const head = Math.ceil((cap - marker.length) / 2);
   const tail = cap - marker.length - head;
-  return text.slice(0, head) + marker + (tail > 0 ? text.slice(-tail) : '');
+  return sliceWholeCodePoints(text, 0, head) + marker + sliceWholeCodePoints(text, text.length - tail);
 }
 
 function oneLine(text: string): string {
@@ -304,7 +311,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
       .replace(/[\[\]]/g, '')
       .trim();
     if (!normalized) return undefined;
-    if (normalized.length > limit) return tooLong ?? `${normalized.slice(0, Math.max(0, limit - '…(truncated)'.length))}…(truncated)`;
+    if (normalized.length > limit) return tooLong ?? truncate(normalized, Math.max(0, limit - TRUNCATION_SUFFIX.length));
     return normalized;
   };
   const name = ['originalName', 'name', 'fileName']
@@ -322,7 +329,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
   return name ? { kind, name } : null;
 }
 
-function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
+export function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
   const record = asRecord(parseJsonObjectString(content));
   if (!record) return '';
   const images = Array.isArray(record.images) ? record.images.map(item => attachmentRef(item, 'image')) : [];
@@ -642,29 +649,159 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
-function toolResultText(content: unknown, serializeInput = false): string {
+interface TruncatedScanFrame {
+  kind: '{' | '[';
+  path: Array<string | number>;
+  lastKey?: string;
+  commas: number;
+  dataClosed?: boolean;
+}
+
+function isMimeTypeKeyFragment(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && decoded.length > 0 && 'mimeType'.startsWith(decoded);
+  } catch { return false; }
+}
+
+function isPartialAudioMimeValue(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && 'audio/'.startsWith(decoded);
+  } catch { return false; }
+}
+
+function readTruncatedToolResult(text: string): { value: unknown; footer: string; audioDataTargets?: WeakSet<object> } | undefined {
+  if (!text.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      text.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || text.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const body = text.slice(0, -TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length);
+  const prefix = body.replace(/\n\n\[tool result diagnostics: [^\n]*\]$/, '');
+  const frames: TruncatedScanFrame[] = [];
+  let end = 0;
+  let quote = '';
+  let previous = '';
+  let truncatedDataOwnerPath: Array<string | number> | undefined;
+  let truncatedMimeOwnerPath: Array<string | number> | undefined;
+  const tokens = /"(?:[^"\\]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*("?)|[{}[\],:]|[^\s"{}[\],:]+/g;
+  for (const match of prefix.matchAll(tokens)) {
+    const token = match[0];
+    const next = match.index + token.length;
+    if (match[1] === '' && !/^(?:\\(?:u[\da-fA-F]{0,3})?)?$/.test(prefix.slice(next))) return;
+    if (next === prefix.length && /^[tfn\d-]/.test(token)) {
+      try { JSON.parse(token); } catch { break; }
+    }
+    const frame = frames.at(-1);
+    const key = frame?.kind === '{' && (previous === '{' || previous === ',');
+    if (token === '{' || token === '[') {
+      const path = frame ? [...frame.path, frame.kind === '{' ? (frame.lastKey ?? '') : frame.commas] : [];
+      frames.push({ kind: token, path, commas: 0 });
+      truncatedMimeOwnerPath = undefined;
+    } else if (token === '}' || token === ']') {
+      if (frames.pop()?.kind !== (token === '}' ? '{' : '[')) return;
+      truncatedMimeOwnerPath = undefined;
+    } else if (token === ',') {
+      if (frame) frame.commas += 1;
+      truncatedMimeOwnerPath = undefined;
+    }
+    if (match[1] === '' && frame?.kind === '{' && previous === ':' && frame.lastKey === 'data') {
+      truncatedDataOwnerPath = frame.path;
+    }
+    if (frame?.kind === '{' && key) {
+      if (match[1] === '"') {
+        const keyName = JSON.parse(token) as string;
+        frame.lastKey = keyName;
+        if (keyName === 'data') frame.dataClosed = false;
+        truncatedMimeOwnerPath = frame.dataClosed && keyName === 'mimeType' ? frame.path : undefined;
+      } else if (match[1] === '') {
+        truncatedMimeOwnerPath = frame.dataClosed && isMimeTypeKeyFragment(token) ? frame.path : undefined;
+      }
+    } else if (frame?.kind === '{' && previous === ':') {
+      if (match[1] === '"' && frame.lastKey === 'data') {
+        frame.dataClosed = true;
+      } else if (frame.lastKey === 'mimeType' && frame.dataClosed) {
+        truncatedMimeOwnerPath = match[1] === '' && isPartialAudioMimeValue(token) ? frame.path : undefined;
+      }
+    }
+    if (token !== ',' && token !== ':' && !(key && token.startsWith('"'))) {
+      end = next;
+      quote = match[1] === '' ? '"' : '';
+    }
+    previous = token;
+    if (match[1] === '') break;
+  }
+  if (!end) return;
+  try {
+    const value: unknown = JSON.parse(prefix.slice(0, end) + quote +
+      frames.slice().reverse().map((frame) => (frame.kind === '{' ? '}' : ']')).join(''));
+    let audioDataTargets: WeakSet<object> | undefined;
+    const truncatedOwnerPath = truncatedDataOwnerPath ?? truncatedMimeOwnerPath;
+    if (truncatedOwnerPath) {
+      let target: unknown = value;
+      for (const segment of truncatedOwnerPath) {
+        if (target === null || typeof target !== 'object') { target = undefined; break; }
+        target = Array.isArray(target)
+          ? target[segment as number]
+          : (target as Record<string, unknown>)[segment as string];
+      }
+      const block = asRecord(target);
+      const truncatedAudioBytes = block?.type === 'audio' && typeof block.data === 'string' && (
+        (truncatedDataOwnerPath !== undefined && block.mimeType === undefined) ||
+        (truncatedMimeOwnerPath !== undefined &&
+          (block.mimeType === undefined ||
+           (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))));
+      if (block && truncatedAudioBytes) {
+        audioDataTargets = new WeakSet([block]);
+      }
+    }
+    return {
+      value,
+      footer: text.slice(prefix.length),
+      audioDataTargets,
+    };
+  } catch { return; }
+}
+
+function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recovery'): string {
+  const serializeInput = mode === 'input';
   let value = content;
+  let footer = '';
+  let audioDataTargets: WeakSet<object> | undefined;
   if (typeof content === 'string' && !serializeInput) {
     if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
-    try { value = JSON.parse(content); } catch { return withoutImageData(content); }
+    try { value = JSON.parse(content); } catch {
+      const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
+      if (!truncated) return withoutImageData(content);
+      ({ value, footer, audioDataTargets } = truncated);
+    }
   }
-  let omittedImage = false;
+  let omittedMedia = false;
+  let omittedAudio = false;
   try {
     const serialized = JSON.stringify(value, (_key, item: unknown) => {
       const block = asRecord(item);
+      if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
+          ((typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) ||
+           (audioDataTargets?.has(block) &&
+            (block.mimeType === undefined ||
+             (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))))) {
+        omittedAudio = true;
+        omittedMedia = true;
+        return { ...block, data: '[audio omitted]' };
+      }
       if (block && (block.type === 'image' || block.type === 'input_image' || block.type === 'image_url' ||
           (typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')))) {
-        omittedImage = true;
+        omittedMedia = true;
         return '[image omitted]';
       }
       if (typeof item === 'string') {
         const text = withoutImageData(item);
-        if (text !== item) omittedImage = true;
+        if (text !== item) omittedMedia = true;
         return text;
       }
       return item;
     }) ?? '';
-    return !serializeInput && typeof content === 'string' && !omittedImage ? content : serialized;
+    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
+    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -916,9 +1053,10 @@ function isHostInternalAssistantMeta(meta: Record<string, unknown> | undefined):
 
 function replayRecord(
   msg: HandoffSourceMessage,
-  includeToolResults: boolean,
+  opts: BuildHandoffOptions,
   hasCindyHelper: boolean,
 ): ReplayRecord | undefined {
+  const includeToolResults = opts.includeToolResults !== false;
   const meta = asRecord(parseJsonObjectString(msg.agentMeta));
   if (hasSubagentParent({ agentMeta: meta })) return;
   switch (msg.role) {
@@ -1018,7 +1156,7 @@ function replayRecord(
       const label = `[Tool] ${name}${id ? ` (id=${id})` : ''}`;
       return content?.input === undefined
         ? { label, toolId: id, text: '' }
-        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
+        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, 'input'), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
     }
     case 'tool_result': {
       if (!includeToolResults) return;
@@ -1037,7 +1175,9 @@ function replayRecord(
           outcome,
         };
       }
-      const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content);
+      const acpRecovery = opts.fromAgentKind === 'acp' && opts.reason === 'native-session-recovery';
+      const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content,
+        acpRecovery ? 'acp-recovery' : 'result');
       const status = content?.isError === true ? 'failed' : 'recorded; verify outcome from result';
       return {
         toolId: id,
@@ -1238,6 +1378,15 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
 }
 
+function latestDirectAttachmentOnlyIndex(entries: ReplayEntry[]): number {
+  const index = entries.findLastIndex(entry => {
+    const source = entry.record?.budgetClass;
+    return isUserReplayRole(entry.role) && source !== undefined && source !== 'background';
+  });
+  const record = entries[index]?.record;
+  return record?.marker && !record.text ? index : -1;
+}
+
 function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
   const latest = new Map<string, number>();
   const repeats = new Map<number, number>();
@@ -1367,7 +1516,18 @@ function selectReplay(
   for (const [index, entry] of entries.entries()) {
     if (isUserReplayRole(entry.role)) users.push(index);
   }
+  const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+  const attachmentRecord = entries[attachmentIndex]?.record;
+  const resetUserSelection = () => {
+    selected.fill(undefined);
+    remChars = emptyChars;
+    remUnits = emptyUnits;
+    remBytes = emptyBytes;
+    if (attachmentRecord) keep(attachmentIndex, replayLine(attachmentRecord));
+  };
+  resetUserSelection();
   for (const index of users) {
+    if (selected[index] !== undefined) continue;
     const record = entries[index]!.record!;
     keep(index, replayLine(record, record.text, false));
   }
@@ -1376,10 +1536,7 @@ function selectReplay(
   let recentToolReserveUnits = 0;
   let recentToolReserveBytes = 0;
   if (userOverflow) {
-    selected.fill(undefined);
-    remChars = emptyChars;
-    remUnits = emptyUnits;
-    remBytes = emptyBytes;
+    resetUserSelection();
     const newestFirst = [...users].reverse();
     if (prioritizeSources) {
       let priority: { index: number; text: string; scoped: boolean } | undefined;
@@ -1392,16 +1549,14 @@ function selectReplay(
         if (!priority || report === undefined) continue;
         const record = entries[priority.index]!.record!;
         const scoped = priority.scoped;
-        const line = replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
+        const line = selected[priority.index]?.line
+          ?? replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
         const latest = entries[report]!.record!;
         const retained = latest.reportReference ? keep(report, replayLine(latest, latest.reportReference, false)) : keepExcerpt(report, 24);
         if (retained && keep(priority.index, line)) {
           if (scoped) scopedExcerpt = priority.index;
         } else {
-          selected[report] = undefined;
-          remChars = emptyChars;
-          remUnits = emptyUnits;
-          remBytes = emptyBytes;
+          resetUserSelection();
         }
         break;
       }
@@ -1454,6 +1609,9 @@ function selectReplay(
     recentToolReserveUnits = Math.floor(outcomeReserveUnits * 0.75);
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
+
+  const keptAttachment = attachmentRecord !== undefined && selected[attachmentIndex] !== undefined
+    && keep(attachmentIndex, replayLine(attachmentRecord));
 
   for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
 
@@ -1519,7 +1677,7 @@ function selectReplay(
       const marker = entries[index]?.record?.marker;
       if (marker) {
         markerPositions.set(index, lines.length);
-        markers.push({ index: lines.length, marker });
+        if (!keptAttachment || index !== attachmentIndex) markers.push({ index: lines.length, marker });
       }
       lines.push(entry.line);
     } else if (!inGap) {
@@ -1634,7 +1792,7 @@ function buildHandoffWithReplayUser(
     history,
   );
   for (const message of timeline) {
-    const record = replayRecord(message, opts.includeToolResults !== false, hasCindyHelper);
+    const record = replayRecord(message, opts, hasCindyHelper);
     if (record) {
       record.text = formatHistoricalImageMentions(record.text, opts);
       if (typeof record.budgetClass === 'object') record.budgetClass.text = formatHistoricalImageMentions(record.budgetClass.text, opts);
@@ -1683,14 +1841,15 @@ function buildHandoffWithReplayUser(
     byteLimit,
   );
 
+  const handoff = built.handoff.toWellFormed();
   return {
-    handoff: built.handoff,
+    handoff,
     handoffCoverage: built.handoffCoverage,
     effectiveMode,
     parkedDowngradedToFresh,
     workLedgerCount,
-    handoffTokens: estimateHandoffTokens(built.handoff),
-    handoffBytes: utf8Bytes(built.handoff),
+    handoffTokens: estimateHandoffTokens(handoff),
+    handoffBytes: utf8Bytes(handoff),
   };
 }
 
@@ -1775,17 +1934,14 @@ function buildHandoffJointBudget(
           unitLimit - tokenUnits(base),
           byteLimit - utf8Bytes(base),
         );
-        const withMarkers = render(lines, sqlTruncated || !markersAllFit);
-        if (fitsAll(withMarkers)) {
+        const attachmentIndex = latestDirectAttachmentOnlyIndex(entries);
+        if (!sqlTruncated || attachmentIndex < 0 || lines[attachmentIndex]!.endsWith(entries[attachmentIndex]!.record!.marker!)) {
+          const withMarkers = render(lines, sqlTruncated || !markersAllFit);
           return {
-            handoff: withMarkers,
+            handoff: fitsAll(withMarkers) ? withMarkers : render(lines, sqlTruncated),
             handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
           };
         }
-        return {
-          handoff: render(lines, sqlTruncated),
-          handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
-        };
       }
     }
   }
@@ -1826,10 +1982,10 @@ const HANDOFF_PREVIEW_JSON_BYTES = 6 * 1024;
 const HANDOFF_PREVIEW_MARKER = '\n…(preview shortened)…\n';
 
 export function handoffPreviewText(handoff: string): string {
-  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER);
+  const preview = excerpt(handoff, HANDOFF_PREVIEW_CHARS, HANDOFF_PREVIEW_MARKER).toWellFormed();
   if (Buffer.byteLength(JSON.stringify(preview)) <= HANDOFF_PREVIEW_JSON_BYTES) return preview;
   const escapedBudget = Math.floor((HANDOFF_PREVIEW_JSON_BYTES - 2) / 6);
-  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER);
+  return excerpt(handoff, escapedBudget, HANDOFF_PREVIEW_MARKER).toWellFormed();
 }
 
 export function projectHandoffPreview(value: unknown): unknown {
@@ -2109,7 +2265,7 @@ export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff);
+  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
 }
 
 function appendNoteToWireUserMessage(
@@ -2167,7 +2323,7 @@ export function attachHandoffToUserMessage(
     return { wire: message, attached: false };
   }
   if (preservesLeadingSlashCommand(message, agentKind)) {
-    return { wire: appendNoteToWireUserMessage(message, handoff), attached: true };
+    return { wire: appendNoteToWireUserMessage(message, handoff.toWellFormed()), attached: true };
   }
   return { wire: prependHandoffToUserMessage(message, handoff), attached: true };
 }
@@ -2222,8 +2378,10 @@ export function createAgentHandoffPendingRegistry(
       return pending.get(sessionId)?.cleanSafetyRebuild === true;
     },
     async peek(sessionId, retryClientId) {
-      const forInput = (entry: Entry) =>
-        retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
+      const forInput = (entry: Entry) => {
+        const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
+        return text?.toWellFormed() ?? null;
+      };
       let entry = pending.get(sessionId);
       const gen = genOf(sessionId);
       if (!entry) {

@@ -1,3 +1,4 @@
+import { DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SessionHandle, SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
@@ -32,6 +33,29 @@ afterEach(() => { vi.useRealTimers(); });
 
 const resources = { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', client: { protocolVersion: 1, primitives: [] } }] };
 const catalog = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+
+it.each([DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL])('permits only the same-account sessions topic for %s after outbound close', async channel => {
+  const { links, calls } = setup();
+  try {
+    await links.openLink('peer', {});
+    links.closeLink('peer', 'user', 'outbound');
+    const invoke = (deviceId: string, topics: string[]) => links.invoke(deviceId, { channel, args: [{ topics }] });
+    const listing = invoke('peer', ['sessions']);
+    expect(calls.map(call => call.channel)).toEqual([channel]);
+    calls[0]!.respond('done');
+    await expect(listing).resolves.toEqual({ ok: true, result: 'done' });
+    await expect(invoke('peer', ['sessions', 'session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', ['session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', [])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    for (const scoped of [sharedTaskGuestPeer('task', 'member', 'guest'), providerShareHostPeer('share', 'host')]) {
+      await links.openLink(scoped, {});
+      links.closeLink(scoped, 'user', 'outbound');
+      await expect(invoke(scoped, ['sessions'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    }
+    await expect(links.invoke('peer', { channel: 'maker:worker:update', args: [] })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(calls.map(call => call.channel)).toEqual([channel]);
+  } finally { links.stop(); }
+});
 
 it('shares a queued catalog read without shortening a later caller’s admission or wire budget', async () => {
   const { links, calls } = setup();
@@ -252,4 +276,46 @@ it.each([true, false])('isolates null-RTT and suspend detectors when the session
   expect(direct).toHaveBeenCalledTimes(replaced ? 0 : 1);
   expect(wake).toHaveBeenCalledTimes(replaced ? 0 : 1);
   links.stop();
+});
+
+it.each([true, false])('keeps a short restore deadline independent from a shared dial (dial first %s)', async dialFirst => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const connect = vi.fn(async () => true);
+  const links = new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    agentNetPeer: () => 'online', connectedAt: () => null, connect, path: () => 'relay',
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const done: string[] = [];
+    const dial = () => links.sessionWait('peer')!.then(() => done.push('dial'));
+    const restore = () => links.awaitSession('peer', 100).then(() => done.push('restore'));
+    const requests = dialFirst ? [dial(), restore()] : [restore(), dial()];
+    requests.push(dial());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toEqual(['restore']);
+    expect(connect).toHaveBeenCalledOnce();
+    links.handlers('peer');
+    await Promise.all(requests);
+    expect(done).toEqual(['restore', 'dial', 'dial']);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { links.stop(); }
+});
+
+it('coalesces ordinary route waits and releases every independent budget on stop', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const links = new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    connectedAt: () => 0, path: () => 'relay',
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const pending = links.sessionWait('peer');
+  const short = links.awaitSession('peer', 120);
+  const other = links.awaitSession('other', 250);
+  expect(pending).not.toBeNull();
+  expect(links.sessionWait('peer')).toBe(pending);
+  expect(short).not.toBe(pending);
+  links.stop();
+  await Promise.all([pending, short, other]);
+  expect(vi.getTimerCount()).toBe(0);
 });

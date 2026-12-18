@@ -3,6 +3,7 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
+import { requestOrgImConnect } from '@/components/settings/orgImConnectIntent';
 import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
@@ -47,6 +48,7 @@ import {
   readPanelCollapsed,
   writePanelCollapsed,
 } from '@/layout/collapsePrefs';
+import { resolveRightTabsWidthScope } from '@/layout/rightTabsWidthPrefs';
 import { BuiltinPanelBridgeProvider } from '@/panels/BuiltinPanelBridge';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { FeishuConflictDialogHost } from '@/components/feishuBot/FeishuConflictDialogHost';
@@ -512,6 +514,9 @@ function MainLayoutContent() {
   const rsbDetached = !isSecondaryWindow() && rsbWindow.loaded && rsbWindow.detached;
   const [rightSidebarAvailable, setRightSidebarAvailable] = useState(false);
   const [rightSidebarSessionId, setRightSidebarSessionId] = useState<string | null>(null);
+  const [rightSidebarPartnerScope, setRightSidebarPartnerScope] = useState<boolean | undefined>(
+    undefined,
+  );
   const [rightSidebarSubagentsAvailable, setRightSidebarSubagentsAvailable] = useState<
     boolean | undefined
   >(undefined);
@@ -581,6 +586,7 @@ function MainLayoutContent() {
       );
       latestRightSidebarDeclarationRef.current = sessionId ? { sessionId, opts } : null;
       setRightSidebarSessionId(sessionId);
+      setRightSidebarPartnerScope(sessionId ? opts.partnerScope : undefined);
       setRightSidebarSubagentsAvailable(sessionId ? opts.subagentsAvailable : undefined);
       if (!sessionId || !rsbWindow.loaded || rsbDetached) return;
       applyDeclaredRightSidebarState(sessionId, opts);
@@ -893,7 +899,7 @@ function MainLayoutContent() {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -998,6 +1004,9 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings-navigation') {
+        if (payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk') {
+          requestOrgImConnect(payload.orgImConnect);
+        }
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
         return;
       }
@@ -1358,11 +1367,12 @@ function MainLayoutContent() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      if (command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard;
+      if (!remotePreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
       void executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
-      }).catch((err) => {
+      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId).catch((err) => {
         applicationMenuLog.warn('execute attached sidebar command failed', err);
       });
     });
@@ -2219,7 +2229,7 @@ function MainLayoutContent() {
                 ref={mainRef}
                 data-panel-drag-root="chat-main"
                 className={cn(
-                  'relative flex flex-1 flex-col overflow-hidden bg-content-area',
+                  'group/chat-main relative flex flex-1 flex-col overflow-hidden bg-content-area',
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
                   isRightSidebarMaximized && 'hidden',
                 )}
@@ -2278,8 +2288,14 @@ function MainLayoutContent() {
                   <CredentialStoreBanner />
                   <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
+                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
+                    <FadeSwitcher key={contentFeatureKey}>
+                      <Outlet context={outletContext} />
+                    </FadeSwitcher>
+                  </RightSidebarHostProvider>
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
+                      data-task-corner-actions=""
                       data-testid="right-sidebar-fixed-trigger"
                       className={cn(
                         'pointer-events-none absolute z-float flex items-center gap-1',
@@ -2317,11 +2333,6 @@ function MainLayoutContent() {
                       )}
                     </div>
                   )}
-                  <RightSidebarHostProvider value={rightSidebarHostBridge}>
-                    <FadeSwitcher key={contentFeatureKey}>
-                      <Outlet context={outletContext} />
-                    </FadeSwitcher>
-                  </RightSidebarHostProvider>
                 </ContentHeaderSlot>
                 {isMac && rightSidebarPaneAvailable && rsbWindow.loaded && (
                   <div
@@ -2377,6 +2388,11 @@ function MainLayoutContent() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              rightTabsWidthScope={resolveRightTabsWidthScope({
+                isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
+                isPartnerSession:
+                  rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
+              })}
               onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>

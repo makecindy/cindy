@@ -1,12 +1,10 @@
-import { PROVIDER_SHARE_LINK_TTL_MS } from '@cindy/device-link';
-
 import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const log = createLogger('provider-share:approval-windows');
 
-export const PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS = PROVIDER_SHARE_LINK_TTL_MS + 2 * 60_000;
+export const PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS = 7 * 60_000;
 
 export interface ProviderShareApprovalQuietLink {
   providerId: string;

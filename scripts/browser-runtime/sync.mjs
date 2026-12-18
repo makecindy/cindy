@@ -1747,6 +1747,22 @@ import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
         ]),
     },
   ],
+  'extension/src/browser-control-state.ts': [
+    {
+      desc: 'expose live state to the synchronous Windows ownership boundary',
+      transform: (source) => applyExactReplacements(source, [[
+        `type BrowserControlOwner = "server" | "service";`,
+        `import { configureWindowsChromeHandoff } from "../../../shim/windows-chrome-handoff.js";
+import { refreshResolvedBrowserConfigFromDisk } from "./browser/resolved-config-refresh.js";
+
+configureWindowsChromeHandoff(getBrowserControlState, current => {
+  refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+});
+
+type BrowserControlOwner = "server" | "service";`,
+      ]]),
+    },
+  ],
   'extension/src/browser/local-dispatch.runtime.ts': [
     {
       desc: 'verify adopted Windows Chrome before dispatching CDP operations',
@@ -1757,12 +1773,8 @@ import { resolveBrowserNavigationProxyMode } from "./browser-proxy-mode.js";`,
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
 } from "./control-service.js";`,
-            `import {
-  assertWindowsChromeHandoff,
-  onWindowsChromeHandoffRevoked,
-  type WindowsChromeProxyGuard,
-} from "../../../../shim/managed-chrome-ownership.js";
-import { getBrowserControlState } from "../browser-control-state.js";
+            `import { assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
+export { createWindowsChromeProxyGuard, assertManagedChromeProfileOwnership } from "../../../../shim/windows-chrome-handoff.js";
 import {
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
@@ -1770,48 +1782,7 @@ import {
           ],
           [
             `/** Dispatch one browser-control request through the local in-process router. */`,
-            `import { refreshResolvedBrowserConfigFromDisk } from "./resolved-config-refresh.js";
-import { readRequestedBrowserProfileName } from "./routes/utils.js";
-
-function resolveWindowsChromeHandoff(profileName?: string) {
-  const state = getBrowserControlState();
-  const profile = profileName ?? state?.resolved.defaultProfile;
-  const handoff = profile === undefined ? undefined : state?.profiles.get(profile)?.running?.windowsHandoff;
-  if (!profile || !handoff) return undefined;
-  const isCurrent = () => {
-    const current = getBrowserControlState()?.profiles.get(profile);
-    return current?.running?.windowsHandoff === handoff && !current.reconcile;
-  };
-  return { profile, handoff, isCurrent };
-}
-
-async function assertWindowsChromeBindingOwnership(
-  binding: NonNullable<ReturnType<typeof resolveWindowsChromeHandoff>>,
-): Promise<void> {
-  const current = getBrowserControlState();
-  if (current && binding.isCurrent()) {
-    refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
-  }
-  await assertWindowsChromeHandoff(binding.handoff, binding.profile, binding.isCurrent);
-}
-
-export async function assertManagedChromeProfileOwnership(profileName?: string): Promise<void> {
-  const binding = resolveWindowsChromeHandoff(profileName);
-  if (binding) await assertWindowsChromeBindingOwnership(binding);
-}
-
-export function createWindowsChromeProxyGuard(profileName?: string): WindowsChromeProxyGuard | undefined {
-  const binding = resolveWindowsChromeHandoff(profileName);
-  if (!binding) return undefined;
-  const { handoff, isCurrent } = binding;
-  const isRevoked = () => handoff.revoked === true || !isCurrent();
-  return {
-    assertOwnership: () => assertWindowsChromeBindingOwnership(binding),
-    onRevoked: (listener) => onWindowsChromeHandoffRevoked(handoff, listener),
-    isRevoked,
-    close: async () => !isRevoked() && await handoff.close(),
-  };
-}
+            `import { readRequestedBrowserProfileName } from "./routes/utils.js";
 
 /** Dispatch one browser-control request through the local in-process router. */`,
           ],

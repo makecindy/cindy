@@ -8,19 +8,35 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/PreviewChrome.tsx"
+  - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
+  - "apps/mobile/src/device-link/videoRangeCache.ts"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
+verified: 2026-12-18
+verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -29,6 +45,8 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 
 If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
+
+When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
 
@@ -39,6 +57,28 @@ If you see ↘ above the message field after a reply, tap the text beside it to 
 The suggestion stays hidden while you have a draft. Clear the draft and dismiss the keyboard to see it again. Swipe left or right on the suggestion to dismiss it for this reply, even if you reopen the keyboard.
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
+
+## Play a game from your computer on your phone
+
+Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
+
+Tap **⋮** on the right edge to open the menu. After editing the game on your computer, tap the circular arrow to reload it. Tap **×** to return to the card. If loading fails, check that Cindy is still running on your computer and tap **Reload webpage**. On older versions without a reload button, return to the card and tap **Play on phone** again.
+
+## Browse photos, videos, and documents
+
+Tap an attachment in a message or in the message field. For a video playing in a message, tap **Open preview** below it. When you see a page count at the top, swipe left for the next item or right for the previous one. You can also tap the arrows beside the filename. Tap the image or video to bring the controls back.
+
+When you zoom in, dragging pans the image. Zoom back out or finish annotating before swiping to another item. For PDFs and 3D models, swipe across the filename at the top so you can still drag the document or model.
+
+When you play a video from your Mac in a message on iPhone over a slow connection, Cindy may play a smaller copy of the MP4 first. Tap **Preview · Play original** below the video to load the original from the beginning. This can take longer. To save the original, tap **Download video** without switching quality first.
+
+Rotating your phone during a video preview keeps your playback position. When you reopen a video from your computer, the phone reuses cached sections when possible. Keep the computer online so the phone can check the file version and load any missing sections.
+
+## Save a group chat attachment on your phone
+
+Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
+
+If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
 
 ## Start a task on Apple Watch
 

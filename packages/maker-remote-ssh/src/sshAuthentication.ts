@@ -1,9 +1,8 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import ssh2 from 'ssh2';
 
-import { sshFingerprint } from './filteredAgent.js';
+import { loadSsh2 } from './loadSsh2.js';
 import type { HostConfig } from './types.js';
 
 const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
@@ -90,10 +89,12 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
     if (keyText === null) {
       return { missing: false, invalid: true };
     }
+    const { default: ssh2 } = await loadSsh2();
     const parsed = ssh2.utils.parseKey(keyText);
     if (parsed instanceof Error) return { missing: false, invalid: true };
     const key = Array.isArray(parsed) ? parsed[0] : parsed;
     if (!key) return { missing: false, invalid: true };
+    const { sshFingerprint } = await import('./filteredAgent.js');
     return { fingerprint: sshFingerprint(key), missing: false, invalid: false };
   } catch {
     return { missing: false, invalid: true };

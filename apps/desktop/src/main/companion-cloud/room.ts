@@ -37,17 +37,66 @@ export async function readRoomPage(api: CompanionApi, roomId: string, before?: s
 
 export async function readTranscriptPage(api: CompanionApi, roomId: string, botActorId: string, before?: string): Promise<CompanionTranscriptPage> {
   const page = await readRoomPage(api, roomId, before);
-  const messages = page.flatMap(message => roomMessageView(message, botActorId) ?? []).reverse();
+  const messages = page.flatMap(message => roomMessageView(message, botActorId) ?? []).sort(byMessageTime);
   const oldest = page.reduce<string | undefined>((min, m) => min === undefined || BigInt(m.seq) < BigInt(min) ? m.seq : min, undefined);
   return { messages, ...(page.length === PAGE && oldest ? { nextBefore: oldest } : {}) };
 }
 
 export const ROOM_HISTORY_MAX_PAGES = 500;
+export const RECENT_ROOM_DEFAULT_MAX_PAGES = 10;
+
+export interface RecentRoomMessagesOptions {
+  maxMessages: number;
+  minCreatedAt?: number;
+  sinceCreatedAt?: number;
+  maxPages?: number;
+}
+
+export interface RecentRoomMessagesResult {
+  messages: CompanionTranscriptMessage[];
+  hasMoreOlder: boolean;
+  truncated: boolean;
+}
 
 export function byMessageTime(a: CompanionTranscriptMessage, b: CompanionTranscriptMessage): number {
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
   const left = BigInt(a.seq); const right = BigInt(b.seq);
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+export async function readRecentRoomMessages(
+  api: CompanionApi,
+  roomId: string,
+  botActorId: string,
+  options: RecentRoomMessagesOptions,
+): Promise<RecentRoomMessagesResult> {
+  const maxPages = Math.max(1, options.maxPages ?? RECENT_ROOM_DEFAULT_MAX_PAGES);
+  const maxMessages = Math.max(1, options.maxMessages);
+  const since = options.sinceCreatedAt;
+  const minCreatedAt = since === undefined ? options.minCreatedAt : undefined;
+  const collected: CompanionTranscriptMessage[] = [];
+  let before: string | undefined;
+  let reachedSince = false;
+  let oldestCreatedAt = Number.POSITIVE_INFINITY;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result = await readTranscriptPage(api, roomId, botActorId, before);
+    for (const message of result.messages) {
+      if (message.createdAt < oldestCreatedAt) oldestCreatedAt = message.createdAt;
+      if (since !== undefined && message.createdAt < since) continue;
+      collected.push(message);
+    }
+    if (before !== undefined && result.nextBefore && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
+    before = result.nextBefore;
+    if (!before) break;
+    if (since !== undefined && oldestCreatedAt < since) {
+      reachedSince = true;
+      break;
+    }
+    if (collected.length >= maxMessages && (minCreatedAt === undefined || oldestCreatedAt < minCreatedAt)) break;
+  }
+  collected.sort(byMessageTime);
+  const hasMoreOlder = before !== undefined;
+  return { messages: collected, hasMoreOlder, truncated: hasMoreOlder && !reachedSince };
 }
 
 export async function readAllRoomMessages(api: CompanionApi, roomId: string, botActorId: string,
@@ -62,59 +111,6 @@ export async function readAllRoomMessages(api: CompanionApi, roomId: string, bot
     before = result.nextBefore;
   }
   return collected.sort(byMessageTime);
-}
-
-const TRANSCRIPT_PAGE = 100;
-
-export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[], before?: number): CompanionTranscriptPage {
-  let end = messages.length;
-  if (before !== undefined) while (end > 0 && messages[end - 1]!.createdAt >= before) end -= 1;
-  let start = Math.max(0, end - TRANSCRIPT_PAGE);
-  while (start > 0 && messages[start - 1]!.createdAt === messages[start]!.createdAt) start -= 1;
-  const page = messages.slice(start, end);
-  return { messages: page, ...(start > 0 && page.length ? { nextBefore: String(page[0]!.createdAt) } : {}) };
-}
-
-export function createCompanionTranscriptCache() {
-  const entries = new Map<string, {
-    started: number;
-    pending: number;
-    cached?: { order: number; at: number; messages: CompanionTranscriptMessage[] };
-  }>();
-  return {
-    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>, authorize?: () => Promise<unknown>) {
-      let entry = entries.get(roomId);
-      let loading = false;
-      try {
-        const cached = entry?.cached;
-        if (before && cached && Date.now() - cached.at < 5 * 60_000) {
-          await authorize?.();
-          const current = entries.get(roomId);
-          if (current === entry && current?.cached) return transcriptPageOf(current.cached.messages, Number(before));
-          entry = current;
-        }
-        if (!entry) {
-          entry = { started: 0, pending: 0 };
-          entries.set(roomId, entry);
-        }
-        const order = ++entry.started;
-        entry.pending++;
-        loading = true;
-        const messages = await load();
-        if (entries.get(roomId) === entry && order > (entry.cached?.order ?? 0)) {
-          entry.cached = { order, at: Date.now(), messages };
-        }
-        return transcriptPageOf(messages, before ? Number(before) : undefined);
-      } catch (error) {
-        const status = (error as { status?: number } | null)?.status;
-        if (status === 403 || status === 404) entries.delete(roomId);
-        throw error;
-      } finally {
-        if (loading && entry && --entry.pending === 0 && !entry.cached && entries.get(roomId) === entry) entries.delete(roomId);
-      }
-    },
-    invalidate(roomId: string) { entries.delete(roomId); },
-  };
 }
 
 export interface CompanionRoomSearchHit {

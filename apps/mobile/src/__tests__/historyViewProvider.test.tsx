@@ -2339,22 +2339,42 @@ describe('Provider network recovery priority', () => {
     }
   });
 
-  it.each([true, false])('keeps an Agent-Net main connection on a physical route change (Agent-Net=%s)', async (agentNet) => {
+  it.each([
+    { enabled: true, encrypted: true, change: 'outage' },
+    { enabled: false, encrypted: false, change: 'outage' },
+    { enabled: false, encrypted: true, change: 'cellular' },
+    { enabled: false, encrypted: true, change: 'background' },
+  ])('recovers the actual primary on $change (enabled=$enabled, encrypted=$encrypted)', async ({ enabled, encrypted, change }) => {
     auth.deviceId = 'phone';
-    agentNetPrimary.socket = agentNet ? {} : null;
+    agentNetPrimary.socket = encrypted ? {} : null;
     agentNetNetworkChanged.mockClear();
     try {
-      await act(async () => { await setMobileAgentNetPreferences({ enabled: agentNet }); });
+      await act(async () => { await setMobileAgentNetPreferences({ enabled }); });
       const client = transport.clients.at(-1)!;
       const { createWebSocket } = client.options as { createWebSocket: (url: string, headers: Record<string, string>) => Promise<unknown> };
-      if (agentNet) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      if (encrypted) await expect(createWebSocket('wss://relay.example/ws', {})).resolves.toBe(agentNetPrimary.socket);
+      const next = change === 'outage' ? wifi : { ...wifi, type: 'CELLULAR' };
       await act(async () => {
         networkEvents.network(wifi);
-        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-        networkEvents.network(wifi);
+        if (change === 'background') {
+          networkEvents.state = 'background';
+          networkEvents.app('background');
+        }
+        if (change === 'outage') networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(next);
       });
-      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: agentNet });
-      if (agentNet) expect(agentNetNetworkChanged).toHaveBeenLastCalledWith({ routeChanged: true });
+      if (change === 'background') {
+        expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+        expect(client.restartConnections).not.toHaveBeenCalled();
+        networkEvents.read.mockResolvedValueOnce(next);
+        await act(async () => {
+          networkEvents.state = 'active';
+          networkEvents.app('active');
+        });
+      }
+      await act(async () => networkEvents.network(next));
+      expect(client.restartConnections).toHaveBeenCalledExactlyOnceWith('network-path-changed', { keepPrimary: encrypted });
+      if (encrypted) expect(agentNetNetworkChanged).toHaveBeenCalledExactlyOnceWith({ routeChanged: true });
       else expect(agentNetNetworkChanged).not.toHaveBeenCalled();
     } finally {
       agentNetPrimary.socket = null;
@@ -2745,8 +2765,10 @@ describe('Provider history handshake lifetime', () => {
 
       await act(async () => {
         if (event === 'presence') {
-          client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
-            appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          for (const online of [false, true]) {
+            client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+              appVersion: 'test', online, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          }
         } else if (event === 'reconnect') {
           client.status = 'stopped'; client.statusChanged('stopped');
           client.status = 'online'; client.statusChanged('online');
@@ -2776,6 +2798,22 @@ describe('Provider history handshake lifetime', () => {
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
     },
   );
+
+  it('keeps the in-flight handshake when the first online roster entry arrives', async () => {
+    const client = transport.clients[0];
+    const open = deferredAccept();
+    client.openLink.mockReturnValueOnce(open.promise);
+    const pending = await readHistory();
+    await act(async () => {
+      client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+        appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+    });
+    await readHistory();
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    await act(async () => open.resolve(accepted(supported)));
+    expect(await pending.result).toBe('history page');
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
 
   it('does not send a stale supported invocation or invalidate another peer', async () => {
     const client = transport.clients[0];

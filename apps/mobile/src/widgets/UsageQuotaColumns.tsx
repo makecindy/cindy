@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
+import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX } from '@/session/pluginEngineIdentity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
-import type { MobileUsageWidgetSnapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
+import type { MobileUsageWidgetSnapshot, MobileUsageWidgetRoute as Source } from '@cindy/maker-shared/device-link-contract';
 import { resetTimeLevel } from '@cindy/maker-shared/quota-level';
 import { Text } from '@/components/AppText';
 import { MobileProviderMark } from '@/session/MobileProviderMark';
@@ -12,7 +14,7 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, spacing, textStyles } from '@/theme/tokens';
 
 type Strings = MobileUsageWidgetSnapshot['strings'];
-const providerMarks = { claude: 'anthropic', codex: 'openai', grok: 'xai', cindy: 'cindy', kimi: undefined };
+const providerMarks = { claude: 'anthropic', codex: 'openai', grok: 'xai', cindy: 'cindy', google: 'google', kimi: undefined, route: undefined };
 
 function resetLabel(source: Source, now: number, strings: Strings, compact: boolean, expired: string, withPhrase = false) {
   if (source.stale || source.resetsAtMs == null) return source.when;
@@ -46,7 +48,10 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
   const tint = alert ?? (panel ? colors.textPrimary : colors.quotaWidgetPlenty);
   const tintOpacity = alert || !panel ? 1 : mode === 'dark' ? 0.72 : 0.46;
-  return <Svg width={width} height={height} accessible={false} opacity={stale ? 0.45 : 1}>
+  const layers = Math.min(2, Math.max(0, (source.accountCount ?? 1) - 1));
+  const offset = small ? 2 : 3;
+  const extra = layers * offset;
+  return <Svg width={width + extra} height={height} accessible={false} opacity={stale ? 0.45 : 1}>
     <Defs>
       <LinearGradient id={'well' + id} x1="0%" y1="0%" x2="0%" y2="100%">
         <Stop offset="0" stopColor={colors.surfaceElevated} /><Stop offset="1" stopColor={colors.surfaceChip} />
@@ -58,6 +63,10 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         </ClipPath>
       )}
     </Defs>
+    {Array.from({ length: layers }, (_, i) => (
+      <Rect key={i} x={(layers - i) * offset + 0.5} y={2 + (layers - i) * 2} width={width - 1}
+        height={height - 4 - (layers - i) * 4} rx={corner} fill={colors.surfaceChip} stroke={colors.borderTranslucent} />
+    ))}
     <Rect x={0.5} y={0.5} width={width - 1} height={height - 1} rx={corner} fill={'url(#well' + id + ')'}
       stroke={source.emphasized ? colors.borderStrong : colors.borderTranslucent} strokeWidth={source.emphasized ? 1.25 : 1} />
     <G clipPath={'url(#clip' + id + ')'}>
@@ -86,8 +95,9 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   </Svg>;
 }
 
-export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
+export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US', onOpen }: {
   sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
+  onOpen?: (source: Source) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -122,8 +132,10 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
           const when = resetLabel(source, now, strings, compact, expired);
           const level = resetTimeLevel((source.resetsAtMs ?? 0) - now, !source.stale && !!source.unusedAtReset);
           const fullWhen = resetLabel(source, now, strings, false, expired, true);
-          return <View key={source.id} style={s.column} accessible
-            accessibilityLabel={[source.name, value + (unit ?? ''), fullWhen].filter(Boolean).join(', ')}>
+          const count = source.accountCount && source.accountCount > 1 ? `×${source.accountCount}` : null;
+          const open = source.children?.length && onOpen ? () => onOpen(source) : undefined;
+          const label = [source.title ?? source.name, count, value + (unit ?? ''), fullWhen].filter(Boolean).join(', ');
+          const content = <>
             <Text style={[s.value, tight && s.denseValue, compact && s.smallValue]} adjustsFontSizeToFit minimumFontScale={0.75} numberOfLines={1}>
               {opening && source.value != null ? <CountUp text={value} locale={locale} delay={index * TUBE_STAGGER} play /> : value}
               {unit && !source.reserve && <Text style={[s.unit, (compact || tight) && s.compactUnit]}>{unit}</Text>}
@@ -135,13 +147,22 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
                 {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
                   ? <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary} logoKind="google" />
                   : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
-                      logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
+                      logoKind={source.logo ? providerMarks[source.logo] : undefined}
+                      providerId={source.logo === 'kimi' ? 'kimi-coding' : source.logo === 'route' ? MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX + source.id : undefined} />}
+                {count && <Text style={s.count} numberOfLines={1} adjustsFontSizeToFit>{count}</Text>}
               </View>
-              <Text numberOfLines={1} ellipsizeMode="tail" style={s.name}>{source.name}</Text>
+              <View style={s.nameRow}>
+                <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.8} style={s.name}>{source.name}</Text>
+                {open && <ChevronRight size={iconSize.xs} color={colors.textSecondary} />}
+              </View>
             </View>
             {!!when && <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.75}
               style={[s.when, level !== 'normal' && s.quotaResetSpare]}>{when}</Text>}
-          </View>;
+          </>;
+          return open
+            ? <Pressable key={source.id} style={s.column} accessibilityLabel={label} accessibilityRole="button"
+                onPress={open} testID={`usage.open.${source.id}`}>{content}</Pressable>
+            : <View key={source.id} style={s.column} accessible accessibilityLabel={label}>{content}</View>;
         })}
         {Array.from({ length: columns - row.length }, (_, spacer) => (
           <View key={`spacer-${spacer}`} style={s.column} accessible={false} />
@@ -164,8 +185,10 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   compactUnit: { ...textStyles.micro },
   identity: { alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs, width: '100%' },
   compactIdentity: { marginTop: spacing.xs, gap: 0 },
-  markSlot: { height: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
+  markSlot: { height: iconSize.lg, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
+  count: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'], flexShrink: 1 },
+  nameRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%' },
   quotaResetSpare: { color: c.quotaBarSpare },
-  name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', width: '100%' },
+  name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', flexShrink: 1 },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },
 });

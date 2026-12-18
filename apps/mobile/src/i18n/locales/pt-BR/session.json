@@ -162,11 +162,22 @@
     "retry": "Recarregar tarefa",
     "back": "Voltar"
   },
+  "recovery": {
+    "partial": "Algumas opções não carregaram",
+    "listFailed": "Não foi possível carregar a lista",
+    "checking": "Verificando a nova tentativa…",
+    "followingPaused": "Envio das próximas mensagens pausado",
+    "retained": "Não enviada · Mensagem mantida",
+    "creation": "Tarefa não criada · Mensagem mantida",
+    "reviewAutomation": "Ver automação",
+    "runUnconfirmed": "O computador ainda não respondeu. A tarefa pode ter começado. Confira o histórico de execuções primeiro.",
+    "runAgain": "A última execução não foi confirmada. Executar de novo pode duplicar a tarefa. Continuar?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualize a lista de modelos e tente novamente.",
     "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
     "actionExpired": "A autorização da tarefa para esta ação expirou. Confira a execução mais recente da automação.",
-    "modelRebuildRetry": "A instrução não foi enviada. Abra a automação no computador e selecione “Executar agora” para tentar novamente.",
+    "modelRebuildRetry": "A instrução não foi enviada após a troca de modelo. Abra a automação e toque em “Executar agora” para tentar de novo.",
     "modelOverloaded": "O serviço do modelo selecionado ficou temporariamente sobrecarregado e uma execução automática não pôde ser concluída.",
     "actionRecovered": "A autorização para esta ação expirou. A mesma automação foi executada com sucesso mais tarde.",
     "text": "Uma execução automática falhou.",
@@ -809,6 +820,7 @@
     "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
     "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico criptografado. A continuação automática não foi concluída. Tente novamente para recuperar.",
     "encryptedContentInvalid": "A troca de provedores tornou a criptografia indisponível, então esta tarefa só funciona com o provedor original. Resolva isso no computador (use “Iniciar nova tarefa a partir daqui” para descartar o conteúdo criptografado do protocolo e continuar em uma nova tarefa).",
+    "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou novamente, mas o modelo alternativo não estava disponível nesse provedor.",
     "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
     "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
     "switchModelAndRetry": "Trocar modelo e tentar novamente",
@@ -932,6 +944,7 @@
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este mecanismo de plug-in não consegue usar as ferramentas do computador em que a tarefa está, então ainda não pode executá-la a partir de outro computador. Escolha outro mecanismo ou modelo.",
     "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Crie uma nova tarefa pela lista de tarefas e copie o conteúdo necessário para continuar. A tarefa original e as mensagens na fila são mantidas.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo atingiu o limite de compartilhamento definido pelo proprietário. Escolha outro modelo disponível para continuar.",
+    "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este provedor compartilhado atingiu o limite de uso de 30 dias definido por quem compartilhou. Troque para outro provedor ou peça para ajustar o limite.",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esse computador não permitiu o uso remoto deste provedor. Nesse computador, ative “Permitir uso remoto” em Configurações → Provedores ou escolha outro modelo.",
     "REMOTE_AGENT_FORK_FAILED": "O computador que executa o Agent não conseguiu iniciar uma nova tarefa a partir daqui. Tente novamente ou tente outra mensagem.",
     "REMOTE_AGENT_SHARE_PAUSED": "O proprietário pausou este compartilhamento para você, então estes modelos não podem ser usados até que ele seja retomado. Troque para outro modelo para continuar.",
@@ -1166,6 +1179,8 @@
       "gone": "A branch de restauração não existe mais, então não é possível restaurar pelo aplicativo",
       "noWorktree": "Esta tarefa não tem um worktree restaurável",
       "referencesUnverified": "Não foi possível verificar se outra tarefa ainda usa este worktree",
+      "inUse": "Outra tarefa ainda está usando este worktree",
+      "stateChanged": "O worktree mudou depois de ser salvo, então foi mantido como está para não sobrescrever nada",
       "gitError": "O Git não conseguiu recriar este worktree",
       "unknown": "Erro desconhecido"
     },

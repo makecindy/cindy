@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { DOCS_APP_DIR, REPO_ROOT, findAffectedPages, loadPages } from './lib/pages.mjs';
 
 const STATE_FILE = path.join(DOCS_APP_DIR, 'sync-state.json');
@@ -89,7 +90,7 @@ function main() {
   process.stdout.write(`since=${resolvedSince}\nhead=${head}\nbase=${base}\nhas_changes=${hasChanges}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     main();
   } catch (error) {

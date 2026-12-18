@@ -24,7 +24,7 @@ import { createHostDocumentRegistry, getHostDocumentLifetime } from '../../ipc/d
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { admitHostProfile } from '../handover-admission.js';
-import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
+import { createHostSessionImportRuntime, isRecordedRootSpelling } from './sessionImportRuntime.js';
 
 const probeEntry = fileURLToPath(new URL('../../../../desktop/src/main/session-import/importDirectoryProcess.ts', import.meta.url));
 const key = 'gemini:first';
@@ -258,7 +258,7 @@ async function relocation(t: TestContext, legacy = false) {
   const read = () => f.raw.prepare('SELECT working_dir FROM sessions WHERE id = ?').pluck().get(id);
   const request = f.window.call();
   const move = () => f.runtime.relocate(request.ctx, id, f.project);
-  return { ...f, request, read, move };
+  return { ...f, id, request, read, move };
 }
 
 test('relocate rejects an existing directory without a recorded root grant', { timeout }, async t => {
@@ -319,6 +319,73 @@ for (const reason of ['hold', 'legacy', 'release', 'account', 'database', 'strea
     }
   });
 }
+
+test('relocate accepts the root recorded in the storage form of the picked directory', { timeout }, async t => {
+  const f = await relocation(t);
+  await recordProjectRoot(await captureProjectRoot(normalizeWorkingDirForStorage(f.project)!), f.check);
+  assert.deepEqual(await f.move(), { ok: true });
+  await f.wait();
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.project));
+});
+
+for (const [name, spelling] of [['trailing separator', (p: string) => p + path.sep],
+  ['dot segment', (p: string) => path.dirname(p) + path.sep + '.' + path.sep + path.basename(p)],
+  ['doubled separator', (p: string) => path.dirname(p) + path.sep + path.sep + path.basename(p)]] as const) {
+  test('relocate refuses a root recorded with a ' + name + ' and keeps the grant and request checks', { timeout }, async t => {
+    const f = await relocation(t);
+    const recorded = spelling(f.project);
+    const sibling = f.project + '-sibling';
+    fs.mkdirSync(sibling);
+    await recordProjectRoot(await captureProjectRoot(recorded), f.check);
+    for (const target of [f.project, recorded, sibling, path.relative(process.cwd(), f.project)]) {
+      await assert.rejects(f.runtime.relocate(f.request.ctx, f.id, target), /PRECONDITION_FAILED/);
+      assert.equal(f.read(), 'old');
+    }
+  });
+}
+
+test('relocate refuses once the storage-form grant is revoked before the final write', { timeout }, async t => {
+  const f = await relocation(t);
+  const recorded = normalizeWorkingDirForStorage(f.project)!;
+  await recordProjectRoot(await captureProjectRoot(recorded), f.check);
+  let reached = false;
+  f.state.before = async () => {
+    reached = true;
+    await forgetProjectRootIdentity(recorded, f.check);
+  };
+  await assert.rejects(f.move());
+  assert.ok(reached);
+  assert.equal(f.read(), 'old');
+});
+
+test('recorded root spelling only adds the win32 storage separator form of a canonical directory', () => {
+  const picked = 'C:\\Users\\qa\\workdirs\\relocate-target';
+  assert.equal(path.win32.resolve(picked), picked);
+  assert.equal(normalizeWorkingDirForStorage(picked), 'C:/Users/qa/workdirs/relocate-target');
+  assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', picked, 'win32'), true);
+  assert.equal(isRecordedRootSpelling(picked, picked, 'win32'), true);
+  assert.equal(isRecordedRootSpelling('C:/', 'C:\\', 'win32'), true);
+  assert.equal(isRecordedRootSpelling('//server/share/relocate-target', '\\\\server\\share\\relocate-target', 'win32'), true);
+  for (const recorded of [
+    'c:/users/qa/workdirs/relocate-target', 'C:/Users/qa/workdirs/Relocate-Target',
+    'C:/Users/qa/workdirs/relocate-target/', 'C:/Users/qa/workdirs/./relocate-target',
+    'C:/Users/qa/workdirs/x/../relocate-target', 'C://Users/qa/workdirs/relocate-target',
+    'C:/Users/qa/workdirs/relocate-target2', 'C:/Users/qa/workdirs', 'C:/Users/qa/workdirs/relocate-target/child',
+    'D:/Users/qa/workdirs/relocate-target', '/Users/qa/workdirs/relocate-target', 'Users/qa/workdirs/relocate-target',
+    'C:\\Users/qa\\workdirs/relocate-target', '//?/C:/Users/qa/workdirs/relocate-target',
+  ]) assert.equal(isRecordedRootSpelling(recorded, picked, 'win32'), false, recorded);
+  assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', '\\\\?\\' + picked, 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//server/share', '\\\\server\\share\\', 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//?/UNC/server/share/x', '\\\\?\\UNC\\server\\share\\x', 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//server/share/x', '\\\\?\\UNC\\server\\share\\x', 'win32'), false);
+  for (const platform of ['darwin', 'linux'] as const) {
+    assert.equal(isRecordedRootSpelling('/srv/qa/relocate-target', '/srv/qa/relocate-target', platform), true);
+    for (const recorded of ['/srv/qa/relocate-target/', '/srv/qa/./relocate-target', '/srv//qa/relocate-target',
+      '/srv/qa/x/../relocate-target', '/srv/qa/Relocate-Target', '\\srv\\qa\\relocate-target', 'srv/qa/relocate-target'])
+      assert.equal(isRecordedRootSpelling(recorded, '/srv/qa/relocate-target', platform), false, recorded);
+    assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', picked, platform), false);
+  }
+});
 
 test('cancel before the first worker notification requires the submitting document', { timeout }, async t => {
   const f = await fixture(t);

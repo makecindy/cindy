@@ -195,6 +195,9 @@ describe('locally selected managed browser', () => {
     const invoke = (action: string, ...args: unknown[]) =>
       handlers.get(`browser-backend:${action}`)!(event, ...args);
     const store = createCustomBrowserStore(root);
+    await expect(invoke('pick-custom-browser', first)).rejects.toThrow('INVALID_ARGUMENT');
+    await expect(invoke('reset-custom-browser', first)).rejects.toThrow('INVALID_ARGUMENT');
+    expect(showPicker).not.toHaveBeenCalled();
     await expect(invoke('pick-custom-browser')).resolves.toMatchObject({ state: { customBrowser: { executablePath: first } } });
     const saved = store.read();
     const identity = dispatch.browserIdentity!();

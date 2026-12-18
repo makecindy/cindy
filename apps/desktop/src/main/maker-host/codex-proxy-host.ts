@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -2453,15 +2453,33 @@ function createXaiResponsesCompatTransform(pricing: XaiRequestPricing): RequestT
   return transform;
 }
 
+function isNamespacedCustomResponsesPath(url: string): boolean {
+  const parsed = parseCodexCustomProviderPath(url);
+  return parsed.kind === 'route' && parsed.pathKind === 'responses';
+}
+
 function responsesCompatibilityRoute(
   body: Record<string, unknown>,
   ctx: RequestTransformCtx,
   frozenAuthInjection?: CodexProxyAuthInjection,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
 ) {
   const requestModel = typeof body.model === 'string' ? body.model : '';
   const providerContext = providerContextForRequest(ctx.headers, requestModel);
+  const customPath = parseCodexCustomProviderPath(ctx.url);
+  if (customPath.kind === 'route' && customPath.pathKind === 'responses') {
+    const route = customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes);
+    const customModel = providerContext.subagentRoute?.catalogModel ?? requestModel;
+    const frozenRouting = route && customModel ? route.responseRoutingByModel[customModel] ?? null : null;
+    return {
+      ...providerContext,
+      providerId: route?.providerId ?? providerContext.providerId,
+      routing: frozenRouting,
+    };
+  }
   const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
   const implicitProviderId = inferProviderIdForModel(requestModel, 'codex');
+  const poolRoute = readPoolExecutionRoute(providerContext.sessionId);
   let routing: ReturnType<typeof getProviderRoutingDescriptor> = null;
   let providerId = providerContext.providerId;
 
@@ -2470,6 +2488,14 @@ function responsesCompatibilityRoute(
       providerContext.subagentRoute.providerId,
       'codex',
       providerContext.subagentRoute.catalogModel,
+    );
+  } else if (poolRoute && requestModel) {
+    providerId = poolRoute.connectionId;
+    routing = getProviderRoutingDescriptor(
+      poolRoute.connectionId,
+      'codex',
+      requestModel,
+      providerContext.sessionId,
     );
   } else if (providerContext.providerId) {
     const adopted = explicitProviderRouteIsAdopted(
@@ -2487,7 +2513,7 @@ function responsesCompatibilityRoute(
     if (routing) providerId = implicitProviderId;
   }
 
-  if (!routing) {
+  if (!routing && !poolRoute) {
     const defaultProviderId =
       authInjection === 'oauth-bearer' && gatewayProviderIdForRewrittenModel(requestModel) === null
         ? 'openai'
@@ -3900,16 +3926,24 @@ function resolveCodexCustomProviderRoutingDecision(
   };
 }
 
+const namespacedResponsesTransforms = new WeakSet<RequestTransform>();
+
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
   execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
   guest = false,
   onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
 ): RequestTransform[] {
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
-    const { providerId, routing } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
+    const { providerId, routing } = responsesCompatibilityRoute(
+      body,
+      ctx,
+      frozenAuthInjection,
+      frozenCustomProviderRoutes,
+    );
     if ((routing?.wireProtocol ?? 'openai-responses') !== 'openai-responses'
       || routing?.supportsResponsesCustomTools !== false) return null;
     const gatewayEndpoint = providerId === 'xd' ? claudeUpstreamEndpoint().trim() : '';
@@ -3924,8 +3958,13 @@ function createTransformRequestChain(
     const gatewayDialect = providerId === 'xd' && isXdGatewayUpstream(upstreamBase) &&
       (isXdGrokWireModel(requestModel) || /^(?:deepseek\/|bytedance-seed\/|doubao-seed-)/.test(requestModel));
     const lowerNamespaces = knownEndpoint || gatewayDialect;
-    const adapted = execAdapter.adaptRequest(lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body, ctx.reqId,
-      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, lowerNamespaces);
+    const adapted = execAdapter.adaptRequest(
+      lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body,
+      ctx.reqId,
+      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model },
+      lowerNamespaces,
+      { customTools: 'functions' },
+    );
     if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
     return adapted;
   };
@@ -3941,6 +3980,7 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  namespacedResponsesTransforms.add(execFunctionAdapterTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4536,7 +4576,8 @@ async function createCodexProxyHandle(
         const fastProviderId = context.providerId ?? guestProviderId ?? 'openai';
         const restricted = restrictSubscriptionRequest(body, fastSessionId, fastProviderId);
         const sanitizedReasoning = stripUnverifiableWebSocketReasoning(restricted ?? body) ?? restricted;
-        const next = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
+        const replay = shortenCodexCallIds(sanitizedReasoning ?? body) ?? sanitizedReasoning;
+        const next = compactOversizedCodexExec(replay ?? body) ?? replay;
         const request = next ? Buffer.from(JSON.stringify(next)) : message;
         const fullReplay = isFullCodexWebSocketReplay(body);
         let recordUsage: ((body: unknown) => void) | undefined;
@@ -4640,14 +4681,20 @@ async function createCodexProxyHandle(
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
     transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
       (transform): RequestTransform => {
         const scoped: RequestTransform = (body, ctx) => {
           if (crossProviderRequests.has(ctx.headers)) {
             return transform(body, { ...ctx, url: '/responses' });
           }
-          return isCodexCustomProviderNamespacePath(ctx.url) && transform !== normalizeResponsesToolItemIds
-            ? null : transform(body, ctx);
+          if (isCodexCustomProviderNamespacePath(ctx.url)) {
+            if (transform === normalizeResponsesToolItemIds) return transform(body, ctx);
+            if (namespacedResponsesTransforms.has(transform) && isNamespacedCustomResponsesPath(ctx.url)) {
+              return transform(body, ctx);
+            }
+            return null;
+          }
+          return transform(body, ctx);
         };
         scoped.errorMode = transform.errorMode;
         scoped.onRequestSettled = transform.onRequestSettled;

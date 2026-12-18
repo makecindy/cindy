@@ -159,11 +159,22 @@
     "retry": "Aufgabe neu laden",
     "back": "Zurück"
   },
+  "recovery": {
+    "partial": "Einige Optionen konnten nicht geladen werden",
+    "listFailed": "Liste konnte nicht geladen werden",
+    "checking": "Status des neuen Versuchs wird geprüft…",
+    "followingPaused": "Weitere Nachrichten pausiert",
+    "retained": "Nicht gesendet · Nachricht behalten",
+    "creation": "Aufgabe nicht erstellt · Nachricht behalten",
+    "reviewAutomation": "Automatisierung anzeigen",
+    "runUnconfirmed": "Der Computer hat noch nicht geantwortet. Die Aufgabe läuft möglicherweise schon. Prüfe zuerst den Verlauf.",
+    "runAgain": "Der letzte Start ist unbestätigt. Ein erneuter Start könnte die Aufgabe doppelt ausführen. Fortfahren?"
+  },
   "failedScheduleNotice": {
     "modelCatalogUnconfirmed": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
     "actionScheduled": "Die Berechtigung für diese Aktion ist abgelaufen. Der nächste Lauf ist weiterhin geplant.",
     "actionExpired": "Die Aufgabenberechtigung für diese Aktion ist abgelaufen. Prüfe den letzten Lauf der Automatisierung.",
-    "modelRebuildRetry": "Die Anweisung wurde nicht gesendet. Öffne die Automatisierung auf deinem Computer und wähle „Jetzt ausführen“, um es erneut zu versuchen.",
+    "modelRebuildRetry": "Die Anweisung wurde nach dem Modellwechsel nicht gesendet. Öffne die Automatisierung und tippe auf „Jetzt ausführen“.",
     "modelOverloaded": "Der ausgewählte Modelldienst war vorübergehend ausgelastet, sodass eine automatische Ausführung nicht abgeschlossen werden konnte.",
     "actionRecovered": "Die Berechtigung für diese Aktion ist abgelaufen. Dieselbe Automatisierung wurde später erfolgreich ausgeführt.",
     "text": "Ein automatischer Durchlauf ist fehlgeschlagen.",
@@ -803,6 +814,7 @@
     "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
     "remoteCompactEncryptedContent": "Die Kontextkomprimierung ist fehlgeschlagen, weil das Modell den verschlüsselten Verlauf nicht lesen konnte. Die automatische Fortsetzung wurde nicht abgeschlossen. Wiederhole den Vorgang, um eine Wiederherstellung zu versuchen.",
     "encryptedContentInvalid": "Durch den Anbieterwechsel ist die Verschlüsselung nicht mehr verfügbar. Diese Aufgabe funktioniert daher nur mit dem ursprünglichen Anbieter. Bearbeite sie am Computer (nutze „Neue Aufgabe ab hier starten“, um die verschlüsselten Protokollinhalte zu verwerfen und in einer neuen Aufgabe fortzufahren).",
+    "claudeRefusalFallbackUnavailable": "Eine Sicherheitsrichtlinie hat die Antwort des ursprünglichen Modells blockiert. Beim erneuten Versuch mit Claude Code war das Ersatzmodell bei diesem Anbieter nicht verfügbar.",
     "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
     "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
     "switchModelAndRetry": "Modell wechseln & wiederholen",
@@ -926,6 +938,7 @@
     "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Diese Plugin-Engine kann die Tools des Computers, auf dem die Aufgabe liegt, nicht nutzen und kann die Aufgabe daher noch nicht von einem anderen Computer aus ausführen. Wähle eine andere Engine oder ein anderes Modell.",
     "REMOTE_AGENT_RESUME_REJECTED": "Der Computer, auf dem das Modell läuft, kann diese Aufgabe nicht fortsetzen. Erstelle über die Aufgabenliste eine neue Aufgabe und kopiere die benötigten Inhalte dorthin. Die ursprüngliche Aufgabe und die Nachrichten in der Warteschlange bleiben erhalten.",
     "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Dieses Modell hat das vom Eigentümer festgelegte Limit für die Modellfreigabe erreicht. Wähle ein anderes verfügbares Modell, um fortzufahren.",
+    "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Dieser geteilte Anbieter hat das von der teilenden Person festgelegte 30-Tage-Nutzungslimit erreicht. Wechsle zu einem anderen Anbieter oder bitte um Anpassung des Limits.",
     "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Dieser Computer erlaubt die Remote-Nutzung dieses Anbieters nicht. Aktiviere dort „Remote-Nutzung erlauben“ unter Einstellungen → Anbieter oder wähle ein anderes Modell.",
     "REMOTE_AGENT_FORK_FAILED": "Der Computer, auf dem der Agent läuft, konnte von hier aus keine neue Aufgabe starten. Versuch es erneut oder wähle eine andere Nachricht.",
     "REMOTE_AGENT_SHARE_PAUSED": "Der Eigentümer hat diese Freigabe für dich pausiert. Diese Modelle können erst wieder genutzt werden, wenn sie fortgesetzt wird. Wechsle zu einem anderen Modell, um fortzufahren.",
@@ -1156,6 +1169,8 @@
       "gone": "Der Branch zur Wiederherstellung existiert nicht mehr. Eine Wiederherstellung in der App ist daher nicht möglich",
       "noWorktree": "Diese Aufgabe hat keinen wiederherstellbaren Worktree",
       "referencesUnverified": "Es ließ sich nicht prüfen, ob eine andere Aufgabe diesen Worktree noch verwendet",
+      "inUse": "Eine andere Aufgabe verwendet diesen Worktree noch",
+      "stateChanged": "Der Worktree hat sich seit dem Speichern geändert und wurde unverändert gelassen, damit nichts überschrieben wird",
       "gitError": "Git konnte diesen Worktree nicht neu erstellen",
       "unknown": "Unbekannter Fehler"
     },

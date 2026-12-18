@@ -618,6 +618,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:dismiss-error', sessionId, clientId),
       estimatedSessionValue: (sessionId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId),
+      navIndex: (
+        sessionId: string,
+        opts?: { limit?: number; before?: { createdAt: number; rowid: number } | null; clearedAtMs?: number | null },
+      ): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:nav-index', sessionId, ...(opts !== undefined ? [opts] : [])),
       onCreated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
         onPayloadWithMetadata('local-db:messages:created', cb),
       onDeleted: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
@@ -835,6 +840,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
       readers: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:readers', input),
       reactors: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reactors', input),
+      reactorsPage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reactors-page', input),
     },
     listBotGroups: (): Promise<unknown> => ipcRenderer.invoke('maker:bot-group:list'),
     getBotGroup: (groupId: string, options?: unknown): Promise<unknown> =>

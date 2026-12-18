@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { MemoryRouter } from 'react-router-dom';
 import { useMemo, type ReactNode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,7 @@ vi.mock('@/lib/secondaryWindow', () => ({
   isSecondaryWindow: () => mocks.isSecondaryWindow,
 }));
 
+vi.mock('@/features/peer-inbox/usePeerInbox', () => ({ usePeerInbox: () => ({ snapshot: null }) }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -315,7 +317,7 @@ describe('Sidebar secondary-window lazy feature content', () => {
     localStorage.removeItem('featureIntro.taskInbox.seen');
     const intro = () => document.querySelector('[data-feature-intro]');
     const toggle = () => document.querySelector<HTMLButtonElement>('[data-task-list-mode-toggle]');
-    const view = render(<Harness isCollapsed={false} />);
+    const view = render(<Harness isCollapsed={false} />, { wrapper: MemoryRouter });
     expect(toggle()).toBeNull();
     view.rerender(<Harness isCollapsed={false} isRail ownsTopNav />);
     expect(toggle()).toBeNull();

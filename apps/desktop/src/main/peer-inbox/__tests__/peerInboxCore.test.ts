@@ -1,0 +1,536 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { parsePeerInboxAction, peerInboxResultCode } from '../peerInboxActionCore.js';
+import {
+  createPeerInbox,
+  normalizePeerInboxLocalState,
+  PeerInboxError,
+  type PeerInboxDelivery,
+  type PeerInboxLocalState,
+  type PeerInboxPorts,
+} from '../peerInboxCore.js';
+import { normalizePeerInboxPreferences, PEER_INBOX_PREFERENCE_KEY, type PeerInboxMessage } from '../../../shared/peerInbox.js';
+
+const ME = '00000000-0000-4000-8000-000000000001';
+const LIN = '00000000-0000-4000-8000-000000000002';
+const KAI = '00000000-0000-4000-8000-000000000003';
+const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+function harness(options: { thisDevice?: string | null; deviceId?: string | null; enabled?: boolean; preferences?: unknown; local?: Partial<PeerInboxLocalState>; usable?: string[];
+  beforeRequest?: PeerInboxPorts['request'];
+  hasPendingInput?: PeerInboxPorts['hasPendingInput'];
+  writeLocal?: PeerInboxPorts['writeLocal'];
+} = {}) {
+  let now = 1_700_000_000_000;
+  let seq = 0;
+  let preference: unknown = options.preferences ?? null;
+  let local = normalizePeerInboxLocalState(options.local ?? null);
+  const settings = {
+    enabled: options.enabled ?? true, deviceId: options.deviceId === undefined ? 'studio' : options.deviceId, revision: 1,
+    seenAt: null, unseen: 0, thisDevice: options.thisDevice === undefined ? 'studio' : options.thisDevice,
+  };
+  const rows: Array<PeerInboxMessage & { epoch: number }> = [];
+  const calls: Array<{ path: string; body?: unknown }> = [];
+  const deliveries: PeerInboxDelivery[] = [];
+  const timers: Array<{ run: () => void; ms: number; stopped: boolean }> = [];
+  let changed = 0;
+  let deliverResult: { ok: true; sessionId: string } | { ok: false; code: string } | null = null;
+  const usable = new Set(options.usable ?? []);
+
+  const add = (fromId: string, text: string, extra: Partial<PeerInboxMessage> = {}) => {
+    seq += 1;
+    const row = {
+      id: id(seq), seq: String(seq), threadId: extra.threadId ?? id(seq), fromId, toId: ME, replyToId: null, text,
+      createdAt: new Date(now).toISOString(), recalled: false, state: 'new' as const, handledAt: null, outcome: null,
+      requestedAt: null, attempts: 0, claimed: false, epoch: 0, ...extra,
+    };
+    rows.push(row);
+    return row;
+  };
+  const find = (path: string) => rows.find(row => path.includes(row.id))!;
+  const view = ({ epoch: _epoch, ...row }: PeerInboxMessage & { epoch: number }) => row;
+
+  const inbox = createPeerInbox({
+    request: async (path, init) => {
+      init.assertCurrent?.();
+      calls.push({ path, body: init.body });
+      await options.beforeRequest?.(path, init);
+      const body = (init.body ?? {}) as Record<string, unknown>;
+      if (path === '/inbox/settings' && init.method === 'GET') return { ...settings };
+      if (path === '/inbox/settings') {
+        Object.assign(settings, { enabled: body.enabled, deviceId: body.deviceId, revision: settings.revision + 1 });
+        return {};
+      }
+      if (path.startsWith('/inbox/messages?box=in')) {
+        const query = new URLSearchParams(path.split('?')[1]);
+        const limit = Number(query.get('limit'));
+        const before = query.get('before');
+        const state = query.get('state');
+        const page = [...rows].reverse().filter(row => row.toId === ME
+          && (!before || BigInt(row.seq) < BigInt(before)) && (!state || row.state === state)).slice(0, limit);
+        return {
+          messages: page.map(view), nextBefore: page.length === limit ? page.at(-1)?.seq : null,
+          people: { [LIN]: { id: LIN, name: 'Lin' }, [KAI]: { id: KAI, name: 'Kai' } },
+        };
+      }
+      if (path.startsWith('/inbox/messages?box=out')) return { messages: [...rows].filter(row => row.fromId === ME).reverse().map(view), people: {} };
+      if (path === '/inbox/contacts') return [];
+      if (path.endsWith('/request')) { find(path).requestedAt = new Date(now).toISOString(); return { requested: true }; }
+      if (path.endsWith('/claim')) {
+        const row = find(path);
+        if (body.epoch === undefined) { row.epoch += 1; row.attempts = (row.attempts ?? 0) + 1; }
+        row.claimed = true;
+        return { epoch: row.epoch, message: view(row) };
+      }
+      if (path.endsWith('/release')) { Object.assign(find(path), { claimed: false, requestedAt: null }); return { released: true }; }
+      if (path.endsWith('/state')) {
+        Object.assign(find(path), body.state === 'handled'
+          ? { state: 'handled', outcome: body.epoch ? body.outcome ?? 'no_reply' : 'manual', claimed: false }
+          : { state: 'new', outcome: null, claimed: false, requestedAt: null });
+        return { state: body.state };
+      }
+      if (path === '/inbox/messages') {
+        seq += 1;
+        const replied = rows.find(row => row.id === body.replyToId);
+        if (body.settle && replied) Object.assign(replied, { state: 'handled', outcome: 'replied', claimed: false });
+        const sent = { id: id(seq), seq: String(seq), threadId: replied?.threadId ?? id(seq), fromId: ME, toId: String(body.to), replyToId: (body.replyToId as string) ?? null, text: String(body.text), createdAt: new Date(now).toISOString(), recalled: false, epoch: 0 };
+        rows.push(sent);
+        return view(sent);
+      }
+      throw new PeerInboxError('NOT_FOUND', 404);
+    },
+    readPreference: async () => preference,
+    updatePreference: async (_key, update) => { preference = update(preference); },
+    deliver: async input => {
+      deliveries.push(input);
+      return deliverResult ?? { ok: true, sessionId: input.sessionId ?? `task-${deliveries.length}` };
+    },
+    isSessionUsable: async sessionId => usable.has(sessionId),
+    hasPendingInput: options.hasPendingInput ?? (async () => true),
+    readLocal: async () => local,
+    writeLocal: async state => {
+      await options.writeLocal?.(state);
+      local = state;
+    },
+    deviceName: () => 'Studio',
+    now: () => now,
+    createId: () => `op.${seq}.${calls.length}`,
+    setTimer: (run, ms) => {
+      const timer = { run, ms, stopped: false };
+      timers.push(timer);
+      return () => { timer.stopped = true; };
+    },
+    notifyChanged: () => { changed += 1; },
+    warn: () => {},
+  });
+  return {
+    inbox, rows, calls, deliveries, add, usable,
+    local: () => local,
+    preference: () => normalizePeerInboxPreferences(preference),
+    changed: () => changed,
+    advance: (ms: number) => { now += ms; },
+    failDelivery: (code: string) => { deliverResult = { ok: false, code }; },
+    posted: (suffix: string) => calls.filter(call => call.path.endsWith(suffix)),
+    tick: (ms: number) => timers.filter(timer => !timer.stopped && timer.ms === ms).forEach(timer => timer.run()),
+  };
+}
+
+const now = { people: { [LIN]: { arrival: 'now' } } };
+
+describe('Cindy message inbox', () => {
+  it('leaves a new message alone until the user asks Cindy to handle it', async () => {
+    const h = harness();
+    const message = h.add(LIN, 'when is the release?');
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([]);
+    expect(h.inbox.snapshot().messages[0]).toMatchObject({ id: message.id, state: 'new' });
+
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: message.id, text: 'when is the release?', continuation: false, sessionId: null })]);
+    expect(h.local().autoRuns[LIN]).toBeUndefined();
+    expect(h.local().threads[LIN]).toBe('task-1');
+  });
+
+  it('answers with the final text and settles the message in one request', async () => {
+    const h = harness({ preferences: now });
+    const message = h.add(LIN, 'ping');
+    await h.inbox.sync();
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'Friday' }, h.local().claims[message.id]?.clientId);
+    const reply = h.calls.find(call => call.path === '/inbox/messages');
+    expect(reply?.body).toMatchObject({ to: LIN, text: 'Friday', replyToId: message.id, settle: { epoch: 1 } });
+    expect(h.rows[0]).toMatchObject({ state: 'handled', outcome: 'replied' });
+    expect(h.local().claims).toEqual({});
+  });
+
+  it('keeps one task per person and reuses it while it is still open', async () => {
+    const h = harness({ preferences: now });
+    const first = h.add(LIN, 'one');
+    await h.inbox.sync();
+    await h.inbox.settle(first.id, { kind: 'no_reply' }, h.local().claims[first.id]?.clientId);
+    h.usable.add('task-1');
+    h.add(LIN, 'two');
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.sessionId)).toEqual([null, 'task-1']);
+    expect(h.rows[0]).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('opens a task per message when the user chose that', async () => {
+    const h = harness({ preferences: { ...now, receiveMode: 'message' } });
+    h.add(LIN, 'one');
+    await h.inbox.sync();
+    expect(h.deliveries[0]).toMatchObject({ sessionId: null, receiveMode: 'message' });
+    expect(h.local().threads).toEqual({});
+  });
+
+  it('remembers which task took each message so the window can open it', async () => {
+    const h = harness({ preferences: { ...now, receiveMode: 'message' } });
+    const first = h.add(LIN, 'one');
+    const second = h.add(LIN, 'two');
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().sessions).toEqual({ [first.id]: 'task-1', [second.id]: 'task-2' });
+    expect(normalizePeerInboxLocalState({ sessions: { [first.id]: 'task-1', nope: 'task-9', [second.id]: '' } }).sessions).toEqual({ [first.id]: 'task-1' });
+  });
+
+  it('reloads from the server when the window asks for a refresh', async () => {
+    const h = harness();
+    await h.inbox.sync();
+    const before = h.calls.filter(call => call.path === '/inbox/contacts').length;
+    await h.inbox.act({ kind: 'refresh' });
+    expect(h.calls.filter(call => call.path === '/inbox/contacts').length).toBe(before + 1);
+    expect(parsePeerInboxAction({ kind: 'refresh' })).toEqual({ kind: 'refresh' });
+  });
+
+  it('reloads contacts before listing who can be reached', async () => {
+    const h = harness();
+    await h.inbox.sync();
+    const before = h.calls.filter(call => call.path === '/inbox/contacts').length;
+    expect(await h.inbox.targets('lin')).toEqual([]);
+    expect(h.calls.filter(call => call.path === '/inbox/contacts').length).toBe(before + 1);
+  });
+
+  it('stops handling automatically once the hourly limit for a person is reached', async () => {
+    const h = harness({ preferences: { ...now, hourlyCap: 2 } });
+    for (const text of ['a', 'b', 'c']) h.add(LIN, text);
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['a', 'b']);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+
+    await h.inbox.act({ kind: 'handle', messageId: h.rows[2].id });
+    expect(h.deliveries.map(item => item.text)).toEqual(['a', 'b', 'c']);
+
+    h.add(LIN, 'd');
+    h.advance(61 * 60_000);
+    await h.inbox.sync();
+    expect(h.deliveries.map(item => item.text)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('never handles on a computer that is not the chosen one', async () => {
+    const h = harness({ preferences: now, thisDevice: 'laptop' });
+    h.add(LIN, 'ping');
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([]);
+    expect(h.inbox.snapshot().handlesHere).toBe(false);
+    expect(h.posted('/claim')).toEqual([]);
+  });
+
+  it('waits for the next scheduled round', async () => {
+    const h = harness({ preferences: { arrival: 'scheduled', scheduleMinutes: 30 }, local: { lastScheduleAt: 1_700_000_000_000 - 60_000 } });
+    h.add(LIN, 'later');
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([]);
+    h.advance(28 * 60_000);
+    h.tick(60_000);
+    await h.inbox.sync(false);
+    expect(h.deliveries).toEqual([]);
+    h.advance(2 * 60_000);
+    h.tick(60_000);
+    await h.inbox.sync(false);
+    expect(h.deliveries.map(item => item.text)).toEqual(['later']);
+  });
+
+  it('continues the task that sent a message when the other side answers, without answering back', async () => {
+    const h = harness({ usable: ['origin-task'] });
+    const sent = await h.inbox.act({ kind: 'send', to: LIN, text: 'can you review?', sessionId: 'origin-task' }) as { id: string };
+    expect(h.local().outbound[sent.id]).toBe('origin-task');
+    const answer = h.add(LIN, 'done', { replyToId: sent.id });
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: 'origin-task' })]);
+    expect(h.local().threads).toEqual({});
+
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
+    expect(h.calls.filter(call => call.path === '/inbox/messages')).toHaveLength(1);
+    expect(h.rows.find(row => row.id === answer.id)).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('handles a reply from another sending device as local even without the original history or task', async () => {
+    const h = harness({ local: { threads: { [LIN]: 'inbound-task' } }, usable: ['inbound-task'] });
+    const answer = h.add(LIN, 'answer sent to the other computer', { replyToId: id(900) });
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
+    expect(h.local().threads[LIN]).toBe('inbound-task');
+
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('delivers a continuation from an archived task in a new task without replying back', async () => {
+    const h = harness({ local: { threads: { [LIN]: 'open-task' } }, usable: ['open-task'] });
+    const sent = await h.inbox.act({ kind: 'send', to: LIN, text: 'please review', sessionId: 'archived-task' }) as { id: string };
+    const answer = h.add(LIN, 'done', { replyToId: sent.id });
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
+    expect(h.local().threads[LIN]).toBe('open-task');
+
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
+    expect(h.posted('/inbox/messages')).toHaveLength(1);
+    expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('shows and processes old pending messages behind multiple pages of recent history', async () => {
+    const h = harness();
+    const oldest = h.add(LIN, 'old request');
+    for (let n = 0; n < 100; n += 1) h.add(KAI, 'waiting');
+    for (let n = 0; n < 100; n += 1) h.add(KAI, 'handled', { state: 'handled' });
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().messages.at(-1)?.id).toBe(oldest.id);
+    await h.inbox.act({ kind: 'handle', messageId: oldest.id });
+    expect(h.deliveries.map(item => item.messageId)).toEqual([oldest.id]);
+  });
+
+  it('serializes concurrent settles and sends without dropping local changes', async () => {
+    let writesInProgress = 0;
+    let maxWrites = 0;
+    const h = harness({ preferences: now, writeLocal: async () => {
+      writesInProgress += 1;
+      maxWrites = Math.max(maxWrites, writesInProgress);
+      await Promise.resolve();
+      writesInProgress -= 1;
+    } });
+    const first = h.add(LIN, 'one');
+    const second = h.add(KAI, 'two');
+    await h.inbox.act({ kind: 'handle', messageId: second.id });
+    await Promise.all([
+      h.inbox.settle(first.id, { kind: 'reply', text: 'first answer' }, h.local().claims[first.id]?.clientId),
+      h.inbox.settle(second.id, { kind: 'no_reply' }, h.local().claims[second.id]?.clientId),
+      h.inbox.act({ kind: 'send', to: KAI, text: 'other request', sessionId: 'origin' }),
+    ]);
+    expect(maxWrites).toBe(1);
+    expect(h.local().claims).toEqual({});
+    expect(Object.values(h.local().outbound)).toEqual(['origin']);
+    expect([first.outcome, second.outcome]).toEqual(['replied', 'no_reply']);
+  });
+
+  it('uses the same server operation for an explicit send retry', async () => {
+    const h = harness();
+    const send = { kind: 'send' as const, to: LIN, text: 'date of the release?' };
+    await h.inbox.act(send, { operationId: 'peer-inbox.same-operation' });
+    await h.inbox.act(send, { operationId: 'peer-inbox.same-operation' });
+    await h.inbox.act(send);
+    expect(h.posted('/inbox/messages').map(call => call.body)).toEqual([
+      { operationId: 'peer-inbox.same-operation', to: LIN, text: send.text },
+      { operationId: 'peer-inbox.same-operation', to: LIN, text: send.text },
+      { operationId: expect.not.stringContaining('same-operation'), to: LIN, text: send.text },
+    ]);
+  });
+
+  it('keeps the completed reply on disk and retries it with the same operation ID after restart', async () => {
+    const first = harness({ preferences: now, beforeRequest: async (path, init) => {
+      if (path === '/inbox/messages' && init.method === 'POST') throw new Error('network request interrupted');
+    } });
+    const message = first.add(LIN, 'ping');
+    await first.inbox.sync();
+    await first.inbox.settle(message.id, { kind: 'reply', text: 'done' }, first.local().claims[message.id]?.clientId);
+    const firstPost = first.posted('/inbox/messages')[0];
+    expect(first.local().claims[message.id].settlement).toMatchObject({
+      operationId: expect.any(String), outcome: { kind: 'reply', text: 'done' },
+    });
+    expect(first.inbox.snapshot().processing).toEqual([message.id]);
+
+    const second = harness({ preferences: now, local: first.local() });
+    const recovered = second.add(LIN, 'ping', { claimed: true });
+    recovered.epoch = 1;
+    await second.inbox.sync();
+    expect(second.posted('/inbox/messages')).toEqual([firstPost]);
+    expect(second.deliveries).toEqual([]);
+    expect(recovered.outcome).toBe('replied');
+    expect(second.local().claims).toEqual({});
+  });
+
+  it('releases the message when the task could not take it or the turn failed', async () => {
+    const h = harness({ preferences: now });
+    h.failDelivery('ROUTE_UNAVAILABLE');
+    const message = h.add(LIN, 'ping');
+    await h.inbox.sync();
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(h.rows[0]).toMatchObject({ state: 'new', claimed: false });
+
+    const other = harness({ preferences: now });
+    const second = other.add(LIN, 'ping');
+    await other.inbox.sync();
+    await other.inbox.settle(second.id, { kind: 'failed' }, other.local().claims[second.id]?.clientId);
+    expect(other.posted('/release')).toHaveLength(1);
+    expect(message.id).toBe(second.id);
+  });
+
+  it('stops renewing a withdrawn input even while releasing its claim is retried', async () => {
+    let failRelease = true;
+    const h = harness({
+      beforeRequest: async route => {
+        if (failRelease && route.endsWith('/release')) throw new Error('offline');
+      },
+    });
+    const message = h.add(LIN, 'withdraw', { requestedAt: '2026-12-17T00:00:00Z' });
+    await h.inbox.sync();
+    expect(h.posted('/claim')).toHaveLength(1);
+    await h.inbox.settle(message.id, { kind: 'failed' }, h.local().claims[message.id]?.clientId);
+    h.tick(60_000);
+    expect(h.posted('/claim')).toHaveLength(1);
+    expect(h.local().claims[message.id].settlement?.outcome).toEqual({ kind: 'failed' });
+    failRelease = false;
+    await h.inbox.sync();
+    expect(h.rows[0].claimed).toBe(false);
+    expect(h.local().claims).toEqual({});
+  });
+
+  it('renews a saved claim after restart while its original input is recoverable', async () => {
+    const messageId = id(1);
+    const clientId = `peer-inbox:${messageId}:3`;
+    const hasPendingInput = vi.fn<PeerInboxPorts['hasPendingInput']>().mockResolvedValue(true);
+    const h = harness({
+      hasPendingInput,
+      local: { claims: { [messageId]: { epoch: 3, clientId, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' } },
+    });
+    h.add(LIN, 'resume the first turn', { claimed: true });
+
+    await h.inbox.sync();
+    expect(hasPendingInput).toHaveBeenCalledWith('task-1', messageId, clientId);
+    expect(h.posted('/claim').map(call => call.body)).toEqual([{ epoch: 3 }]);
+    expect(h.inbox.snapshot().processing).toEqual([messageId]);
+    expect(h.deliveries).toEqual([]);
+
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(2));
+    await h.inbox.settle(messageId, { kind: 'reply', text: 'recovered response' }, clientId);
+    expect(h.posted('/inbox/messages')[0]?.body).toMatchObject({ replyToId: messageId, settle: { epoch: 3 } });
+    expect(h.local().claims).toEqual({});
+  });
+
+  it('releases a saved claim once the coordinator confirms its input has gone', async () => {
+    const messageId = id(1);
+    const h = harness({
+      hasPendingInput: async () => false,
+      local: { claims: { [messageId]: { epoch: 2, peerId: LIN, continuation: false } },
+        sessions: { [messageId]: 'task-1' } },
+    });
+    h.add(LIN, 'discarded', { claimed: true });
+
+    await h.inbox.sync();
+    expect(h.posted('/claim')).toEqual([]);
+    expect(h.posted('/release')).toEqual([]);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.local().claims).toEqual({}));
+    expect(h.posted('/release').map(call => call.body)).toEqual([{ epoch: 2 }]);
+  });
+
+  it('retries missed inbox updates on the existing tick even before settings have loaded', async () => {
+    let failures = 2;
+    const h = harness({
+      thisDevice: 'viewer',
+      beforeRequest: async route => {
+        if (route === '/inbox/settings' && failures-- > 0) throw new Error('offline');
+      },
+    });
+    const message = h.add(LIN, 'first update');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.changed()).toBe(1));
+    expect(h.inbox.snapshot().messages).toEqual([]);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.changed()).toBe(2));
+    h.advance(60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(2);
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.inbox.snapshot().messages).toContainEqual(expect.objectContaining({ id: message.id })));
+    h.advance(60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(3);
+  });
+
+  it('uses a different input for a new claim and ignores a late result from the previous claim', async () => {
+    const h = harness({ preferences: now, usable: ['task-1'] });
+    const message = h.add(LIN, 'try again');
+    await h.inbox.sync();
+    const first = h.deliveries[0];
+    await h.inbox.settle(message.id, { kind: 'failed' }, first.clientId);
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    const second = h.deliveries[1];
+    expect(second.sessionId).toBe('task-1');
+    expect(second.clientId).not.toBe(first.clientId);
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'old result' }, first.clientId);
+    await h.inbox.settle(message.id, { kind: 'failed' });
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(h.local().claims[message.id]).toMatchObject({ clientId: second.clientId, epoch: 2 });
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'current result' }, second.clientId);
+    expect(h.posted('/inbox/messages')).toEqual([expect.objectContaining({
+      body: expect.objectContaining({ text: 'current result', settle: { epoch: 2 } }),
+    })]);
+  });
+
+  it('settles an older queued input against a saved claim without an attempt ID', async () => {
+    const h = harness({ local: { claims: { [id(1)]: { epoch: 1, peerId: LIN, continuation: false } } } });
+    const message = h.add(LIN, 'legacy', { claimed: true });
+    message.epoch = 1;
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'legacy result' });
+    expect(h.posted('/inbox/messages')).toEqual([expect.objectContaining({
+      body: expect.objectContaining({ text: 'legacy result', settle: { epoch: 1 } }),
+    })]);
+  });
+
+  it('settles after a restart from the claim it saved', async () => {
+    const first = harness({ preferences: now });
+    const message = first.add(LIN, 'ping');
+    await first.inbox.sync();
+    const saved = first.local();
+    const second = harness({ preferences: now, local: saved });
+    second.add(LIN, 'ping');
+    second.rows[0].claimed = true;
+    second.rows[0].epoch = 1;
+    await second.inbox.settle(message.id, { kind: 'reply', text: 'ok' }, second.local().claims[message.id]?.clientId);
+    expect(second.calls.find(call => call.path === '/inbox/messages')?.body).toMatchObject({ replyToId: message.id, settle: { epoch: 1 } });
+  });
+
+  it('turns receiving on for this computer and remembers its name', async () => {
+    const h = harness({ enabled: false, deviceId: null });
+    await h.inbox.sync();
+    await h.inbox.act({ kind: 'enableHere' });
+    expect(h.inbox.snapshot()).toMatchObject({ handlesHere: true, settings: { enabled: true, deviceId: 'studio' } });
+    expect(h.preference().deviceName).toBe('Studio');
+    await h.inbox.act({ kind: 'preferences', patch: { person: { id: KAI, arrival: 'now' }, hourlyCap: 20 } });
+    expect(h.preference()).toMatchObject({ arrival: 'ask', hourlyCap: 20, people: { [KAI]: { arrival: 'now' } } });
+  });
+
+  it('reads stored settings defensively', () => {
+    expect(normalizePeerInboxPreferences({ arrival: 'always', hourlyCap: 99, scheduleMinutes: 7, people: { nope: { arrival: 'now' }, [LIN]: { arrival: 'scheduled' } } }))
+      .toEqual({ arrival: 'ask', scheduleMinutes: 30, hourlyCap: 20, receiveMode: 'person', people: { [LIN]: { arrival: 'scheduled' } }, deviceName: null });
+    expect(PEER_INBOX_PREFERENCE_KEY).toBe('peerInbox.settings');
+  });
+
+  it('accepts only well-formed actions from the window', () => {
+    expect(parsePeerInboxAction({ kind: 'send', to: LIN, text: ' hi ' })).toEqual({ kind: 'send', to: LIN, text: ' hi ' });
+    expect(parsePeerInboxAction({ kind: 'send', to: 'someone', text: 'hi' })).toBeNull();
+    expect(parsePeerInboxAction({ kind: 'send', to: LIN, text: '   ' })).toBeNull();
+    expect(parsePeerInboxAction({ kind: 'preferences', patch: { hourlyCap: 21 } })).toBeNull();
+    expect(parsePeerInboxAction({ kind: 'preferences', patch: { person: { id: LIN, arrival: null } } })).toEqual({ kind: 'preferences', patch: { person: { id: LIN, arrival: null } } });
+    expect(parsePeerInboxAction({ kind: 'requestContact', token: 'short' })).toBeNull();
+    expect(parsePeerInboxAction({ kind: 'drop-table' })).toBeNull();
+    expect(peerInboxResultCode(new PeerInboxError('INBOX_UNAVAILABLE', 403))).toBe('UNAVAILABLE');
+    expect(peerInboxResultCode(new PeerInboxError('RATE_LIMITED', 429))).toBe('RATE_LIMITED');
+    expect(peerInboxResultCode(new Error('socket'))).toBe('OFFLINE');
+  });
+});

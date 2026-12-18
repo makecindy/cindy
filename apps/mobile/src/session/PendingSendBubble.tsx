@@ -8,6 +8,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { CompanionFadeIn } from '@/session/CompanionEntering';
 import { LOCAL_SEND_STATUS_DELAY_MS, localSendStartedAt } from '@/session/localSendMotion';
 import { Text, TextInput } from '@/components/AppText';
+import { MessageDeleteMenu } from './MessageDeleteMenu';
 import { maintenanceDraftText } from './maintenanceOutboxDraft';
 import type { DurableOutboxRecord } from './durableOutbox';
 import { NativePullDownMenu, usesNativePullDownMenu, type NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
@@ -30,7 +31,9 @@ import {
   ListEnd,
   Monitor,
   Paperclip,
+  Pause,
   Pencil,
+  Play,
   RotateCcw,
   Send,
   Smartphone,
@@ -88,6 +91,7 @@ export interface PendingSendBubbleActions {
   onBeginEdit(clientId: string): void;
   onSteer(clientId: string): void;
   onMove(clientId: string, direction: 'up' | 'down'): void;
+  onSetHold?(clientId: string, held: boolean): void;
   waitingComputerName?: string;
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
@@ -577,15 +581,15 @@ export function PendingSendBubble({
           ) : null}
         </Animated.View>
       </View>
-      <View style={styles.statusRow} testID={`pendingSend.statusRow.${item.clientId}`}>
+      <View style={[styles.statusRow, failed && !item.historyConfirmation && styles.failureRow]} testID={`pendingSend.statusRow.${item.clientId}`}>
         {item.historyConfirmation ? (
           <OutboxHistoryConfirmationRow clientId={item.clientId}
             requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
             onRemove={actions.onRemoveOutbox} />
         ) : failed && !item.hideFailureNotice ? (
           <>
-            <Text numberOfLines={1} style={styles.statusError}>
-              {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
+            <Text style={styles.statusError}>
+              {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('session.recovery.retained')}
             </Text>
             <View style={styles.statusDivider} />
             {maintenanceDraft && saveMaintenanceDraft && (
@@ -604,13 +608,12 @@ export function PendingSendBubble({
             )}
             {activeEdit && <StatusAction busy={savingDraft} disabled={savingDraft} label={t('devices.common.cancel')}
               onPress={() => setDraftEdit(null)} testID={`pendingSend.maintenanceCancel.${item.clientId}`} />}
-            <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
+            <StatusAction busy={actions.busy} disabled={actions.busy || !!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
               label={t('message.queue.retry')} primary
               onPress={() => mutateFailed('retry')} testID={`pendingSend.outboxRetry.${item.clientId}`} />
             {item.canCancel !== false ? (
-              <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
-                label={t('message.queue.delete')}
-                onPress={() => mutateFailed('delete')} testID={`pendingSend.outboxRemove.${item.clientId}`} />
+              <MessageDeleteMenu disabled={actions.busy || !!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
+                onDelete={() => mutateFailed('delete')} testID={`pendingSend.outboxMenu.${item.clientId}`} />
             ) : null}
           </>
         ) : waiting && statusShown ? (
@@ -688,11 +691,19 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
     { id: 'edit', title: t('message.queue.edit'), image: 'pencil', icon: Pencil },
     { id: 'moveUp', title: t('message.queue.moveUp'), image: 'arrow.up', icon: ArrowUp },
     { id: 'moveDown', title: t('message.queue.moveDown'), image: 'arrow.down', icon: ArrowDown },
+    { id: 'hold', title: t('message.queue.hold'), image: 'pause', icon: Pause },
+    { id: 'release', title: t('message.queue.releaseHold'), image: 'play', icon: Play },
     { id: 'remove', title: t('message.queue.cancelSend'), image: 'trash', icon: Trash2, destructive: true },
   ].filter((choice) => {
+    if (choice.id === 'hold' || choice.id === 'release') {
+      return !actions.busy && !!actions.onSetHold && item.holdAction?.kind === choice.id && !item.holdAction.disabled;
+    }
     const availability = item.actions?.[choice.id as keyof NonNullable<MobilePendingSendItem['actions']>];
     return !actions.busy && availability && !availability.disabled;
   });
+  const statusKey = item.held ? 'message.queue.held'
+    : item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued';
+  const StatusIcon = item.held ? Pause : ListEnd;
   const disabled = choices.length === 0;
   const trigger = (
     <Pressable
@@ -704,8 +715,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
       style={({ pressed }) => [styles.queueMenuTrigger, pressed && styles.pressed]}
       testID={`pendingSend.queueStatus.${item.clientId}`}
     >
-      <ListEnd color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      <Text style={styles.queueStatusText}>{t(item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued')}</Text>
+      <StatusIcon color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      <Text style={styles.queueStatusText}>{t(statusKey)}</Text>
       {!disabled && <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
     </Pressable>
   );
@@ -720,6 +731,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
         else if (id === 'remove') actions.onRemove(item.clientId);
         else if (id === 'moveUp') actions.onMove(item.clientId, 'up');
         else if (id === 'moveDown') actions.onMove(item.clientId, 'down');
+        else if (id === 'hold') actions.onSetHold?.(item.clientId, true);
+        else if (id === 'release') actions.onSetHold?.(item.clientId, false);
       }}>
       {trigger}
     </Menu>
@@ -772,7 +785,7 @@ function StatusAction({
       accessibilityState={{ busy: busy || undefined, disabled }}
       disabled={disabled}
       onPress={disabled ? undefined : onPress}
-      style={({ pressed }) => [styles.statusAction, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.statusAction, primary && styles.primaryAction, pressed && styles.pressed]}
       testID={testID}
     >
       <Text style={[styles.statusActionText, primary && styles.statusActionTextPrimary, disabled && styles.statusActionTextDisabled]}>
@@ -843,13 +856,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     width: 32,
   },
   editingHint: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  errorReason: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'right' },
+  errorReason: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'right' },
   rowHint: {
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     textAlign: 'right',
   },
+  failureRow: { height: 'auto', minHeight: 46, flexWrap: 'wrap' },
   statusRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, height: 46, justifyContent: 'flex-end', marginTop: -spacing.sm, maxWidth: '100%' },
   statusActions: { maxWidth: '100%', alignItems: 'center', alignSelf: 'stretch', flexDirection: 'row', gap: spacing.xs },
   confirmationActions: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, maxWidth: '100%' },
@@ -860,7 +874,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusDivider: { backgroundColor: colors.border, height: spacing.md, width: StyleSheet.hairlineWidth },
   statusAction: { alignItems: 'center', justifyContent: 'center', minHeight: 44, minWidth: 44 },
   statusActionText: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption },
-  statusActionTextPrimary: { color: colors.textPrimary },
+  primaryAction: { paddingHorizontal: spacing.md },
+  statusActionTextPrimary: { color: colors.textPrimary, fontWeight: fontWeight.semibold },
   statusActionTextDisabled: { color: colors.textTertiary, fontWeight: fontWeight.regular },
   pressed: { opacity: 0.72 },
 });
