@@ -61,7 +61,8 @@ object CrashDiagnosticsLogic {
 
   private const val IMPORTANCE_FOREGROUND_THRESHOLD = 200
   private val SAFE_CLASS_CHAR = Regex("[^A-Za-z0-9_.$]")
-  private val SAFE_THREAD_CHAR = Regex("[^A-Za-z0-9_.\\-:]")
+  private val SAFE_THREAD_CHAR = Regex("[^A-Za-z0-9_.\\-:#]")
+  private val SAFE_FRAME_CHAR = Regex("[^A-Za-z0-9_.\\-:<>$]")
   private val CREDENTIAL_HEADER = Regex(
     "(?i)\\b(?:[\\w-]*authorization|[\\w-]*cookie)[\"']?\\s*[:=]",
   )
@@ -77,6 +78,7 @@ object CrashDiagnosticsLogic {
   private val JAVA_DESCRIPTION_CLASS = Regex("^([A-Za-z][A-Za-z0-9_.$]{1,119})(?::.*)?$")
   private val NATIVE_SIGNAL_TOKEN = Regex("\\b(?:SIG[A-Z0-9_]{2,16}|SEGV_[A-Z0-9_]+|BUS_[A-Z0-9_]+|ABRT_[A-Z0-9_]+|FPE_[A-Z0-9_]+|ILL_[A-Z0-9_]+|SI_[A-Z0-9_]+)\\b")
   private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_.\\-]+\\.so)\\b")
+  private val NATIVE_PRIORITY_LIBRARY = Regex("(?i)^lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[A-Za-z0-9_.\\-]*\\.so$")
   private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
 
   fun classifyExitReason(reasonCode: Int): String? = when (reasonCode) {
@@ -119,27 +121,43 @@ object CrashDiagnosticsLogic {
     maxFrames: Int = MAX_STACK_FRAMES,
     maxCauses: Int = MAX_CAUSE_DEPTH,
   ): List<String> {
-    val lines = ArrayList<String>()
+    if (maxFrames <= 0) return emptyList()
+    val chain = ArrayList<Throwable>()
     val visited = HashSet<Throwable>()
     var current: Throwable? = throwable
     var depth = 0
-    while (current != null && depth <= maxCauses && visited.add(current) && lines.size < maxFrames) {
-      val header = if (depth == 0) {
-        sanitizeExceptionClass(current.javaClass.name)
+    while (current != null && depth <= maxCauses && visited.add(current) && chain.size < maxFrames) {
+      chain.add(current)
+      current = current.cause
+      depth += 1
+    }
+    val lines = ArrayList<String>()
+    var remainingFrameBudget = maxOf(0, maxFrames - chain.size)
+    for (index in chain.indices) {
+      val item = chain[index]
+      val header = if (index == 0) {
+        sanitizeExceptionClass(item.javaClass.name)
       } else {
-        "Caused by: ${sanitizeExceptionClass(current.javaClass.name)}"
+        "Caused by: ${sanitizeExceptionClass(item.javaClass.name)}"
       }
       lines.add(header)
       val trace = try {
-        current.stackTrace
+        item.stackTrace
       } catch (_: Throwable) {
         emptyArray()
       }
+      val remainingThrowables = chain.size - index
+      val frameLimit = if (index == chain.lastIndex) {
+        remainingFrameBudget
+      } else {
+        remainingFrameBudget / remainingThrowables
+      }
+      var added = 0
       for (frame in trace) {
-        if (lines.size >= maxFrames) break
+        if (added >= frameLimit) break
         val className = sanitizeExceptionClass(frame.className)
-        val methodName = frame.methodName.replace(SAFE_THREAD_CHAR, "").take(64).ifEmpty { "unknown" }
-        val fileName = frame.fileName?.replace(SAFE_THREAD_CHAR, "")?.take(64)
+        val methodName = frame.methodName.replace(SAFE_FRAME_CHAR, "").take(64).ifEmpty { "unknown" }
+        val fileName = frame.fileName?.replace(SAFE_FRAME_CHAR, "")?.take(64)
         val location = when {
           frame.isNativeMethod -> "Native Method"
           fileName != null && frame.lineNumber >= 0 -> "$fileName:${frame.lineNumber}"
@@ -147,9 +165,9 @@ object CrashDiagnosticsLogic {
           else -> "Unknown Source"
         }
         lines.add("  at $className.$methodName($location)")
+        added += 1
       }
-      current = current.cause
-      depth += 1
+      remainingFrameBudget -= added
     }
     return lines
   }
@@ -207,7 +225,10 @@ object CrashDiagnosticsLogic {
   }
 
   private fun extractNativeBinaryTokens(bytes: ByteArray): String? {
-    val tokens = LinkedHashSet<String>()
+    val signals = LinkedHashSet<String>()
+    val priorityLibraries = LinkedHashSet<String>()
+    val symbols = LinkedHashSet<String>()
+    val systemLibraries = LinkedHashSet<String>()
     val run = StringBuilder()
     fun flush() {
       if (run.length < 4) {
@@ -216,17 +237,25 @@ object CrashDiagnosticsLogic {
       }
       val candidate = run.toString()
       run.setLength(0)
-      for (match in NATIVE_SIGNAL_TOKEN.findAll(candidate)) {
-        tokens.add(match.value)
-        if (tokens.size >= 32) return
+      if (signals.size < 8) {
+        for (match in NATIVE_SIGNAL_TOKEN.findAll(candidate)) {
+          signals.add(match.value)
+          if (signals.size >= 8) break
+        }
       }
       for (match in NATIVE_LIBRARY_TOKEN.findAll(candidate)) {
-        tokens.add(match.groupValues[1])
-        if (tokens.size >= 32) return
+        val lib = match.groupValues[1]
+        if (NATIVE_PRIORITY_LIBRARY.matches(lib)) {
+          if (priorityLibraries.size < 16) priorityLibraries.add(lib)
+        } else if (systemLibraries.size < 16) {
+          systemLibraries.add(lib)
+        }
       }
-      for (match in NATIVE_SYMBOL_TOKEN.findAll(candidate)) {
-        tokens.add(match.groupValues[1])
-        if (tokens.size >= 32) return
+      if (symbols.size < 16) {
+        for (match in NATIVE_SYMBOL_TOKEN.findAll(candidate)) {
+          symbols.add(match.groupValues[1])
+          if (symbols.size >= 16) break
+        }
       }
     }
     for (byte in bytes) {
@@ -235,12 +264,28 @@ object CrashDiagnosticsLogic {
         if (run.length < 512) run.append(code.toChar())
       } else {
         flush()
-        if (tokens.size >= 32) break
       }
     }
-    if (tokens.size < 32) flush()
-    if (tokens.isEmpty()) return null
-    return "native-tombstone: " + tokens.joinToString(", ")
+    flush()
+    val ordered = LinkedHashSet<String>()
+    for (token in signals) {
+      if (ordered.size >= 32) break
+      ordered.add(token)
+    }
+    for (token in priorityLibraries) {
+      if (ordered.size >= 32) break
+      ordered.add(token)
+    }
+    for (token in symbols) {
+      if (ordered.size >= 32) break
+      ordered.add(token)
+    }
+    for (token in systemLibraries) {
+      if (ordered.size >= 32) break
+      ordered.add(token)
+    }
+    if (ordered.isEmpty()) return null
+    return "native-tombstone: " + ordered.joinToString(", ")
   }
 
   fun sanitizeTraceSummary(raw: String?, maxBytes: Int = MAX_TRACE_BYTES): String? {
@@ -321,7 +366,6 @@ object CrashDiagnosticsLogic {
       } else {
         null
       }
-      val trace = javaStack ?: sanitizeTraceSummary(snapshot.traceSummary) ?: existing?.detailTrace
       val exceptionClass = if (matchesPendingJava) {
         sanitizeExceptionClass(incomingJava.exceptionClass)
       } else {
@@ -341,6 +385,10 @@ object CrashDiagnosticsLogic {
         null
       }
       val mergedPreviousJava = matchedExistingJavaKey?.let { byId.remove(it) }
+      val trace = javaStack
+        ?: existing?.detailTrace
+        ?: mergedPreviousJava?.detailTrace
+        ?: sanitizeTraceSummary(snapshot.traceSummary)
       byId[id] = NativeCrashRecord(
         id = id,
         source = "exit_info",
@@ -352,7 +400,7 @@ object CrashDiagnosticsLogic {
         pssBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb),
         exceptionClass = exceptionClass ?: mergedPreviousJava?.exceptionClass,
         threadName = threadName ?: mergedPreviousJava?.threadName,
-        detailTrace = trace ?: mergedPreviousJava?.detailTrace,
+        detailTrace = trace,
         autoReported = existing?.autoReported == true || mergedPreviousJava?.autoReported == true,
       )
     }
@@ -437,32 +485,34 @@ object CrashDiagnosticsLogic {
       .toString()
   }
 
-  fun decodePendingJavaCrash(raw: String): PendingJavaCrash? = try {
-    if (raw.length > MAX_PENDING_FILE_BYTES) return null
-    val obj = JSONObject(raw)
-    val timestampMs = obj.optLong("timestampMs", -1L)
-    if (timestampMs <= 0L) return null
-    val pid = obj.optInt("pid", 0)
-    val exceptionClass = sanitizeExceptionClass(obj.optString("exceptionClass", ""))
-    val threadName = sanitizeThreadName(obj.optString("threadName", ""))
-    val framesArray = obj.optJSONArray("stackFrames")
-    val frames = ArrayList<String>()
-    if (framesArray != null) {
-      val count = minOf(framesArray.length(), MAX_STACK_FRAMES)
-      for (index in 0 until count) {
-        val frame = framesArray.optString(index, "").trim()
-        if (frame.isNotEmpty()) frames.add(frame)
+  fun decodePendingJavaCrash(raw: String): PendingJavaCrash? {
+    return try {
+      if (raw.length > MAX_PENDING_FILE_BYTES) return null
+      val obj = JSONObject(raw)
+      val timestampMs = obj.optLong("timestampMs", -1L)
+      if (timestampMs <= 0L) return null
+      val pid = obj.optInt("pid", 0)
+      val exceptionClass = sanitizeExceptionClass(obj.optString("exceptionClass", ""))
+      val threadName = sanitizeThreadName(obj.optString("threadName", ""))
+      val framesArray = obj.optJSONArray("stackFrames")
+      val frames = ArrayList<String>()
+      if (framesArray != null) {
+        val count = minOf(framesArray.length(), MAX_STACK_FRAMES)
+        for (index in 0 until count) {
+          val frame = framesArray.optString(index, "").trim()
+          if (frame.isNotEmpty()) frames.add(frame)
+        }
       }
+      PendingJavaCrash(
+        timestampMs = timestampMs,
+        pid = pid,
+        exceptionClass = exceptionClass,
+        threadName = threadName,
+        stackFrames = frames,
+      )
+    } catch (_: Throwable) {
+      null
     }
-    PendingJavaCrash(
-      timestampMs = timestampMs,
-      pid = pid,
-      exceptionClass = exceptionClass,
-      threadName = threadName,
-      stackFrames = frames,
-    )
-  } catch (_: Throwable) {
-    null
   }
 
   fun encodeCrashHistory(state: CrashHistoryState): String {

@@ -12,7 +12,7 @@ import java.io.ByteArrayOutputStream
 internal object Api30ExitReasonReader {
   private const val TAG = "CindyCrashDiag"
   private const val MAX_EXIT_REASONS = 10
-  private const val MAX_RAW_TRACE_BYTES = 32 * 1024
+  private const val MAX_RAW_TRACE_BYTES = 192 * 1024
 
   fun readSnapshots(context: Context): List<HistoricalExitSnapshot> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()

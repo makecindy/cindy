@@ -5,7 +5,7 @@ plugins {
 group = 'app.cindy.crashdiagnostics'
 version = '0.1.0'
 dependencies {
-  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.annotation:annotation:1.9.1'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.json:json:20240303'
 }

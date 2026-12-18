@@ -183,4 +183,71 @@ class CrashDiagnosticsLogicTest {
     assertEquals("description: java.lang.IllegalStateException", javaSummary)
     assertFalse(javaSummary!!.contains("Alice"))
   }
+
+  @Test
+  fun preservesMergedJavaStackAcrossSubsequentReadsWhenExitDescriptionIsNonNull() {
+    val now = 1_750_000_000_000L
+    val frames = listOf("java.lang.NullPointerException") +
+      (1..23).map { index -> "  at app.cindy.Screen.step$index(Screen.kt:$index)" }
+    val pending = PendingJavaCrash(
+      timestampMs = now - 5_000L,
+      pid = 5100,
+      exceptionClass = "java.lang.NullPointerException",
+      threadName = "main",
+      stackFrames = frames,
+    )
+    val exit = HistoricalExitSnapshot(
+      timestampMs = now - 4_500L,
+      pid = 5100,
+      reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+      status = 1,
+      importance = 100,
+      pssKb = 250_000L,
+      rssKb = 260_000L,
+      traceSummary = "description: java.lang.NullPointerException",
+    )
+
+    val firstRead = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = CrashHistoryState(),
+      pendingJava = pending,
+      exitSnapshots = listOf(exit),
+      nowMs = now,
+    )
+    val secondRead = CrashDiagnosticsLogic.mergeCrashHistory(
+      previous = firstRead,
+      pendingJava = null,
+      exitSnapshots = listOf(exit),
+      nowMs = now + 10_000L,
+    )
+
+    val retained = secondRead.records.single()
+    assertNotNull(retained.detailTrace)
+    assertTrue(retained.detailTrace!!.contains("Screen.kt:1"))
+    assertTrue(retained.detailTrace!!.contains("Screen.kt:23"))
+    assertFalse(retained.detailTrace!!.startsWith("description:"))
+  }
+
+  @Test
+  fun prioritizesSignalsEngineLibrariesAndSymbolsOverEarlierSystemLibraryNoise() {
+    val systemNoise = (1..40).joinToString("\u0000") { idx -> "/system/lib64/libsys$idx.so" }
+    val payload = (
+      systemNoise +
+      "\u0000/system/lib64/libc.so\u0000/apex/com.android.art/lib64/libart.so" +
+      "\u001a\u0007SIGSEGV\u0022\u000bSEGV_MAPERR" +
+      "\u0012\u0024/data/app/~~abc/lib/arm64/libhermes.so(" +
+      "\u0025_ZN6hermes2vm11Interpreter8execImplEv"
+    ).toByteArray(Charsets.UTF_8)
+
+    val summary = CrashDiagnosticsLogic.extractExitTraceSummary(
+      rawBytes = payload,
+      description = null,
+      reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE,
+    )
+
+    assertNotNull(summary)
+    assertTrue(summary!!.contains("SIGSEGV"))
+    assertTrue(summary.contains("SEGV_MAPERR"))
+    assertTrue(summary.contains("libhermes.so"))
+    assertTrue(summary.contains("_ZN6hermes2vm11Interpreter8execImplEv"))
+  }
 }

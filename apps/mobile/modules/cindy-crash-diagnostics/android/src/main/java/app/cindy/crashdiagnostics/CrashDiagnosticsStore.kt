@@ -149,7 +149,8 @@ object CrashDiagnosticsStore {
   }
 
   private fun writeFileAtomically(target: File, bytes: ByteArray, logErrors: Boolean): Boolean {
-    val tmp = File(target.parentFile, "${target.name}.tmp")
+    val threadTag = System.identityHashCode(Thread.currentThread())
+    val tmp = File(target.parentFile, "${target.name}.$threadTag.tmp")
     return try {
       FileOutputStream(tmp).use { output ->
         output.write(bytes)
