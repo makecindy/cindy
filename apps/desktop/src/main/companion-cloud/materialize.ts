@@ -7,7 +7,7 @@ import { COMPANION_HISTORY_CLIENT_PREFIX } from './mirror.js';
 import { parseCompanionCapabilities, type CompanionArrivalNotice, type CompanionCapabilitiesValue } from './capabilities.js';
 import { directRoomSourceId } from './directRoom.js';
 import { isCindyCompanion } from './merge.js';
-import { readAllRoomMessages } from './room.js';
+import { readAllRoomMessages, readRecentRoomMessages } from './room.js';
 import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
@@ -409,8 +409,18 @@ export async function materializeCompanion(input: {
     notices.push('model_setup');
   }
   const roomId = await step(() => input.roomId());
-  const inserted = await importCloudHistory({ api, host, sessionId, botActorId: actor.id, roomId, fence,
-    ...(input.download ? { download: input.download } : {}), ...(log ? { log } : {}) });
+  const imported = await importCloudHistoryDetailed({
+    api,
+    host,
+    sessionId,
+    botActorId: actor.id,
+    roomId,
+    fence,
+    mode: 'hot-window',
+    ...(input.download ? { download: input.download } : {}),
+    ...(log ? { log } : {}),
+  });
+  const inserted = imported.inserted;
   const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
   const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
@@ -423,6 +433,13 @@ export async function materializeCompanion(input: {
     persistRestoredContent(entry, 'restored');
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;
+    if (imported.hasMoreOlder && imported.oldestImportedAt !== null) {
+      entry.localPrunedBefore = entry.localPrunedBefore !== undefined
+        ? Math.min(entry.localPrunedBefore, imported.oldestImportedAt)
+        : imported.oldestImportedAt;
+    } else if (!imported.hasMoreOlder) {
+      delete entry.localPrunedBefore;
+    }
   });
   const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');
@@ -435,7 +452,16 @@ export async function materializeCompanion(input: {
   return { created: !local, inserted, rebuild, notices, ...(backup !== undefined ? { backup } : {}) };
 }
 
-export async function importCloudHistory(input: {
+export const CLOUD_HISTORY_HOT_WINDOW_MESSAGES = 300;
+export const CLOUD_HISTORY_HOT_WINDOW_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES = 10;
+export const CLOUD_HISTORY_INCREMENTAL_MESSAGES = 200;
+export const CLOUD_HISTORY_INCREMENTAL_MAX_PAGES = 5;
+export const CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS = 10 * 60_000;
+
+export type CloudHistoryImportMode = 'hot-window' | 'incremental' | 'full';
+
+export interface CloudHistoryImportInput {
   api: CompanionApi;
   host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory'>;
   sessionId: string;
@@ -444,11 +470,49 @@ export async function importCloudHistory(input: {
   fence?: CompanionWriteFence;
   download?: CompanionRoomDownload;
   log?: CompanionLog;
-}): Promise<number> {
+  mode?: CloudHistoryImportMode;
+  maxMessages?: number;
+  maxAgeMs?: number;
+  maxPages?: number;
+  sinceCreatedAt?: number;
+  now?: number;
+}
+
+export interface CloudHistoryImportOutcome {
+  inserted: number;
+  hasMoreOlder: boolean;
+  oldestImportedAt: number | null;
+}
+
+export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
   const fence = input.fence ?? noFence;
-  const messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
-  if (!messages.length) return 0;
-  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
+  const mode = input.mode ?? 'hot-window';
+  let messages;
+  let hasMoreOlder = false;
+  if (mode === 'full') {
+    messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
+  } else if (mode === 'incremental') {
+    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
+      maxMessages: input.maxMessages ?? CLOUD_HISTORY_INCREMENTAL_MESSAGES,
+      maxPages: input.maxPages ?? CLOUD_HISTORY_INCREMENTAL_MAX_PAGES,
+      ...(input.sinceCreatedAt !== undefined ? { sinceCreatedAt: input.sinceCreatedAt } : {}),
+    });
+    messages = recent.messages;
+    hasMoreOlder = recent.hasMoreOlder;
+  } else {
+    const now = input.now ?? Date.now();
+    const minCreatedAt = now - (input.maxAgeMs ?? CLOUD_HISTORY_HOT_WINDOW_AGE_MS);
+    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
+      maxMessages: input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES,
+      minCreatedAt,
+      maxPages: input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES,
+    });
+    messages = recent.messages;
+    hasMoreOlder = recent.hasMoreOlder;
+  }
+  if (!messages.length) return { inserted: 0, hasMoreOlder, oldestImportedAt: null };
+  const oldestImportedAt = messages[0]!.createdAt;
+  const local = await input.host.localMessageTimes(input.sessionId, oldestImportedAt);
   const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
     ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
   const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
@@ -476,7 +540,11 @@ export async function importCloudHistory(input: {
     inserted += 1;
   }
   fence.assertCurrent();
-  return inserted;
+  return { inserted, hasMoreOlder, oldestImportedAt };
+}
+
+export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {
+  return (await importCloudHistoryDetailed(input)).inserted;
 }
 
 export async function rebuildPending(input: {

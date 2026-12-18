@@ -65,6 +65,7 @@ const bot = z.object({
   retireDisposition: z.enum(['purge', 'keep_project']).optional(),
   cloudClear: z.object({ stage: z.enum(['values', 'room']), before: z.string().optional(), disablePending: z.literal(true).optional() }).optional(),
   cloudCleared: z.boolean().optional(),
+  localPrunedBefore: z.number().optional(),
 });
 const file = z.object({ version: z.literal(1), bots: z.record(z.string(), bot) });
 

@@ -37,17 +37,78 @@ export async function readRoomPage(api: CompanionApi, roomId: string, before?: s
 
 export async function readTranscriptPage(api: CompanionApi, roomId: string, botActorId: string, before?: string): Promise<CompanionTranscriptPage> {
   const page = await readRoomPage(api, roomId, before);
-  const messages = page.flatMap(message => roomMessageView(message, botActorId) ?? []).reverse();
+  const messages = page.flatMap(message => roomMessageView(message, botActorId) ?? []).sort(byMessageTime);
   const oldest = page.reduce<string | undefined>((min, m) => min === undefined || BigInt(m.seq) < BigInt(min) ? m.seq : min, undefined);
   return { messages, ...(page.length === PAGE && oldest ? { nextBefore: oldest } : {}) };
 }
 
 export const ROOM_HISTORY_MAX_PAGES = 500;
+export const RECENT_ROOM_DEFAULT_MAX_PAGES = 10;
+
+export interface RecentRoomMessagesOptions {
+  maxMessages: number;
+  minCreatedAt?: number;
+  sinceCreatedAt?: number;
+  maxPages?: number;
+}
+
+export interface RecentRoomMessagesResult {
+  messages: CompanionTranscriptMessage[];
+  hasMoreOlder: boolean;
+}
 
 export function byMessageTime(a: CompanionTranscriptMessage, b: CompanionTranscriptMessage): number {
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
   const left = BigInt(a.seq); const right = BigInt(b.seq);
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+export async function readRecentRoomMessages(
+  api: CompanionApi,
+  roomId: string,
+  botActorId: string,
+  options: RecentRoomMessagesOptions,
+): Promise<RecentRoomMessagesResult> {
+  const maxPages = Math.max(1, options.maxPages ?? RECENT_ROOM_DEFAULT_MAX_PAGES);
+  const maxMessages = Math.max(1, options.maxMessages);
+  const collected: CompanionTranscriptMessage[] = [];
+  let before: string | undefined;
+  let hasMoreOlder = false;
+  let oldestCreatedAt = Number.POSITIVE_INFINITY;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result = await readTranscriptPage(api, roomId, botActorId, before);
+    for (const message of result.messages) {
+      if (message.createdAt < oldestCreatedAt) oldestCreatedAt = message.createdAt;
+      if (options.sinceCreatedAt !== undefined && message.createdAt < options.sinceCreatedAt) continue;
+      collected.push(message);
+    }
+    if (!result.nextBefore) {
+      hasMoreOlder = false;
+      break;
+    }
+    if (before !== undefined && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
+    before = result.nextBefore;
+    if (options.sinceCreatedAt !== undefined) {
+      if (
+        collected.length >= maxMessages
+        || (result.messages.length > 0 && oldestCreatedAt < options.sinceCreatedAt)
+      ) {
+        hasMoreOlder = true;
+        break;
+      }
+    } else if (
+      collected.length >= maxMessages
+      && (options.minCreatedAt === undefined || oldestCreatedAt < options.minCreatedAt)
+    ) {
+      hasMoreOlder = true;
+      break;
+    }
+    if (page === maxPages - 1) {
+      hasMoreOlder = true;
+    }
+  }
+  collected.sort(byMessageTime);
+  return { messages: collected, hasMoreOlder };
 }
 
 export async function readAllRoomMessages(api: CompanionApi, roomId: string, botActorId: string,
