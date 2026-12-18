@@ -778,6 +778,7 @@ import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type ComposerPullThroughBridge } from '@/session/composerPullThrough';
+import type { MobileVoiceHistoryScope } from '@/session/mobileVoiceOverlayStore';
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
@@ -1307,12 +1308,8 @@ export default function SessionScreen() {
 function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
-  const renderMessageScroll = useCallback(
-    (props: ScrollViewProps) => (
-      <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />
-    ),
-    [composerPullThrough],
-  );
+  const historyFocus = useIsFocused();
+  const historyScope = useMemo<MobileVoiceHistoryScope>(() => ({ token: Symbol() }), [resolvedDeviceId, resolvedSessionId]);
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const params = useLocalSearchParams<{
@@ -13304,6 +13301,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
+  const renderMessageScroll = useCallback(
+    (props: ScrollViewProps) => (
+      <ComposerPullThroughScrollView {...props} bridge={composerPullThrough}
+        dictationHistoryScope={historyFocus ? historyScope : undefined}
+        historyTopInset={messageListTopOverlayHeight} historyBottomInset={bottomOverlayHeight}
+        historyWindowWidth={windowDimensions.width} historyWindowHeight={windowDimensions.height} />
+    ),
+    [composerPullThrough, historyFocus, historyScope, messageListTopOverlayHeight, bottomOverlayHeight, windowDimensions.width, windowDimensions.height],
+  );
   const headerNode = (
     <>
     <Stack.Screen options={{ gestureEnabled: stackGestureEnabled }} />
@@ -15296,6 +15302,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onDragActiveChange={handleComposerDragActiveChange}
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
+                voiceHistoryScope={historyFocus ? historyScope : undefined}
                 renderControls={renderComposerControls}
                 onHoldToTalkStart={handleHoldToTalkStart}
                 onHoldToTalkAction={handleHoldToTalkAction}
@@ -16167,6 +16174,7 @@ interface SessionComposerInputProps {
   onDragActiveChange: (active: boolean) => void;
   onInputTopLayout: (event: LayoutChangeEvent) => void;
   composerPullThrough: ComposerPullThroughBridge;
+  voiceHistoryScope?: MobileVoiceHistoryScope;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
   onHoldToTalkStart: () => void;
   onHoldToTalkAction: SessionVoiceActionHandler;
@@ -16185,7 +16193,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, voiceHistoryScope, renderControls, onHoldToTalkStart, onHoldToTalkAction, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16286,6 +16294,7 @@ function SessionComposerInput({
       sending,
     }),
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending,
+    historyScope: voiceHistoryScope,
     inputFocused: composerFocused,
     onHoldStart: () => {
       composerPillOpen.finishOpening();

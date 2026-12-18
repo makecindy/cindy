@@ -23,10 +23,13 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, typeScale } from 
 import {
   chooseMobileVoiceOverlayAction,
   getMobileVoiceOverlaySnapshot,
+  readMobileVoiceHistoryViewport,
   setMobileVoiceOverlayZoneRects,
   subscribeMobileVoiceOverlay,
   type MobileVoiceOverlayState,
+  type MobileVoiceOverlayRect,
 } from './mobileVoiceOverlayStore';
+import { voiceHistoryTouchShields } from './voiceHistoryTouchShields';
 
 const COUNTDOWN_SECONDS = 10;
 const WAVEFORM_BAR_COUNT = 25;
@@ -72,10 +75,28 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const reduceMotion = useReduceMotionEnabled();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
   const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
+  const [bubbleFrame, setBubbleFrame] = useState<{ run: string; height: number } | null>(null);
+  const [rootFrame, setRootFrame] = useState<{ run: string; windowWidth: number; windowHeight: number; rect: MobileVoiceOverlayRect } | null>(null);
+  const rootRef = useRef<ViewInstance | null>(null);
+  const rootMeasureRevisionRef = useRef(0);
+  const readHistoryViewport = useCallback(() => readMobileVoiceHistoryViewport(state.sessionId), [state.sessionId]);
+  const historyViewport = useSyncExternalStore(subscribeMobileVoiceOverlay, readHistoryViewport, readHistoryViewport);
+  const measureRootFrame = useCallback(() => {
+    const revision = ++rootMeasureRevisionRef.current;
+    rootRef.current?.measureInWindow((x, y, width, height) => {
+      if (rootMeasureRevisionRef.current !== revision) return;
+      setRootFrame({ run: state.sessionId, windowWidth, windowHeight, rect: { x, y, width, height } });
+    });
+  }, [state.sessionId, windowWidth, windowHeight]);
+  useEffect(() => {
+    if (!state.historyScope) return;
+    const frame = requestAnimationFrame(measureRootFrame);
+    return () => { cancelAnimationFrame(frame); ++rootMeasureRevisionRef.current; };
+  }, [measureRootFrame, state.historyScope]);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
@@ -168,6 +189,11 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, []);
 
   const showBubble = !transcriptEmpty || state.phase === 'preparing';
+  const heightAbovePanel = showBubble ? (bubbleFrame?.run === state.sessionId ? bubbleFrame.height + 6 : null) : 0;
+  const historyShields = heightAbovePanel !== null && rootFrame?.run === state.sessionId
+    && rootFrame.windowWidth === windowWidth && rootFrame.windowHeight === windowHeight
+    ? voiceHistoryTouchShields(rootFrame.rect, historyViewport, windowWidth, windowHeight, panelHeight + heightAbovePanel)
+    : null;
   const arcTotalHeight = ARC_HEIGHT + insets.bottom;
   const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
   const listeningHint = transcriptEmpty && state.phase !== 'preparing'
@@ -177,7 +203,10 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   return (
     <View
       accessibilityViewIsModal
-      pointerEvents={state.tapMode ? 'auto' : 'none'}
+      collapsable={false}
+      ref={rootRef}
+      onLayout={state.historyScope ? measureRootFrame : undefined}
+      pointerEvents={state.tapMode ? historyShields ? 'box-none' : 'auto' : 'none'}
       style={styles.root}
       testID="mobileVoiceOverlay.root"
     >
@@ -196,8 +225,12 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
         </Svg>
       </View>
       <View pointerEvents="none" style={[styles.panelBackground, { height: panelHeight }]} />
-      <View style={styles.content}>
-        <View style={styles.spacer} />
+      {historyShields?.map(({ x, y, width, height }) => (
+        <View key={`${x}:${y}:${width}:${height}`} pointerEvents="auto" collapsable={false}
+          importantForAccessibility="no-hide-descendants" style={[styles.scrollShield, { left: x, top: y, width, height }]} />
+      ))}
+      <View pointerEvents={historyShields ? 'box-none' : undefined} style={styles.content}>
+        <View pointerEvents={historyShields ? 'none' : undefined} style={styles.spacer} />
         {showBubble ? (
           <View
             style={[
@@ -205,6 +238,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               transcriptEmpty ? styles.bubbleCompact : styles.bubbleExpanded,
               cancelling && styles.bubbleCancelling,
             ]}
+            onLayout={state.historyScope ? event => setBubbleFrame({ run: state.sessionId, height: event.nativeEvent.layout.height }) : undefined}
             testID="mobileVoiceOverlay.bubble"
           >
             {transcriptEmpty ? (
@@ -380,6 +414,7 @@ function makeStyles(colors: ThemeColors) {
       zIndex: 9999,
       elevation: 100,
     },
+    scrollShield: { position: 'absolute' },
     veil: {
       ...StyleSheet.absoluteFill,
       backgroundColor: colors.surface,

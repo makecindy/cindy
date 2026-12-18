@@ -25,9 +25,12 @@ export type MobileVoiceOverlayStrings = {
   preparing: string;
 };
 
+export type MobileVoiceHistoryScope = Readonly<{ token: symbol }>;
+
 export type MobileVoiceOverlayState = {
   sessionId: string;
   tapMode: boolean;
+  historyScope?: MobileVoiceHistoryScope;
   limitSeconds: number;
   startedAt: number;
   zone: MobileVoiceOverlayZone;
@@ -50,6 +53,18 @@ const SEND_SAFETY_DISMISS_MS = 2_500;
 const ZONE_HIT_SLACK = 14;
 
 let currentEntry: OverlayEntry | null = null;
+export type MobileVoiceHistoryViewport = Readonly<{
+  frame: MobileVoiceOverlayRect;
+  topInset: number;
+  bottomInset: number;
+  windowWidth: number;
+  windowHeight: number;
+}>;
+let historyViewport: {
+  scope: MobileVoiceHistoryScope;
+  run: string;
+  value: MobileVoiceHistoryViewport | null;
+} | null = null;
 let cancelRect: MobileVoiceOverlayRect | null = null;
 let editRect: MobileVoiceOverlayRect | null = null;
 const listeners = new Set<() => void>();
@@ -98,6 +113,51 @@ export function getMobileVoiceOverlaySnapshot(): MobileVoiceOverlayState | null 
   return currentEntry?.state ?? null;
 }
 
+export function getMobileVoiceHistoryRun(scope: MobileVoiceHistoryScope | undefined): string | null {
+  const state = currentEntry?.state;
+  return scope && state?.historyScope === scope && state.tapMode && !state.closing && state.phase !== 'finishing'
+    ? state.sessionId : null;
+}
+
+export function readMobileVoiceHistoryViewport(run: string): MobileVoiceHistoryViewport | null {
+  const viewport = historyViewport;
+  return viewport && viewport.run === run && getMobileVoiceHistoryRun(viewport.scope) === run
+    ? viewport.value : null;
+}
+
+export function registerMobileVoiceHistoryViewport(scope: MobileVoiceHistoryScope, run: string) {
+  if (getMobileVoiceHistoryRun(scope) !== run) return null;
+  const previous = historyViewport?.value;
+  const entry = { scope, run, value: null as MobileVoiceHistoryViewport | null };
+  historyViewport = entry;
+  if (previous) emit();
+  let sequence = 0;
+  return {
+    beginMeasure() {
+      if (historyViewport !== entry) return null;
+      if (entry.value) {
+        entry.value = null;
+        emit();
+      }
+      return ++sequence;
+    },
+    publish(version: number, value: MobileVoiceHistoryViewport) {
+      if (historyViewport !== entry || sequence !== version || version === 0 || getMobileVoiceHistoryRun(scope) !== run) return;
+      const { frame, topInset, bottomInset, windowWidth, windowHeight } = value;
+      if (![frame.x, frame.y, frame.width, frame.height, topInset, bottomInset, windowWidth, windowHeight].every(Number.isFinite)
+        || frame.width <= 0 || frame.height <= 0 || windowWidth <= 0 || windowHeight <= 0 || topInset < 0 || bottomInset < 0) return;
+      entry.value = { frame: { ...frame }, topInset, bottomInset, windowWidth, windowHeight };
+      emit();
+    },
+    release() {
+      if (historyViewport !== entry) return;
+      const value = entry.value;
+      historyViewport = null;
+      if (value) emit();
+    },
+  };
+}
+
 export function isMobileVoiceOverlayActive(): boolean {
   return currentEntry !== null;
 }
@@ -113,17 +173,20 @@ export function setMobileVoiceOverlayZoneRects(rects: {
 export function presentMobileVoiceOverlay(input: {
   sessionId: string;
   tapMode: boolean;
+  historyScope?: MobileVoiceHistoryScope;
   limitSeconds: number;
   strings: MobileVoiceOverlayStrings;
   onAction: (action: HoldToTalkExternalActionKind) => void;
 }): boolean {
   if (currentEntry) return false;
+  historyViewport = null;
   cancelRect = null;
   editRect = null;
   currentEntry = {
     state: {
       sessionId: input.sessionId,
       tapMode: input.tapMode,
+      ...(input.tapMode && input.historyScope ? { historyScope: input.historyScope } : {}),
       limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
       startedAt: Date.now(),
       zone: 'send',
