@@ -48,6 +48,10 @@ function companionModelRequiredGuidance(message: string): string | null {
     : null;
 }
 
+function isCombinedAudioLimitMessage(message: string): boolean {
+  return /^(?:stream disconnected before completion:\s*)?(?:Codex:\s*)?The combined audio input is too large\.(?:\s*Please shorten the recordings or send fewer recordings together\.)?$/i.test(message.trim());
+}
+
 function isRequestContextOverflow(message: string, reason: unknown): boolean {
   return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
     && !isRemoteCompactEncryptedContentError(message, reason);
@@ -179,6 +183,7 @@ export function localizeAgentError(
   if (routeGuidance) return routeGuidance;
   const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
+  if (isCombinedAudioLimitMessage(message)) return i18n.t('session.tail.combinedAudioLimit');
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
   if (isRequestContextOverflow(message, reason)) {
     return i18n.t('session.tail.contextOverflow');

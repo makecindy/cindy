@@ -818,6 +818,7 @@
     "toolUseLoopDetectedRotationWithCount": "O modelo continuou a percorrer chamadas de ferramenta em ciclo, pelo que o Cindy interrompeu este turno após detetar {{count}} chamadas no ciclo. Envie uma nova mensagem para continuar.",
     "codexThreadLost": "O modo de autenticação do Codex mudou, pelo que esta tarefa não pode continuar. Inicie uma nova tarefa.",
     "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
+    "combinedAudioLimit": "O áudio total desta tarefa excede o limite do modelo. Se uma mensagem só de texto também falhar, inicie uma nova tarefa com um resumo escrito. Envie menos gravações de cada vez ou use gravações mais curtas.",
     "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico encriptado. A continuação automática não foi concluída. Tente novamente para recuperar.",
     "encryptedContentInvalid": "A mudança de fornecedor tornou a encriptação indisponível, pelo que esta tarefa só funciona com o fornecedor original. Resolva a situação no computador (use «Iniciar nova tarefa a partir daqui» para descartar o conteúdo encriptado do protocolo e continuar numa nova tarefa).",
     "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou de novo, mas o modelo alternativo não estava disponível neste fornecedor.",
