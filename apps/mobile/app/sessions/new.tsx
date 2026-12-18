@@ -989,7 +989,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
-    connectionEpoch,
+    deviceConnectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (

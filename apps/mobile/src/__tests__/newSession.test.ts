@@ -588,6 +588,14 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({');
   });
 
+  it('uses the selected host connection epoch for local plugin engine refresh', () => {
+    const source = newSessionPageSource;
+    const start = source.indexOf('const pluginEngines = usePluginEngines(');
+    expect(start).toBeGreaterThan(-1);
+    const block = source.slice(start, source.indexOf('\n  );', start));
+    expect(block).toContain('deviceConnectionEpoch,');
+  });
+
   it('uses the provider catalogue for bound BYOK selections', () => {
     const base = {
       controlledDeviceId: 'host-a',
