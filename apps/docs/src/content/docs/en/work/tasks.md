@@ -26,6 +26,7 @@ sources:
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -47,8 +48,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-17
-verifiedRevision: ab1e34e6c46692c9de048db11803c9aa4e8edba0
+verified: 2026-12-18
+verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -70,7 +71,9 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 **Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
 
-You can select **Done** in your phone’s inbox while disconnected from the computer. If the session has new activity when you reconnect, Cindy keeps it open and briefly shows a notice at the bottom of the list. For multiple sessions, the notice shows the total. Review the updates and select **Done** again if you’re finished.
+In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
+
+You can also tap **Done** while disconnected. When you reconnect, Cindy keeps sessions with new activity open. If several sessions have updates, the notice shows the total.
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 
