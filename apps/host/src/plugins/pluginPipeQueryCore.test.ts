@@ -976,6 +976,62 @@ test('tasks-request serves own tasks, runs, messages, and single-writer setHidde
   assert.equal(readHiddenRow(), null);
   releaseHold();
 
+  const hidden = await pageA.send('send', {
+    type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-2', hidden: true,
+  }) as { ok: boolean; data: { hidden: boolean } };
+  assert.equal(hidden.ok, true);
+  assert.equal(hidden.data.hidden, true);
+  assert.equal('receipt' in hidden.data, false);
+  const owned = await pageA.send('send', { type: 'tasks-request', kind: 'get', taskId: 'ptask-1' }) as {
+    ok: boolean; data: { taskId: string };
+  };
+  assert.equal(owned.ok, true);
+  assert.equal(owned.data.taskId, 'ptask-1');
+  assert.equal('receipt' in owned.data, false);
+  const concurrent = new Database(f.db.name, { fileMustExist: true });
+  try {
+    const revealedBefore = f.revealed.length;
+    let revised = 0;
+    observeSql = sql => {
+      if (!/^update .?sessions/i.test(sql)) return;
+      observeSql = undefined;
+      revised = concurrent.prepare("UPDATE plugin_task_requests SET revision = revision + 1 WHERE id = 'ptask-1'").run().changes;
+    };
+    const stale = await pageA.send('send', {
+      type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true,
+    }) as { ok: boolean; error: { code: string } };
+    assert.equal(revised, 1);
+    assert.equal(readHiddenRow(), null);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'REVISION_CONFLICT');
+    const unchanged: unknown[] = [];
+    const after: unknown[] = [];
+    for (const [taskId, next] of [['ptask-1', true], ['ptask-2', false]] as const) {
+      const readState = () => f.db.prepare('SELECT hidden_at, updated_at FROM sessions WHERE id = ?').get(taskId);
+      unchanged.push(readState());
+      let revoked = 0;
+      observeSql = sql => {
+        if (!/^update .?sessions/i.test(sql)) return;
+        observeSql = undefined;
+        revoked = concurrent.prepare(`UPDATE plugin_task_requests
+          SET payload = json_set(payload, '$.ownershipRevoked', json('true')), revision = revision + 1
+          WHERE id = ? AND plugin_id = ? AND operation = 'create'`).run(taskId, pluginA).changes;
+      };
+      const denied = await pageA.send('send', {
+        type: 'tasks-request', kind: 'setHidden', taskId, hidden: next,
+      }) as { ok: boolean; error: { code: string } };
+      assert.equal(revoked, 1);
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error.code, 'TASK_NOT_FOUND');
+      after.push(readState());
+    }
+    assert.deepEqual(after, unchanged, 'a revoked task must not change visibility');
+    assert.equal(f.revealed.length, revealedBefore);
+  } finally {
+    observeSql = undefined;
+    concurrent.close();
+  }
+
   f.runtime.pauseForDesktop(HOLD_MESSAGE);
   await assert.rejects(
     pageA.send('send', { type: 'tasks-request', kind: 'setHidden', taskId: 'ptask-1', hidden: true }),

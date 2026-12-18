@@ -406,7 +406,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     pluginId: string,
     taskId: string,
     check: () => void,
-  ): Promise<PluginTaskView & { hidden: boolean }> {
+  ): Promise<{ view: PluginTaskView & { hidden: boolean }; receipt: PluginTaskReceipt }> {
     const receipt = await getTaskReceipt(client, taskId);
     check();
     if (!ownsTaskReceipt(receipt, pluginId)) {
@@ -418,10 +418,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     }
     const confirmed = await getTaskReceipt(client, taskId);
     check();
-    if (!ownsTaskReceipt(confirmed, pluginId)) {
+    if (!confirmed || !ownsTaskReceipt(confirmed, pluginId)) {
       throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
     }
-    return view;
+    return { view, receipt: confirmed };
   }
 
   async function readOwnedRun(
@@ -587,7 +587,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       },
       async get(pluginId, taskId, assertAuthorized) {
         const { client, check } = captureTaskDb(assertAuthorized);
-        return await readOwnedTask(client, pluginId, taskId, check);
+        return (await readOwnedTask(client, pluginId, taskId, check)).view;
       },
       async getRun(pluginId, runId, assertAuthorized) {
         const { client, check } = captureTaskDb(assertAuthorized);
@@ -663,16 +663,19 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         return serializeWrite(async () => {
           check();
           const task = await readOwnedTask(client, pluginId, taskId, check);
-          if (task.hidden !== hidden) {
+          if (task.view.hidden !== hidden) {
             await deps.setSessionHidden({
               sessionId: taskId,
               hidden,
               db: client,
               assertCurrent: check,
+              expectedPluginTask: task.receipt,
             });
           }
           check();
-          return await readOwnedTask(client, pluginId, taskId, check);
+          const { view } = await readOwnedTask(client, pluginId, taskId, check);
+          if (view.hidden !== hidden) throw new PluginTaskError('REVISION_CONFLICT', 'Task visibility changed', true);
+          return view;
         });
       },
     },
