@@ -3849,7 +3849,7 @@ describe('task snooze persistence', () => {
     expect(JSON.parse(stored.baseline)).toMatchObject({ providerId: 'openai-sub-b', accountId: 'acct-b' });
   });
 
-  it('rolls back a scheduled baseline retarget when the guard turns stale during projection', async () => {
+  it('keeps the retargeted baseline for guarded recovery when the guard turns stale during projection', async () => {
     Object.assign(h.client!, {
       exec: async (sql: string, params: unknown[] = []) => {
         const result = h.sqlite!.prepare(sql).run(...params);
@@ -3875,7 +3875,7 @@ describe('task snooze persistence', () => {
     const stored = h.sqlite!.prepare(
       'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
     ).get(sessionId) as { baseline: string };
-    expect(stored.baseline).toBe(rawBaseline);
+    expect(JSON.parse(stored.baseline)).toMatchObject({ providerId: 'openai-sub-b', accountId: 'acct-b' });
   });
 
   it('closes the live session when it rejects the restored permissionMode', async () => {

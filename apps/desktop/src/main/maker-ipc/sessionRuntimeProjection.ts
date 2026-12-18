@@ -386,16 +386,11 @@ export function createRetargetScheduledBaseline(ports: {
     const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
     const updated = await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, next, expectedBaseline);
     if (!updated) return false;
-    try {
-      assertCurrent?.();
-      await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }).catch((error) => {
-        log.warn('scheduled baseline retarget projection failed', { sessionId, code: safeErrorCode(error) });
-      });
-      assertCurrent?.();
-    } catch (error) {
-      await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, saved, JSON.stringify(next)).catch(() => undefined);
-      throw error;
-    }
+    assertCurrent?.();
+    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }).catch((error) => {
+      log.warn('scheduled baseline retarget projection failed', { sessionId, code: safeErrorCode(error) });
+    });
+    assertCurrent?.();
     return true;
   };
 }

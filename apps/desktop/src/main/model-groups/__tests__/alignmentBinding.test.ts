@@ -1109,6 +1109,51 @@ describe('persisted alignment', () => {
     expect(result).toMatchObject({ action: 'switch', cause: 'preflight-unavailable', target: replacement });
   });
 
+  it('recovers a retargeted scheduled baseline by completing the pending alignment under the guard', async () => {
+    prepare('recover');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const guard = vi.fn();
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: guard,
+    }, 'recover', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(guard).toHaveBeenCalled();
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('recover')?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding('recover')?.alignment).toBeUndefined();
+  });
+
+  it('fences evaluator alignment cleanup with the route guard', async () => {
+    prepare();
+    const clearAlignment = vi.fn();
+    const route = config.routes[0];
+    const replacement = { ...to, providerId: 'replacement' };
+    await expect(evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, clearAlignment, now: () => now,
+      config: () => ({ routes: [{ ...route, candidates: [from, { ...to, tier: 'secondary' }, replacement] }] }),
+      candidateFacts: async target => target.candidates.map(item => ({
+        available: item.providerId !== from.providerId, modelName: item.model, sourceName: item.providerId,
+        windows: null, contextWindow: 128_000,
+      })),
+    }, 'session', { ...row, contextTokens: 100 }, {
+      excludedCandidateKeys: new Set([targetKey]),
+      assertRouteCurrent: () => { throw new Error('stale'); },
+    })).rejects.toThrow('stale');
+    expect(clearAlignment).not.toHaveBeenCalled();
+  });
+
   it('clears an alignment to a text-only source on an image turn', async () => {
     prepare();
     const { run, applySameEngineRoute } = beforeSend(true, false, undefined, 128_000, false);

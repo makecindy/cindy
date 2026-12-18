@@ -337,6 +337,31 @@ export async function runModelGroupBeforeSend(
           fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
         }
       : current;
+    if (!options.forceCurrentUnavailable && !deferred && baselineMatchesRow && binding?.alignment && savedScheduledBaseline) {
+      const aligned = binding.alignment;
+      if (!modelGroupAlignmentExpired(aligned, Date.now())) {
+        const liveAgentKind = asModelGroupAgentKind(row.agentKind);
+        if (liveAgentKind) {
+          const liveKey = modelGroupCandidateKey({
+            agentKind: liveAgentKind,
+            providerId: row.providerId ?? '',
+            model: row.model ?? '',
+            agentDeviceId: row.agentDeviceId ?? undefined,
+            accountId: liveAccountId,
+          });
+          const targetIsAccountless = modelGroupCandidateAccountId(aligned.targetKey) === undefined;
+          if (aligned.targetKey === liveKey
+            || (targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey)) {
+            ports.assertRouteCurrent?.();
+            bindModelGroupSession(sessionId, binding.selection, aligned.targetKey, Date.now(), {
+              completeAlignment: aligned,
+              ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+            });
+            return { switched: false };
+          }
+        }
+      }
+    }
     if (scheduledBaselineHold && !baselineMatchesRow) {
       if (!binding?.alignment || !savedScheduledBaseline) return { switched: false };
       const alignment = binding.alignment;
@@ -363,6 +388,7 @@ export async function runModelGroupBeforeSend(
         scheduled: true,
         alignmentOnly: true,
         useBindingAccount: true,
+        ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
       });
       if (validation.action !== 'switch' || validation.cause !== 'alignment') return { switched: false };
       if (options.signal?.aborted) return { switched: false };
@@ -493,6 +519,7 @@ export async function runModelGroupBeforeSend(
         overrideSelection,
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
+        ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
       });
     }
 
@@ -719,6 +746,7 @@ export async function runModelGroupBeforeSend(
               excludedCandidateKeys,
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
               ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
+              ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
