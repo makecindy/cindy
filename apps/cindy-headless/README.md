@@ -224,7 +224,7 @@ checkout to inspect those artifacts, then pass a normalized results file to:
 node apps/cindy-headless/dist/cli.cjs report --manifest <manifest.json> --results <results.json> > report.json
 ```
 
-Reports include per-agent and per-benchmark pass rates, paired outcomes, four-state statuses, tokens, cost, duration, provider routing, unsupported combinations and Wilson 95% intervals. A hard-30 list is publishable only after freezing at least 30 independent historical task records with `freeze-hard-30`.
+Reports include per-agent and per-benchmark pass rates, paired outcomes, four-state statuses, tokens, cost, duration, provider routing, unsupported combinations and Wilson 95% intervals. A hard-30 list is publishable only after freezing at least 30 independent historical task records with `freeze-hard-30`. Each record must have a numeric `solveRate` from 0 to 1 inclusive. The command validates all records before ranking tasks.
 
 Report input is checked against the manifest's supported variant/model/task/repetition
 cells. Duplicate cells, conflicting arm indices, rewards outside [0, 1], and invalid
