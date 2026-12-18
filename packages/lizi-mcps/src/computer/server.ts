@@ -692,6 +692,11 @@ export function createComputerMcpServer(
       sessionId,
     );
     if (staleResult) return staleResult;
+    const currentTarget = typeof parsedData.pid === 'number' && typeof parsedData.window_id === 'number'
+      && (parsedData.element_index !== undefined || parsedData.element_token !== undefined
+        || isTextEntryStep(name as ComputerMcpToolName, parsedData))
+      ? getSnapshotTracker().guardObservation(sessionId, parsedData.pid, parsedData.window_id)
+      : undefined;
     const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId, dispatchOptions?.batchStep);
     if (secureFieldResult) return secureFieldResult;
     const blockedChord = blockedSessionHotkey(name as ComputerMcpToolName, parsedData);
@@ -787,8 +792,13 @@ export function createComputerMcpServer(
       return read.value as Record<string, unknown>;
     };
 
+    if (currentTarget && !currentTarget()) {
+      return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: {
+        message: 'The window observation changed during input checks. Read the window again before acting.',
+      } }, true);
+    }
     try {
-      const data = await callComputerTool(
+      const driverResult = await callComputerTool(
         deps,
         name as ComputerMcpToolName,
         parsedArgs,
@@ -797,6 +807,8 @@ export function createComputerMcpServer(
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
       }
+      const data = name === 'get_window_state' && parsedData.include_accessibility_tree === false
+        ? screenshotOnlyResult(driverResult) : driverResult;
       if (name === 'get_desktop_state' && isUnavailableDesktopObservation(data)) {
         return textResult({ ok: false, tool: name, errorCode: 'CUA_UNAVAILABLE', data,
           hint: 'No usable desktop capture was returned. Check status/permissions before taking fresh desktop state; do not reuse earlier coordinates.' }, true);
@@ -894,7 +906,7 @@ export function createComputerMcpServer(
                 name,
                 outcome.ok ? undefined : outcome.errorCode,
                 normalizePointerAdvice(name, normalizeBatchAdvice(
-                  withoutDuplicateElements(name, data, parsedData.include_accessibility_tree === false),
+                  withoutDuplicateElements(name, data),
                   dispatchOptions?.batchStep ? 'in_batch' : parsedData,
                 )),
               ),
@@ -2232,7 +2244,7 @@ export function createComputerMcpServer(
       if (windowId === undefined) parsedData.window_id = ref.windowId;
     }
     if (!snapshotId) {
-      if (cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId)) {
+      if (cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, parsedData.element_index as number)) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'Read a fresh element tree before using an element index.' } }, true);
       }
       deps.logger?.warn('element_index action without snapshot_id', {
@@ -2298,6 +2310,7 @@ export function createComputerMcpServer(
       return secureRefusal();
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
+      || cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, index)
       || snapshotTracker.isCarried(sessionId, pid, windowId, snapshotId))) {
       return textResult({
         ok: false,
@@ -2373,12 +2386,17 @@ export function createComputerMcpServer(
 }
 
 
-function withoutDuplicateElements(name: string, data: unknown, screenshotOnly: boolean): unknown {
+function screenshotOnlyResult(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const {
+    elements, snapshot_id, tree_markdown, tree_diff, accessibility_tree, ui_tree_revision,
+    links, since, since_status, diff_counts, ...frame
+  } = data as Record<string, unknown>;
+  return frame;
+}
+
+function withoutDuplicateElements(name: string, data: unknown): unknown {
   if (name !== 'get_window_state' || !data || typeof data !== 'object' || Array.isArray(data)) return data;
-  if (screenshotOnly) {
-    const { elements, snapshot_id, tree_markdown, tree_diff, ...frame } = data as Record<string, unknown>;
-    return frame;
-  }
   const markdown = (data as { tree_markdown?: unknown }).tree_markdown;
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;

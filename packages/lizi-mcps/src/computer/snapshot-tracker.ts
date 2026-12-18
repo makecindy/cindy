@@ -14,6 +14,7 @@ interface SnapshotMeta {
   driverSnapshotId?: string;
   carried?: boolean;
   elements?: Map<string, number>;
+  indices?: Set<number>;
   frames?: Map<number, ElementFrame>;
   secureElements?: Set<number>;
   secureFocused?: boolean;
@@ -30,7 +31,6 @@ const MAX_TRACKED_SNAPSHOTS = 1024;
 
 export class WindowSnapshotTracker {
   private readonly latestByWindow = new Map<string, {
-    generation?: symbol;
     snapshotId?: string;
     scope?: WindowObservationScope;
   }>();
@@ -81,9 +81,8 @@ export class WindowSnapshotTracker {
     const key = this.windowKey(sessionId ?? '', pid, windowId);
     const scope = this.latestByWindow.get(key)?.scope;
     this.reserveWindow(key);
-    const generation = Symbol();
-    this.latestByWindow.set(key, { generation, scope });
-    return () => this.latestByWindow.get(key)?.generation === generation;
+    this.latestByWindow.set(key, { scope });
+    return this.guardObservation(sessionId, pid, windowId);
   }
 
   private reserveWindow(key: string): void {
@@ -95,10 +94,18 @@ export class WindowSnapshotTracker {
     }
   }
 
-  requiresFreshIndex(sessionId: string | undefined, pid: number, windowId: number | undefined): boolean {
+  guardObservation(sessionId: string | undefined, pid: number, windowId: number): () => boolean {
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const observed = this.latestByWindow.get(key);
+    return () => this.latestByWindow.get(key) === observed
+      && (!observed?.snapshotId || this.metaById.has(observed.snapshotId));
+  }
+
+  requiresFreshIndex(sessionId: string | undefined, pid: number, windowId: number | undefined, index: number): boolean {
     if (windowId === undefined) return this.evictedWindow || this.latestByWindow.size > 0;
     const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
-    return window ? !window.snapshotId || !this.metaById.has(window.snapshotId) : this.evictedWindow;
+    if (!window) return this.evictedWindow;
+    return !window.snapshotId || !this.metaById.get(window.snapshotId)?.indices?.has(index);
   }
 
   invalidate(
@@ -106,11 +113,9 @@ export class WindowSnapshotTracker {
     pid: number,
     windowId: number,
   ): void {
-    const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
-    if (window) {
-      window.snapshotId = undefined;
-      window.generation = undefined;
-    }
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const window = this.latestByWindow.get(key);
+    if (window) this.latestByWindow.set(key, { scope: window.scope });
   }
 
   latestObservation(
@@ -148,7 +153,7 @@ export class WindowSnapshotTracker {
     const id = this.record(sessionId, from.pid, from.windowId, window.scope);
     this.registerAlias(id, driverSnapshotId);
     const meta = this.metaById.get(id);
-    if (meta) Object.assign(meta, { elements, secureElements, carried: true });
+    if (meta) Object.assign(meta, { elements, indices: from.indices, secureElements, carried: true });
     return id;
   }
 
@@ -190,6 +195,7 @@ export class WindowSnapshotTracker {
     const meta = this.metaById.get(snapshotId);
     if (!meta || !Array.isArray(elements)) return;
     meta.elements = new Map();
+    meta.indices = new Set();
     meta.frames = new Map();
     meta.secureElements = new Set();
     meta.secureFocused = false;
@@ -199,6 +205,7 @@ export class WindowSnapshotTracker {
         meta.secureFocused = true;
       }
       if (typeof element?.element_index !== 'number') continue;
+      meta.indices.add(element.element_index);
       if (typeof element.element_token === 'string') meta.elements.set(element.element_token, element.element_index);
       const frame = readFrame(element.frame);
       if (frame) meta.frames.set(element.element_index, frame);

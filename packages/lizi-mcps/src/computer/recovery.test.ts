@@ -136,6 +136,67 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch).toHaveBeenCalledTimes(3);
   });
 
+  it.each([{}, { elements: [] }, { elements: [{ element_index: 1 }] }])(
+    'does not restore a missing password index from a partial read %j',
+    async partial => {
+      const target = { pid: 1, window_id: 2 };
+      const probe = vi.fn(async () => false);
+      const dispatch = vi.fn()
+        .mockResolvedValueOnce({ elements: [{ element_index: 0, is_password: true }] })
+        .mockResolvedValueOnce({ screenshot_file_path: 'frame.png' })
+        .mockResolvedValueOnce(partial)
+        .mockResolvedValueOnce({ elements: [{ element_index: 0, frame: { x: 2, y: 4, w: 10, h: 20 } }] })
+        .mockResolvedValue({ effect: 'confirmed' });
+      const call = await harness(dispatch, probe);
+      const input = { ...target, element_index: 0, text: 'sample' };
+      await call('get_window_state', target);
+      expect(await call('type_text', input)).toMatchObject({ errorCode: 'SECURE_FIELD' });
+      await call('get_window_state', { ...target, include_accessibility_tree: false });
+      const read = await call('get_window_state', target);
+      for (const ref of [{}, { snapshot_id: read.snapshot_id }]) {
+        expect(await call('type_text', { ...input, ...ref })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+      }
+      expect(await call('click', { ...target, element_index: 0 })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+      expect(dispatch).toHaveBeenCalledTimes(3);
+      expect(probe).not.toHaveBeenCalled();
+      await call('get_window_state', target);
+      expect(await call('type_text', input)).toMatchObject({ ok: true });
+      expect(probe).toHaveBeenCalledWith({ pid: 1, point: { x: 7, y: 14 } });
+    },
+  );
+
+  it.each(['index', 'snapshot', 'token', 'focus', 'other window'])(
+    'checks the same observation after the secure probe for %s input',
+    async mode => {
+      const target = { pid: 1, window_id: 2 };
+      const field = { element_index: 0, element_token: 'v:0', frame: { x: 1, y: 2, w: 8, h: 6 } };
+      let release!: () => void;
+      let started!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name !== 'get_window_state') return { effect: 'confirmed' };
+        return args.include_accessibility_tree === false ? { screenshot_file_path: 'frame.png' } : { elements: [field] };
+      });
+      const call = await harness(dispatch, async () => { started(); await pending; return false; });
+      const first = await call('get_window_state', target);
+      const ref = mode === 'focus' ? {} : mode === 'token' ? { element_token: 'v:0' }
+        : mode === 'snapshot' ? { element_index: 0, snapshot_id: first.snapshot_id } : { element_index: 0 };
+      const input = call('type_text', { ...target, ...ref, text: 'sample' });
+      await Promise.race([ready, input.then(() => { throw new Error('Expected a secure probe'); })]);
+      try {
+        await call('get_window_state', mode === 'index' ? target : {
+          ...target, window_id: mode === 'other window' ? 3 : 2, include_accessibility_tree: false,
+        });
+      } finally {
+        release();
+      }
+      const allowed = mode === 'other window';
+      expect(await input).toMatchObject(allowed ? { ok: true } : { ok: false, errorCode: 'STALE_SNAPSHOT' });
+      expect(dispatch.mock.calls.filter(([name]) => name === 'type_text')).toHaveLength(allowed ? 1 : 0);
+    },
+  );
+
   it.each(['explicit', 'postcheck'])('prevents a late %s read from reviving elements after a screenshot', async mode => {
     const target = { pid: 1, window_id: 2 };
     const original = { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0', role: 'AXButton' }] };
@@ -179,7 +240,25 @@ describe("bounded Computer Use recovery", () => {
   it('rejects a screenshot-only read without an image even when a tree was returned', async () => {
     const call = await harness(async () => ({ tree_markdown: 'Window' }));
     expect(await call('get_window_state', { pid: 1, window_id: 2, include_accessibility_tree: false }))
-      .toMatchObject({ ok: false, errorCode: 'CUA_UNAVAILABLE' });
+      .toMatchObject({ ok: false, errorCode: 'CUA_UNAVAILABLE', data: {} });
+  });
+
+  it.each(['direct', 'attached'])('strips legacy tree data from a failed %s screenshot', async mode => {
+    const target = { pid: 1, window_id: 2 };
+    const observe = { include_accessibility_tree: false };
+    const call = await harness(async name => {
+      if (name === 'list_windows') return { windows: [] };
+      if (name !== 'get_window_state') return { effect: 'confirmed' };
+      return {
+        screenshot_error: { code: 'capture_failed' }, elements: [{ element_index: 0, role: 'Edit' }],
+        tree_markdown: 'Window', tree_diff: 'changed', snapshot_id: 'old', ui_tree_revision: 5, links: [{ element_index: 0 }],
+      };
+    });
+    const result = mode === 'direct' ? await call('get_window_state', { ...target, ...observe })
+      : (await call('click', { ...target, x: 1, y: 2, observe })).observation;
+    expect(result).toMatchObject({ ok: false, errorCode: 'CUA_UNAVAILABLE' });
+    expect(result).not.toHaveProperty('snapshot_id');
+    expect(result.data).toEqual({ screenshot_error: { code: 'capture_failed' } });
   });
   it('returns one usable observation after an action, preserving the read scope and session', async () => {
     let reads = 0;
