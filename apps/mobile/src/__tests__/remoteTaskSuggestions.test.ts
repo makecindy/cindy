@@ -124,17 +124,20 @@ describe("home recommendation connection readiness", () => {
     };
     visit(file);
     expect(expression).toBeTruthy();
-    const evaluateReady = new Function("status", "activeConnectionIssue", "recoveringDeviceIds", "selectedDeviceId", `
+    const evaluateReady = new Function("status", "activeConnectionIssue", "recoveringDeviceIds", "selectedDeviceId", "initialHomeSettled", "initialHomeLoading", `
       const unresponsiveDevices = new Set(), rawDeviceConnectionStates = {};
-      const initialHomeLoading = false, initialHomeError = null, connectionError = null;
+      const initialHomeError = null, connectionError = null;
       const indexedSearch = { status: 'idle' }, newSessionDisabled = false;
       const deviceModels = [{ deviceId: 'computer', canOpen: true }];
       const home = { primaryDevice: { deviceId: 'computer' } };
       const taskSuggestionsDeviceId = selectedDeviceId ?? home.primaryDevice.deviceId;
       return ${expression};
     `);
-    const ready = (status: string, issue: unknown = null, recovering: string[] = [], selected: string | null = 'computer') =>
-      evaluateReady(status, issue, new Set(recovering), selected);
+    const ready = (status: string, issue: unknown = null, recovering: string[] = [], selected: string | null = 'computer',
+      initialSettled = true, listLoading = false) =>
+      evaluateReady(status, issue, new Set(recovering), selected, initialSettled, listLoading);
+    expect(ready("online", null, [], "computer", false, true)).toBe(false);
+    expect(ready("online", null, [], "computer", true, true)).toBe(true);
     for (const count of [0, 3]) {
       expect(mode(count, { ready: ready("online") })).toBe(count === 0 ? "empty" : "footer");
       expect(mode(count, { ready: ready("stopped") })).toBeNull();

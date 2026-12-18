@@ -13,14 +13,17 @@ export function useRemoteTaskSuggestionsPresentation({
   scope,
   candidateMode,
   syncing,
+  listLoading = false,
 }: {
   scope: string;
   candidateMode: RemoteTaskSuggestionsMode;
   syncing: boolean;
+  listLoading?: boolean;
 }) {
   const displayed = useRef<{ scope: string; mode: RemoteTaskSuggestionsMode } | null>(null);
-  const retain = displayed.current?.scope === scope && displayed.current.mode === candidateMode;
-  const mode = syncing && !retain ? null : candidateMode;
+  const eligible = listLoading && candidateMode === 'empty' ? null : candidateMode;
+  const retain = displayed.current?.scope === scope && displayed.current.mode === eligible;
+  const mode = syncing && !retain ? null : eligible;
 
   useLayoutEffect(() => {
     displayed.current = mode ? { scope, mode } : null;

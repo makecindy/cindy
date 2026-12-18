@@ -3458,16 +3458,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const hasOpenableLiveDevice = deviceModels.some((item) => item.canOpen);
   const newSessionDisabled = !home.primaryDevice || (!initialHomeSettled && !hasOpenableLiveDevice);
   const taskSuggestionsDeviceId = selectedDeviceId ?? home.primaryDevice?.deviceId ?? undefined;
-  const taskSuggestionsSyncing = isTaskSuggestionsSyncPending(
-    homeSyncDeviceIds, homeListOwnedDeviceIdsRef.current, rawDeviceConnectionStates,
-  );
   const taskSuggestionsCandidateMode = remoteTaskSuggestionsMode({
     sessionCount: countHomeSuggestionSessions(displayedHome,
       shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status) ? searchResults : undefined),
     totalSessionCount: displayedHome.overview.all,
     hasSearchOrFilter: !!searchQuery.trim() || indexedSearch.activeFilterCount > 0 || (taskListMode === 'tasks' && statusFilter !== 'active')
       || contentFilterCount > 0,
-    ready: status === 'online' && !activeConnectionIssue && !initialHomeLoading && !initialHomeError && !connectionError
+    ready: status === 'online' && !activeConnectionIssue && initialHomeSettled && !initialHomeError && !connectionError
       && indexedSearch.status !== 'searching' && !newSessionDisabled
       && deviceModels.some((device) => device.canOpen
         && !recoveringDeviceIds.has(device.deviceId)
@@ -3482,9 +3479,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [deviceModels],
   );
   const { mode: taskSuggestionsMode, pending: taskSuggestionsPending } = useRemoteTaskSuggestionsPresentation({
-    scope: JSON.stringify([accountGeneration, selectedDeviceId, taskSuggestionsDeviceId, [...homeSyncDeviceIds].sort()]),
+    scope: JSON.stringify([accountGeneration, selectedDeviceId, taskSuggestionsDeviceId, taskListMode, requestedListFilter, [...homeSyncDeviceIds].sort()]),
     candidateMode: taskSuggestionsCandidateMode,
-    syncing: taskSuggestionsSyncing,
+    syncing: homeListScopePending,
+    listLoading: initialHomeLoading,
   });
   const newSessionEntryVisible = !showRemoteGuide && !taskSuggestionsPending && taskSuggestionsMode !== 'empty';
   const headerNewSession = newSessionInHeader && newSessionEntryVisible;
