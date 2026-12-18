@@ -1659,7 +1659,8 @@ import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexP
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
-import { assertBotDmThreadInputAllowed, botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../localDb/botDmThreadAuthorityCore.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../localDb/botDmThreadAuthorityCore.js';
+import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { resolveSessionUsageReset } from './sessionUsageReset.js';
