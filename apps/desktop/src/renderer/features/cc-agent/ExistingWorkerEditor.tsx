@@ -112,8 +112,12 @@ export function ExistingWorkerEditor({
           <LockKeyhole size={13} aria-hidden />{t('orca.teamView.existingEdit.fixed')}
         </h3>
         <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-13">
-          <Detail label={t('orca.workerProject.label')}>{member.projectPath ?? member.projectLabel}</Detail>
-          <Detail label={t('orca.teamView.existingEdit.worktree')}>{member.worktreeBranch}</Detail>
+          <Detail label={t('orca.workerProject.label')}>
+            {member.projectLabel ? <span title={member.projectPath}>{member.projectLabel}</span> : member.projectPath}
+          </Detail>
+          <Detail label={t('orca.teamView.existingEdit.worktree')}>
+            {member.worktreeBranch ? <span title={member.worktreePath}>{member.worktreeBranch}</span> : null}
+          </Detail>
           <Detail label={t('orca.rolePill.deviceLabel')}>{deviceName}</Detail>
         </dl>
       </div>

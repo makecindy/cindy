@@ -128,6 +128,68 @@ it.each([
   ]);
 });
 
+const projectWorker: WorkerInfo = {
+  workerId: 'worker', leadSessionId: 'lead', sessionId: 'worker-session', role: 'developer', label: null,
+  agent: 'pi', model: 'provider/model', effort: null, status: 'idle', focused: false, idleSince: null,
+};
+
+it.each([
+  ['/projects/repo/.cindy-worktrees/review', '/projects/repo'],
+  ['/projects/repo/.cindy-worktrees/review/sub', '/projects/repo'],
+  ['/projects/repo/.xdt-worktrees/review/sub', '/projects/repo'],
+  ['/projects/repo/.worktrees/review/sub', '/projects/repo'],
+  ['/projects/repo/.claude/worktrees/review/sub', '/projects/repo'],
+  [String.raw`C:\projects\repo\.CLAUDE\WORKTREES\review\sub`, String.raw`C:\projects\repo`],
+])('shows the base project and the first checkout directory for %s', (workingDir, projectPath) => {
+  findById.mockReturnValue(null);
+  const { existingMembers } = snapshotWorkerTeamAppend('team', [{ ...projectWorker, workingDir }], null, t);
+  expect(existingMembers[0]).toMatchObject({
+    projectLabel: 'repo', projectPath, worktreePath: workingDir, worktreeBranch: 'review',
+  });
+});
+
+const worktrees = {
+  'worker-session': { baseRepo: '/projects/repo', path: '/checkouts/custom', branch: 'feature/live', name: 'custom' },
+};
+
+it('prefers local checkout metadata over cached projects and recorded branches', () => {
+  findById.mockReturnValue({ projectDir: '/projects/cached', workingDir: '/checkouts/custom/sub' });
+  const { existingMembers } = snapshotWorkerTeamAppend('team', [
+    { ...projectWorker, worktreeBranch: 'feature/recorded' },
+  ], null, t, worktrees);
+  expect(existingMembers[0]).toMatchObject({
+    projectLabel: 'repo', projectPath: '/projects/repo', worktreePath: '/checkouts/custom', worktreeBranch: 'feature/live',
+  });
+});
+
+it.each([false, true])('uses remote project metadata without reading the local checkout (cross-device: %s)', crossDevice => {
+  const workingDir = '/checkouts/.worktrees/checkout/sub';
+  const execution = { deviceId: 'worker-device', remoteSessionId: 'remote-worker', deviceName: null, reachable: true, workingDir };
+  getVisibleMergedRemoteSessions.mockReturnValue([{
+    id: crossDevice ? execution.remoteSessionId : projectWorker.sessionId,
+    deviceLinkDeviceId: crossDevice ? execution.deviceId : 'lead-device',
+    projectDir: '/projects/remote/.cindy-worktrees/checkout', workingDir: crossDevice ? '/cached/cwd' : workingDir,
+    orcaRemoteLead: { leadSessionId: 'lead' },
+  }]);
+  const worker = { ...projectWorker, worktreeBranch: 'feature/recorded', ...(crossDevice ? { executionDevice: execution } : {}) };
+  const { existingMembers } = snapshotWorkerTeamAppend('team', [worker], crossDevice ? null : 'lead-device', t, worktrees);
+  expect(existingMembers[0]).toMatchObject({
+    projectLabel: 'remote', projectPath: '/projects/remote', worktreePath: workingDir, worktreeBranch: 'feature/recorded',
+  });
+});
+
+it('keeps a dialogue directory intact even when its name matches a worktree path', () => {
+  const workingDir = '/data/task/.cindy-worktrees/dialogue/sub';
+  findById.mockImplementation(id => id === projectWorker.sessionId ? { workspaceKind: 'dialogue', workingDir } : null);
+  const { existingMembers } = snapshotWorkerTeamAppend('team', [
+    { ...projectWorker, worktreeBranch: 'feature/recorded' },
+  ], null, t, worktrees);
+  expect(existingMembers[0]).toMatchObject({
+    projectLabel: 'newChat.folderPicker.dialogue', projectPath: workingDir,
+    worktreeBranch: undefined, worktreePath: undefined,
+  });
+});
+
 it('compares Windows dialogue paths without casing or long path prefix differences', () => {
   const workerPath = 'c:/Users/demo/Lead/worker-project';
   const sessions = {

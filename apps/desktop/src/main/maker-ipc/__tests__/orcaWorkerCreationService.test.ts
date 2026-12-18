@@ -1543,6 +1543,7 @@ describe('OrcaWorkerCreationService', () => {
     expect(deps.addOrUpdateWorker).toHaveBeenCalledWith(expect.objectContaining({
       label: 'reviewer_1',
     }));
+    expect(vi.mocked(deps.addOrUpdateWorker).mock.calls[0]?.[0]).not.toHaveProperty('worktreeBranch');
   });
 
   it('allows only one full create lifecycle for concurrent case-insensitive labels', async () => {
@@ -3995,6 +3996,7 @@ describe('local Worker worktree ownership', () => {
     });
     expect(deps.createWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID, 'C:\\repo', 'detached-commit');
     expect(deps.getWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);
+    expect(vi.mocked(deps.addOrUpdateWorker).mock.calls[0]?.[0]).toMatchObject({ worktreeBranch: 'cindy/worker' });
   });
 
   it.each(['SSH', 'execution-device', 'dialogue', 'malformed'])('rejects %s worktree creation without probing or reserving', async kind => {

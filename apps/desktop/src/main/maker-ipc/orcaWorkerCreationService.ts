@@ -1968,6 +1968,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
             label: labelValue,
             role: roleValue,
             focused: false,
+            ...(ownedWorktree?.branch ? { worktreeBranch: ownedWorktree.branch } : {}),
           }, ...leaseArgs);
         } catch (err) {
           const lost = await abandonCreatedSession();
