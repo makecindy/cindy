@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
@@ -269,6 +270,20 @@ it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session
       for (const notify of listeners) notify({ sessionId: row.id, patch: { effort: 'high' } });
     });
     const searchJump = { kind: 'conversation-search', sessionId: row.id, messageId: message.id, messageClientId: message.clientId };
+    vi.stubGlobal('Request', class extends Request {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        const signal = init?.signal;
+        if (!signal) {
+          super(input, init);
+          return;
+        }
+        const controller = transferableAbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        super(input, { ...init, signal: controller.signal });
+      }
+    });
     await act(async () => { await router.navigate(url, { state: { searchJump } }); });
     if (errors.length) throw errors[0];
     expect(router.state.location.state?.searchJump).toBeUndefined();

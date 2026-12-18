@@ -6,37 +6,22 @@ import { recoveryFailure } from './handoverFailureCore.js';
 
 import { LEGAL_TERMS_VERSION } from '../shared/legalTermsVersion';
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
+import { createTermsStore } from './privacyTermsCore.js';
+export type { LegalTermsConsent } from './privacyTermsCore.js';
 
 const log = desktopMakerLogger.child('legal-terms-store');
-
-export interface LegalTermsConsent {
-  acceptedVersion: string | null;
-}
-
-const DEFAULTS: LegalTermsConsent = { acceptedVersion: null };
 
 function settingsFilePath(): string {
   return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'legal-terms-consent.json');
 }
 
-const store = createOverrideSettingsFile<LegalTermsConsent>({
-  filePath: settingsFilePath,
-  defaults: DEFAULTS,
-  normalize: (raw) => {
-    if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
-    const value = (raw as Record<string, unknown>).acceptedVersion;
-    return {
-      acceptedVersion: typeof value === 'string' && value.length > 0 && value.length <= 64 ? value : null,
-    };
-  },
-  log,
-  label: 'legal-terms',
-  maxBytes: 4096,
-  preserveUnreadableFile: true,
-});
+const store = createTermsStore(settingsFilePath, log);
 
 let acceptedThisSession: string | null = null;
+
+export function acknowledgeCurrentTerms(): void {
+  acceptedThisSession = LEGAL_TERMS_VERSION;
+}
 
 export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown' {
   settingsFilePath();

@@ -213,6 +213,7 @@ import {
 import { syncOpenAiMediaAfterCodexAuthChange } from './model-discovery/openai-media.js';
 import {
   desktopSessionStorage,
+  isCurrentCodexImport,
   readCodexHistoryHasProductPrompt,
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
@@ -1731,6 +1732,7 @@ export function getMaker(): Maker {
       closeCodexMcpSessionInstance,
       prepareCodexMcpToolCancellation,
       prepareCodexResumeSession: prepareCodexResumeSession,
+      isCurrentCodexImport: input => isCurrentCodexImport(getCodexHome(), input),
       resolveCodexThreadStorage: resolveCodexThreadStorage,
       getCodexServerCompactionPreference: () => readCodexCompactionState().value.serverEnabled,
       createCodexAuthTokenReader: (providerId) => {

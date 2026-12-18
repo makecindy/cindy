@@ -43,6 +43,32 @@ describe('Host event transport', () => {
     expect(h.events).toHaveLength(2);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
+
+  it('forwards form, model-picker and plugin-publisher host_prompt frames without advancing seq and rejects malformed prompts', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    h.frame({ type: 'host_prompt', channel: 'ghosts:form-request', payload: { requestId: 'form-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'ghosts:form-request', payload: { requestId: 'form-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { document: 'doc-1' } });
+    await tick();
+    expect(h.events).toHaveLength(7);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
   it('decodes split UTF-8, CRLF and multiline SSE data', () => {
     const got: unknown[] = [];
     const decode = createHostFrameDecoder(frame => got.push(frame));

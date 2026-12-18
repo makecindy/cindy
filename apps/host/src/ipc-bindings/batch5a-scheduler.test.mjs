@@ -351,7 +351,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     listProviders: async () => [],
     agents: () => [],
     bootstrapSession: unusable,
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: unusable }),
     logger: {},
     publish: event => { publishedEvents.push(event); },

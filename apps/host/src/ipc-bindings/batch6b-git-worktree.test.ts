@@ -293,6 +293,31 @@ test('current size shares the registered checkout cache with a local borrower', 
   assert.equal((await measure('session-idle', 'borrowed-from-archived')).body.result, null);
 });
 
+test('current size accepts a subproject of the registered repository and rejects other checkouts', { timeout: 15_000 }, async t => {
+  const { db, repo, linked, foreign, nested, outside, invoke } = await fixture(t);
+  const project = path.join(repo, 'apps', 'first');
+  fs.mkdirSync(project, { recursive: true });
+  const setProject = db.prepare("UPDATE sessions SET project_dir = ? WHERE id = 'session-a'");
+  const measure = async (dir: string) => {
+    setProject.run(dir);
+    const response = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'subproject' }]);
+    assert.equal(response.status, 200);
+    return response.body.result;
+  };
+  assert.ok((await measure(project))?.bytes > 0);
+  for (const dir of [
+    outside, path.join(repo, 'directory-alias'), nested, path.join(foreign, 'subdir'),
+    path.join(repo, 'missing'), path.join(repo, '.git', 'objects'), 'apps/first',
+  ]) {
+    assert.equal(await measure(dir), null, dir);
+  }
+  db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'").run(foreign);
+  assert.equal(await measure(project), null);
+  db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-a'").run(linked);
+  db.exec("UPDATE sessions SET remote_host_id = 'remote' WHERE id = 'session-a'");
+  assert.equal(await measure(project), null);
+});
+
 test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
   const { db, invoke } = await fixture(t);
   db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");

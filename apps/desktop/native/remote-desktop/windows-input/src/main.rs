@@ -7,6 +7,7 @@ use std::{
 };
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+mod clipboard;
 mod desktop;
 mod mute;
 mod editable;
@@ -210,6 +211,8 @@ fn main() {
         }
         Some("--privacy-screen-check") => return standby::run(true),
         Some("--privacy-screen") => return standby::run(false),
+        Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
+        Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");

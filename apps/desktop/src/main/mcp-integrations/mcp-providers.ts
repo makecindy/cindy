@@ -109,6 +109,7 @@ import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 
 import {
   createLiziMcpProviders,
+  createSendToSessionCreateBreaker,
   createSendToSessionCreateDeduplicator,
   isProviderSettingsWrite,
   resolveLiziMcpSessionContext,
@@ -135,6 +136,8 @@ import {
   createImOutboundMcpServer,
 } from './imOutboundMcpServer.js';
 import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
+import { readDesktopPeerInbox } from '../peer-inbox/peerInbox.desktop.js';
+import { createPeerOutbound } from '../peer-inbox/peerInboxOutboundCore.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
@@ -172,6 +175,7 @@ import {
   getHandoffProvisioningService,
   captureRemotePluginTaskOpener,
   isSessionInTurn,
+  listActiveHandoffSessionIds,
   getTaskActionInputState,
   getSessionInputProvenance,
   isActiveInputAccountScoped,
@@ -267,6 +271,8 @@ import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link'
 import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
 import { createDesktopTeammateManagementCallbacks } from './teammateManagement.js';
 
+import { readSessionDelegationDepth } from '../maker-ipc/sessionDelegationDepthCore.js';
+
 let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
 function getDesktopSendToSessionCreateDeduplicator() {
   if (!desktopSendToSessionCreateDeduplicator) {
@@ -275,6 +281,33 @@ function getDesktopSendToSessionCreateDeduplicator() {
     });
   }
   return desktopSendToSessionCreateDeduplicator;
+}
+
+let desktopSendToSessionCreateBreaker: ReturnType<typeof createSendToSessionCreateBreaker> | null = null;
+function getDesktopSendToSessionCreateBreaker() {
+  if (!desktopSendToSessionCreateBreaker) {
+    const breakerLogger = createLogger('mcp/cindy_helper:create-breaker');
+    desktopSendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+      getScopeKey: () => activeOwnerScopeKey(),
+      listActiveSessionIds: () => listActiveHandoffSessionIds(),
+      readDelegationDepth: (sessionId, maxHops) => {
+        const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
+        return readSessionDelegationDepth(db, sessionId, maxHops);
+      },
+      onCheckDegraded: (event) => breakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+      onTripped: (event) => {
+        breakerLogger.warn('send_to_session create circuit breaker tripped', {
+          reason: event.reason,
+          callerKey: event.callerKey,
+          current: event.current,
+          limit: event.limit,
+          isLocalTarget: event.isLocalTarget,
+          ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+        });
+      },
+    });
+  }
+  return desktopSendToSessionCreateBreaker;
 }
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
@@ -2154,6 +2187,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
       sendToSessionCreateDeduplicator: getDesktopSendToSessionCreateDeduplicator(),
+      sendToSessionCreateBreaker: getDesktopSendToSessionCreateBreaker(),
       sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
@@ -2176,6 +2210,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentDeviceId,
         silent,
         signal,
+        onLocalSessionAllocationChanged,
       }) => {
         if (signal?.aborted) {
           return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' };
@@ -2332,6 +2367,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(modelGroup !== undefined ? { modelGroup } : {}),
             ...(silent === true ? { silent: true } : {}),
             ...(signal ? { signal } : {}),
+            ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
           }, true, recordCreation ? (childId) => {
             finishCreation = beginTeammateTaskCreation(childId);
           } : undefined);
@@ -3119,11 +3155,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   });
 
   const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
+  const peerOutbound = createPeerOutbound(readDesktopPeerInbox);
   gated.push({
     name: 'cindy_im',
     capability: {
       title: 'IM Messaging',
-      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat): list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
       source: 'builtin',
     },
     isEnabled: () => true,
@@ -3133,6 +3170,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createImOutboundMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         adapter: desktopImOutboundAdapter,
+        peer: peerOutbound,
         authorizeCaller: createImOutboundCallerAuthorizer({
           getDb: tryGetDbClient,
           getActiveAccountScopeKey: activeOwnerScopeKey,

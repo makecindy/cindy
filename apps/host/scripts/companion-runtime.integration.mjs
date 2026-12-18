@@ -379,7 +379,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
-    quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
+    quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
     publish() {}, broadcastSessionPatched() {}, logger: log,
   });
   await scheduler.start({ maker, getDb: () => db.drizzle });

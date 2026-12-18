@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveWorktreeGitDirFast } from './conflictSnapshot.js';
+import { isRepositorySubdirectory } from './detectCwd.js';
 import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup.js';
 import type { WorktreeMeta } from './types.js';
 
@@ -22,9 +23,10 @@ function matchesAbsolutePath(directory: string | null | undefined, expected: str
     && path.relative(directory, expected) === '');
 }
 
-function matchesLocalSessionCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): boolean {
-  return matchesAbsolutePath(ref?.worktreePath, meta.path) && path.isAbsolute(meta.baseRepo)
-    && (!ref?.projectDir || matchesAbsolutePath(ref.projectDir, meta.baseRepo));
+async function matchesLocalSessionCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): Promise<boolean> {
+  if (!ref || !matchesAbsolutePath(ref.worktreePath, meta.path) || !path.isAbsolute(meta.baseRepo)) return false;
+  return !ref.projectDir || matchesAbsolutePath(ref.projectDir, meta.baseRepo)
+    || isRepositorySubdirectory(ref.projectDir, meta.baseRepo);
 }
 
 function matchesBorrowedCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): boolean {
@@ -53,7 +55,8 @@ export async function readSessionWorktreeSize(
   const own = entries.find(entry => entry.sessionId === sessionId);
   const meta = own ?? entries.find(entry => canRead(entry) && matchesBorrowedCheckout(ref, entry));
   if (!meta || !canRead(meta)) return null;
-  if (own && !matchesLocalSessionCheckout(ref, own)) return null;
+  if (own && !(await matchesLocalSessionCheckout(ref, own))) return null;
+  if (signal.aborted || !isCurrent() || owner !== getCurrentDbClientSnapshot()) return null;
 
   const readRegistration = () => {
     const current = readRegistry().find(entry => entry.sessionId === meta.sessionId);

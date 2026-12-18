@@ -44,7 +44,7 @@ async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, s
   }
 }
 
-type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers';
+type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers' | 'reactorsPage';
 type Projections = { [K in Projection]: (input: Input<K>, effects: RoomEffects) => Promise<Reply<K>> };
 export interface ChatRoomPorts {
   projections: Projections;
@@ -239,6 +239,10 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       }
       e.read();
       return { reactors: [...ids].map(project) };
+    },
+    async reactorsPage(i: Input<'reactorsPage'>) {
+      const e = effects('reactors-page', i, i.groupId);
+      return deliver(e, ports.projections.reactorsPage(i, e));
     },
     async react(i: Input<'react'>) {
       const e = effects('react', i, i.groupId);

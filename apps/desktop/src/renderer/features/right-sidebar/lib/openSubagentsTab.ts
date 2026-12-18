@@ -1,5 +1,8 @@
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { ensureSidebarTabWindowsStateReady, getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import { requestRevealSessionTab } from '../globalTabs';
 import { ensureSingletonTab, getBucket, patchTabState, setActiveTab } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -55,6 +58,10 @@ export async function openSubagentsTab(
     selectedProvider: null,
   });
 
+  const focusPopup = opts?.focusRunId && focusTab && revealSidebar && !isSidebarWindow() && !isSecondaryWindow()
+    ? window.electronAPI?.sidebarTabWindow?.focus
+    : undefined;
+  if (focusPopup) await ensureSidebarTabWindowsStateReady();
   if (await rerouteIfOwnershipMoved()) return;
 
   let bucket = getBucket(sessionId);
@@ -66,10 +73,17 @@ export async function openSubagentsTab(
     bucket = getBucket(sessionId);
   }
   if (opts?.focusRunId) {
+    const selection = { selectedRunId: opts.focusRunId, selectedProvider: opts.focusProvider };
+    if (focusPopup && getSidebarTabWindowsState()[tab.id]?.sessionId === sessionId) {
+      await focusPopup(tab.id, {
+        userInitiated: routeOptions.userInitiated,
+        statePatch: selection,
+      });
+      return;
+    }
     await patchTabState(sessionId, tab.id, (current) => ({
       ...(current && typeof current === 'object' ? (current as Record<string, unknown>) : {}),
-      selectedRunId: opts.focusRunId,
-      selectedProvider: opts.focusProvider,
+      ...selection,
     }));
     if (await rerouteIfOwnershipMoved()) return;
   }

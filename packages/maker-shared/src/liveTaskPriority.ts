@@ -108,9 +108,13 @@ export function taskInboxSignalsFromRank(
 export const INDEFINITE_SNOOZE_UNTIL = '9999-12-31T23:59:59.999Z';
 
 export function taskSnoozeUntil(task: TaskInboxState): number {
-  const until = Date.parse(task.snoozedUntil ?? '');
-  const at = Date.parse(task.snoozedAt ?? '');
-  const sent = Date.parse(task.userSendAt ?? '');
-  if (!Number.isFinite(until) || (Number.isFinite(at) && sent > at)) return 0;
-  return task.snoozedUntil === INDEFINITE_SNOOZE_UNTIL ? Infinity : until;
+  const rawUntil = task.snoozedUntil;
+  if (!rawUntil) return 0;
+  const until = rawUntil === INDEFINITE_SNOOZE_UNTIL ? Infinity : Date.parse(rawUntil);
+  if (until !== Infinity && !Number.isFinite(until)) return 0;
+  if (task.snoozedAt && task.userSendAt) {
+    const at = Date.parse(task.snoozedAt);
+    if (Number.isFinite(at) && Date.parse(task.userSendAt) > at) return 0;
+  }
+  return until;
 }
