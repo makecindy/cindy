@@ -529,7 +529,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
-      cancelWhileQueued?: AbortSignal; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+      cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -574,8 +574,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             transfer: { ...outboundPayload.transfer, retired },
           };
         }
-        const playbackDemand = !scoped && options?.diagnosticSource === 'mobile' && options.background === false
-          && isMediaPlaybackRead(tagged);
+        const playbackDemand = !scoped && options?.diagnosticSource === 'mobile' && isMediaPlaybackRead(tagged)
+          && (options.background === false || (options.background === undefined && options.playbackDemand?.()));
         const backgroundLane = (fileBlock && !playbackDemand) || isRemoteAgentUploadChunk(tagged);
         const raw = await this.request(
           dst,

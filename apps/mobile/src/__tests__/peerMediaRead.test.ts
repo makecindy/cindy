@@ -222,3 +222,28 @@ it('keeps download cache fills in the background without prefetching or cancelli
     expect(fetch.mock.calls[1][1].aborted).toBe(false);
   } finally { read.close(); off(); }
 });
+
+it.each(['ahead', 'download'])('promotes a queued %s block without a second fetch', async mode => {
+  const { first, reply } = sample();
+  const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+  const offset = mode === 'ahead' ? HEAD + BLOCK : HEAD;
+  let deliver!: () => void;
+  const pending = new Promise<void>(done => { deliver = done; });
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange, _signal: AbortSignal, _background?: boolean,
+    _dispatched?: () => void, _demand?: () => boolean) => {
+    if (start === offset) await pending;
+    return reply(start, end);
+  });
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  const download = mode === 'download' ? read(offset, offset + BLOCK - 1, undefined, undefined, true) : undefined;
+  if (!download) await read(HEAD, HEAD + BLOCK - 1);
+  const called = fetch.mock.calls.find(([r]) => r.start === offset)!;
+  const before = called[4]?.();
+  const playback = read(offset, offset + 10);
+  const promoted = called[4]?.();
+  deliver();
+  await Promise.all([download, playback]);
+  read.close(); uninstall();
+  expect(fetch.mock.calls.filter(([r]) => r.start === offset)).toHaveLength(1);
+  expect([before, promoted]).toEqual([false, true]);
+});

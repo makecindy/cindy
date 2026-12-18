@@ -25,11 +25,11 @@ function decodeBlock(result: DeviceFileResult, offset: number, length: number) {
   return bytes;
 }
 
-type Block = { controller: AbortController; bytes: Promise<Uint8Array | null>; readers: number };
+type Block = { demand(): void; controller: AbortController; bytes: Promise<Uint8Array | null>; readers: number };
 
 export function createPlaybackReader(
   device: string, prepared: DeviceFileResult, trace: number,
-  current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal, background?: boolean, dispatched?: () => void) => Promise<DeviceFileResult>,
+  current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal, background?: boolean, dispatched?: () => void, demand?: () => boolean) => Promise<DeviceFileResult>,
   cache?: VideoRangeCache, cachedPrefix?: Uint8Array,
 ): FastMediaRead | undefined {
   const { version, size } = prepared;
@@ -50,7 +50,11 @@ export function createPlaybackReader(
   };
   const load = (start: number, purpose: 'play' | 'ahead' | 'download', probe = false) => {
     const existing = blocks.get(start);
-    if (existing) return existing;
+    if (existing) {
+      if (purpose === 'play') existing.demand();
+      return existing;
+    }
+    let demanded = purpose === 'play';
     const controller = new AbortController();
     const end = Math.min(start + BLOCK, size) - 1;
     const sample = window;
@@ -64,7 +68,8 @@ export function createPlaybackReader(
     const request = () => {
       check(controller.signal);
       const started = Date.now();
-      return fetch({ start, end, version }, controller.signal, background, dispatched).then(result => {
+      return fetch({ start, end, version }, controller.signal, background, dispatched,
+        background ? () => demanded : undefined).then(result => {
         check(controller.signal);
         if (result.size !== size || result.version !== version || result.playbackPreview !== prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
         if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
@@ -94,7 +99,7 @@ export function createPlaybackReader(
     };
     const local = hit ? Promise.resolve(hit) : cache?.read(start, end);
     const bytes = local ? local.catch(request) : request();
-    const entry = { bytes, controller, readers: 0 };
+    const entry = { bytes, controller, readers: 0, demand: () => { demanded = true; } };
     blocks.set(start, entry);
     void bytes.catch(() => {
       if (blocks.get(start) !== entry) return;

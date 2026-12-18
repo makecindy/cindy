@@ -119,8 +119,10 @@ it('cancels a hidden pending play and requires a fresh tap when the row returns'
   expect(h.player).toMatchObject({ autoPlay: true, nativeControls: true });
 });
 it('rejects a non-video response and previews direct video without remote file access', async () => {
-  const resolve = vi.fn().mockResolvedValue({ ...result, mimeType: 'text/html', previewable: false });
+  const closeUnusedStream = vi.fn();
+  const resolve = vi.fn().mockResolvedValue({ ...result, mimeType: 'text/html', previewable: false, closeUnusedStream });
   await act(async () => render(resolve));
+  expect(closeUnusedStream).toHaveBeenCalledOnce();
   expect(container.querySelector('video')).toBeNull();
   await click(); expect(onOpen).toHaveBeenCalledOnce();
   act(() => root.render(null));
@@ -249,4 +251,28 @@ it('opens the attachment gallery from a dedicated button without starting inline
   await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="message.inlineVideoPreview"]')!.click());
   expect(onOpen).toHaveBeenCalledOnce();
   expect(h.player.autoPlay).toBe(false);
+});
+
+it.each(['focus', 'background'])('retries a failed inactive preview once on return from %s', async mode => {
+  h.platform = 'ios';
+  const release = vi.fn();
+  const resolve = vi.fn().mockResolvedValueOnce({ ...result, url: 'http://127.0.0.1/preview',
+    playbackPreview: 'mobile', isAvailable: () => true, protectLocalFile: () => release }).mockResolvedValue(result);
+  const activate = (active: boolean) => {
+    if (mode === 'background') h.state!(active ? 'active' : 'background');
+    else { h.focused = active; render(resolve); }
+  };
+  await act(async () => render(resolve));
+  await click();
+  await act(async () => activate(false));
+  await act(async () => h.player.onError());
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  await act(async () => activate(true));
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][0].adaptivePlayback).toBeUndefined();
+  expect(resolve.mock.calls[1][1].front).toBe(true);
+  expect(h.player).toMatchObject({ url: result.url, autoPlay: true });
+  await act(async () => h.player.onError());
+  expect(resolve).toHaveBeenCalledTimes(2);
 });

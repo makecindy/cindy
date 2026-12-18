@@ -54,6 +54,7 @@ export interface MobileResolvedRemoteMedia {
   playbackPreview?: 'mobile' | 'compact';
   isAvailable?(): boolean;
   closeUnusedStream?(): void;
+  takeStream?(): MobileResolvedRemoteMedia;
   protectLocalFile?(): () => void;
   url: string;
   ossKey: string;
@@ -272,24 +273,50 @@ export async function resolveMobileRemoteMedia(
   const playback = peerMediaPlayback(fetched);
   if (playback) {
     let consumers = 0;
-    return {
-    ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
-    url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
-    previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-    isAvailable: () => playback.isOpen(),
-    closeUnusedStream: () => { if (consumers === 0) void playback.close(); },
-    protectLocalFile: () => {
-      const releaseIdleProtection = playback.retain?.();
-      consumers++;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        releaseIdleProtection?.();
-        if (--consumers === 0) void playback.close();
-      };
-    },
-  };
+    let closed = false;
+    const closeIfIdle = () => {
+      if (consumers || closed) return;
+      closed = true;
+      void playback.close();
+    };
+    const source: MobileResolvedRemoteMedia = {
+      ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
+      url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
+      previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      isAvailable: () => !closed && playback.isOpen(),
+      closeUnusedStream: closeIfIdle,
+      protectLocalFile: () => {
+        const releaseIdleProtection = playback.retain?.();
+        consumers++;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          releaseIdleProtection?.();
+          consumers--;
+          closeIfIdle();
+        };
+      },
+      takeStream: () => {
+        consumers++;
+        let pending = true;
+        const finish = () => {
+          if (!pending) return;
+          pending = false;
+          consumers--;
+          closeIfIdle();
+        };
+        return {
+          ...source,
+          closeUnusedStream: finish,
+          protectLocalFile: () => {
+            try { return source.protectLocalFile!(); }
+            finally { finish(); }
+          },
+        };
+      },
+    };
+    return source;
   }
   const local = peerMediaUri(fetched);
   if (local)

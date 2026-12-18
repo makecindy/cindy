@@ -983,3 +983,28 @@ it('sends only an explicitly demanded mobile playback interval outside the backg
     .toEqual(['normal', 'background', 'background', 'background']);
   links.stop();
 });
+
+it('rechecks playback demand on admission and never resends a previously dispatched block', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  let demand = false;
+  const pending = Array.from({ length: 7 }, (_, index) =>
+    links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: index, end: index, version: 'a'.repeat(64) },
+    }] }, 30_000, { diagnosticSource: 'mobile', playbackDemand: () => demand, noResultCache: true }));
+  expect(spy).toHaveBeenCalledTimes(6);
+  demand = true;
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual([...Array(6).fill('background'), 'normal']);
+  links.stop();
+});

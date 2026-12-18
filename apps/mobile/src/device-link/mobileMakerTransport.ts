@@ -1195,13 +1195,13 @@ export function createMobileMakerTransport({
               if ((playbackBase64 !== undefined || prefix) && !isScopedPeer(deviceId)) {
                 const { createPlaybackReader } = await import("./peerMediaRead");
                 if (!current()) throw new Error('FILE_PEER_CANCELLED');
-                reader = createPlaybackReader(deviceId, metadata, trace, current, (playbackRange, signal, background, dispatched) =>
+                reader = createPlaybackReader(deviceId, metadata, trace, current, (playbackRange, signal, background, dispatched, playbackDemand) =>
                   invoke<DeviceFileResult>(deviceId, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{
                     url, prepareOnly: true, metadataOnly: true, playbackRange,
                     ...(metadata.playbackPreview ? { playbackPreview: metadata.playbackPreview } : {}),
                     ...(videoCompat ? { videoCompat } : {}),
                   }], {
-                    cancelWhileQueued: signal, noResultCache: true, ...(background === false ? { background: false } : {}),
+                    cancelWhileQueued: signal, noResultCache: true, playbackDemand, ...(background === false ? { background: false } : {}),
                     preSend: () => { if (!current()) throw new Error('FILE_PEER_CANCELLED'); dispatched?.(); },
                   }), ranges, prefix);
               }

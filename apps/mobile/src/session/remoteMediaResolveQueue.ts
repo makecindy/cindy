@@ -162,7 +162,7 @@ export function createRemoteMediaResolveQueue(
     entries.delete(key);
     for (const waiter of entry.waiters) {
       detachWaiter(entry, waiter);
-      if (result) waiter.resolve(result);
+      if (result) waiter.resolve(!waiter.signal?.aborted && result.takeStream ? result.takeStream() : result);
       else waiter.reject(err);
     }
     entry.waiters.length = 0;
@@ -305,7 +305,7 @@ export function createRemoteMediaResolveQueue(
     if (cached && !opts.forceRefresh && isFresh(cached, now())) {
       touchCacheEntry(key, cached);
       if (imageOpen) imageOpen.details.cache = 'memory';
-      return Promise.resolve(cached);
+      return Promise.resolve(cached.takeStream?.() ?? cached);
     }
     const existing = entries.get(key);
     const preview = opts.cachedOnly && media.kind === 'image' && media.thumbnail && !opts.forceRefresh;

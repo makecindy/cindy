@@ -56,7 +56,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     if (!active || (covered && !source)) {
       pending.current?.abort(); pending.current = null; setLoading(false);
       if (!source || started || streaming.current) timing.current?.record('left');
-      if (!source) setStarted(false);
+      if (!source && !original.current) setStarted(false);
       if (streaming.current && !started) {
         releaseSource.current?.();
         releaseSource.current = undefined;
@@ -96,9 +96,12 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
             onQueued: moveToFront => { if (!controller.signal.aborted) promote.current = moveToFront; } },
         );
         if (controller.signal.aborted) { media.closeUnusedStream?.(); return; }
+        if (!media.previewable || !media.mimeType.startsWith('video/')) {
+          media.closeUnusedStream?.();
+          throw new Error('Not video');
+        }
         adapted = !!media.playbackPreview;
         streaming.current = !!media.isAvailable;
-        if (!media.previewable || !media.mimeType.startsWith('video/')) throw new Error('Not video');
         next = media.url;
         nextMime = media.mimeType;
         protectLocalFile = media.protectLocalFile;
@@ -118,7 +121,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     }
   }, [label, resolve, url]);
   const switchToOriginal = () => {
-    if (!active || pending.current) return;
+    if (original.current || pending.current) return;
     original.current = true;
     setFullscreen(false);
     timing.current?.record('left');
@@ -127,7 +130,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     streaming.current = false;
     setSource(null);
     setPreview(false);
-    void prepare(started);
+    if (active && !covered) void prepare(started);
   };
   const resolveOriginal = useCallback(async (signal: AbortSignal) => {
     if (!resolve) throw new Error('REMOTE_MEDIA_UNAVAILABLE');
@@ -140,8 +143,8 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   }, [resolve, url]);
   const canPreparePreview = isDirectPreviewableMediaUrl(url) || /^(?:cindy-(?:remote-)?media|xdt-video):\/\//i.test(url);
   useEffect(() => {
-    if (active && !covered && canPreparePreview && !source && !failed) void prepare();
-  }, [active, covered, canPreparePreview, source, failed, prepare]);
+    if (active && !covered && (canPreparePreview || (original.current && started)) && !source && !failed) void prepare(started);
+  }, [active, covered, canPreparePreview, source, failed, prepare, started]);
   const ratio = videoSize ? videoSize.width / videoSize.height : 16 / 9;
   const previewWidth = Math.min(width, 480);
   const height = Math.min(previewWidth / ratio, previewWidth * 4 / 3);
@@ -156,7 +159,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         onError={() => {
           setFullscreen(false);
           timing.current?.record('failed');
-          if (preview && active) { switchToOriginal(); return; }
+          if (preview) { switchToOriginal(); return; }
           releaseSource.current?.();
           releaseSource.current = undefined;
           setSource(null);
