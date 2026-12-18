@@ -75,6 +75,16 @@ describe('WorktreeRestoreBanner', () => {
     cleanup();
   });
 
+  it('explains how to retry a blocked message when the worktree is gone', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    const view = mountBanner();
+    await expectNoBannerAfterStatusCheck(1);
+    view.rerender(banner('s1', undefined, true, 'blocked'));
+    expect(await screen.findByText('chat.worktreeRestoreBanner.textGone|bold-hertz')).toBeTruthy();
+    expect(screen.queryByText('chat.worktreeRestoreBanner.restoreAction')).toBeNull();
+    expect(mocks.restoreForSession).not.toHaveBeenCalled();
+  });
+
   it('queries and restores on the device that owns the session', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(RECYCLED).mockResolvedValueOnce({ ok: true });
     Object.assign(window.electronAPI, { deviceLink: { invoke } });

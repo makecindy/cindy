@@ -19177,6 +19177,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+      "textGone": "worktree「{{name}}」を自動で復元できません。元の場所に元の worktree を復元してから、キュー内のメッセージを再送してください。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このタスクの worktree「{{name}}」には未適用の変更スナップショットがあります。",
       "restoreAction": "worktree を復元",

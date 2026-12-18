@@ -19440,6 +19440,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
+      "textGone": "No se pudo restaurar el worktree «{{name}}» automáticamente. Restaura el worktree original en la misma ruta y vuelve a intentar enviar el mensaje en cola.",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
       "textPendingSnapshot": "El worktree «{{name}}» de esta tarea tiene una instantánea de cambios sin aplicar.",
       "restoreAction": "Restaurar worktree",

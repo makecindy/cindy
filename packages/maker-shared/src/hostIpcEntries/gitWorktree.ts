@@ -226,6 +226,17 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
       object({ state: choice('gone'), worktreePath: absolutePath }),
     ],
   } },
+  { ...read, channel: 'worktree:restore-status:v2', params: [sessionId], result: {
+    type: 'oneOf', variants: [
+      object({ state: choice('no-worktree') }),
+      object({ state: choice('present'), worktreePath: absolutePath, hasSnapshot: optional(boolean) }),
+      object({
+        state: choice('restorable'), worktreePath: absolutePath, hasSnapshot: boolean,
+        autoRestoreFailed: optional(boolean), autoRestoreFailureReason: optional(choice('in-use')),
+      }),
+      object({ state: choice('gone'), worktreePath: absolutePath }),
+    ],
+  } },
   { ...read, channel: 'worktree:storage-overview', params: [], result: storageOverview },
   { ...read, channel: 'worktree:storage-overview:v2', params: [boolean, optional(boolean)], result: object({ ...storageOverview.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:storage-overview:v3', params: [boolean, optional(boolean), optional(bounded(64)), optional(nullable(absolutePath)), optional(worktreeStoragePage)], result: object({ ...storageOverview.properties, repos: array(object({ ...repoStorageOverview.properties, nextCursor: optional(text), retryLater: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) })), sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },

@@ -19176,6 +19176,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+      "textGone": "無法自動還原 worktree「{{name}}」。請將原 worktree 還原至原路徑，再重試佇列中的訊息。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
       "restoreAction": "恢復 worktree",
