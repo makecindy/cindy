@@ -19114,6 +19114,7 @@
       "gatewayProxyTokenInvalid": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Klicke auf „Erneut versuchen“. Falls es erneut passiert, melde dich ab und wieder an",
       "gatewayProxyTokenInvalidNoRetry": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Falls es erneut passiert, melde dich ab und wieder an",
       "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+      "claudeRefusalFallbackUnavailable": "Eine Sicherheitsrichtlinie hat die Antwort des ursprünglichen Modells blockiert. Beim erneuten Versuch mit Claude Code war das Ersatzmodell bei diesem Anbieter nicht verfügbar.",
       "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "switchModelAndRetry": "Modell wechseln & wiederholen",
       "switchModelAndRetryTitle": "Anderes Modell wählen und diesen Zug wiederholen",

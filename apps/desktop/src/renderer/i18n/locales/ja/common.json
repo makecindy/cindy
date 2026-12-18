@@ -19046,6 +19046,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI の認証情報が無効になりました。「再試行」をクリックしてください。繰り返す場合はサインアウトしてから再ログインしてください",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI の認証情報が無効になりました。繰り返す場合はサインアウトしてから再ログインしてください",
       "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
+      "claudeRefusalFallbackUnavailable": "安全ポリシーにより元のモデルの回答がブロックされました。Claude Code が再試行しましたが、このプロバイダーでは代替モデルを利用できませんでした。",
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",

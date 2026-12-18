@@ -19149,6 +19149,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI credentials are no longer valid. Click Retry. If it happens again, sign out and sign back in.",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI credentials are no longer valid. If it happens again, sign out and sign back in.",
       "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
+      "claudeRefusalFallbackUnavailable": "A safety policy blocked the original model’s reply. Claude Code retried, but the fallback model was unavailable from this provider.",
       "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "switchModelAndRetry": "Switch model & retry",
       "switchModelAndRetryTitle": "Choose another model and retry this turn",
