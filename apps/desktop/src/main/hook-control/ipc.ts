@@ -27,6 +27,7 @@ import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
 import { SlackUploadAuthorizer } from './slackUploadConsent.js';
 import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import { setOrgImLaneSource } from '../cindy-brain/orgImHostRequestCore.js';
 import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
@@ -1033,6 +1034,7 @@ export function registerHookControlIpc(): void {
   if (isHostClientMode()) return;
   setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
     ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
+  setOrgImLaneSource('wecom', () => manager && hookControlAvailable() ? manager.snapshot().wecom : null);
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {

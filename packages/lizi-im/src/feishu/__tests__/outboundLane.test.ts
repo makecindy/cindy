@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 const larkMocks = vi.hoisted(() => {
   const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[]; has_more?: boolean } }>>(async () => ({ code: 0 }));

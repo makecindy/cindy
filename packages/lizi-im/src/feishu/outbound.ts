@@ -8,7 +8,8 @@ import { open as openFile, type FileHandle } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
@@ -359,25 +360,27 @@ export function getAccountEpoch(): number {
 }
 
 export function bindClient(c: BotCredentials): void {
+  const sdk = getFeishuSdk();
+  if (!sdk) throw new Error('[feishu/outbound] SDK not loaded');
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
   const scope = getScope();
   const redact = scope.redactRestErrors;
   const createHttp = () => createFeishuRestHttp(
-    Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+    sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
     { redactRestErrors: redact, requestGuard: scope.requestGuard },
   );
-  const rest = createFeishuTenantRest(createHttp, async () => {
+  const rest = createFeishuTenantRest(sdk, createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
     return S().client === client ? token : undefined;
   });
-  const client = new Lark.Client({
+  const client = new sdk.Client({
     ...rest,
     appId: c.appId,
     appSecret: c.appSecret,
-    domain: c.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: c.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(redact && { logger: getLog() }),
   });
   S().client = client;

@@ -3025,6 +3025,76 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
   });
 
+  it('warns on a buffered Telegram upload after reconnect to a legacy server without persisting its bytes or token', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const upload = vi.fn(async () => '12345678-1234-1234-1234-123456789abc');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    await fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4');
+    expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
+    c.setOnline(false);
+    d.onDisconnected('conn-1');
+    fr.finish({ finalText: 'done', attachments: [
+      { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: await upload() },
+    ] });
+    await tick();
+    expect(terminalLedger.records[0]?.turnEnd?.attachments).toBeUndefined();
+    c.setOnline(true);
+    d.onConnected('conn-1', c.send, []);
+    expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
+  it.each([true, false])('replays pending Telegram delivery once with usable attachments after losing upload support (ACK %s)', async (ack) => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const poster = { name: 'poster.png', mimeType: 'image/png', dataBase64: 'YWJj' };
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY, 'telegram-upload-v1'], async () => id);
+      d.handleDispatch('conn-1', telegramDispatch(), c.send);
+      await tick();
+      fr.finish({ finalText: 'done', attachments: [
+        poster, { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: id },
+      ] });
+      await tick();
+      expect(c.last('turn.end')?.payload.attachments).toHaveLength(2);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+      expect(c.ofType('turn.end')).toHaveLength(2);
+      const replay = c.last('turn.end')?.payload;
+      expect(replay?.attachments).toEqual([poster]);
+      expect(replay?.finalText).toContain('done');
+      expect(replay?.finalText).toContain('demo.mp4');
+      expect(replay?.finalText).not.toContain('poster.png');
+      expect(terminalLedger.records[0]?.delivery).toBe(ack ? 'pending' : 'sent');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    const stale = vi.fn(async () => 'stale');
+    const fresh = vi.fn(async () => 'fresh');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    expect(stale).not.toHaveBeenCalled();
+    d.onDisconnected('conn-1');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
+  });
+
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
     const terminalLedger = memoryTerminalLedger();
     const firstRunner = fakeRunner();

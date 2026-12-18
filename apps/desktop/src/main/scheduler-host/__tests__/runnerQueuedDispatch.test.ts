@@ -38,9 +38,10 @@ import type { ProviderView } from '@cindy/model-providers';
 import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
   resolveScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
 } from '../../maker-ipc/scheduledModelSelection';
-import { createScheduledSessionBootstrap } from '../../maker-ipc/scheduledSessionBootstrap';
+import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
@@ -1279,6 +1280,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it.each([
     { effort: 'high' as const },
     { fastMode: false },
+    { fastMode: true },
+    { fastMode: 'ultrafast' as const },
   ])('refreshes inherited queued axes after settling the owner route: %j', async (override) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     h.setModel.mockImplementation(async (model: string) => { Object.assign(h.session, { model }); });
@@ -1290,7 +1293,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaFastMode: false,
       availableModels: [{ id: 'owner-new-model', efforts: ['low', 'high'], defaultEffort: 'low' }],
       prepareModelPreferences: vi.fn(async (_id: string, hasOverride: boolean) => {
-        expect(hasOverride).toBe(true);
+        expect(hasOverride).toBe(override.fastMode !== false);
         opts.metaModel = 'owner-new-model';
         opts.metaFastMode = true;
         Object.assign(h.session, { model: 'owner-new-model' });
@@ -1307,7 +1310,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
     expect(h.setModel).toHaveBeenLastCalledWith('owner-new-model', { providerId: 'owner-new-source' });
-    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode ?? true);
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode === 'ultrafast' ? 'ultrafast' : true);
     if (override.effort) expect(h.setEffort).toHaveBeenLastCalledWith(override.effort);
     expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
   });
@@ -3521,9 +3524,73 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await queue.accept();
     expect(transaction).toHaveBeenCalledWith(SESSION_ID, 'new-model', 'byom-b',
       { model: 'old-model', providerId: 'byom-a' },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true, scheduledQueuePreparation: true,
+        routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it.each([
+    ['switch-failed', 'model switch failed'],
+    ['superseded', 'the selection was superseded'],
+    ['context-window-confirmation', 'the context window change requires confirmation'],
+  ] as const)('keeps the queued Pi preparation diagnostic for %s and rejects dispatch', async (reason, message) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'pi', model: 'old-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    const queue = createQueueHarness({ busy: true });
+    const model = 'alias.gsk_' + 'X'.repeat(52);
+    const providerId = 'alias.xai-' + 'X'.repeat(80);
+    const transaction = vi.fn(async () => {
+      if (reason === 'switch-failed') throw new Error('Upstream abort: https://example.invalid/?token=fixture-secret');
+      throw new ScheduledModelSelectionApplyError({ model, providerId }, reason);
+    });
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'old-model', applyPiModelSelectionUnderLock: transaction,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi', model, providerId }), createFireContext())
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    const diagnostic = `Scheduled model selection could not be applied (model: [redacted], source: [redacted]; reason: ${message})`;
+    const error = await fire;
+    expect(error).toBeInstanceOf(ScheduledModelSelectionApplyError);
+    expect(error).toHaveProperty('message', diagnostic);
+    expect(error).not.toHaveProperty('cause');
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, { scheduleId: 'schedule-hb', runId: 'run-q1' });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('fixture-secret');
+  });
+
+  it.each([
+    ['Pi', 'profile hold', new (class extends ScheduledFireDeferredError {})('profile held')],
+    ['Pi', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Pi', 'queue cancelled', new AcceptedCallbackDispatchCancelled('queue cancelled')],
+    ['Pi', 'abort', new DOMException('aborted', 'AbortError')],
+    ['Codex', 'profile hold', new ScheduledFireDeferredError('profile held')],
+    ['Codex', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Codex', 'abort', new DOMException('aborted', 'AbortError')],
+  ] as const)('preserves %s queued routing control error for %s', async (engine, _reason, controlError) => {
+    const agentKind = engine === 'Pi' ? 'pi' : 'codex';
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind, model: 'old-model' });
+    h.setModel.mockRejectedValue(controlError);
+    mocks.getSessionProvider.mockReturnValue('openai');
+    const queue = createQueueHarness({ busy: true });
+    const transaction = vi.fn(async () => { throw controlError; });
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'old-model', applyPiModelSelectionUnderLock: transaction,
+    });
+    const outcome = runner.fire(heartbeatSchedule({
+      agentKind, model: 'new-model', providerId: 'openai',
+    }), createFireContext()).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    expect(await outcome).toBe(controlError);
+    expect(agentKind === 'pi' ? transaction : h.setModel).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Scheduled model selection could not be applied');
   });
 
   it('cancels queued acceptance when the final route check requests deferral', async () => {
@@ -3672,7 +3739,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await queue.accept();
 
     await expect(firePromise).rejects.toThrow(
-      'set_model rejected',
+      'Scheduled model selection could not be applied (model: gpt-5.6-sol, source: byom-a; reason: model switch failed)',
     );
     expect(harness.session.abort).not.toHaveBeenCalled();
     expect(harness.send).not.toHaveBeenCalled();
@@ -4097,29 +4164,37 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(moved.setModel).not.toHaveBeenCalled();
   });
 
-  it('一次性排队派发:本轮的模型应用失败就不发出去(不按会话当前模型跑)', async () => {
+  it.each(['gpt-6.2-astra', 'meta/llama-4-405b'])('一次性排队派发:本轮的模型应用失败就不发出去 (%s)', async (model) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
-    h.setModel.mockRejectedValue(new Error('model unavailable'));
+    h.setModel.mockRejectedValue(new Error('Upstream abort: https://example.invalid/?token=fixture-secret'));
+    mocks.getSessionProvider.mockReturnValue('openai');
     const queue = createQueueHarness({ busy: true });
-    const { runner } = createRunnerHarness(h.session, queue.deps, {
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
       acquirePendingAgentSwitch: async () => {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
       },
-      availableModels: [{ id: 'gpt-6.2-astra', efforts: ['high'], defaultEffort: null }],
+      availableModels: [{ id: model, efforts: ['high'], defaultEffort: null }],
     });
     const firePromise = runner.fire(
       heartbeatSchedule({
         recurring: false,
         agentKind: 'codex',
         modelAgentKind: 'codex',
-        model: 'gpt-6.2-astra',
+        model,
+        providerId: 'openai',
       }),
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
-    await expect(firePromise).rejects.toThrow(/model selection could not be applied/i);
+    const diagnostic = `Scheduled model selection could not be applied (model: ${model}, source: openai; reason: model switch failed)`;
+    await expect(firePromise).rejects.toThrow(diagnostic);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, {
+      scheduleId: 'schedule-hb', runId: 'run-q1',
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('fixture-secret');
   });
 
   it('一次性触发:租约被拒后会话空闲下来时重新取租约,按本轮解析出的路由直发', async () => {

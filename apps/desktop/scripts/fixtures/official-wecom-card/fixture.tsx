@@ -73,6 +73,7 @@ function view(kind: string): SlackHookView {
 }
 
 void mountPage({
+  route: '/settings?tab=im-bot',
   host: (ctx) => ({
     hookControl: {
       get: async () => ({ hook: view(String(ctx.data.kind)) }),

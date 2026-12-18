@@ -549,6 +549,7 @@ describe('shared Home drawer host', () => {
     const render = (persistent: boolean) => root.render(<SessionListDrawer {...props}
       persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />);
     await act(async () => render(false));
+    await act(async () => native.modalOnShow?.());
     await act(async () => render(true));
     const dock = native.dock!;
     await act(async () => render(false));
@@ -946,17 +947,51 @@ describe('shared Home drawer host', () => {
     await act(async () => vi.runAllTimers());
     expect(props.onClosed).toHaveBeenCalledOnce();
   });
-  it('closes a floating modal immediately when cancelled before onShow fires', async () => {
+  it('holds the floating modal visible until onShow when cancelled early, then dismisses cleanly', async () => {
     native.reduceMotion = false;
-    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} aboveSystemBar />);
+    const onModalDismissed = vi.fn();
+    const render = (open: boolean) => root.render(
+      <SessionListDrawer {...props} open={open} aboveSystemBar onModalDismissed={onModalDismissed} />,
+    );
     await act(async () => render(true));
     expect(native.modalVisible).toBe(true);
     await act(async () => render(false));
-    expect(native.modalVisible).toBe(false);
+    expect(native.modalVisible).toBe(true);
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
     expect(props.onClosed).toHaveBeenCalledOnce();
+    expect(onModalDismissed).not.toHaveBeenCalled();
+    await act(async () => native.modalOnShow?.());
+    expect(native.modalVisible).toBe(false);
+    expect(onModalDismissed).not.toHaveBeenCalled();
+    await act(async () => native.modalOnDismiss?.());
+    expect(onModalDismissed).toHaveBeenCalledOnce();
   });
-  it('keeps close animation intact when a stale onDismiss arrives after a rapid reopen', async () => {
+  it('recovers via show-timeout and dismiss-timeout if native callbacks never arrive after an early cancel', async () => {
+    native.reduceMotion = false;
+    const onModalDismissed = vi.fn();
+    const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+    const render = (open: boolean) => root.render(
+      <SessionListDrawer {...props} open={open} aboveSystemBar onModalDismissed={onModalDismissed} />,
+    );
+    try {
+      await act(async () => render(true));
+      await act(async () => render(false));
+      expect(native.modalVisible).toBe(true);
+      await act(async () => vi.advanceTimersByTime(600));
+      expect(native.modalVisible).toBe(false);
+      expect(onModalDismissed).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTime(600));
+      expect(onModalDismissed).toHaveBeenCalledOnce();
+      const events = logs
+        .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'task drawer modal')
+        .map(entry => (entry.args[1] as { event?: string })?.event);
+      expect(events).toEqual(['present', 'show-timeout', 'hide', 'dismiss-timeout']);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+  it('waits for onDismiss before re-presenting on rapid reopen and ignores stale onDismiss once presented', async () => {
     native.reduceMotion = false;
     const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} aboveSystemBar />);
     await act(async () => render(true));
@@ -965,6 +1000,8 @@ describe('shared Home drawer host', () => {
     await act(async () => vi.advanceTimersByTime(motionDuration.exit));
     expect(native.modalVisible).toBe(false);
     await act(async () => render(true));
+    expect(native.modalVisible).toBe(false);
+    await act(async () => native.modalOnDismiss?.());
     expect(native.modalVisible).toBe(true);
     await act(async () => native.modalOnShow?.());
     await act(async () => native.modalOnDismiss?.());
@@ -972,6 +1009,33 @@ describe('shared Home drawer host', () => {
     await act(async () => render(false));
     expect(native.modalVisible).toBe(true);
     expect(native.timings.some(timing => timing.to === 0)).toBe(true);
+  });
+  it('re-presents via dismiss-timeout if onDismiss is dropped during a rapid reopen', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} aboveSystemBar />);
+    await act(async () => render(true));
+    await act(async () => native.modalOnShow?.());
+    await act(async () => render(false));
+    await act(async () => vi.advanceTimersByTime(motionDuration.exit));
+    expect(native.modalVisible).toBe(false);
+    await act(async () => render(true));
+    expect(native.modalVisible).toBe(false);
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(native.modalVisible).toBe(true);
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
+  });
+  it('holds rotation handoff Modal until onShow arrives when dock completes before onShow', async () => {
+    native.handoffAvailable = true;
+    const render = (persistent: boolean) => root.render(<SessionListDrawer {...props}
+      persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />);
+    await act(async () => render(false));
+    expect(native.modalVisible).toBe(true);
+    await act(async () => render(true));
+    await act(async () => native.dock!());
+    expect(native.modalVisible).toBe(true);
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
+    await act(async () => native.modalOnShow?.());
+    expect(native.modalVisible).toBe(false);
   });
   it('settles immediately when immediateExit is requested on a visible modal', async () => {
     native.reduceMotion = false;
@@ -1084,6 +1148,7 @@ describe('shared Home drawer host', () => {
       await act(async () => render(true, false));
       expect(native.modalMounts).toBe(1);
       expect(native.modalVisible).toBe(true);
+      await act(async () => native.modalOnShow?.());
       await act(async () => render(true, true));
       expect(native.modalVisible).toBe(true);
       await act(async () => native.dock?.());
@@ -1094,7 +1159,7 @@ describe('shared Home drawer host', () => {
       const modalEvents = logs
         .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'task drawer modal')
         .map(entry => (entry.args[1] as { event?: string })?.event);
-      expect(modalEvents).toEqual(['present', 'show', 'hide', 'dismiss', 'present', 'hide']);
+      expect(modalEvents).toEqual(['present', 'show', 'hide', 'dismiss', 'present', 'show', 'hide']);
     } finally {
       setMobileDebugSink(undefined);
     }

@@ -7158,6 +7158,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.lastCall?.[3][HOST_WAKE_ROUTE]).toBe(state === 'host' ? route : undefined);
   });
 
+  it.each(['done', 'error', 'clear'] as const)('handles an early retry terminal before dispatch returns: %s', async terminal => {
+    const h = createHarness();
+    const sid = 'retry-early-terminal';
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      if (terminal === 'clear') h.coordinator.clearSession(sessionId);
+      else h.coordinator.onTurnEvent(sessionId, terminal, terminal === 'error' ? 'retry failed' : undefined);
+      return sendSuccess();
+    });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.supersedeRetriedUserTurn).toHaveBeenCalledTimes(terminal === 'clear' ? 0 : 1);
+    if (terminal !== 'clear') {
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledWith(sid, {
+        supersededUserClientId: 'original',
+        retryUserClientId: h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.clientId,
+      });
+    }
+  });
+
   it('zero-progress retry supersedes the failed user row once the clone is dispatched', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-basic';
@@ -7182,6 +7211,28 @@ describe('AgentInputCoordinator send transaction', () => {
       supersededUserClientId: 'q-first',
       retryUserClientId: persist?.clientId,
     });
+  });
+
+  it.each([false, true])('keeps the peer inbox claim across retries with assistant progress %s', async progress => {
+    const h = createHarness();
+    const sid = 'peer-inbox-retry';
+    const messageId = '20000000-0000-4000-8000-000000000001';
+    const clientId = `peer-inbox:${messageId}:2`;
+    h.setHasAssistantProgressAfter(async () => progress);
+    h.coordinator.enqueue(sid, makeItem(clientId, 'inbox message', { peerInbox: { messageId } }));
+    await flush();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+      await flush();
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attempt + 2);
+      const send = h.sendToAgent.mock.lastCall?.[3];
+      expect(send?.persistUserMessage?.clientId).not.toBe(clientId);
+      expect(send?.peerInbox).toEqual({ messageId, claimClientId: clientId });
+    }
   });
 
   it('continue-prompt retry (turn made progress) never supersedes the original row', async () => {
@@ -16945,6 +16996,39 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
   const schedulerOrigin = (scheduleId: string) =>
     ({ kind: 'scheduler', scheduleId, scheduleName: `任务 ${scheduleId}` }) as const;
 
+  it('keeps a delegated first input visible to admission while queued or screened and releases it when blocked', async () => {
+    const h = createHarness();
+    let screening = false;
+    const finish = Promise.withResolvers<void>();
+    const sessionId = 'new-handoff-task';
+    h.setScreenUserMessage(async (id) => {
+      if (id !== sessionId) return { action: 'allow' };
+      screening = true;
+      await finish.promise;
+      return { action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' };
+    });
+    h.coordinator.setInteractionLock('existing-task', 'test-hold', true);
+    h.coordinator.enqueue('existing-task', makeItem('existing-input', 'ordinary message'));
+    h.coordinator.setInteractionLock(sessionId, 'worktree-provisioning', true);
+    h.coordinator.enqueue(sessionId, makeItem('first-input', 'delegated work'), {
+      handoffFirstInput: true,
+      deferDrain: true,
+    });
+    try {
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([]);
+      h.coordinator.setInteractionLock(sessionId, 'worktree-provisioning', false);
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([sessionId]);
+      h.coordinator.wakeSession(sessionId, 'test');
+      await vi.waitFor(() => expect(screening).toBe(true));
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([sessionId]);
+    } finally {
+      finish.resolve();
+    }
+    await vi.waitFor(() => {
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([]);
+    });
+  });
+
   it('hasQueuedItemWhere 同时覆盖 pending 行与派发中的 activeTurn 项', async () => {
     const h = createHarness();
     const sid = 'sched-queue';
@@ -19553,6 +19637,42 @@ describe('Orca report durable recovery', () => {
       } finally { vi.useRealTimers(); }
     },
   );
+
+  it.each(['enabled', 'disabled'] as const)('respects smart routing for a terminal ACP source notice (%s)', async policy => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const { modelGroupInputs, runtimeFallback } = wireHostReportRecovery(h);
+      runtimeFallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } });
+      const item = makeItem('original', 'check the draft');
+      item.createOpts.agentKind = 'acp';
+      item.createOpts.providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+      modelGroupInputs.set(item.createOpts, policy);
+      h.coordinator.enqueue('task', item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setRunning(false);
+      const message = 'The current model source is unavailable.';
+      h.coordinator.onTurnEvent('task', 'error', message, { reason: 'provider_auth_or_access' });
+      expect(h.coordinator.isAutoResumePending('task')).toBe(policy === 'enabled');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flush();
+      if (policy === 'disabled') {
+        expect(runtimeFallback).not.toHaveBeenCalled();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection('task').error).toBe(message);
+      } else {
+        expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith('task', 1, expect.any(Number), true, expect.any(Function),
+          expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'check the draft' });
+        expect(h.sendToAgent.mock.calls[0][3].persistUserMessage?.clientId).toBe('original');
+        const replay = h.sendToAgent.mock.calls[1][3].persistUserMessage;
+        expect(replay).toMatchObject({ autoResume: true, automaticReplaySourceClientId: 'original' });
+        expect(replay?.clientId).not.toBe('original');
+      }
+    } finally { vi.useRealTimers(); }
+  });
 
   it('auto-switches a direct Worker assignment bound to smart routing and supports provider-group failover', async () => {
     vi.useFakeTimers();

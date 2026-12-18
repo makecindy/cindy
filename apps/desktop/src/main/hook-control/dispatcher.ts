@@ -1,5 +1,6 @@
 import type { HookInboxTicket } from './inbox.js';
 import { TaskEventInbox, type TaskEvent } from '../maker-ipc/task-event-inbox.js';
+import type { AttachmentUpload } from './attachmentUpload.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -124,6 +125,7 @@ export interface HookSessionRunner {
 }
 
 export interface HookContinuationWatchRequest {
+  uploadAttachment?: AttachmentUpload;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -137,6 +139,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  uploadAttachment?: AttachmentUpload;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -295,6 +298,7 @@ export interface HookDispatcher {
     connectionId: string,
     send: (m: HookMessage) => boolean,
     features?: readonly string[],
+    upload?: AttachmentUpload,
   ): void;
   onDisconnected(connectionId: string): void;
   onMessageOpResult(payload: MessageOpResultPayload): void;
@@ -843,6 +847,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
     }
   }
+  const uploads = new Map<string, AttachmentUpload>();
+  const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
+    ? async (...args) => {
+      const current = uploads.get(connectionId);
+      if (!current) throw new Error('UPLOAD_FAILED');
+      return current(...args);
+    }
+    : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
@@ -1227,7 +1239,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
   function durableTurnEnd(turnEnd: TurnEndPayload, provider?: string): TurnEndPayload {
     if (provider === 'x') return turnEnd;
-    const { attachments: _attachments, ...withoutAttachments } = turnEnd;
+    const { attachments, ...withoutAttachments } = turnEnd;
+    if (turnEnd.status === 'ok' && attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) {
+      const warning = imText('imBot.outboundAttachmentsIncomplete', {
+        count: String(attachments.length),
+        names: attachments.map(a => a.name || imText('imBot.unnamedAttachment')).join(', '),
+      });
+      return { ...withoutAttachments, finalText: [turnEnd.finalText, warning].filter(Boolean).join('\n\n') };
+    }
     return withoutAttachments;
   }
 
@@ -1296,7 +1315,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendOverride ?? sendFns.get(pending.connectionId);
-    if (!send || !send(pending.message)) return;
+    if (!send || !send(compatibleEnd(pending.connectionId, pending.message))) return;
     pending.attempts += 1;
     const delay = Math.min(
       TURN_DELIVERY_ACK_TIMEOUT_MS * 2 ** Math.min(3, Math.max(0, pending.attempts - 1)),
@@ -1331,6 +1350,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (pendingDeliveryTurnEnds.get(key) === pending) sendPendingDelivery(key, pending);
   }
 
+  function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
+    const { attachments } = message.payload;
+    if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) return message;
+    const inline = attachments.filter(a => !a.telegramUploadId && !a.attachmentUploadId);
+    const missing = attachments.filter(a => a.telegramUploadId || a.attachmentUploadId);
+    const fallback = durableTurnEnd({ ...message.payload, attachments: missing });
+    return makeTurnEnd(inline.length ? { ...fallback, attachments: inline } : fallback);
+  }
+
   function sendOrBuffer(
     connectionId: string,
     message: HookTurnEndMessage,
@@ -1346,7 +1374,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendFns.get(connectionId);
-    if (send && send(message)) {
+    if (send && send(compatibleEnd(connectionId, message))) {
       if (durable) {
         if (!markTerminalSent(terminal.connectionId, terminal.requestId)) {
           persistTerminal({ ...terminal, delivery: 'sent' }, completedAt);
@@ -1407,6 +1435,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   const backgroundResults = createBackgroundResults({
+    upload: id => liveUpload(id),
     bindings, runner,
     generation: () => accountGeneration,
     log,
@@ -1517,6 +1546,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
+      uploadAttachment: liveUpload(entry.connectionId),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1871,6 +1901,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           } } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
+          uploadAttachment: liveUpload(task.connectionId),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },
@@ -3174,6 +3205,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       discardPendingHookTasks(true);
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3460,6 +3492,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       log.info(`hook cancel for unknown/finished requestId ${requestId}, ignored`);
     },
     onDisconnected(connectionId) {
+      uploads.delete(connectionId);
       sendFns.delete(connectionId);
       xMediaRelay.failConnection(connectionId);
       for (const entry of runningByRequest.values()) {
@@ -3508,6 +3541,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         entry.relayAbort?.abort();
         entry.cancelAbort?.abort();
       }
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3523,8 +3557,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     settleAckReactions() {
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
     },
-    onConnected(connectionId, send, features) {
+    onConnected(connectionId, send, features, upload) {
       if (!accountActive) return;
+      if (upload) uploads.set(connectionId, upload);
+      else uploads.delete(connectionId);
       serverFeatures.set(connectionId, features ? [...features] : []);
       sendFns.set(connectionId, send);
       if (telegramCommandMenus && features?.includes(HOOK_FEATURE_TELEGRAM_COMMANDS)) {
@@ -3538,6 +3574,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       ackReactions.onReconnected(connectionId, send);
       const deliveryAck = supportsDeliveryAck(connectionId);
+      const flushedRequestIds = new Set<string>();
       for (const [key, pending] of [...pendingDeliveryTurnEnds]) {
         if (pending.connectionId !== connectionId) continue;
         if (!terminalDeliveryExpired(pending.completedAt, Date.now())) continue;
@@ -3556,12 +3593,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           clearTimeout(pending.timer);
           pending.timer = null;
         }
-        if (send(pending.message)) {
-          clearPendingDelivery(key);
-        }
+        if (!send(compatibleEnd(connectionId, pending.message))) return;
+        clearPendingDelivery(key);
+        flushedRequestIds.add(pending.message.payload.requestId);
+        markTerminalSent(connectionId, pending.message.payload.requestId);
       }
       const buf = pendingTurnEnds.get(connectionId);
-      const flushedRequestIds = new Set<string>();
       if (buf?.length) {
         while (buf.length > 0) {
           const pending = buf[0];
@@ -3576,7 +3613,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (deliveryAck) {
             trackPendingDelivery(connectionId, pending.message, pending.completedAt);
           } else {
-            if (!send(pending.message)) return;
+            if (!send(compatibleEnd(connectionId, pending.message))) return;
             if (!markTerminalSent(connectionId, pending.terminal.requestId)) {
               persistTerminalRecord({
                 ...pending.terminal,

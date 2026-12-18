@@ -3624,6 +3624,7 @@ describe('官方飞书 / Lark provider lane', () => {
     expect(opts.url).toBe('ws://127.0.0.1:8794');
     expect(opts.buildHello().features).toEqual([
       ...FEISHU_FEATURES,
+      'attachment-upload-v1',
       HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
       HOOK_FEATURE_FEISHU_MULTI_APP,
       HOOK_FEATURE_MESSAGE_OPS,
@@ -4146,7 +4147,7 @@ describe('官方 Discord provider lane', () => {
     }
   });
 
-  it('hello 只声明三项基础能力; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
+  it('hello 声明 Discord 基础能力、分块上传和主动外发; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = discordLaneHarness({ dispatcher }, { discordEnabled: true });
     manager.sync();
@@ -4155,6 +4156,7 @@ describe('官方 Discord provider lane', () => {
     expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
     expect(opts.buildHello().features).toEqual([
       ...DISCORD_FEATURES,
+      'attachment-upload-v1',
       HOOK_FEATURE_IM_OUTBOUND,
       HOOK_FEATURE_IM_OUTBOUND_V2,
     ]);
