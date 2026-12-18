@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
+import { act, createContext, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DeviceView } from "@cindy/device-link";
@@ -9,6 +9,9 @@ import { lightColors, resolveThemeColors, type ThemeMode } from "@/theme/tokens"
 type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
   friendly: false,
+  viewport: { width: 390, height: 844 },
+  error: null as string | null,
+  refresh: vi.fn(),
   mode: "light" as ThemeMode,
   header: null as Captured | null,
   icons: [] as { name: string; props: Captured }[],
@@ -36,6 +39,10 @@ function flatten(style: unknown): Captured {
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
+  Dimensions: {
+    get: () => captured.viewport,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   Image: () => null,
   AppState: {
     get currentState() { return captured.appState; },
@@ -51,7 +58,7 @@ vi.mock("react-native", () => ({
     return createElement("div", null, props.children);
   },
   RefreshControl: () => null,
-  ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-scroll": true }, children),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   View: ({ children, onLayout, style, testID }: {
     children?: ReactNode;
@@ -78,6 +85,7 @@ vi.mock("lucide-react-native", () => {
   };
   return {
     ArrowUpRight: icon("ArrowUpRight"),
+    CircleAlert: icon("CircleAlert"),
     CircleDashed: icon("CircleDashed"),
     Link2: icon("Link2"),
     Unplug: icon("Unplug"),
@@ -239,7 +247,8 @@ vi.mock("@/theme", async () => {
 });
 vi.mock("@/components/MobilePrimitives", () => ({
   StatusDot: () => null,
-  MainWindowActionButton: () => null,
+  MainWindowActionButton: ({ action }: { action: { testID?: string; onPress?: () => void; label: string } }) =>
+    createElement("button", { "data-testid": action.testID, onClick: action.onPress }, action.label),
   MainWindowActionGroup: () => null,
   MainWindowOptionButton: () => null,
 }));
@@ -254,7 +263,6 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     getDeviceConnections: captured.readConnections,
   }),
 }));
-vi.mock("@/components/ErrorNotice", () => ({ ErrorNotice: () => null }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock("expo-router", () => {
   const ToolbarButton = ({ children }: { children?: ReactNode }) => createElement("button", null, children);
@@ -267,12 +275,13 @@ vi.mock("expo-router", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaInsetsContext: createContext({ top: 24, bottom: 16, left: 0, right: 0 }),
   SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
 vi.mock("@/session/SessionImportSheet", () => ({ SessionImportSheet: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
-  useDeviceManagement: () => ({ devices: captured.devices }),
+  useDeviceManagement: () => ({ devices: captured.devices, error: captured.error, refresh: captured.refresh }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
 vi.mock("@/device-link/agentNetRuntime", () => ({
@@ -299,7 +308,7 @@ vi.mock("@/platform/chrome", () => ({
 vi.mock("@/session/SettingsGroupRows", () => ({
   ActionInfoRow: (props: Captured) => {
     captured.pressables.push(props);
-    return createElement("div", null, props.label as ReactNode);
+    return createElement("div", { "data-testid": props.testID }, props.label as ReactNode);
   },
   SettingsGroup: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   useSettingsRowStyles: () => ({}),
@@ -330,6 +339,9 @@ function row(target: DeviceView, statusLabel: string, statusDetail: string) {
 describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
     captured.friendly = false;
+    captured.viewport = { width: 390, height: 844 };
+    captured.error = null;
+    captured.refresh.mockClear();
     captured.mode = "light";
     captured.header = null;
     captured.icons = [];
@@ -666,6 +678,59 @@ describe("Android device management follows iOS interactions", () => {
     );
     const row = captured.listItems.find(item => item.testID === 'deviceInformation.field.officialTelegram');
     expect(row).toBeDefined();
+  });
+
+  it('scrolls retry with the retained device in a short split window without remounting the details', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const render = async (width: number, height: number) => {
+      captured.viewport = { width, height };
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+    };
+    const retry = () => container.querySelector<HTMLButtonElement>('[data-testid="deviceInformation.retry"]');
+    const hero = () => container.querySelector('[data-testid="deviceInformation.hero"]');
+    try {
+      await render(1024, 768);
+      const originalHero = hero();
+      const body = originalHero?.closest('[data-scroll]');
+      expect(body).toBeTruthy();
+      captured.error = 'Refresh failed';
+      await render(1024, 220);
+      expect(container.querySelectorAll('[data-testid="deviceInformation.retry"]')).toHaveLength(1);
+      expect(body?.textContent).toContain('Refresh failed');
+      expect(retry()?.closest('[data-scroll]')).toBe(body);
+      expect(body?.querySelector('[data-testid="deviceInformation.providerShares"]')).toBeTruthy();
+      retry()?.click();
+      expect(captured.refresh).toHaveBeenCalledOnce();
+
+      await render(390, 844);
+      expect(retry()?.closest('[data-scroll]')).toBeNull();
+      expect(hero()).toBe(originalHero);
+      captured.error = null;
+      await render(1024, 220);
+      expect(retry()).toBeNull();
+      expect(hero()).toBe(originalHero);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps retry scrollable in a short window even if no device has loaded', () => {
+    const previousDevices = captured.devices;
+    try {
+      captured.viewport = { width: 1024, height: 220 };
+      captured.error = 'Initial load failed';
+      captured.devices = [];
+      const container = document.createElement('div');
+      container.innerHTML = renderToStaticMarkup(createElement(DeviceInformationScreen));
+      expect(container.querySelector('[data-scroll] [data-testid="deviceInformation.retry"]')).toBeTruthy();
+      expect(container.textContent).toContain('Initial load failed');
+      expect(container.textContent).not.toContain('devices.management.notFound');
+    } finally {
+      captured.devices = previousDevices;
+    }
   });
 
   it('keeps connection diagnostics visible in device details when online and hides them when offline', async () => {
