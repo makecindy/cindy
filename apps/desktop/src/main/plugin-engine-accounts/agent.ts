@@ -68,7 +68,6 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           if (closing) throw new Error('Subscription account runtime is closing');
           const recheck = lease.recheckIdentity();
           if (recheck) {
-            // 复查期间若已取消或关闭，以取消/关闭为准，不让复查失败盖掉它。
             const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
             args[1]?.signal?.throwIfAborted();
             if (closing) throw new Error('Subscription account runtime is closing');
