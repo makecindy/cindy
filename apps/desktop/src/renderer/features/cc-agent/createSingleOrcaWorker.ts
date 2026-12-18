@@ -28,6 +28,7 @@ export async function createSingleOrcaWorker({ leadSessionId, deviceId, form, wo
     const label = createWorkerLabel(roleForLabel, allocatedLabels);
     try {
       if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
       await invokeCreateOrcaMember({ leadSessionId, deviceId, form, label }, 'single');
       return true;
     } catch (err) {

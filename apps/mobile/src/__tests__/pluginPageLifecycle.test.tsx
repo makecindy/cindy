@@ -52,6 +52,7 @@ vi.mock("@/theme", () => ({
   fontWeight: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
 }));
 vi.mock("../plugins/PluginNativeIntent", () => ({ PluginNativeIntent: () => null }));
+vi.mock("../../modules/cindy-html-preview/src/CindyHtmlPreviewModule", () => ({ default: null }));
 vi.mock("../plugins/PluginDirectoryPicker", () => ({ PluginDirectoryPicker: () => null }));
 vi.mock("../plugins/PluginModelPicker", () => ({ PluginModelPicker: () => null }));
 

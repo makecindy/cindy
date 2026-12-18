@@ -123,7 +123,10 @@ import {
   type NativeAccountState,
 } from './nativeCli.js';
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
-import { CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable } from './accountServiceError.js';
+import {
+  CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable,
+  codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
+} from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
 import type { CatalogModel } from '@cindy/model-providers';
@@ -158,6 +161,7 @@ const log = desktopMakerLogger.child('subscription-accounts');
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
+const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
 type CodexSelectionQuota = 'read' | 'recent' | 'known';
 const CODEX_SELECTION_RECENT_QUOTA_MS = 5 * 60_000;
 const SLOW_ACCOUNT_SELECTION_LOG_MS = 500;
@@ -269,6 +273,7 @@ interface OwnerRuntime {
   tokenChecks: Map<string, symbol>;
   tokenMutationEpoch: Map<string, number>;
   storedLoginReadSeq: number;
+  codexRetryCredentialLogAt: Map<string, number>;
   claudeUsageThrottle: Map<string, {
     identity: string | undefined;
     backoffMs: number;
@@ -401,6 +406,7 @@ function currentRuntime(): OwnerRuntime {
       tokenChecks: new Map(),
       tokenMutationEpoch: new Map(),
       storedLoginReadSeq: 0,
+      codexRetryCredentialLogAt: new Map(),
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
       quotaCoolingLoadedAt: Date.now(),
@@ -3459,6 +3465,8 @@ export interface SubscriptionAccountLease {
   account?: NativeSubscriptionAccount;
   apiConnectionId?: string;
   assertDispatchable(model?: string): void;
+  assertCodexAccountReadRetryStartup?(): void;
+  revalidateCodexAccountReadRetry?(identity: CodexAccountReadRetryIdentity): Promise<() => void>;
   verifyLinkedLogin?(): Promise<void>;
   logicalModel?(wireModel: string): string;
   accountId: string;
@@ -3556,6 +3564,12 @@ export async function acquireSubscriptionAccount(
       options = { ...options, accountId: own };
   }
   const pinnedTarget = options.accountId ?? binding?.accountId;
+  const retryIdentity = !control && !options.dryRun ? codexAccountReadRetryAttempt.getStore()?.identity : undefined;
+  if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || !options.resuming
+    || retryIdentity.owner !== state.owner || retryIdentity.providerId !== ref.providerId
+    || retryIdentity.accountId !== pinnedTarget || !keys.includes(retryIdentity.nativeKey))) {
+    throw codexAccountReadRetryIdentityChanged();
+  }
   const selectionProvider = pinnedTarget && !createdImage ? accountProviderId(provider, pinnedTarget) : ref.providerId;
   const pinnedKey = provider === 'openai' && pinnedTarget ? apiKeyPoolMember(pinnedTarget) : undefined;
   const boundFork = control && options.forkHistoryGuard && pinnedKey && pinnedKey.id === binding?.accountId;
@@ -3580,11 +3594,34 @@ export async function acquireSubscriptionAccount(
   const selectionStartedAt = performance.now();
   let accountReadMs = 0;
   let modelReadMs = 0;
+  const readRetryCredentialGuard = async (id: string, accountKey: string) => {
+    const tokens = await readNativeCodexTokens(directoryFor(provider, id)).catch((error: unknown) => {
+      const errno = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      if (errno === 'ENOENT' || !isCurrentRuntime(state)) return null;
+      const code = errno === 'EACCES' || errno === 'EPERM' ? 'CODEX_RETRY_CREDENTIAL_PERMISSION_DENIED'
+        : error instanceof SyntaxError ? 'CODEX_RETRY_CREDENTIAL_JSON_INVALID' : 'CODEX_RETRY_CREDENTIAL_READ_FAILED';
+      const now = performance.now();
+      const previous = state.codexRetryCredentialLogAt.get(code);
+      if (previous === undefined || now - previous >= CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS) {
+        state.codexRetryCredentialLogAt.set(code, now);
+        log.warn('Codex retry credential check failed', { code });
+      }
+      return null;
+    });
+    if (tokens?.identity && codexAccountDisplayKey(tokens.identity, tokens.chatgptAccountId) === accountKey) {
+      return tokens.canDispatch;
+    }
+  };
+  let retryCredentialCurrent: (() => boolean) | undefined;
   const prepareAccount = async (id: string, quota: CodexSelectionQuota) => {
     if (apiKeyPoolMember(id)) return;
     const readStartedAt = performance.now();
     const verifyLinked = !options.dryRun && scoped.some(account => account.id === id && account.linkedLogin);
     const info = await snapshot(state, provider, id, verifyLinked, false, options.dryRun || options.planQuotaOnly ? 'read' : quota);
+    if (retryIdentity && id === retryIdentity.accountId && info.auth.authenticated
+      && !info.unavailable && info.accountKey === retryIdentity.accountKey) {
+      retryCredentialCurrent = await readRetryCredentialGuard(id, retryIdentity.accountKey);
+    }
     const modelsStartedAt = performance.now();
     accountReadMs = Math.max(accountReadMs, modelsStartedAt - readStartedAt);
     if (needsModelMembership) {
@@ -3797,6 +3834,10 @@ export async function acquireSubscriptionAccount(
       throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
     if (!selected && !pinned && routeMembersFull(grouped.candidates, grouped))
       throw new Error(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
+    if (retryIdentity && member?.auth?.authenticated && !member.unavailable
+      && (state.cache.get(keyOf(provider, member.id))?.accountKey !== retryIdentity.accountKey || !retryCredentialCurrent?.())) {
+      throw codexAccountReadRetryIdentityChanged();
+    }
     if (!selected || !member || !member.usable || (!control && member.paused)) {
       const reserveCandidates = member ? [member] : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
       if (!control && reserveCandidates.some(a => 'belowReserve' in a && a.belowReserve)) {
@@ -3810,8 +3851,16 @@ export async function acquireSubscriptionAccount(
           return !a.paused && !a.loggingIn && a.unavailable && cached?.retryDelayMs
             ? cached.at + cached.retryDelayMs : undefined;
         });
-        if (deadlines.length && deadlines.every((at): at is number => at !== undefined))
-          throw new CodexAccountReadDeferred(Math.min(...deadlines));
+        if (deadlines.length && deadlines.every((at): at is number => at !== undefined)) {
+          const retryAt = Math.min(...deadlines);
+          if (!options.resuming) throw new CodexAccountReadDeferred(retryAt);
+          const nativeKey = keys.find(key => key.startsWith('native:'));
+          const accountKey = pinned ? state.cache.get(keyOf(provider, pinned))?.lastConfirmed?.accountKey : undefined;
+          const identity = retryIdentity ?? (pinned && nativeKey && accountKey
+            ? { owner: state.owner, providerId: ref.providerId, accountId: pinned, nativeKey, accountKey }
+            : undefined);
+          throw new CodexAccountReadDeferred(identity ? retryAt : undefined, identity);
+        }
       }
       if (!pinned) {
         if (provider === 'anthropic' && !control && !options.remote) {
@@ -3886,9 +3935,17 @@ export async function acquireSubscriptionAccount(
       state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
     changed(provider, undefined, 'load');
   }
+  const liveCodexAccountKey = provider === 'openai' && !api && agent === 'codex' && !control
+    && !options.remote && options.resuming && pinnedTarget === selected
+    ? snapshots.get(selected)?.accountKey : undefined;
   let released = false;
   let handedOff = false;
   let currentModel = model;
+  const assertRetryCredential = (accountKey: string, credentialCurrent: (() => boolean) | undefined) => {
+    const cached = state.cache.get(key);
+    if (released || !cached?.auth.authenticated || cached.unavailable || cached.accountKey !== accountKey
+      || !credentialCurrent?.()) throw codexAccountReadRetryIdentityChanged();
+  };
   const assertCurrent = (targetModel = currentModel, modelSwitch = false) => {
     assertOwner(state);
     const current = readPool(provider);
@@ -3972,6 +4029,41 @@ export async function acquireSubscriptionAccount(
     }
     if (!bridged) accountHistoryDir = undefined;
   }
+  const assertDispatchable = (dispatchModel?: string) => {
+    const requestedModel = dispatchModel !== undefined && logicalModel ? logicalModel(dispatchModel) : dispatchModel;
+    assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
+    const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
+    if (account?.paused)
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+    if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
+    if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
+      throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
+    const pinnedIdentity = account && 'linkedLogin' in account ? account.linkedLogin?.identity : undefined;
+    const expected = pinnedIdentity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
+    if (expected) {
+      const confirmed = state.cache.get(keyOf(provider, selected));
+      if (!confirmed?.auth.authenticated
+        || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+    }
+    if (!control && !api && provider === 'anthropic') {
+      const cached = state.cache.get(keyOf(provider, selected));
+      if (cached && !cached.unavailable) {
+        const usage = providerGroupMemberUsageState(
+          cached.usage ?? {},
+          requestedModel ?? currentModel,
+          Date.now(),
+          'claude-code',
+        );
+        if (usage.limited) {
+          const reset = usage.resetAtMs;
+          throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+            + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
+        }
+      }
+    }
+  };
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -3989,41 +4081,38 @@ export async function acquireSubscriptionAccount(
         }
       },
     } : {}),
-    assertDispatchable: (dispatchModel) => {
-      const requestedModel = dispatchModel !== undefined && logicalModel ? logicalModel(dispatchModel) : dispatchModel;
-      assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
-      const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
-      if (account?.paused)
-        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
-      if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
-      if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
-      const pinnedIdentity = account && 'linkedLogin' in account ? account.linkedLogin?.identity : undefined;
-      const expected = pinnedIdentity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
-      if (expected) {
-        const confirmed = state.cache.get(keyOf(provider, selected));
-        if (!confirmed?.auth.authenticated
-          || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
-          throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
-      }
-      if (!control && !api && provider === 'anthropic') {
-        const cached = state.cache.get(keyOf(provider, selected));
-        if (cached && !cached.unavailable) {
-          const usage = providerGroupMemberUsageState(
-            cached.usage ?? {},
-            requestedModel ?? currentModel,
-            Date.now(),
-            'claude-code',
-          );
-          if (usage.limited) {
-            const reset = usage.resetAtMs;
-            throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
-              + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
-          }
+    assertDispatchable,
+    ...(retryIdentity ? {
+      assertCodexAccountReadRetryStartup: () => {
+        const credentialCurrent = retryCredentialCurrent;
+        retryCredentialCurrent = undefined;
+        assertDispatchable();
+        assertRetryCredential(retryIdentity.accountKey, credentialCurrent);
+      },
+    } : {}),
+    ...(liveCodexAccountKey ? {
+      revalidateCodexAccountReadRetry: async (identity: CodexAccountReadRetryIdentity) => {
+        if (identity.owner !== state.owner || identity.providerId !== ref.providerId || identity.accountId !== selected
+          || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
+          throw codexAccountReadRetryIdentityChanged();
         }
-      }
-    },
+        const assertBindingCurrent = () => {
+          assertDispatchable();
+          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
+            const binding = readAccountBinding(key, provider);
+            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
+          })) throw codexAccountReadRetryIdentityChanged();
+        };
+        assertBindingCurrent();
+        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
+        const assertDispatchableRetry = () => {
+          assertBindingCurrent();
+          assertRetryCredential(identity.accountKey, credentialCurrent);
+        };
+        assertDispatchableRetry();
+        return assertDispatchableRetry;
+      },
+    } : {}),
     accountId: selected,
     pinned: pinned !== undefined,
     observeFailure(error, failedModel, phase) {
@@ -4249,6 +4338,7 @@ export async function runSubscriptionAccountCommand(
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
 ): Promise<SubscriptionPoolView> {
+  if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
   assertOwner(state);
   const ref = resolveSubscriptionPoolProvider(command.providerId);

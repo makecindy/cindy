@@ -814,6 +814,7 @@
     "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
     "remoteCompactEncryptedContent": "整理上下文未成：模型不能读历史中之加密内容。自动接续未竟，可再试以复。",
     "encryptedContentInvalid": "因易供方致加密不可用，此差事仅能于原供方下使用；请归电脑端处置（可用「自此另开差事」弃协议加密内容，于新差事中续之）。",
+    "claudeRefusalFallbackUnavailable": "原模型之答为安全之策所阻。Claude Code 自动复试，供方无备用模型可用。",
     "providerSafetyRefusal": "模型供方之安策阻此覆。可修所请，或易他模型复试",
     "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所请，或易他模型复试",
     "switchModelAndRetry": "易模型复试",
