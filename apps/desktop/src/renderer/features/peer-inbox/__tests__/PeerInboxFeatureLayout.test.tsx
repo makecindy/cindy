@@ -8,7 +8,10 @@ import { PeerInboxFeatureLayout } from '../PeerInboxFeatureLayout';
 
 vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: () => undefined }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('../usePeerInbox', () => ({ usePeerInbox: () => ({ snapshot }) }));
+vi.mock('../usePeerInbox', () => ({
+  usePeerInbox: () => ({ snapshot }),
+  runPeerInboxAction: async () => ({ ok: false }),
+}));
 
 const snapshot: PeerInboxSnapshot = {
   available: true, handlesHere: true, preferences: DEFAULT_PEER_INBOX_PREFERENCES,
@@ -50,4 +53,27 @@ it('restores the selected message after visiting its task without adding a histo
   expect(screen.getByRole('button', { current: true }).textContent).toContain('second');
   fireEvent.click(screen.getByText('Back'));
   await screen.findByText('Previous');
+});
+
+it('keeps the inbox and people header actions outside the window drag region', () => {
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
+  render(
+    <MemoryRouter>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  const people = screen.getByRole('button', { name: 'peerInbox.people.title' });
+  const settings = screen.getByRole('button', { name: 'peerInbox.settings.title' });
+  expect(people).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+  expect(settings).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+
+  fireEvent.click(people);
+  const back = screen.getByRole('button', { name: 'peerInbox.people.back' });
+  const add = screen.getByRole('button', { name: 'peerInbox.people.add' });
+  expect(back).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+  expect(add).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+
+  fireEvent.click(back);
+  expect(screen.getByRole('heading', { name: 'peerInbox.title' })).toBeTruthy();
 });
