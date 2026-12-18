@@ -86,6 +86,7 @@ interface TeamEnableRun {
   readonly sourceSessionId: string;
   readonly single?: true;
   readonly leadDeviceId?: string;
+  readonly remoteFirstTeam?: boolean;
   readonly members: readonly TeamEnableMember[];
   readonly queue: ReturnType<typeof createOrcaMemberCreationQueue>;
   readonly draft: WorkerTeamDraft;
@@ -108,6 +109,7 @@ const listeners = new Set<() => void>();
 const runState = new Map<TeamEnableRun, {
   unsubscribe: () => void;
   backgrounded: boolean;
+  continuedInBackground: boolean;
   teamEnded: boolean;
   released: boolean;
   card: TeamChatCard | null;
@@ -144,8 +146,9 @@ export function isTeamEnableRunBlocking(run: TeamEnableRun) {
     && current.members.some(({ progress }) => progress.status === 'uncertain'));
 }
 
-export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string) {
-  return run.sourceSessionId === sessionId || run.queue.getSnapshot().leadSessionId === sessionId;
+export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string, deviceId: string | null | undefined = getStickySessionDeviceId(sessionId)) {
+  return (run.leadDeviceId ?? null) === (deviceId ?? null)
+    && (run.sourceSessionId === sessionId || run.queue.getSnapshot().leadSessionId === sessionId);
 }
 
 function removeRun(run: TeamEnableRun) {
@@ -158,11 +161,16 @@ function isViewing(run: TeamEnableRun, viewId: string) {
   return snapshot.viewing?.run === run && snapshot.viewing.viewId === viewId;
 }
 
-function backgroundView(viewId: string) {
+function backgroundView(viewId: string, continuedRun?: TeamEnableRun) {
   const viewing = snapshot.viewing;
-  if (viewing?.viewId !== viewId) return;
+  if (viewing?.viewId !== viewId || (continuedRun && viewing.run !== continuedRun)) return;
   const state = runState.get(viewing.run);
-  if (state) state.backgrounded = true;
+  if (state) {
+    state.backgrounded = true;
+    if (continuedRun?.remoteFirstTeam) {
+      state.continuedInBackground = true;
+    }
+  }
   publish({ ...snapshot, viewing: null });
 }
 
@@ -186,14 +194,39 @@ function captureTeamEnd(leadSessionId: string, deviceId?: string) {
   };
 }
 
+function isTrackingRemoteFirstEnable(run: TeamEnableRun): boolean {
+  if (!run.remoteFirstTeam || runState.get(run)?.teamEnded) return false;
+  const status = run.queue.getSnapshot().members[0]?.progress.status;
+  return status === 'creating' || status === 'created' || status === 'uncertain';
+}
+
 export const orcaTeamEnableRuns = {
   subscribe(listener: () => void) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },
   getSnapshot: () => snapshot,
+  tracksRemoteFirstEnable(leadSessionId: string, deviceId: string): boolean {
+    return snapshot.runs.some(run =>
+      isTeamEnableRunForSession(run, leadSessionId, deviceId) && isTrackingRemoteFirstEnable(run));
+  },
+  suppressesPassiveReveal(run: TeamEnableRun): boolean {
+    const state = runState.get(run);
+    return state?.continuedInBackground === true && (state.teamEnded || isTrackingRemoteFirstEnable(run));
+  },
+  acknowledgeRemoteTeamEndProjection(leadSessionId: string, deviceId: string) {
+    let changed = false;
+    for (const run of snapshot.runs) {
+      const state = runState.get(run);
+      if (!state?.continuedInBackground || !state.teamEnded || !isTeamEnableRunForSession(run, leadSessionId, deviceId)) continue;
+      state.continuedInBackground = false;
+      changed = true;
+    }
+    if (changed) publish({ ...snapshot });
+  },
   findChatCardRun(sessionId: string, runId: string) {
-    return snapshot.runs.find(run => run.id === runId && runState.get(run)?.card?.leadSessionId === sessionId);
+    return snapshot.runs.find(run => run.id === runId && (!run.remoteFirstTeam || isTeamEnableRunForSession(run, sessionId))
+      && runState.get(run)?.card?.leadSessionId === sessionId);
   },
   start(input: TeamRunInput, draft: WorkerTeamDraft, onFirstCreated: ((
     result: CreatedMember,
@@ -210,7 +243,8 @@ export const orcaTeamEnableRuns = {
     onAppendedCreated?: (result: CreatedMember, form: CreateWorkerForm) => void;
   }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0 || input.expectedTeamId !== appendTeam?.id) return null;
-    const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
+    const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
+    const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId, deviceId ?? null));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
     for (const previous of previousRuns) {
       const first = previous.queue.getSnapshot().members[0]?.progress;
@@ -222,14 +256,13 @@ export const orcaTeamEnableRuns = {
     const submittedAppendMembers = appendDraftScope
       ? new Map(draft.members.map(member => [member.id, JSON.stringify(member.values)]))
       : null;
-    const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const rememberMember = input.single ? undefined : createTeamSubmissionRecorder(owner, input.translate, deviceId);
     const valuesByMember = new Map(draft.members.map(({ id, values }) => [id, values]));
     const rememberedMemberIds = new Set<string>();
     const queue = createOrcaMemberCreationQueue(input);
     const run = {
       id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, single: input.single,
-      leadDeviceId: deviceId, members: input.members, queue, draft, canvas, leadTitle, appendTeam,
+      leadDeviceId: deviceId, remoteFirstTeam: input.remoteFirstTeam, members: input.members, queue, draft, canvas, leadTitle, appendTeam,
     };
     let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
@@ -237,6 +270,7 @@ export const orcaTeamEnableRuns = {
     const state = {
       unsubscribe: queue.subscribe(onQueueChange),
       backgrounded: false,
+      continuedInBackground: false,
       teamEnded: false,
       released: false,
       card: null as TeamChatCard | null,
@@ -349,7 +383,7 @@ export const orcaTeamEnableRuns = {
         }
         const batchIds = [...idsByDevice.values()].flat();
         if (batchIds.length === 0) return;
-        const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+        const leadDeviceId = input.remoteFirstTeam ? deviceId : getStickySessionDeviceId(leadSessionId);
         const scope = { dataOwnerId: owner.dataOwnerId, leadDeviceId, leadSessionId };
         const orderKey = workerOrderKey(scope);
         const previousOrder = readWorkerOrderSnapshot(orderKey);
@@ -429,7 +463,18 @@ export const orcaTeamEnableRuns = {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });
   },
   background: backgroundView,
+  continueInBackground(run: TeamEnableRun, viewId: string) {
+    backgroundView(viewId, run);
+  },
   dismiss: dismissRun,
+  async leaveUncertainRemoteTeam(run: TeamEnableRun, viewId: string): Promise<boolean> {
+    const state = runState.get(run);
+    if (!state || !isViewing(run, viewId) || !await run.queue.confirmUncertainRemoteTeam()
+      || runState.get(run) !== state || !isViewing(run, viewId)) return false;
+    state.released = true;
+    dismissRun(run, viewId);
+    return true;
+  },
   async complete(run: TeamEnableRun, viewId: string) {
     const state = runState.get(run);
     if (!state || !isViewing(run, viewId)) return;

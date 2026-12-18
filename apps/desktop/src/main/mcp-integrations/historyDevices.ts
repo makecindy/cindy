@@ -3,9 +3,96 @@ import {
   DeviceLinkError,
   type InvokeResultPayload,
 } from '@cindy/device-link';
-import type { HistoryRemoteDeps } from '@cindy/mcps';
+import { isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
+import type { HistoryRemoteDeps, HostDeviceEntry, HostDevicesResult } from '@cindy/mcps';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
+
+export function projectHostDevices(devices: readonly DeviceLinkDeviceView[]): HostDeviceEntry[] {
+  const result: HostDeviceEntry[] = devices
+    .filter((d) => d.isSelf || (isCindyApp(d.app) && !isMobilePlatform(d.platform)))
+    .map((d) => ({
+      deviceId: d.isSelf ? 'local' : d.deviceId,
+      deviceName: d.name,
+      local: d.isSelf,
+      online: d.isSelf ? true : d.online,
+      available: d.isSelf || (d.online && d.controlEnabled && d.remoteControlEnabled),
+      ...(!d.isSelf && (!d.online || !d.controlEnabled || !d.remoteControlEnabled)
+        ? { unavailableReason: !d.online ? ('REMOTE_DEVICE_OFFLINE' as const) : ('REMOTE_DISABLED' as const) }
+        : {}),
+    }));
+  if (!result.some((d) => d.local)) {
+    result.unshift({ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true });
+  }
+  return result;
+}
+
+export interface DesktopHostDevicesReaderPorts {
+  withAccountDataAccess<T>(
+    sessionId: string | undefined,
+    operation: (assertCurrent: () => Promise<void>) => Promise<T>,
+  ): Promise<T>;
+  isSharedSessionBlocked(sessionId: string): boolean;
+  canUseDeviceLink(): boolean;
+  isBoundaryPending(): boolean;
+  listDevices?: () => Promise<readonly DeviceLinkDeviceView[]>;
+  captureRemoteAccess?: () => () => void;
+}
+
+export function createDesktopHostDevicesReader(
+  ports: DesktopHostDevicesReaderPorts,
+): (context: { sessionId?: string }) => Promise<HostDevicesResult> {
+  const assertNotSharedSession = (sessionId: string | undefined): void => {
+    if (sessionId && ports.isSharedSessionBlocked(sessionId)) {
+      throw new Error('PERMISSION_DENIED');
+    }
+  };
+  return async (context) => {
+    let assertRemote: (() => void) | undefined;
+    try {
+      return await ports.withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+        await assertCurrent();
+        assertNotSharedSession(context.sessionId);
+        if (!ports.canUseDeviceLink() || !ports.listDevices) {
+          await assertCurrent();
+          assertNotSharedSession(context.sessionId);
+          return {
+            devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+            crossDeviceAvailable: false,
+          };
+        }
+        assertRemote = ports.captureRemoteAccess?.();
+        const devices = await ports.listDevices();
+        await assertCurrent();
+        assertNotSharedSession(context.sessionId);
+        assertRemote?.();
+        return { devices: projectHostDevices(devices), crossDeviceAvailable: true };
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      let remoteInvalidated = false;
+      if (assertRemote) {
+        try {
+          assertRemote();
+        } catch {
+          remoteInvalidated = true;
+        }
+      }
+      if (
+        remoteInvalidated
+        || ports.isBoundaryPending()
+        || message === 'PERMISSION_DENIED'
+        || message === 'History owner changed'
+        || message === 'Account data is unavailable for this task'
+        || message === 'Account changed'
+        || message === 'Account data caller unavailable'
+      ) {
+        throw new Error('PERMISSION_DENIED');
+      }
+      throw error;
+    }
+  };
+}
 
 export function createHistoryRemoteDeps(deps: {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
@@ -25,20 +112,7 @@ export function createHistoryRemoteDeps(deps: {
       const assertCurrent = deps.captureAccess();
       const { devices } = await deps.listDevices();
       assertCurrent();
-      const result = devices
-        .filter((d) => d.isSelf || !['ios', 'android'].includes(d.platform ?? ''))
-        .map((d) => ({
-          deviceId: d.isSelf ? 'local' : d.deviceId,
-          deviceName: d.name,
-          local: d.isSelf,
-          available: d.isSelf || (d.online && d.controlEnabled && d.remoteControlEnabled),
-          ...(!d.isSelf && (!d.online || !d.controlEnabled || !d.remoteControlEnabled)
-            ? { unavailableReason: !d.online ? 'REMOTE_DEVICE_OFFLINE' : 'REMOTE_DISABLED' }
-            : {}),
-        }));
-      if (!result.some((d) => d.local))
-        result.unshift({ deviceId: 'local', deviceName: 'Local', local: true, available: true });
-      return result;
+      return projectHostDevices(devices).map(({ online: _online, ...device }) => device);
     },
     async query(deviceId, tool, args) {
       const assertCurrent = deps.captureAccess();

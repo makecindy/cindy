@@ -213,6 +213,7 @@ import {
 import { syncOpenAiMediaAfterCodexAuthChange } from './model-discovery/openai-media.js';
 import {
   desktopSessionStorage,
+  isCurrentCodexImport,
   readCodexHistoryHasProductPrompt,
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
@@ -356,7 +357,11 @@ import {
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
-import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { appendPluginMarketDiscoveryPolicy, getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+
+const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => (
+  ctx.workingDir?.trim() ? appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt(ctx)) : ''
+);
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -1403,7 +1408,7 @@ export function getMaker(): Maker {
         }
         return createRemotePiFileOps(remoteHost);
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
@@ -1614,7 +1619,7 @@ export function getMaker(): Maker {
       },
       resolveCapabilityRouting: codexCapabilityRouting.resolveCapabilityRouting,
       makerMemory: makerMemoryManager,
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       capabilityAdditions: {
         availableModels: deriveAvailableModels(getDesktopSelectableCatalog(), 'codex'),
       },
@@ -1731,6 +1736,7 @@ export function getMaker(): Maker {
       closeCodexMcpSessionInstance,
       prepareCodexMcpToolCancellation,
       prepareCodexResumeSession: prepareCodexResumeSession,
+      isCurrentCodexImport: input => isCurrentCodexImport(getCodexHome(), input),
       resolveCodexThreadStorage: resolveCodexThreadStorage,
       getCodexServerCompactionPreference: () => readCodexCompactionState().value.serverEnabled,
       createCodexAuthTokenReader: (providerId) => {
@@ -1995,7 +2001,7 @@ export function getMaker(): Maker {
         }
         await settleLocalPiPackageRuntimeSnapshot(maker, snapshot, callerSessionId, publishOutcome, createRetirementFailureEvent);
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
         const host = getRemoteSshPool().get(remoteHostId);
         if (!host || host.getStatus() !== 'ready') return false;
@@ -2276,7 +2282,7 @@ export function getMaker(): Maker {
           const surface = await resolveHelperSurface(db.client, sessionId).catch(() => 'restricted');
           return surface === 'default' && db === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
         },
-        ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
+        ghostRosterPrompt: (workingDir) => getEngineGhostRosterPrompt({ workingDir }),
         managedSkills: async (sessionId) => {
           const skills = await listCindyManagedSkills();
           if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
@@ -2635,7 +2641,7 @@ export function getMaker(): Maker {
         recordKnownFilePreimage,
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       listSessionSkills: desktopPluginEngineSkillLister,
     });
     botRuntimeResourcePreflight = async (opts) => {

@@ -842,7 +842,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
       return on ? rest : { ...rest, autoSwitch: false as const };
     }));
   const setReservePercent = (reservePercent: number | undefined) => (route.auto
-    ? void save((latest) => {
+    ? save((latest) => {
       const rest = Object.fromEntries(Object.entries(latest.autoReservePercent ?? {}).filter(([id]) => id !== route.id));
       return { ...latest, autoReservePercent: reservePercent !== undefined ? { ...rest, [route.id]: reservePercent } : rest };
     })
@@ -900,6 +900,16 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
+  const sourceDisplayOf = (source: ModelGroupSource) => {
+    const option = optionOf(source);
+    const title = option?.displayTitle ?? sourceLabel(source);
+    const container = option?.displayContainer;
+    const detail = [
+      container && container !== title && !sameSubscriptionBrand(container, route.name) ? container : undefined,
+      option?.displayDetail,
+    ].filter(Boolean).join(' · ');
+    return { title, detail: detail || undefined };
+  };
   const sourceGroups = routeTasks && new Map<string, string>([
     ...route.sources.map(source => [optionKey(source), sourceLabel(source)] as const),
     [OTHER_ROUTE_TASK_SOURCE, t('settings.providers.tasksInUse.otherRouteSources')],
@@ -988,14 +998,15 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 wrap
                 trailing={<Switch data-settings-search-action="Turns automatic switching to the next source on or off for this route" checked={modelGroupAutoSwitchOn(route)} aria-label={t('modelGroups.settings.autoSwitch.title')} onCheckedChange={setAutoSwitch} />}
               />
-              <ReservePercentRow value={route.reservePercent} onChange={setReservePercent} />
+              <ReservePercentRow key={route.id} value={route.reservePercent} onChange={setReservePercent} />
             </SettingsCard>
           </SettingsSection>
           <SettingsSection
             title={t('modelGroups.settings.sources')}
             wrapHeader={modelGroupUsesAlignment(route.strategy)}
             action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-              sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))} />}
+              sourceLabels={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceLabel(source)]))}
+              sourceDisplay={new Map(route.sources.map(source => [modelGroupSourceKey(source), sourceDisplayOf(source)]))} />}
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'
@@ -1013,16 +1024,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                 const key = optionKey(source);
                 const option = optionOf(source);
                 const label = sourceLabel(source);
-                const rowTitle = option?.displayTitle ?? label;
-                const showContainer = Boolean(
-                  option?.displayContainer
-                  && option.displayContainer !== rowTitle
-                  && !sameSubscriptionBrand(option.displayContainer, route.name),
-                );
-                const rowDetailHint = [
-                  showContainer ? option?.displayContainer : null,
-                  option?.displayDetail,
-                ].filter(Boolean).join(' · ') || null;
+                const { title: rowTitle, detail: rowDetailHint } = sourceDisplayOf(source);
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const quota = sourceQuotaForDisplay(sourceQuotaStatus(options, source), reason, t);

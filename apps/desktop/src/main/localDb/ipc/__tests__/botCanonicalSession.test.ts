@@ -383,6 +383,7 @@ function createDb(filename = ':memory:'): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -5951,6 +5952,33 @@ describe('Bot avatar sentinel persistence', () => {
         }),
       ).rejects.toThrow('avatar 只能是一个表情');
     }
+  });
+
+  it('rejects a stale avatar on a versioned edit even when the requested avatar already matches', async () => {
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    for (const avatar of ['🦊', before.avatar]) {
+      await expect(updateStoredBotProfile({
+        id: before.id, avatar, expectedAvatar: '🐼', name: 'Stale name', capabilities: { memory: false },
+      }, before.currentVersion)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    }
+    expect(await invoke('local-db:bots:get', before.id)).toMatchObject({
+      avatar: before.avatar, name: before.name, currentVersion: before.currentVersion, capabilities: before.capabilities,
+    });
+  });
+
+  it('checks the avatar again at commit when a concurrent edit leaves the version unchanged', async () => {
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(updateStoredBotProfile({
+      id: before.id, avatar: '🦊', expectedAvatar: before.avatar, description: 'Stale description',
+    }, before.currentVersion, async () => {
+      await updateStoredBotProfile({ id: before.id, avatar: '🚀' }, before.currentVersion);
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', before.id)).toMatchObject({
+      avatar: '🚀', description: before.description, currentVersion: before.currentVersion,
+    });
+    await expect(updateStoredBotProfile({
+      id: before.id, avatar: '🦊', expectedAvatar: ' 🚀 ',
+    }, before.currentVersion)).resolves.toMatchObject({ avatar: '🦊', currentVersion: before.currentVersion });
   });
 
   it('ignores a stale full-form autosave instead of rolling back a newer avatar', async () => {

@@ -342,6 +342,7 @@ export type WatchToPhoneCommand =
       callId?: string;
       sentAtMs: number;
     }
+  | { type: 'check_dispatch'; clientRequestId: string; deviceId: string }
   | {
       type: 'create_session';
       clientRequestId: string;
@@ -1093,6 +1094,11 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       if (sentAtMs === null) return null;
       const callId = optionalBoundedString(raw.callId, 64);
       return { type: 'ping', ...(callId ? { callId } : {}), sentAtMs: Math.round(sentAtMs) };
+    }
+    case 'check_dispatch': {
+      const clientRequestId = boundedString(raw.clientRequestId, 128);
+      const deviceId = boundedString(raw.deviceId, 128);
+      return clientRequestId && deviceId ? { type: 'check_dispatch', clientRequestId, deviceId } : null;
     }
     case 'create_session': {
       const clientRequestId = boundedString(raw.clientRequestId, 128);

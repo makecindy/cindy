@@ -262,6 +262,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `ghosts:handoff-folder` v1 仅向可信本机窗口确认当前列表的物理目录。Desktop 列举时记录目录身份与原窗口回执；Host 核对当前账号、安装和目录后，Desktop 在原生派发前复核回执，使用列举时的路径。连接旧 Host、两个 profile 指向不同物理根或无法确认时，窗口保留已读取的文件，禁用打开目录。列表清理和删除仍由 Desktop 执行。
 
+## 远程插件预览的同源跳转
+
+`preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。
+
+手机在首块请求可附加 `revalidate`、`acceptGzip` 和已有原始内容的 `ifSha256`。电脑复核当前页面与同源权限、重读本地资源后，才可返回 `notModified`、`sha256`、`transferSize` 或 `encoding: gzip`。分块按传输字节偏移，每块仍为 48 KiB，后续请求携带同一 revision。手机只在声明长度时并发取后续块，最多同时读取三块。解压仍受单文件 8 MiB 限制。旧电脑忽略附加参数，手机沿用串行分块。旧手机未声明压缩时只返回原文。中转帧和插件许可保持不变。
+
 ## 插件交互视图代码包
 
 - 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。
@@ -300,8 +306,15 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 ## 队列改序锚点
 
-- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空且不含空白/控制字符，长度沿用 `sanitizeSourceMessageClientId` 上限），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行（若相邻行 `clientId` 不满足上述格式则省略锚点，回退为按序号移动）。Desktop 主进程（`maker-ipc/register.ts`，供远控 Device Link 与主进程入口调用）与 Node Host HTTP 入口 `/api/input/move` 共用 `inputQueueEditCore.ts` 与 `AgentInputCoordinator.move`，按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列，或目标位置被新设的暂停点隔开时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序（不带锚点的旧请求仍按原规则贴着暂停点放置），两个字段同时出现或类型/格式不符返回 `INVALID_PARAMS`。因 Desktop 渲染层暂不发送锚点，Desktop `preload` / `ElectronAPI` 类型与本机 `MAKER_INPUT_EDIT_IPC` `v1` 合约路由（`moveLocal`）仍保持仅按序号移动且合约指纹不变，避免跨版本 Desktop 与本机 Node Host 的普通序号改序因指纹不匹配被拒绝（后续 Desktop 渲染层接入锚点时再协商扩展本机合约）。
+- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空且不含空白/控制字符，长度沿用 `sanitizeSourceMessageClientId` 上限），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行（若相邻行 `clientId` 不满足上述格式则省略锚点，回退为按序号移动）。Desktop 主进程（`maker-ipc/register.ts`，供远控 Device Link 与主进程入口调用）与 Node Host HTTP 入口 `/api/input/move` 共用 `inputQueueEditCore.ts` 与 `AgentInputCoordinator.move`，按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序，两个字段同时出现或类型/格式不符返回 `INVALID_PARAMS`。因 Desktop 渲染层暂不发送锚点，Desktop `preload` / `ElectronAPI` 类型与本机 `MAKER_INPUT_EDIT_IPC` `v1` 合约路由（`moveLocal`）仍保持仅按序号移动且合约指纹不变，避免跨版本 Desktop 与本机 Node Host 的普通序号改序因指纹不匹配被拒绝（后续 Desktop 渲染层接入锚点时再协商扩展本机合约）。
 - 新客户端仍发送当时正确的 `targetIndex`，旧宿主忽略锚点按序号移动；旧客户端不带锚点，新宿主照旧按序号移动。手机端上下移动以被越过的可见行为锚点，被拒时多一次投影读取刷新队列而不报错；Desktop 渲染层暂不发送。Node Host 收到 `opts` 后同时按 `expectedClearBoundaryMs` 校验，与 Desktop 一致。无新通道、relay 帧或数据库迁移。
+
+## 排队消息单条暂停
+
+- `maker:input:set-hold`（Node Host `/api/input/set-hold`）沿用原通道与参数顺序。新宿主上暂停只作用于该条：被暂停的消息留在原位不发送，其余消息照常按顺序派发（合并连发跳过被暂停行，`/compact` 不再等待被暂停行）；可同时暂停多条；删除被暂停行不再把暂停转给下一条；改序不再受暂停行限制。插话与合并仍拒绝被暂停行。
+- 新宿主在队列非空时于输入投影追加可选 `queueHoldPerMessage: true`。`clientId` 为 `null` 时，第三个参数 `opts` 追加可选 `releaseClientId`（格式沿用 `sanitizeSourceMessageClientId`，由 `@cindy/maker-shared/queue` 的 `readQueueHoldReleaseTarget` 解析，不合规返回 `INVALID_PARAMS`）只恢复该条；缺省时恢复全部。
+- 新客户端（Desktop 渲染层、手机）只在投影带 `queueHoldPerMessage` 时按单条展示并发送 `releaseClientId`；连到旧宿主时 Desktop 保持“从这条开始暂停”的展示并按整队恢复，手机不提供暂停入口，只把旧宿主的暂停行显示为已暂停。旧宿主忽略 `releaseClientId` 时退化为恢复全部，与其单停点语义一致。旧客户端连新宿主：旧 Desktop 仍按停点展示、按整队恢复；旧手机不读暂停字段。
+- AI 工具 `release_queue_hold` / `release_session_queue_hold` 追加可选 `queued_message_id`，缺省恢复全部；`hold_queued_message` / `hold_session_queued_message` 改为单条暂停语义。`send_to_worker` 回执不再返回 `queue_held`（新消息不受其它暂停行阻挡），`get_worker_queue_status` 的 `queue_held` 仍表示队列里有暂停行。无新通道、relay 帧或数据库迁移。
 
 ## 同账号远控批量读取任务 PR 关联
 
@@ -373,3 +386,15 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。分块沿用文件并发限额、后台数据传输和不缓存重放结果的策略。视频顺读和手机端原图文件流共用同一套窗口规则，按单次传输独立计数，含当前块。直连四块，未知线路两块。中继从两块开始，观察至少四个完整块且最近两个均短于 1.2 秒后增加到三块，再连续两块短于 1.1 秒增加到四块。单块达到 1.8 秒、读取出错或切换线路时重置到对应初始值，缩小窗口时保留相邻已请求的块。无需新增服务端通道或更改 relay 帧。
 
 手机本机 HTTP 播放代理的 `httpMediaStart` 追加可选 `prefixBytes`、`blockBytes`。旧原生包按原有 1 MiB 读取，JS 拼接已验证的开头和缺失部分。新版原生包可先交付开头，再按块边界交付。完整收益需要更新电脑和手机原生包。
+
+## Worktree 恢复失败原因细分
+
+- Desktop 被控端的 `worktree:restore-for-session` 回包 `reason` 与 `worktree:restore-status` 的 `autoRestoreFailureReason` 追加 `in-use`（另一个任务仍在使用）和 `state-changed`（目录在快照后有变化，拒绝覆盖）。抛出的 Git 异常仍为 `git-error`，核查受阻仍为 `references-unverified`。
+- Node Host 不改 `worktree:restore-for-session` 的结果合同与指纹，沿用 `WORKTREE_REFERENCES_UNVERIFIED` 的做法改抛受控错误码 `WORKTREE_IN_USE`、`WORKTREE_STATE_CHANGED`（409）。
+- 新控制端按回包原因或错误码显示对应文案。旧控制端遇到未知原因或错误码时显示通用的「未知错误」，仍可从原按钮重试，无需新增通道、能力位或中转帧改动。旧被控端照旧只回 `git-error`。
+
+## 供应商分享免审批直加、24 小时链接与使用前撤销
+
+- 共享包 `@cindy/device-link-sharing` 与自建中转 `@cindy/agent-net-relay` 同步将 `PROVIDER_SHARE_LINK_TTL_MS` 放宽为 24 小时，`POST /api/device-link/provider-shares/requests`（含跨区 `/x/requests` 与 Agent-Net 同路径）在校验签名身份名片后原子消耗一次性链接并直接返回 `status: 'approved'`、`shareId`、`memberId`（保留占位 `pairingCode: '0000'` 与跨区 `requestToken` 兼容旧端）。`GET /api/device-link/provider-shares` 在每个 `OwnerShare` 上追加可选字段 `links?: Array<{ linkId, createdAt, expiresAt }>`（仅未过期且未使用链接摘要，不含明文口令），并新增 `POST /api/device-link/provider-shares/links/:linkId/revoke`（空体 `{}`，仅宿主设备可调，返回 `{ linkId, status: 'withdrawn' }`）。
+- 桌面端与手机端远控管理通道 `provider-group:remote`（`manage-share`）与本地 `provider-share:command` 追加 `revoke-link` 动作（参数 `{ linkId }`，64 位小写 hex 摘要）；`ProviderShareOwnedView` 追加可选 `links`。
+- 滚动兼容：保留旧 `approve`、`reject`、`withdraw`、`GET /requests/:requestId` 及 `status: 'pending'` 展示与轮询路径；连旧服务端或旧被控电脑时，`OwnerShare.links` 缺省且前端隐藏未用链接撤销列表，受邀端遇到旧服务端返回 `status: 'pending'` 时自动回退到既有等待审批与配对码流程；新客户端连接旧被控电脑尝试 `revoke-link` 时按既有 `UNSUPPORTED_CAPABILITY` 降级提示。无新增中转帧、独立通道或数据库迁移。

@@ -1,9 +1,11 @@
+import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
+import { desktopVideoProfile } from '../../../desktop/src/shared/remoteDesktopQuality.js';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -34,8 +36,10 @@ import {
   resolveLinuxGnomeCaptureBinary,
   type LinuxNativeDisplay,
 } from './linuxPlatform.js';
+import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
+import { WindowsSessionPrivacy } from './windowsPrivacy.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -169,7 +173,7 @@ export function buildMacOsH264CaptureArgs(
       : settings?.quality === 'hd'
         ? 8_000_000
         : 4_000_000;
-  const maxEdge = settings?.quality === 'saver' ? 1600 : 2560;
+  const maxEdge = settings?.quality === 'saver' ? 1600 : desktopVideoProfile(settings).captureMaxEdge;
   const args = [displayId, String(fps), String(bitrate), String(maxEdge)];
   if (context?.cursorOverlay) {
     args.push('--cursor-overlay');
@@ -179,6 +183,8 @@ export function buildMacOsH264CaptureArgs(
   }
   return args;
 }
+
+const WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED = false;
 
 export interface DefaultPlatformAdapterOptions {
   platform?: NodeJS.Platform;
@@ -267,6 +273,9 @@ export function createDefaultPlatformAdapter(
     platform,
     env,
     binaryPath: options.inputBinaryPath,
+    reportEditableFailure: platform === 'win32' && options.logsDir
+      ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
+      : undefined,
     coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
     ...(platform === 'linux'
       ? {
@@ -290,6 +299,7 @@ export function createDefaultPlatformAdapter(
     },
   });
 
+  const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
   return {
     platform,
     ...(platform === 'win32'
@@ -301,6 +311,15 @@ export function createDefaultPlatformAdapter(
           ),
         }
       : {}),
+    ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
+      ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
+      : {}),
+    ...(clipboardBinary ? {
+      clipboard: createWindowsClipboard(
+        clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
+        options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
+      ),
+    } : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();
@@ -376,6 +395,12 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
+    ...(platform === 'win32' && !options.onInput
+      ? {
+          editableAvailable: nativeInput.windowsEditable.editableAvailable,
+          editableAt: nativeInput.windowsEditable.editableAt,
+        }
+      : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'
       ? {
           lockScreen: (isCurrent, signal) => nativeInput.lockScreen(isCurrent, signal),

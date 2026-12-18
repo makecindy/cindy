@@ -267,6 +267,7 @@ import {
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
 import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
@@ -321,6 +322,7 @@ import {
 import {
   buildMessageEditAttachments,
   commitMessageEditRewind,
+  MESSAGE_EDIT_STOP_OPTIONS,
   messageEditErrorText,
   mergeMessageEditDraft,
   messageEditRollbackHint,
@@ -479,7 +481,7 @@ import {
   ContextSheetRow,
 } from '@/session/ContextSheet';
 import { ComposerPluginPalette, ContextSheetPlugins } from '@/session/ContextSheetPlugins';
-import { appendComposerPluginTrigger, detectComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
+import { appendComposerPluginTrigger, placeComposerPlugin } from '@/session/composerPlugins';
 import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import {
   OrcaTeamPanelView,
@@ -509,6 +511,7 @@ import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerAct
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
+import { cacheConfirmedHomeSessionStatus } from '@/session/mobileHomeListCache';
 import {
   dismissNewSessionCreation,
   getNewSessionCreationTask,
@@ -698,6 +701,7 @@ import {
   pendingSendPreparationKey,
   pendingSendItemKey,
   type MobilePendingSendActions,
+  type MobilePendingSendHoldAction,
   type MobilePendingSendWaitingFor,
 } from '@/session/pendingSendItems';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
@@ -1382,12 +1386,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [messageReloadRevision, setMessageReloadRevision] = useState(0);
   useFocusEffect(
     useCallback(() => {
+      const releaseRecoveryFocus = focusRecoverySession(deviceId, sessionId);
       messageScreenFocusedRef.current = true;
       if (messageAppActiveRef.current) {
         messageAuthorityRef.current = remoteSessionStore.enterSessionMessageDetail(sessionId);
         setMessageReloadRevision((value) => value + 1);
       }
       return () => {
+        releaseRecoveryFocus();
         messageScreenFocusedRef.current = false;
         sessionOpenFor(deviceId, sessionId)?.leave();
         findRemoteHistoryView(deviceId, sessionId)?.setActive(false);
@@ -6916,7 +6922,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       const presentationByClientId = new Map<
         string,
-        { actions: MobilePendingSendActions; hint: string | null }
+        { actions: MobilePendingSendActions; hint: string | null; holdAction: MobilePendingSendHoldAction | null }
       >();
       visiblePendingQueue.forEach((item, index) => {
         const presentation = buildQueueRowPresentation({
@@ -6930,6 +6936,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         presentationByClientId.set(item.clientId, {
           actions: presentation.actions,
           hint: presentation.hint,
+          holdAction: presentation.holdAction,
         });
       });
       return buildPendingSendItems({
@@ -8552,7 +8559,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
-  const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
+  const pendingImagePreview = useComposerPendingImagePreview(
+    { attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId },
+    { resolveRemoteMedia },
+  );
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
   const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
@@ -9135,6 +9145,39 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
+  const setQueueHold = useCallback((clientId: string, held: boolean) => {
+    const projection = remoteSessionStore.getInputProjection(sessionId);
+    const visibleQueue = projection.pendingQueue.filter(
+      (entry) => !isHiddenPendingQueueClientId(entry.clientId),
+    );
+    const visibleIndex = visibleQueue.findIndex((entry) => entry.clientId === clientId);
+    const item = visibleQueue[visibleIndex];
+    if (!item) return;
+    const { holdAction } = buildQueueRowPresentation({
+      busy: queueBusy, item, originalIndex: visibleIndex, projection,
+      queueLength: visibleQueue.length,
+      readOnlyReason: queueAvailabilityReason,
+    });
+    if (!holdAction || holdAction.disabled || holdAction.kind !== (held ? 'hold' : 'release')) return;
+    const withHeld = (current: InputProjection, next: boolean): InputProjection => ({
+      ...current,
+      pendingQueue: current.pendingQueue.map((entry) => {
+        if (entry.clientId !== clientId) return entry;
+        if (next) return { ...entry, held: true as const };
+        const rest = { ...entry };
+        delete rest.held;
+        return rest;
+      }),
+    });
+    void runOptimisticQueueAction({
+      optimistic: (current) => withHeld(current, held),
+      rollback: (current) => withHeld(current, !held),
+      action: () => held
+        ? maker.input.setHold(sessionId, clientId)
+        : maker.input.setHold(sessionId, null, { releaseClientId: clientId }),
+    });
+  }, [maker, queueAvailabilityReason, queueBusy, runOptimisticQueueAction, sessionId]);
+
   const makeQueueEditLockCallback = useCallback(() => {
     const callback = createRemoteQueueEditLock({
       owner: outboxOwner, deviceId, sessionId, input: maker.input, editLockId: createOutboxClientId(),
@@ -9367,7 +9410,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const editing = messageEditingRef.current;
     if (!editing || messageEditSubmittingRef.current || sendInFlightRef.current) return;
     if (!deviceId || !canUseComposer) return;
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId);
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, MESSAGE_EDIT_STOP_OPTIONS);
     const seq = messageEditSeqRef.current;
     const stillCurrent = () => messageEditSeqRef.current === seq && outboxSessionAliveRef.current === sessionId;
     let document = documentOverride ?? composerDocumentRef.current;
@@ -9385,12 +9428,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerDocumentHasContent(document) && attachmentsRef.current.length === 0 && getPendingUploadCount() === 0) {
       return;
     }
-    if (
-      remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
-        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
-      )
-      || outboxRef.current.length > 0
-    ) {
+    const hasPendingInput = () => remoteSessionStore.getInputProjection(sessionId).pendingQueue.some(
+      (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+    ) || getCurrentMobileOutboxRecords().some(
+      (record) => record.deviceId === deviceId && record.item.sessionId === sessionId,
+    );
+    if (hasPendingInput()) {
       setError(t('session.messageEdit.queueNotEmpty'));
       return;
     }
@@ -9402,11 +9445,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerInputRef.current?.blur();
     Keyboard.dismiss();
     try {
-      let updated: Awaited<ReturnType<typeof maker.rewindCommit>>;
+      let updated: Awaited<ReturnType<typeof maker.rewindCommit>> | null;
       try {
         updated = await commitMessageEditRewind({
           rewindCommit: (opts) => maker.rewindCommit(sessionId, editing.clientId, opts),
-          requestStop: () => { void requestStop().catch(() => undefined); },
+          requestStop,
+          hasPendingInput,
           ...(messageEditingRef.current?.rollbackHint?.kind === 'conversation-only'
             ? { allowFileRestore: false as const }
             : {}),
@@ -9416,10 +9460,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (stillCurrent()) setError(messageEditErrorText(err) ?? humanizeRemoteError(err));
         return;
       }
-      remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
+      if (updated) remoteSessionStore.applySessionPatch(deviceId, sessionId, updated);
       if (!stillCurrent()) {
         persistMessageEditDraft(sessionId, { stash: editing.stashedDocument, replacement: resendDocument });
-        remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
+        if (updated) remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
       const editVoiceDictationScope = voiceDictationScope();
@@ -9428,12 +9472,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageEditSeqRef.current += 1;
       messageEditingRef.current = null;
       setMessageEditing(null);
-      if (resendDocument !== document) {
+      if (!updated || resendDocument !== document) {
         composerInputRef.current?.applyDocumentAndSetSelection(
           resendDocument,
           composerDocumentProjectedText(resendDocument).length,
         );
         applyComposerDocument(resendDocument, { persist: false });
+      }
+      if (!updated) {
+        restoreMessageEditStash(editing, 'merge');
+        setError(t('session.messageEdit.queueNotEmpty'));
+        return;
       }
       const accepted = await send({
         documentOverride: resendDocument,
@@ -9526,7 +9575,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     waitingComputerName: deviceName,
     reconnectComputer: waitingSend ? reconnectWaitingComputer : undefined,
-    beginQueueEdit, moveQueueItem, queueBusy, queueSelectedClientId,
+    beginQueueEdit, moveQueueItem, setQueueHold, queueBusy, queueSelectedClientId,
     removeQueueItem, removeOutboxItem, retryOutboxItem, sessionId,
     mutateUnsent: queueAvailabilityReason ? undefined : mutateUnsent,
     setQueueSelectedClientId, steerQueueItem,
@@ -12268,6 +12317,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
+    const cacheOwner = getMobileAuthOwner();
     const fields = Object.keys(patch);
     const write = sessionMetaWriteGuard.begin(sessionId, writeGuardFields(patch));
     remoteSessionStore.applySessionPatch(shardId, sessionId, patch as Partial<RemoteSession>);
@@ -12283,15 +12333,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             [sessionId, patch],
             { preSend: assertStillLatest },
           ),
-        )), write.isLatest);
+        ).then(confirmed => {
+          if (confirmed && patch.status === 'active') {
+            void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
+              () => isMobileAuthOwnerCurrent(cacheOwner));
+          }
+          return confirmed;
+        })), write.isLatest);
         if (updated && write.isLatest()) {
           const currentUpdatedAt = remoteSessionStore.getSessions()
             .find((s) => s.id === sessionId)?.updatedAt ?? null;
-          remoteSessionStore.applySessionPatch(
-            shardId,
-            sessionId,
-            pickWriteFields(updated, fields, currentUpdatedAt),
-          );
+          const settled = pickWriteFields(updated, fields, currentUpdatedAt);
+          remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
           if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
             remoteSessionStore.requestReseed(shardId);
           }
@@ -14276,7 +14329,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         {pendingImagePreview.host}
           <ComposerAttachmentPreview
             attachments={attachments}
-            images={composerGalleryImages}
+            images={composerGalleryImages} temporary={pendingImagePreview.temporary}
             selectedId={composerPreviewAttachmentId}
             annotation={composerAnnotations.trayAnnotation}
             resolveRemoteMedia={resolveRemoteMedia}
@@ -14651,7 +14704,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             openLink={openLink}
             shareSelectionActive={shareSelectionActive}
             nativeShellLayout={nativeShellLayout}
-            contextSheetOpen={contextSheetOpen}
             composerHorizontalInset={composerTouchLayout.composerPaddingHorizontal}
             selectSlashCommand={selectSlashCommand}
             selectComposerPlugin={selectComposerPlugin}
@@ -15776,7 +15828,6 @@ interface SessionComposerPaletteProps {
   openLink: ReturnType<typeof useDeviceLinkActions>['openLink'];
   shareSelectionActive: boolean;
   nativeShellLayout: ReturnType<typeof buildSessionNativeShellLayout>;
-  contextSheetOpen: boolean;
   composerHorizontalInset: number;
   selectSlashCommand: (command: MobileSlashCommand) => void;
   selectComposerPlugin: (plugin: ComposerPlugin, roster: ComposerPlugin[]) => void;
@@ -15786,7 +15837,7 @@ interface SessionComposerPaletteProps {
 function SessionComposerPalette({
   source, commandsRef, pendingSkillSelectionRef, canUseComposer, canUseRemoteSessionControls, canUseSideChats,
   currentSession, deviceId, maker, openLink, shareSelectionActive, nativeShellLayout,
-  contextSheetOpen, composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
+  composerHorizontalInset, selectSlashCommand, selectComposerPlugin, selectAtResource,
 }: SessionComposerPaletteProps) {
   const { draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t } = useTranslation();
@@ -15810,7 +15861,6 @@ function SessionComposerPalette({
     atLoadSeqRef.current += 1;
   }, []);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const pluginPaletteVisible = useMemo(() => detectComposerPluginTrigger(draft) !== null, [draft]);
   const visibleSlashCommands = useMemo(
     () => canUseComposer && composerTrigger.kind === 'slash'
       ? filterSlashCommands(mergeMobileLocalSlashCommands(mergeMobileGoalCommand(
@@ -15972,8 +16022,6 @@ function SessionComposerPalette({
               deviceId={deviceId}
               workingDir={currentSession?.workingDir ?? undefined}
               draft={draft}
-              enabled={contextSheetOpen || pluginPaletteVisible}
-              visible={pluginPaletteVisible}
               horizontalInset={composerHorizontalInset}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               onSelect={selectComposerPlugin}
@@ -16147,7 +16195,9 @@ function SessionComposerInput({
   const composerDock = useComposerDock();
   const [composerFocused, setComposerFocused] = useState(false);
   const focusComposer = () => composerInputRef.current?.focus();
-  const composerPillOpen = useComposerPillOpen(composerDock.enabled && canUseComposer, focusComposer);
+  const composerPillOpen = useComposerPillOpen(composerDock.enabled, focusComposer);
+  const composerCollapsedPress = canUseComposer ? composerPillOpen.onCollapsedPress : undefined;
+  const composerOpenForEdit = canUseComposer ? composerPillOpen.openForEdit : undefined;
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(composerFocused, focusComposer);
   const [composerInputContentHeight, setComposerInputContentHeight] = useState(COMPOSER_INPUT_SINGLE_LINE_CONTENT_HEIGHT);
@@ -16239,9 +16289,9 @@ function SessionComposerInput({
       composerPillOpen.finishOpening();
       onHoldToTalkStart();
     },
-    onAction: action => onHoldToTalkAction(action, composerPillOpen.openForEdit),
+    onAction: action => onHoldToTalkAction(action, composerOpenForEdit),
     onHoldActiveChange: onHoldToTalkActiveChange,
-    onShortPress: composerPillOpen.onCollapsedPress ?? focusComposer,
+    onShortPress: composerCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
     testID: 'session.holdToTalk',
   });
@@ -16280,12 +16330,14 @@ function SessionComposerInput({
     setComposerDraft(visibleRecommendation);
     composerInputRef.current?.focus();
   }, [visibleRecommendation, source, composerDocument, recommendationPresentation.hide, setComposerDraft, composerInputRef]);
+  const [prSheetActive, setPrSheetActive] = useState(false);
   const prRows = useSessionPrStrip(prDeviceId, sessionId, prEnabled && !!prDeviceId, prRefreshKey);
   const prSummary = useMemo(() => prCapsuleSummary(prRows), [prRows]);
   const headlineKind = prSummary?.beads[0] ? prCapsuleKind(prSummary.beads[0]) : null;
   const urgentPr = headlineKind === 'failed' || headlineKind === 'conflict';
   const showPr = !!prSummary && (urgentPr || (!composerCardActive && !keyboardState.visible));
   const showHeader = split && !!(renderActivity || visibleRecommendation || showPr);
+  const mountHeader = showHeader || (split && prSheetActive && !!prDeviceId);
   const stopInHeader = !!renderActivity && composerCardActive && !showPr && !voiceIsBusy && !voiceStartPending
     && (composerSendSlotIsStop || composerShowInlineStop);
   const headerHeight = showHeader ? MOBILE_COMPOSER_MIN_TOUCH_TARGET + spacing.xs : 0;
@@ -16530,16 +16582,28 @@ function SessionComposerInput({
                     {attachmentError}
                   </Text>
                 ) : null}
-                {showHeader ? (
-                  <View pointerEvents="box-none" style={styles.composerHeader} testID="session.composerHeader">
-                    {renderActivity ? (
-                      <View style={styles.composerProgress}>
-                        {renderActivity(showPr && windowDimensions.width < 370)}
-                      </View>
-                    ) : suggestion}
-                    {stopInHeader ? controls.headerStop : null}
-                    {showPr && prSummary && prDeviceId ? (
-                      <ComposerPrButton deviceId={prDeviceId} summary={prSummary} rows={prRows} />
+                {mountHeader ? (
+                  <View
+                    pointerEvents="box-none"
+                    style={showHeader ? styles.composerHeader : styles.composerHeaderHidden}
+                    testID="session.composerHeader"
+                  >
+                    {showHeader ? (
+                      renderActivity ? (
+                        <View style={styles.composerProgress}>
+                          {renderActivity(showPr && windowDimensions.width < 370)}
+                        </View>
+                      ) : suggestion
+                    ) : null}
+                    {showHeader && stopInHeader ? controls.headerStop : null}
+                    {((showPr && prSummary) || prSheetActive) && prDeviceId ? (
+                      <ComposerPrButton
+                        deviceId={prDeviceId}
+                        onSheetActiveChange={setPrSheetActive}
+                        rows={prRows}
+                        summary={prSummary}
+                        triggerHidden={!showHeader || !showPr}
+                      />
                     ) : null}
                   </View>
                 ) : null}
@@ -16572,7 +16636,7 @@ function SessionComposerInput({
                         bodyScrollEnabled={composerScrollEnabled}
                         collapsedHeight={composerDock.enabled ? composerDock.pillHeight : undefined}
                         collapsedOverflowText={collapsedDraftPreview}
-                        onCollapsedPress={composerPillOpen.onCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
+                        onCollapsedPress={composerCollapsedPress ?? (collapsedDraftPreview ? focusComposer : undefined)}
                         accessibilityLabel={t('session.screen.composerPlaceholder')}
                         accessibilityHint={composerLayout.input.disabledReason ?? undefined}
                         accessoryAbove={controls.attachmentTray}
@@ -17758,6 +17822,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.sm,
     marginHorizontal: spacing.md,
     height: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
+  },
+  composerHeaderHidden: {
+    height: 0,
+    overflow: 'hidden',
   },
   composerProgress: { flex: 1, minWidth: 0 },
   composerProgressLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },

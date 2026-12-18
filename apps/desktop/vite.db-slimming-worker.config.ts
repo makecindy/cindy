@@ -34,6 +34,7 @@ export default defineConfig({
   build: {
     rollupOptions: {
       external: [
+        'node:sqlite',
         'sqlite-vec',
         'drizzle-orm/better-sqlite3',
       ],

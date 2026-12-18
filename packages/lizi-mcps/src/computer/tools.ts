@@ -147,6 +147,13 @@ export const WINDOW_READ_SCOPE = {
   max_depth: z.number().int().positive().optional().describe('Maximum AX tree depth (host default 15).'),
 };
 
+const WINDOW_CAPTURE_OPTIONS = {
+  include_screenshot: z.boolean().optional(),
+  include_accessibility_tree: z.boolean().optional().describe(
+    'Set false for screenshot-only window reads on supported drivers. This implies include_screenshot:true and invalidates previous element references. Omit for normal element inspection.',
+  ),
+};
+
 const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'status',
@@ -219,7 +226,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
       capture_mode: z.enum(['som', 'vision', 'ax']).optional(),
-      include_screenshot: z.boolean().optional(),
+      ...WINDOW_CAPTURE_OPTIONS,
       ...WINDOW_READ_SCOPE,
       screenshot_out_file: z.string().optional(),
       session: z.string().optional(),
@@ -316,7 +323,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: "drag",
     description:
-      'Drag within a window after get_window_state/zoom (pid required). For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
+      'Drag within a window after get_window_state/zoom (pid required). For visual loops use observe:{include_accessibility_tree:false} and locate the next target in observation.data.screenshot_file_path. Read again only if that frame is missing, stale, unreadable or inconclusive. For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -355,7 +362,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'set_value',
     description:
-      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Replaces the whole value; confirm with observe:{}.',
+      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Reuse exact option text from the observation or a previous mismatch instead of probing with invented values. Replaces the whole value; confirm with observe:{}.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -481,7 +488,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       observe: z
         .object({
           ...WINDOW_READ_SCOPE,
-          include_screenshot: z.boolean().optional(),
+          ...WINDOW_CAPTURE_OPTIONS,
         })
         .strict()
         .optional()
@@ -494,7 +501,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'zoom',
     description:
-      'Capture a zoomed region from a window screenshot for pixel-level targeting. Use screenshot pixel bounds x1,y1,x2,y2.',
+      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2. Refresh the screenshot if the window or session changes.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive().optional(),
@@ -520,7 +527,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'move_cursor',
     description:
-      'Move the visible agent cursor overlay to screen coordinates without moving the real mouse pointer.',
+      'Move the managed cursor overlay to screen coordinates without moving the real pointer. Omit cursor_id.',
     inputShape: {
       x: z.number(),
       y: z.number(),
@@ -530,7 +537,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'get_agent_cursor_state',
-    description: 'Return the current agent cursor overlay state for this session or cursor id.',
+    description: 'Return the cursor overlay state for this managed session. Omit cursor_id.',
     readOnly: true,
     inputShape: {
       cursor_id: z.string().optional(),
@@ -580,7 +587,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
                 ),
                 observe: z.object({
                   ...WINDOW_READ_SCOPE,
-                  include_screenshot: z.boolean().optional(),
+                  ...WINDOW_CAPTURE_OPTIONS,
                 }).strict().optional().describe(
                   'Read the same window once after delivery, returning observation with a fresh usable snapshot. Use {} for text; include_screenshot:true for visual evidence. Omitted query/max_elements/max_depth inherit the last explicit read. Mutually exclusive with postcondition. Does not replay actions or prove the goal succeeded.',
                 ),
@@ -593,7 +600,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
             .max(80)
             .optional()
             .describe(
-              'On your FIRST computer-use call, provide a short English name for the overall goal of this run (e.g. "Submit expense report" or "Configure notifications"), not the current click or typing step. Use English because the native cursor font does not support CJK text. The host sets the driver session name once and keeps it for the run; omit this field on later calls. Never include credentials or internal IDs.',
+              'After status and check_permissions, give the overall goal on the first call that accepts session_goal. Use English for the cursor label, up to 80 characters (e.g. "Submit expense report"). Omit on later calls. Never include credentials or internal IDs.',
             ),
         }
       : tool.inputShape,

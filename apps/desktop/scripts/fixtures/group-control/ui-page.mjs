@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { origin } from '../../ui-page/run.mjs';
 
 const members = [
   { botId: 'a', name: 'Aster' },
@@ -166,6 +167,10 @@ export default {
     'reaction-colors': {
       about: 'The picker replaces message actions without moving the bubble; keyboard focus and full-color emoji are preserved',
       data: { ...base, bubbles: true, reactionMotion: true },
+    },
+    'reaction-hover': {
+      about: 'Four names, a truncated scrollable list, and a names card inside the expanded reaction details',
+      data: { ...base, name: 'Cindy 发布讨论', sidebar: false, bubbles: true, reactionHover: true },
     },
     arrangement: {
       about: 'Single-speaker server group, nobody named: the queue card stands on its own, Aster answered and Nova is speaking next by itself',
@@ -440,6 +445,60 @@ export default {
       await page.getByRole('button', { name: '❤️', exact: true }).click();
       assert.equal(await badge.getAttribute('aria-pressed'), 'true');
       assert.equal(await anchor.count(), 0, 'reduced motion skips the flight and sprite');
+      return;
+    }
+    if (ui.case === 'reaction-hover') {
+      const key = name => `bots.groupChat.server.${name}`;
+      const badge = id => page.locator(`[data-bot-group-message-id="${id}"] [data-message-reactions] > button`);
+      const four = badge('hover-four');
+      await four.hover();
+      const tooltip = page.getByRole('tooltip').filter({ hasText: 'Elena Park' });
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 4 }), { exact: true }).waitFor();
+      assert.equal(await four.textContent(), '🎉4');
+      assert.equal(await four.getAttribute('aria-expanded'), null);
+      assert.equal(await four.isVisible(), true);
+      assert.equal(await tooltip.evaluate(node => getComputedStyle(node).textAlign), 'center');
+      await ui.capture('four-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+
+      const many = badge('hover-many');
+      await many.hover();
+      const large = page.getByRole('region', { name: await ui.t(key('reactionPeople'), { count: 128 }), exact: true });
+      const remainder = large.getByText(await ui.t(key('reactorsRemaining'), { count: 28 }), { exact: true });
+      await remainder.waitFor();
+      const list = large.locator('[tabindex="-1"]');
+      assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight));
+      await ui.capture('first-page-and-remainder');
+      await list.hover();
+      await page.mouse.wheel(0, 90);
+      await page.waitForFunction(() => document.querySelector('[role="region"] [tabindex="-1"]')?.scrollTop > 0);
+      assert.equal(await remainder.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await large.waitFor({ state: 'detached' });
+
+      const stacked = badge('hover-stacked');
+      await stacked.click();
+      const dialog = page.getByRole('dialog', { name: await ui.t(key('reactionTotal'), { emoji: '🎉 👍', count: 15 }), exact: true });
+      const childBadge = dialog.getByRole('button', { name: await ui.t(key('reactionCount'), { emoji: '🎉', count: 12 }), exact: true });
+      const avatars = dialog.getByTestId('reaction-avatars');
+      await avatars.getByText('E', { exact: true }).waitFor();
+      assert.equal(await avatars.textContent(), 'EMT');
+      await childBadge.hover();
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 12 }), { exact: true }).waitFor();
+      const names = await tooltip.textContent();
+      assert.ok(names.includes('林小满'));
+      assert.ok(!names.includes(await ui.t(key('reactorFormer'), { name: '林小满' })));
+      assert.equal(await childBadge.getAttribute('aria-expanded'), null);
+      assert.equal(await childBadge.isVisible(), true);
+      assert.equal(await dialog.isVisible(), true);
+      await ui.capture('expanded-with-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+      assert.equal(await dialog.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await stacked.isVisible(), true);
       return;
     }
     if (ui.case === 'reaction-colors') {
@@ -894,7 +953,7 @@ export default {
       for (const kind of ['video', 'audio']) {
         const media = timeline.locator(kind);
         assert.equal(await media.count(), 1, `${kind} keeps a native media control`);
-        assert.ok((await media.getAttribute('src'))?.startsWith('http://cindy-ui.test/assets/'));
+        assert.ok((await media.getAttribute('src'))?.startsWith(`${origin}/assets/`));
       }
       return;
     }

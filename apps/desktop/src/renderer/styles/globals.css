@@ -11,6 +11,12 @@
   initial-value: 0px;
 }
 
+@property --wallpaper-composer-height {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 200px;
+}
+
 @font-face {
   font-family: 'PingFang SC';
   src: local('PingFangSC-Regular');
@@ -142,6 +148,7 @@
   }
 
   #root {
+    overflow: clip;
     contain: size layout style;
   }
 
@@ -3367,7 +3374,7 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     transform: translate(-50%, -50%);
   }
 }
-body[style*='pointer-events: none'] > [data-toast-container] * {
+body[style*='pointer-events: none'] > [data-toast-container] .pointer-events-auto {
   pointer-events: none;
 }
 @layer components {
@@ -3613,7 +3620,7 @@ html[data-wallpaper-transition='true'] :is(.wallpaper-composer-zone, .wallpaper-
   object-fit: cover;
   opacity: calc(100% - var(--app-wallpaper-veil));
 }
-html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-scroll-container] {
+html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) .wallpaper-message-viewport [data-wallpaper-scroll] {
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
 html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true']) :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
@@ -3655,7 +3662,7 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark'])[data-desktop-back
 html[data-desktop-background='true'] :is(.wallpaper-composer-zone, .wallpaper-composer-fade) {
   background: transparent;
 }
-html[data-desktop-background='true'] .wallpaper-message-viewport [data-scroll-container] {
+html[data-desktop-background='true'] .wallpaper-message-viewport [data-wallpaper-scroll] {
   mask-image: linear-gradient(to bottom, black calc(100% - var(--wallpaper-composer-height)), transparent calc(100% - var(--wallpaper-composer-height) + 32px));
 }
 
