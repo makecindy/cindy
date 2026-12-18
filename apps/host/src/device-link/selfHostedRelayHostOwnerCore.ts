@@ -74,11 +74,17 @@ export function createHostRelayOwner<T extends RelayHostServer>(ports: HostRelay
   let disposed = false;
   const retiring = new Set<Promise<RelayHostStopResult>>();
   const listeners = new Set<() => void>();
+  let notifying = false;
 
   function changed() {
-    for (const listener of [...listeners]) {
-      try { listener(); } catch { continue; }
-    }
+    if (notifying) return;
+    notifying = true;
+    queueMicrotask(() => {
+      notifying = false;
+      for (const listener of [...listeners]) {
+        try { listener(); } catch { continue; }
+      }
+    });
   }
 
   function settled(): HostIpcOwnerStamp | null {

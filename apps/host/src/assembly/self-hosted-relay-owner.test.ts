@@ -28,6 +28,7 @@ import {
 } from '../device-link/selfHostedRelayHostCore.js';
 import { createRequestDocumentRegistry } from './request-document.js';
 import { assembleHostRelayOwner } from './self-hosted-relay-owner.js';
+import type { HostRelayPush } from '../device-link/selfHostedRelayStateCore.js';
 
 const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const FETCH_MS = 30_000;
@@ -104,13 +105,16 @@ async function rejects(promise: Promise<unknown> | (() => unknown), code: string
 }
 
 function harness(t: TestContext, profileDir: string, owner: string, options: { realHost?: boolean } = {}) {
-  const session = { owner: { dataOwnerId: owner, ownerGeneration: 1 } as HostIpcOwnerStamp, boundary: false, hold: 1, held: false };
+  const session = { owner: { dataOwnerId: owner, ownerGeneration: 1 } as HostIpcOwnerStamp, boundary: false, hold: 1, held: false,
+    deviceLink: true, onSettingsRead: null as (() => void) | null };
   const registry = createRequestDocumentRegistry();
   const holds = createProfileHoldNotifier();
   const gates = { launch: null as PromiseWithResolvers<void> | null, close: null as PromiseWithResolvers<void> | null,
     closeFails: false, launches: 0, hosts: 0 };
   const servers: RelayServerHandle[] = [];
   const retirements: string[] = [];
+  const invalidations = new Set<() => void>();
+  const published: HostRelayPush[] = [];
   const relay = assembleHostRelayOwner({
     profileDir,
     readOwnerStamp: () => (session.boundary ? null : session.owner),
@@ -118,7 +122,18 @@ function harness(t: TestContext, profileDir: string, owner: string, options: { r
     isHeldForDesktop: () => session.held,
     profileHoldGeneration: () => session.hold,
     onHold: holds.subscribe,
+    onSessionInvalidated(listener) {
+      invalidations.add(listener);
+      return () => { invalidations.delete(listener); };
+    },
     captureDocument: ctx => registry.capture(ctx, () => (session.boundary ? null : session.owner), { assertCurrent() {} }),
+    stateSources: {
+      authenticated: () => true,
+      deviceLinkSettings: () => (session.onSettingsRead?.(), session.deviceLink ? { agentNetEnabled: false, agentNetOnlyEncrypted: false, agentNetChangedBy: null,
+        agentNetRemoved: false } : null),
+      publish: event => published.push(event),
+      watchFile: () => () => {},
+    },
     log: { info: (_message, fields) => retirements.push(String(fields?.reason)), warn() {} },
     ...(options.realHost ? {} : {
       createHost: input => {
@@ -198,6 +213,9 @@ function harness(t: TestContext, profileDir: string, owner: string, options: { r
     takeOver: (ctx: HostIpcHandlerContext, proof: ReturnType<typeof released>) => relay.owner.takeOver(ctx, proof, { port: 0 }),
     readState: (window: ReturnType<typeof open>) => stateReader.invoke(window.request(), { type: 'state' }),
     nextGeneration() { session.owner = { ...session.owner, ownerGeneration: session.owner.ownerGeneration + 1 }; },
+    invalidateSession() { for (const listener of [...invalidations]) listener(); },
+    published,
+    credentials,
   };
 }
 
@@ -300,7 +318,8 @@ for (const event of ['window-closed', 'window-revoked', 'owner-generation', 'acc
       if (event === 'owner-generation') h.nextGeneration();
       else if (event === 'account-switch') h.session.owner = { dataOwnerId: 'synthetic-other-account', ownerGeneration: 1 };
       else h.session.boundary = true;
-      await h.relay.retire();
+      if (event === 'boundary') await h.relay.retire();
+      else h.invalidateSession();
     }
     await settled(() => runtime.signal.aborted && phase(profileDir, owner) === 'returned:first');
     assert.equal(await serving(taken.server.port), null);
@@ -405,4 +424,99 @@ test('an unconfirmed close on retirement keeps the data locked across processes,
   assert.equal(await serving(successor.server.port), null);
   assert.equal(h.relay.owner.runtime(owner)?.facts().hostRunning, true);
   assert.equal(competingProcess(h.lockFile), false);
+});
+
+async function turns(count = 50) {
+  for (let turn = 0; turn < count; turn++) await new Promise(resolve => setImmediate(resolve));
+}
+
+test('the state feed publishes once per running takeover, never on its own, and never after handback, a newer generation, a hold or exit', async t => {
+  const owner = 'synthetic-owner-feed';
+  const { profileDir } = await setUpRelay(owner);
+  const h = harness(t, profileDir, owner);
+  let current = true;
+  const feed = h.relay.bindOwnerRuntime({ credentials: h.credentials, current: () => current });
+  const published = () => h.published.map(event => `${event.ownerStamp.ownerGeneration}:${event.payload.host.running}`);
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), []);
+  assert.equal(h.gates.launches, 0);
+  assert.equal(h.relay.owner.retiring(), 0);
+
+  const window = h.open();
+  const first = await h.takeOver(window.request(), released(profileDir, owner, 'first'));
+  assert.ok(first.status === 'running');
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true']);
+  h.relay.owner.revalidate();
+  h.holds.notify();
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true'], 'the same generation published twice');
+
+  assert.deepEqual(await h.relay.owner.handBack(window.request(), 'first'), { status: 'returned', handoverId: 'first' });
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true']);
+
+  const second = await h.takeOver(window.request(), released(profileDir, owner, 'second'));
+  assert.ok(second.status === 'running');
+  h.session.onSettingsRead = () => {
+    h.session.onSettingsRead = null;
+    h.nextGeneration();
+    h.invalidateSession();
+  };
+  await turns();
+  await feed.settled();
+  await settled(() => phase(profileDir, owner) === 'returned:second');
+  assert.deepEqual(published(), ['1:true'], 'a reply read before the generation changed was still published');
+
+  const reopened = h.open('reopened');
+  const third = await h.takeOver(reopened.request(), released(profileDir, owner, 'third'));
+  assert.ok(third.status === 'running');
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true', '2:true']);
+
+  h.session.held = true;
+  h.session.hold += 1;
+  h.holds.notify();
+  await settled(() => phase(profileDir, owner) === 'returned:third');
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true', '2:true']);
+  h.session.held = false;
+  h.holds.notify();
+
+  current = false;
+  const unowned = await h.takeOver(h.open('unowned').request(), released(profileDir, owner, 'unowned'));
+  assert.ok(unowned.status === 'running');
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true', '2:true'], 'a retired owner runtime still published');
+  current = true;
+  await h.relay.releaseOwnerRuntime();
+  assert.equal(phase(profileDir, owner), 'returned:unowned');
+  const orphan = await h.takeOver(h.open('orphan').request(), released(profileDir, owner, 'orphan'));
+  assert.ok(orphan.status === 'running');
+  await turns();
+  await feed.settled();
+  assert.deepEqual(published(), ['1:true', '2:true'], 'a released owner runtime still published');
+  await h.relay.retire();
+  assert.equal(phase(profileDir, owner), 'returned:orphan');
+
+  const recovered = h.relay.bindOwnerRuntime({ credentials: h.credentials, current: () => current });
+  const fourth = await h.takeOver(h.open('recovered').request(), released(profileDir, owner, 'fourth'));
+  assert.ok(fourth.status === 'running');
+  await turns();
+  await recovered.settled();
+  assert.deepEqual(published(), ['1:true', '2:true', '2:true']);
+
+  await h.relay.dispose();
+  await turns();
+  await recovered.settled();
+  assert.equal(phase(profileDir, owner), 'returned:fourth');
+  assert.deepEqual(published(), ['1:true', '2:true', '2:true']);
+  feed.stop();
+  recovered.stop();
 });

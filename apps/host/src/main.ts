@@ -2572,6 +2572,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
+  selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3895,7 +3896,6 @@ function stopWave4Ingress() {
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
 const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
   liveRuntime.retire(); stopWave4Ingress(); retireMaintenance();
-  void selfHostedRelayOwner.retire();
   deletionFlight?.invalidateDocuments(() => hostConfirmations?.retireDocuments());
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
@@ -3962,7 +3962,10 @@ const selfHostedRelayOwner = assembleHostRelayOwner({
   isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   onHold: profileHolds.subscribe,
+  onSessionInvalidated: onAppSessionInvalidated,
   captureDocument: context => hostWiringServices.captureDocument(context),
+  stateSources: { authenticated: () => account.authenticated, deviceLinkSettings: () => deviceLink?.readRelaySettings() ?? null,
+    publish: event => eventHub.publish(event) },
   log: hostLog,
 });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
@@ -4955,7 +4958,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
-  await selfHostedRelayOwner.retire();
+  await selfHostedRelayOwner.releaseOwnerRuntime();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();

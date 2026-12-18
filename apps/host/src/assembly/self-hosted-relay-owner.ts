@@ -7,6 +7,16 @@ import type { RequestDocumentScope } from './request-document.js';
 import { assembleHostRelayHost } from './self-hosted-relay-host.js';
 import { assembleHostSelfHostedRelayState, type HostSelfHostedRelayAssemblyPorts } from './self-hosted-relay-state.js';
 
+type RelaySettings = ReturnType<HostSelfHostedRelayAssemblyPorts['deviceLinkSettings']>;
+type RelayCredentials = NonNullable<ReturnType<HostSelfHostedRelayAssemblyPorts['credentialStore']>>;
+
+export interface HostRelayStateSources {
+  authenticated(): boolean;
+  deviceLinkSettings(): RelaySettings | null;
+  publish: HostSelfHostedRelayAssemblyPorts['publish'];
+  watchFile?: HostSelfHostedRelayAssemblyPorts['watchFile'];
+}
+
 export interface HostRelayOwnerAssemblyPorts {
   profileDir: string;
   readOwnerStamp(): HostIpcOwnerStamp | null;
@@ -14,10 +24,17 @@ export interface HostRelayOwnerAssemblyPorts {
   isHeldForDesktop(): boolean;
   profileHoldGeneration(): number;
   onHold(listener: () => void): () => void;
+  onSessionInvalidated(listener: () => void): () => void;
   captureDocument(ctx: HostIpcHandlerContext): RequestDocumentScope | null;
+  stateSources: HostRelayStateSources;
   remote?(): boolean;
   createHost?: HostRelayOwnerPorts<RelayServerHandle>['createHost'];
   log?: { info(message: string, fields?: Record<string, unknown>): void; warn(message: string, fields?: Record<string, unknown>): void };
+}
+
+export interface HostRelayOwnerRuntime {
+  credentials: RelayCredentials;
+  current(): boolean;
 }
 
 export type HostRelayStateAssemblyPorts = Omit<HostSelfHostedRelayAssemblyPorts,
@@ -44,6 +61,8 @@ export function assembleHostRelayOwner(ports: HostRelayOwnerAssemblyPorts) {
       event.result : event.result.status }),
   });
   const releaseHold = ports.onHold(() => owner.revalidate());
+  const releaseSession = ports.onSessionInvalidated(() => { void owner.retire('owner-changed'); });
+  let bound: { stop(): void } | null = null;
 
   function state(statePorts: HostRelayStateAssemblyPorts) {
     return assembleHostSelfHostedRelayState({
@@ -60,12 +79,52 @@ export function assembleHostRelayOwner(ports: HostRelayOwnerAssemblyPorts) {
     });
   }
 
+  function unbind() {
+    const binding = bound;
+    bound = null;
+    binding?.stop();
+  }
+
+  function bindOwnerRuntime(runtime: HostRelayOwnerRuntime) {
+    unbind();
+    const sources = ports.stateSources;
+    const view = state({
+      authenticated: () => sources.authenticated(),
+      credentialStore: () => (runtime.current() ? runtime.credentials : null),
+      deviceLinkSettings: () => sources.deviceLinkSettings() ??
+        throwIpcError('PRECONDITION_FAILED', 'Device link settings are not available on this Host'),
+      publish: event => sources.publish(event),
+      ...(sources.watchFile ? { watchFile: sources.watchFile } : {}),
+    });
+    const feed = view.startChangeFeed();
+    const offChange = owner.onChange(() => feed.notify());
+    const binding = {
+      stop() {
+        offChange();
+        feed.dispose();
+      },
+    };
+    bound = binding;
+    return {
+      view,
+      settled: () => feed.settled(),
+      stop() { if (bound === binding) unbind(); },
+    };
+  }
+
   return {
     owner,
     state,
+    bindOwnerRuntime,
     retire: () => owner.retire('owner-changed'),
+    releaseOwnerRuntime() {
+      unbind();
+      return owner.retire('owner-changed');
+    },
     async dispose() {
       releaseHold();
+      releaseSession();
+      unbind();
       return owner.dispose();
     },
   };
