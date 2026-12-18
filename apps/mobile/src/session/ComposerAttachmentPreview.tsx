@@ -9,6 +9,10 @@ import type { MobileMessageGalleryImage } from "./messageGallery";
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from "./remoteMedia";
 import type { RemoteSerializedAttachment } from "./types";
 
+export function shouldSuspendAndroidDraftPdfPreview(platform: string, taskFocused: boolean): boolean {
+  return platform === "android" && !taskFocused;
+}
+
 export function ComposerAttachmentPreview({
   attachments,
   images,
@@ -16,6 +20,7 @@ export function ComposerAttachmentPreview({
   annotation,
   resolveRemoteMedia,
   onClose,
+  suspendPdfPreview = false,
 }: {
   attachments: readonly RemoteSerializedAttachment[];
   images: readonly MobileMessageGalleryImage[];
@@ -23,12 +28,15 @@ export function ComposerAttachmentPreview({
   annotation: ImageLightboxAnnotationConfig;
   resolveRemoteMedia: ResolveRemoteMediaFn;
   onClose(): void;
+  suspendPdfPreview?: boolean;
 }) {
   const index = attachments.findIndex((item) => item.id === selectedId);
   const attachment = attachments[index];
   if (!attachment) return null;
   const image = images.find((item) => item.key === attachment.id);
-  const audio = attachmentPreviewKind(attachment.name, attachment.mimeType) === "audio";
+  const previewKind = attachmentPreviewKind(attachment.name, attachment.mimeType);
+  if (!image && previewKind === "pdf" && suspendPdfPreview) return null;
+  const audio = previewKind === "audio";
   return (
     <>
       {image ? (
