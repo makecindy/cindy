@@ -4029,7 +4029,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     invalidateScheduleIndexForDevice(deviceId);
     markDeviceProvidersStale(deviceId);
     evictProviderShareCatalogs(deviceId);
-    evictDeviceModelMeta(deviceId);
+    evictDeviceModelMeta(deviceId, { retainPricing: true });
     markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
     resetComposerPluginConnection(deviceId);
