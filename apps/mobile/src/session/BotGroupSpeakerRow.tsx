@@ -2,7 +2,7 @@ import { BotGroupProcessEntries } from './BotGroupProcess';
 import { TeammateProcess, useTeammateElapsedTitle } from './TeammateProcess';
 import { BOT_GROUP_CLIENT_ID, readBotGroupProcessMessages, isBotGroupProcessMessageVisible, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { useRemoteSessionMessages } from './remoteSessionStore';
-import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -115,11 +115,13 @@ function BotGroupLiveNotes({ deviceId, sessionId, clientId, groupId, executionId
       .then(notes => { if (!cancelled) setHistory(notes); }).catch(() => { });
     return () => { cancelled = true; lease.release(); };
   }, [deviceId, sessionId, clientId, groupId, executionId, invoke]));
-  const start = messages.findIndex(message => message.clientId === clientId);
-  const live = messages.slice(start >= 0 ? start + 1 : 0).filter(message => {
-    return isBotGroupProcessMessageVisible(message)
-      && (start >= 0 || since !== undefined && Date.parse(message.createdAt) >= since);
-  });
-  const merged = [...new Map([...history, ...live].map(message => [message.clientId, message])).values()];
+  const merged = useMemo(() => {
+    const start = messages.findIndex(message => message.clientId === clientId);
+    const live = messages.slice(start >= 0 ? start + 1 : 0).filter(message => {
+      return isBotGroupProcessMessageVisible(message)
+        && (start >= 0 || since !== undefined && Date.parse(message.createdAt) >= since);
+    });
+    return [...new Map([...history, ...live].map(message => [message.clientId, message])).values()];
+  }, [clientId, history, messages, since]);
   return <BotGroupProcessEntries messages={merged} id={`group-process:${executionId}`} deviceId={deviceId} sessionId={sessionId} running={running} />;
 }

@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
 import { resolveInvokePriority } from '../../../../packages/device-link/src/invokePolicy';
 import { InvokeScheduler } from '../../../../packages/device-link/src/invokeScheduler';
-import { act, createElement as el, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { act, createElement as el, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ reduceMotion: true, heightMotions: [] as number[] }));
+import * as work from '@cindy/maker-shared/work-activity-projection';
+const h = vi.hoisted(() => ({
+  reduceMotion: true, heightMotions: [] as number[], window: { width: 390, height: 844 }, listeners: new Set<() => void>(),
+}));
+function listen(listener: () => void) {
+  h.listeners.add(listener);
+  return () => { h.listeners.delete(listener); };
+}
+function resize(width: number, height: number) {
+  h.window = { width, height };
+  h.listeners.forEach(notify => notify());
+}
 vi.mock('react-native', () => ({
   View: ({ children, onLayout, style }: { children: ReactNode; onLayout?: (event: any) => void; style?: unknown }) => {
     useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
@@ -16,7 +27,9 @@ vi.mock('react-native', () => ({
     onClick: onPress, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded,
   }, children),
   ActivityIndicator: () => null,
-  useWindowDimensions: () => ({ width: 390, height: 844 }),
+  Platform: { OS: 'android' },
+  useWindowDimensions: () => useSyncExternalStore(listen, () => h.window),
+  Dimensions: { get: () => h.window, addEventListener: (_event: string, listener: () => void) => ({ remove: listen(listener) }) },
   StyleSheet: { create: (v: unknown) => v },
   Animated: { View: ({ children, onLayout, style }: any) => {
     useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
@@ -58,10 +71,10 @@ vi.mock('@/session/MessageRenderer', async () => {
   const { buildToolResultPayload, buildTextPayload, buildMediaPayload } = await import('@/session/messagePayload');
   const { readToolProcessMedia } = await import('@cindy/maker-shared/tool-process-media');
   return {
-    WorkToolActivityRow: ({ activity, actions, onOpenInput }: any) => {
+    WorkToolActivityRow: ({ activity, actions, onOpenInput, contentLayout }: any) => {
       history.toolActions = actions;
       const tool = activity.message.normalized;
-      return el('div', { 'data-message-id': tool.source.id, 'data-session-id': tool.source.sessionId },
+      return el('div', { 'data-compact': contentLayout.compact, 'data-message-id': tool.source.id, 'data-session-id': tool.source.sessionId },
         el('p', null, tool.label, tool.body, tool.secondaryBody),
         ...readToolProcessMedia(tool.secondaryBody).map(media => el('button', { key: media.url, onClick: () => actions.onOpenPayload(buildMediaPayload({ ...media, previewable: false }, 'Process media')) }, 'Open process media')),
         tool.toolInputProjection && el('button', { disabled: !actions.onLoadToolInput, onClick: () => {
@@ -84,7 +97,7 @@ import { __test_internals as memory } from '@/session/expandedBlockMemory';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root, node: HTMLDivElement;
 beforeEach(() => { history.invoke.mockReset(); history.getSubscriptionIdentity.mockReset().mockReturnValue(null); history.resolveMedia.mockClear(); history.toolActions = undefined; history.generation = 1; remoteSessionStore.clear(); memory.reset(); h.reduceMotion = true; h.heightMotions = []; node = document.createElement('div'); root = createRoot(node); });
-afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); resize(390, 844); vi.useRealTimers(); });
 const header = () => node.querySelector('button')!;
 async function show(running: boolean) {
   await act(async () => root.render(el(TeammateProcess, { id: 'turn', title: running ? 'Reading feedback' : 'Progress', running,
@@ -364,6 +377,58 @@ it('updates an open history from a persisted tool result without remounting', as
   expect(node.textContent).toContain('Result delivered while open');
 });
 
+
+it.each([false, true])('reflows group tool rows without replaying the activity summary on tablet resize (expanded=%s)', async expanded => {
+  const project = vi.spyOn(work, 'projectWorkActivities');
+  try {
+    resize(1120, 800);
+    const messages = [source,
+      { clientId: 'tool', role: 'tool_use', toolUseId: 'tool', content: { toolName: 'Read', input: { file_path: '/repo/stage.ts' } } },
+      { clientId: 'result', role: 'tool_result', toolUseId: 'tool', content: 'Latest result' }, final];
+    const render = () => root.render(el(BotGroupProcessEntries, { messages, id: 'tablet', deviceId: 'mac', sessionId: 'lane' }));
+    const row = () => node.querySelector('[data-message-id="tool"]');
+    await act(render);
+    expect(project).toHaveBeenCalledOnce();
+    if (expanded) await act(() => header().click());
+    expect(row()?.getAttribute('data-compact')).toBe(expanded ? 'false' : undefined);
+    const title = header().getAttribute('aria-label');
+    for (const width of [840, 640, 320]) await act(() => { resize(width, 800); render(); });
+    expect(header().getAttribute('aria-label')).toBe(title);
+    expect(header().getAttribute('aria-expanded')).toBe(String(expanded));
+    expect(project).toHaveBeenCalledOnce();
+    if (!expanded) await act(() => header().click());
+    expect(row()?.getAttribute('data-compact')).toBe('true');
+    expect(row()?.textContent).toContain('Latest result');
+    await act(() => resize(1120, 800));
+    expect(row()?.getAttribute('data-compact')).toBe('false');
+    await act(() => resize(1120, 340));
+    expect(project).toHaveBeenCalledOnce();
+    await act(() => header().click());
+    expect(h.listeners.size).toBe(0);
+  } finally {
+    project.mockRestore();
+  }
+});
+
+it('updates compacted group output after changing language with the same messages', async () => {
+  const initial = i18n.language;
+  try {
+    await act(async () => { await i18n.changeLanguage('en'); });
+    const messages = [source,
+      { clientId: 'tool', role: 'tool_use', toolUseId: 'tool', content: { toolName: 'Read', input: { file_path: '/repo/stage.ts' } } },
+      { clientId: 'result', role: 'tool_result', toolUseId: 'tool', content: {
+        type: 'tool_result_compacted', version: 1, originalBytes: 131072, compactedAt: 500,
+      } }, final];
+    await act(() => root.render(el(BotGroupProcessEntries, { messages, id: 'locale', deviceId: 'mac', sessionId: 'lane' })));
+    await act(() => header().click());
+    const row = () => node.querySelector('[data-message-id="tool"]')?.textContent;
+    expect(row()).toContain(i18n.t('message.renderer.toolResultCompacted', { size: '128 KB' }));
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    expect(row()).toContain(i18n.t('message.renderer.toolResultCompacted', { size: '128 KB' }));
+  } finally {
+    await act(async () => { await i18n.changeLanguage(initial); });
+  }
+});
 
 it.each([false, true])('opens and closes the complete tool payload (running=%s)', async running => {
   const output = 'Long tool output\n'.repeat(80) + 'END OF COMPLETE RESULT';
