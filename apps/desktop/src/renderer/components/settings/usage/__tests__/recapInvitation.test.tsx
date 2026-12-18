@@ -3,7 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
-import { recapSeason } from '../recapThemes';
+import { recapSeason, recapThemes } from '../recapThemes';
 
 const state = vi.hoisted(() => ({
   now: 0,
@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   request: vi.fn(),
   released: vi.fn(),
   noGpu: false,
+  detailed: false,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useVisibleNow: () => state.now, useWindowShown: () => true }));
 vi.mock('react-i18next', () => ({
@@ -38,6 +39,17 @@ vi.mock('@/hooks/useUsageHistory', () => ({
           },
         ],
         todayKey: '2027-01-02',
+        modelDaily: state.detailed
+          ? [
+              ...Array.from({ length: 10 }, (_, i) => ({
+                day: '2026-12-18',
+                model: 'test-' + i,
+                tokens: 90,
+                agentKind: 'codex',
+              })),
+              { day: '2027-01-01', model: 'test', tokens: 100, agentKind: 'codex' },
+            ]
+          : undefined,
         days: state.empty
           ? []
           : [
@@ -77,6 +89,7 @@ afterEach(() => {
   state.request.mockClear();
   state.released.mockClear();
   state.noGpu = false;
+  state.detailed = false;
   encoder.encodeRecap.mockReset();
   encoder.downloadRecap.mockReset();
   localStorage.clear();
@@ -247,5 +260,30 @@ it('keeps the four canvas themes usable without WebGL', async () => {
   expect(screen.queryByText('usageHistory.recap.lanterns')).toBeNull();
   for (const theme of ['mountains', 'orbit', 'train', 'vinyl']) {
     expect(screen.getByText('usageHistory.recap.' + theme)).toBeTruthy();
+  }
+});
+
+it('exports the full ranking and rolling timeline in every visual theme', async () => {
+  state.detailed = true;
+  state.now = new Date(2026, 11, 19).getTime();
+  encoder.encodeRecap.mockResolvedValue({ name: 'preview.mp4' });
+  render(<YearRecapGift owner="all-themes" />);
+  fireEvent.click(await screen.findByText(invitation));
+  for (const [i, theme] of recapThemes.entries()) {
+    fireEvent.click(screen.getByText('usageHistory.recap.' + theme));
+    const save = () => screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement;
+    await waitFor(() => expect(save().disabled).toBe(false));
+    fireEvent.click(save());
+    await waitFor(() => expect(encoder.downloadRecap).toHaveBeenCalledTimes(i + 1));
+    const [options] = encoder.encodeRecap.mock.calls[i];
+    expect(options.theme).toBe(theme);
+    expect(options.data.story.models).toHaveLength(10);
+    expect(options.scenes).toEqual(
+      expect.arrayContaining(
+        ['models', 'timeline', 'engines', 'pair', 'end'].map((kind) =>
+          expect.objectContaining({ chapter: expect.objectContaining({ kind }) }),
+        ),
+      ),
+    );
   }
 });

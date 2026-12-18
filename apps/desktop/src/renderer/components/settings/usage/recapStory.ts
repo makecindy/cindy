@@ -266,6 +266,7 @@ export type StoryPage = {
   language: string;
   durationMs?: number;
   startMs: number;
+  totalMs?: number;
 };
 export function storyFrames(
   data: YearRecap,
@@ -333,5 +334,6 @@ export function storyFrames(
       3500,
     );
   pages.push({ ...base[4], chapter: { kind: 'end', language, words, startMs } });
+  for (const page of pages) if (page.chapter) page.chapter.totalMs = startMs + RECAP_PAGE_MS;
   return pages;
 }

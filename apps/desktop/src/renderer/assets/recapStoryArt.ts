@@ -1,12 +1,9 @@
+import type { RecapTheme } from '../components/settings/usage/recapThemes';
 import { MODEL_ROWS, timelinePosition, type Story } from '../components/settings/usage/recapStory';
 import type { YearRecap, RecapScene } from '../components/settings/usage/yearRecap';
 import { formatRecapTokens } from '../components/settings/usage/yearRecap';
 
-const ink = '#191631',
-  paper = '#fff5df',
-  muted = '#dbcde9',
-  line = '#58476e';
-const colors = [
+const nightColors = [
   '#ffac71',
   '#7adce5',
   '#ff85af',
@@ -20,11 +17,30 @@ const colors = [
   '#f799ed',
   '#e2c292',
 ];
-const trackColor = (i: number) => colors[i] ?? 'hsl(' + ((i * 137.5) % 360) + ' 76% 77%)';
+const palettes = {
+  story: ['#191631', '#fff5df', '#dbcde9', '#58476e', '#ffac71'],
+  train: ['#fff0d5', '#54253a', '#763b48', '#d6b4a4', '#ae2340'],
+  mountains: ['#182639', '#fff4de', '#c5dfdc', '#546b79', '#ffda98'],
+  orbit: ['#06152a', '#eeffff', '#b6e7f2', '#2b5366', '#81ffe6'],
+  vinyl: ['#ffcada', '#240f32', '#51223c', '#cd869f', '#941543'],
+  prism: ['#f3efff', '#261b51', '#514477', '#c8bfe4', '#5934bc'],
+  pulse: ['#04071c', '#f7ffff', '#addefa', '#274467', '#51faff'],
+  lanterns: ['#100e21', '#fff4dc', '#eacfb1', '#765050', '#ffc860'],
+} satisfies Record<RecapTheme, string[]>;
+const dayColors = ['#a91e41', '#115484', '#006555', '#662b94', '#6e4b0b', '#40425c', '#9b1465', '#164095'];
+const seriesColor = (i: number, light = false) =>
+  (light ? dayColors : nightColors)[i] ?? 'hsl(' + ((i * 137.5) % 360) + (light ? ' 70% 30%)' : ' 76% 77%)');
+export function storyScarf(data: YearRecap, scene: RecapScene, ms: number) {
+  if (scene.chapter?.kind === 'timeline' && data.story) {
+    const { timeline, dayTimes } = data.story;
+    const leaders = timeline[Math.round(timelinePosition(dayTimes, ms))].leaders;
+    if (leaders.length === 1) return seriesColor(leaders[0]);
+  }
+  return '#ff3249';
+}
 const ease = (x: number) => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3;
 const day = (s: string) => s.slice(5).replace('-', '.');
 const tau = 2 * Math.PI;
-type Landscape = (c: CanvasRenderingContext2D, t: number, scarf: string) => void;
 
 export function buildStoryChart(periods: Story['timeline'], w: number) {
   const margin = w > 400 ? 44 : 22;
@@ -57,19 +73,22 @@ export function drawStory(
   source: string,
   w: number,
   logo: HTMLImageElement,
-  landscape: Landscape,
-  panorama: Landscape,
-  thumbnail: boolean,
+  theme: RecapTheme,
   chart: ReturnType<typeof buildStoryChart> | undefined,
 ) {
   const story = data.story;
-  if (!story) return;
+  if (!story || !scene.chapter) return;
   const { models, engines, periods, combo, connections, computers } = story;
   const chapter = scene.chapter;
   const lang = chapter?.language ?? 'en';
   const kind = chapter?.kind ?? 'intro';
   const wide = w > 400;
-  const time = ((chapter?.startMs ?? 0) + ms) / 1000;
+  const canvasWidth = wide ? 800 : w;
+  const [ink, paper, muted, line, accent] = palettes[theme];
+  const light = theme === 'train' || theme === 'vinyl' || theme === 'prism';
+  const colors = light ? dayColors : nightColors;
+  const trackColor = (i: number) => seriesColor(i, light);
+  const serif = theme === 'lanterns' || theme === 'mountains' || theme === 'prism';
   const margin = wide ? 44 : 22;
   const width = w - 2 * margin;
   const right = w - margin;
@@ -88,7 +107,9 @@ export function drawStory(
   ) => {
     c.fillStyle = color;
     c.textAlign = align;
-    c.font = bold + ' ' + size + 'px Inter,system-ui,sans-serif';
+    const font = serif && size >= 20 ? 'Georgia,"Songti SC",serif' : 'Inter,system-ui,sans-serif';
+    const italic = (theme === 'pulse' || theme === 'prism') && size >= 24 ? 'italic ' : '';
+    c.font = italic + bold + ' ' + size + 'px ' + font;
     c.fillText(s, x, y, max);
   };
   const rect = (x: number, y: number, b: number, h: number, tint: string | CanvasGradient, r = 0) => {
@@ -108,28 +129,15 @@ export function drawStory(
   const position = chapter?.kind === 'timeline' ? timelinePosition(story.dayTimes, ms) : 0;
   const station = Math.round(position);
   const selected = timeline[station];
-  const leaders = selected.leaders;
-  const scarf = kind === 'timeline' && leaders.length === 1 ? trackColor(leaders[0]) : '#ff3249';
-  const full = thumbnail || kind === 'intro' || kind === 'pair' || kind === 'end';
-  if (full) {
-    landscape(c, time, scarf);
-  } else {
-    c.save();
-    c.translate(0, 194);
-    c.scale(0.6, 0.6);
-    panorama(c, time, scarf);
-    c.restore();
-  }
-  const veil = c.createLinearGradient(0, 0, 0, full ? 295 : 380);
+  const hero = ['intro', 'end', 'pair'].includes(kind);
+  const veil = wide
+    ? c.createLinearGradient(0, 0, w + 80, 0)
+    : c.createLinearGradient(0, 0, 0, hero ? 285 : 386);
   veil.addColorStop(0, ink);
-  veil.addColorStop(0.69, full ? '#261c47b8' : '#231a40');
-  veil.addColorStop(0.88, full ? '#281c4780' : '#362151ee');
-  veil.addColorStop(1, '#30214b00');
-  rect(0, 0, w, 500, veil);
-  if (thumbnail || !chapter) {
-    c.restore();
-    return;
-  }
+  veil.addColorStop(0.68, ink + (hero ? 'd8' : 'fc'));
+  veil.addColorStop(0.88, ink + (hero ? '89' : 'ef'));
+  veil.addColorStop(1, ink + '00');
+  rect(0, 0, canvasWidth, 500, veil);
   const words = chapter.words;
   if (logo.naturalWidth) c.drawImage(logo, margin, 17, 62, 21);
   type(words.report + '   /   ' + data.year, right, 33, 12, 620, muted, width - 78, 'right');
@@ -141,12 +149,27 @@ export function drawStory(
     : kind === 'timeline'
       ? position / Math.max(1, timeline.length - 1)
       : ease(ms / 1850);
-  rect(margin, 49, width, 1.5, line);
-  rect(margin, 49, width * railProgress, 1.5, colors[0]);
-  for (let i = 0; i <= 6; i++)
-    dot(margin + (width * i) / 6, 49.75, 2.4, i / 6 <= railProgress ? colors[0] : line);
-  dot(margin + width * railProgress, 49.75, 4.3, paper);
-  dot(margin + width * railProgress, 49.75, 2.1, colors[0]);
+  if (theme === 'pulse' || theme === 'vinyl') {
+    const steps = theme === 'pulse' ? 36 : 22;
+    c.save();
+    c.translate(margin, 46);
+    c.transform(1, 0, theme === 'pulse' ? -0.4 : 0, 1, 0, 0);
+    for (let i = 0; i < steps; i++) {
+      const dx = width / steps;
+      const h = theme === 'pulse' ? 7 : 3;
+      rect(i * dx, 0, dx - 2, h, i / steps < railProgress ? accent : line);
+      if (theme === 'vinyl') rect(i * dx + dx / 2, 3, dx / 2, 3, i / steps < railProgress ? line : accent);
+    }
+    c.restore();
+  } else {
+    rect(margin, 49, width, 1.5, line);
+    rect(margin, 49, width * railProgress, 1.5, accent);
+    if (theme === 'story' || theme === 'train' || theme === 'orbit')
+      for (let i = 0; i <= 6; i++)
+        dot(margin + (width * i) / 6, 49.75, 2.4, i / 6 <= railProgress ? accent : line);
+    dot(margin + width * railProgress, 49.75, 4.3, paper);
+    dot(margin + width * railProgress, 49.75, 2.1, accent);
+  }
   const entrance = kind === 'timeline' || page === 0 ? 1 : ease(ms / 430);
   c.save();
   c.globalAlpha = entrance;
@@ -163,7 +186,7 @@ export function drawStory(
       214,
       18,
       700,
-      colors[0],
+      accent,
       width * 0.3,
       'right',
     );
@@ -219,7 +242,7 @@ export function drawStory(
       (a.top.some((v) => v.model === id) ? 1 - mix : 0) + (b.top.some((v) => v.model === id) ? mix : 0);
     const date = day(selected.from) + (selected.from === selected.to ? '' : ' — ' + day(selected.to));
     type(scene.title, margin, 84, 20, 760, paper, width * 0.52);
-    type(date, right, 84, 18, 680, colors[0], width * 0.47, 'right');
+    type(date, right, 84, 18, 680, accent, width * 0.47, 'right');
     if (!selected.tokens) type(words.empty, w / 2, 164, 20, 650, muted, width, 'center');
     selected.top.forEach(({ model, rank, tokens, tied }, j) => {
       const color = trackColor(model);
@@ -313,7 +336,7 @@ export function drawStory(
   } else if (kind === 'pair') {
     type(scene.title, margin, 89, 20, 730);
     type(combo.model, margin, 139, 38, 825, paper, width);
-    type('×  ' + combo.engine, margin, 178, 28, 750, colors[0]);
+    type('×  ' + combo.engine, margin, 178, 28, 750, accent);
     type(money(combo.tokens), margin, 219, 18, 710, paper, width * 0.5);
     type(
       words.share + '   ' + pct(combo.tokens / data.total),
@@ -328,13 +351,13 @@ export function drawStory(
   } else if (kind === 'setup') {
     type(scene.title, margin, 93, 27, 790);
     if (computers) {
-      type(String(computers), margin, 186, 82, 840, colors[0], width * 0.3);
+      type(String(computers), margin, 186, 82, 840, accent, width * 0.3);
       type(words.computers, margin + width * 0.32, 150, 18, 650, paper, width * 0.66);
       const n = Math.min(12, computers),
         dx = Math.min(21, (width * 0.64) / n);
       for (let i = 0; i < n; i++) {
         const x = margin + width * 0.32 + dx * i;
-        rect(x, 163, dx - 3, 12, i < Math.ceil(n * ease(ms / 970)) ? colors[0] : line, 2);
+        rect(x, 163, dx - 3, 12, i < Math.ceil(n * ease(ms / 970)) ? accent : line, 2);
         rect(x + dx * 0.2, 177, dx * 0.45, 2, paper);
       }
     }
@@ -363,8 +386,8 @@ export function drawStory(
     type(combo.model + '  ×  ' + combo.engine, margin, 228, 18, 720, paper, width);
   }
   c.restore();
-  rect(0, 463, w, 37, ink);
+  rect(0, 463, canvasWidth, 37, ink);
   type(source, margin, 485, 11.4, 550, muted, width - 36);
-  type(String(page + 1).padStart(2, '0'), right, 485, 13, 700, colors[0], 30, 'right');
+  type(String(page + 1).padStart(2, '0'), right, 485, 13, 700, accent, 30, 'right');
   c.restore();
 }

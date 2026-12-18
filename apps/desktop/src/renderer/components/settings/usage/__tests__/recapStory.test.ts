@@ -8,7 +8,7 @@ import {
   storyFrames,
   storyWords,
 } from '../recapStory';
-import { buildYearRecaps, recapScenes, sceneDuration } from '../yearRecap';
+import { RECAP_FPS, buildYearRecaps, recapScenes, sceneDuration } from '../yearRecap';
 import type { ProvidersSnapshot } from '@/lib/providersSnapshotStore';
 
 const row = (
@@ -155,6 +155,7 @@ describe('Cindy usage story', () => {
     );
   }
   it('holds the first and last ranks, and includes every model during the scroll', () => {
+    expect(RECAP_FPS).toBe(60);
     for (const count of [1, 8, 9, 15, 57, 120]) {
       const record = historyOf(count, (i) => 'M' + i);
       const { times, durationMs } = record.story.modelRoll;
@@ -168,8 +169,8 @@ describe('Cindy usage story', () => {
       expect(timelinePosition(times!, 1400)).toBe(0);
       expect(timelinePosition(times!, durationMs - 850)).toBe(count - MODEL_ROWS);
       const visible = new Set<number>();
-      for (let frame = 0; frame < (durationMs * 24) / 1000; frame++) {
-        const start = timelinePosition(times!, (frame * 1000) / 24);
+      for (let frame = 0; frame < (durationMs * RECAP_FPS) / 1000; frame++) {
+        const start = timelinePosition(times!, (frame * 1000) / RECAP_FPS);
         for (let i = Math.ceil(start); i < Math.floor(start) + MODEL_ROWS; i++) visible.add(i);
       }
       expect(visible.size).toBe(count);
@@ -182,7 +183,9 @@ describe('Cindy usage story', () => {
     expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBeLessThanOrEqual(52000);
     const times = record.story.dayTimes;
     const shown = new Set(
-      Array.from({ length: (times.at(-1)! * 24) / 1000 }, (_, i) => cursorPosition(times, (i * 1000) / 24)),
+      Array.from({ length: (times.at(-1)! * RECAP_FPS) / 1000 }, (_, i) =>
+        cursorPosition(times, (i * 1000) / RECAP_FPS),
+      ),
     );
     expect(shown.size).toBe(366);
   });
@@ -199,8 +202,8 @@ describe('Cindy usage story', () => {
     const duration = sceneDuration(frames.find((s) => s.chapter?.kind === 'timeline')!);
     expect(duration).toBe(story.dayTimes.at(-1));
     expect(duration).toBeLessThan(historyOf(191, () => 'A').story.dayTimes.at(-1)!);
-    const points = Array.from({ length: (duration * 24) / 1000 }, (_, i) =>
-      timelinePosition(story.dayTimes, (i * 1000) / 24),
+    const points = Array.from({ length: (duration * RECAP_FPS) / 1000 }, (_, i) =>
+      timelinePosition(story.dayTimes, (i * 1000) / RECAP_FPS),
     );
     expect(points.every((p, i) => !i || p > points[i - 1])).toBe(true);
     const shown = new Set(points.map(Math.round));
@@ -244,7 +247,9 @@ describe('Cindy usage story', () => {
       );
       expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBeLessThanOrEqual(52000);
       const rendered = new Set(
-        Array.from({ length: (duration * 24) / 1000 }, (_, i) => cursorPosition(times, (i * 1000) / 24)),
+        Array.from({ length: (duration * RECAP_FPS) / 1000 }, (_, i) =>
+          cursorPosition(times, (i * 1000) / RECAP_FPS),
+        ),
       );
       expect(rendered.size).toBe(count);
       for (const [index, ms] of times.entries()) expect(cursorPosition(times, ms)).toBe(index);

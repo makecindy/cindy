@@ -81,6 +81,7 @@ export function buildYearRecaps(
 }
 
 export const RECAP_PAGE_MS = 4000;
+export const RECAP_FPS = 60;
 
 export function recapScenes(
   data: YearRecap,

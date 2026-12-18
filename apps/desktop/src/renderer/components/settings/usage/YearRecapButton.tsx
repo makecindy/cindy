@@ -24,7 +24,14 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
-import { buildYearRecaps, recapScenes, sceneDuration, type YearRecap, type RecapScene } from './yearRecap';
+import {
+  RECAP_FPS,
+  buildYearRecaps,
+  recapScenes,
+  sceneDuration,
+  type YearRecap,
+  type RecapScene,
+} from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
 import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
 import {
@@ -139,8 +146,8 @@ function Player({
     [data, i18n.language, t],
   );
   const scenes: RecapScene[] = useMemo(
-    () => (theme === 'story' ? storyFrames(data, baseScenes, storyWords(t), i18n.language) : baseScenes),
-    [data, baseScenes, theme, t, i18n.language],
+    () => storyFrames(data, baseScenes, storyWords(t), i18n.language),
+    [data, baseScenes, t, i18n.language],
   );
   const [positionIndex, setPositionIndex] = useState(0);
   const last = page === scenes.length - 1;
@@ -278,8 +285,10 @@ function Player({
     if (ended || paused) return;
     let frame = 0;
     let before = performance.now();
+    let nextFrame = before;
     const update = (now: number) => {
-      if (now - before >= 1000 / 30) {
+      if (now >= nextFrame - 0.5) {
+        nextFrame = Math.max(nextFrame + 1000 / RECAP_FPS, now);
         const delta = now - before;
         time.current += delta;
         before = now;

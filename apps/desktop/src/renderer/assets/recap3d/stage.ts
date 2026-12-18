@@ -33,6 +33,7 @@ export function createThreeMovie(
   narrow: boolean,
   logo: HTMLImageElement,
   thumbnail: boolean,
+  overlay: (frame: RecapScene, page: number, ms: number, source: string) => void,
 ) {
   const gpu = acquire();
   const scene = new T.Scene();
@@ -48,7 +49,9 @@ export function createThreeMovie(
   let disposed = false;
   function draw(frame: RecapScene, page: number, ms: number, source: string) {
     if (disposed) return;
-    const t = page * 4 + ms / 1000;
+    const chapter = frame.chapter;
+    const seconds = ((chapter?.startMs ?? page * 4000) + ms) / 1000;
+    const t = chapter && theme === 'lanterns' ? (seconds * 20000) / (chapter.totalMs ?? 20000) : seconds;
     if (canvas.width !== w * scale || canvas.height !== 500 * scale) {
       canvas.width = w * scale;
       canvas.height = 500 * scale;
@@ -77,8 +80,13 @@ export function createThreeMovie(
       c.fillRect(-180, -180, 360, 360);
       c.restore();
     }
-    c.drawImage(gpu.domElement, 0, 0, w, 500);
-    if (!thumbnail) compose(c, theme, frame, w, page, ms, source, logo);
+    const hero = chapter && ['intro', 'end', 'pair'].includes(chapter.kind);
+    const offset = chapter && narrow && theme === 'prism' ? (hero ? 158 : 218) : 0;
+    c.drawImage(gpu.domElement, 0, offset, w, 500);
+    if (!thumbnail) {
+      if (chapter) overlay(frame, page, ms, source);
+      else compose(c, theme, frame, w, page, ms, source, logo);
+    }
     c.restore();
   }
   function dispose() {

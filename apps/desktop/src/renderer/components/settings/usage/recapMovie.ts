@@ -1,4 +1,4 @@
-import { buildStoryChart, drawStory } from '@/assets/recapStoryArt';
+import { buildStoryChart, drawStory, storyScarf } from '@/assets/recapStoryArt';
 import { createEdition, editions } from '@/assets/recapEditions';
 import type { RecapTheme } from './recapThemes';
 import lightLogo from '@/assets/cindy-logo-light.png';
@@ -28,28 +28,19 @@ export async function createRecapMovie(
       return image;
     }),
   );
-  if (theme === 'story') {
-    const chart = !thumbnail && data.story ? buildStoryChart(data.story.timeline, w) : undefined;
-    const landscape = createEdition('train', data, w);
-    const panorama = createEdition('train', data, w / 0.6);
-    return {
-      draw: (scene: RecapScene, page: number, ms: number, source: string) => {
-        if (canvas.width !== w * scale || canvas.height !== h * scale) {
-          canvas.width = w * scale;
-          canvas.height = h * scale;
-        }
-        c.setTransform(scale, 0, 0, scale, 0, 0);
-        drawStory(c, data, scene, page, ms, source, w, logos[1], landscape, panorama, thumbnail, chart);
-      },
-      dispose: undefined,
-    };
-  }
+  const storyWidth = narrow ? w : 496;
+  const chart = !thumbnail && data.story ? buildStoryChart(data.story.timeline, storyWidth) : undefined;
+  const logo = logos[theme === 'prism' || theme === 'vinyl' || theme === 'train' ? 0 : 1];
+  const overlay = (frame: RecapScene, page: number, ms: number, source: string) =>
+    drawStory(c, data, frame, page, ms, source, storyWidth, logo, theme, chart);
   if (theme === 'pulse' || theme === 'prism' || theme === 'lanterns') {
     const { createThreeMovie } = await import('@/assets/recap3d/stage');
-    return createThreeMovie(theme, data, canvas, narrow, logos[theme === 'prism' ? 0 : 1], thumbnail);
+    return createThreeMovie(theme, data, canvas, narrow, logo, thumbnail, overlay);
   }
-  const sky = theme === 'mountains' ? createStage(data, w, h) : createEdition(theme, data, w);
-  const style = theme === 'mountains' ? null : editions[theme];
+  const backdrop = theme === 'story' ? 'train' : theme;
+  const sky = backdrop === 'mountains' ? createStage(data, w, h) : createEdition(backdrop, data, w);
+  const panorama = backdrop === 'train' && narrow ? createEdition('train', data, w / 0.6) : undefined;
+  const style = backdrop === 'mountains' ? null : editions[backdrop];
   function label(s: string, x: number, y: number, size: number, weight: number, color: string, max: number) {
     c.fillStyle = color;
     c.font = weight + ' ' + size + 'px ' + sans;
@@ -64,6 +55,29 @@ export async function createRecapMovie(
       canvas.height = h * scale;
     }
     c.setTransform(scale, 0, 0, scale, 0, 0);
+    if (scene.chapter || theme === 'story') {
+      const chapter = scene.chapter;
+      const hero = !chapter || ['intro', 'pair', 'end'].includes(chapter.kind);
+      const seconds = ((chapter?.startMs ?? 0) + ms) / 1000;
+      const t = theme === 'mountains' ? (seconds * 20000) / (chapter?.totalMs ?? 20000) : seconds;
+      const scarf = theme === 'story' ? storyScarf(data, scene, ms) : undefined;
+      c.save();
+      if (panorama && !hero) {
+        c.translate(0, 194);
+        c.scale(0.6, 0.6);
+        panorama(c, t, scarf);
+      } else {
+        if (narrow && !hero) {
+          if (theme === 'vinyl') c.translate(0, 54);
+          if (theme === 'orbit') c.translate(0, 28);
+          if (theme === 'mountains') c.translate(0, 32);
+        }
+        sky(c, t, scarf);
+      }
+      c.restore();
+      if (!thumbnail) overlay(scene, page, ms, source);
+      return;
+    }
     const p = ms / RECAP_PAGE_MS;
     const t = ((page + p) * RECAP_PAGE_MS) / 1000;
     sky(c, t);
