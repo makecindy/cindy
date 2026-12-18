@@ -28,6 +28,26 @@ export function roomMessageView(message: CompanionRoomMessage, botActorId: strin
     ...(attachments.length ? { attachments } : {}) };
 }
 
+export type RoomMessageReadResult =
+  | { status: 'found'; message: CompanionRoomMessage }
+  | { status: 'missing' }
+  | { status: 'gone' };
+
+export async function readRoomMessage(api: CompanionApi, roomId: string, messageId: string): Promise<RoomMessageReadResult> {
+  try {
+    const message = await api<CompanionRoomMessage>(`/conversations/${roomId}/messages/${encodeURIComponent(messageId)}`);
+    if (message && typeof message === 'object' && !Array.isArray(message) && message.id === messageId) {
+      return { status: 'found', message };
+    }
+    return { status: 'missing' };
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    if (status === 410) return { status: 'gone' };
+    if (status === 404) return { status: 'missing' };
+    throw error;
+  }
+}
+
 export async function readRoomPage(api: CompanionApi, roomId: string, before?: string): Promise<CompanionRoomMessage[]> {
   const query = new URLSearchParams({ limit: String(PAGE) });
   if (before) query.set('before', before);
@@ -76,7 +96,6 @@ export async function readRecentRoomMessages(
   const minCreatedAt = since === undefined ? options.minCreatedAt : undefined;
   const collected: CompanionTranscriptMessage[] = [];
   let before: string | undefined;
-  let reachedSince = false;
   let oldestCreatedAt = Number.POSITIVE_INFINITY;
   for (let page = 0; page < maxPages; page += 1) {
     const result = await readTranscriptPage(api, roomId, botActorId, before);
@@ -88,15 +107,11 @@ export async function readRecentRoomMessages(
     if (before !== undefined && result.nextBefore && BigInt(result.nextBefore) >= BigInt(before)) throw new Error('ROOM_HISTORY_STALLED');
     before = result.nextBefore;
     if (!before) break;
-    if (since !== undefined && oldestCreatedAt < since) {
-      reachedSince = true;
-      break;
-    }
     if (collected.length >= maxMessages && (minCreatedAt === undefined || oldestCreatedAt < minCreatedAt)) break;
   }
   collected.sort(byMessageTime);
   const hasMoreOlder = before !== undefined;
-  return { messages: collected, hasMoreOlder, truncated: hasMoreOlder && !reachedSince };
+  return { messages: collected, hasMoreOlder, truncated: hasMoreOlder };
 }
 
 export async function readAllRoomMessages(api: CompanionApi, roomId: string, botActorId: string,

@@ -477,6 +477,65 @@ export interface CloudHistoryImportInput {
 export interface CloudHistoryImportOutcome {
   inserted: number;
   hasMoreOlder: boolean;
+  seenIds: ReadonlySet<string>;
+}
+
+export async function hasLocalCloudMessage(
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes'>,
+  sessionId: string,
+  messageId: string,
+): Promise<boolean> {
+  const local = await host.localMessageTimes(sessionId, 0);
+  const expectedClientId = `${COMPANION_HISTORY_CLIENT_PREFIX}${messageId}`;
+  return local.some(row => row.clientId === expectedClientId || directRoomSourceId(row.clientId) === messageId);
+}
+
+export async function importCloudHistoryMessages(input: {
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory'>;
+  sessionId: string;
+  roomId: string;
+  messages: ReadonlyArray<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+    attachments?: Array<{ mediaId: string; name: string }>;
+  }>;
+  fence?: CompanionWriteFence;
+  download?: CompanionRoomDownload;
+  log?: CompanionLog;
+}): Promise<number> {
+  const fence = input.fence ?? noFence;
+  if (!input.messages.length) return 0;
+  const local = await input.host.localMessageTimes(input.sessionId, input.messages[0]!.createdAt);
+  const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+    ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
+  const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
+    : row.removed ? [`user:${row.createdAt}`, `assistant:${row.createdAt}`] : [`${row.role}:${row.createdAt}`]));
+  let inserted = 0;
+  for (const message of input.messages) {
+    if (known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
+    fence.assertCurrent();
+    const attachments: CompanionHistoryAttachment[] = [];
+    const missing: string[] = [];
+    for (const file of message.attachments ?? []) {
+      try {
+        if (!input.download) throw new Error('DOWNLOAD_UNAVAILABLE');
+        attachments.push(await input.download(input.roomId, file.mediaId));
+      } catch (error) {
+        if (isTransientAttachmentFailure(error)) throw error;
+        missing.push(file.name);
+        input.log?.warn('Companion history attachment not brought over', { code: errorCode(error) });
+      }
+      fence.assertCurrent();
+    }
+    const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+    await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
+      role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}) }, fence);
+    inserted += 1;
+  }
+  fence.assertCurrent();
+  return inserted;
 }
 
 export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
@@ -516,36 +575,16 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
     }, { required: true });
   }
-  if (!messages.length) return { inserted: 0, hasMoreOlder };
-  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
-  const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
-    ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
-  const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
-    : row.removed ? [`user:${row.createdAt}`, `assistant:${row.createdAt}`] : [`${row.role}:${row.createdAt}`]));
-  let inserted = 0;
-  for (const message of messages) {
-    if (known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
-    fence.assertCurrent();
-    const attachments: CompanionHistoryAttachment[] = [];
-    const missing: string[] = [];
-    for (const file of message.attachments ?? []) {
-      try {
-        if (!input.download) throw new Error('DOWNLOAD_UNAVAILABLE');
-        attachments.push(await input.download(input.roomId, file.mediaId));
-      } catch (error) {
-        if (isTransientAttachmentFailure(error)) throw error;
-        missing.push(file.name);
-        input.log?.warn('Companion history attachment not brought over', { code: errorCode(error) });
-      }
-      fence.assertCurrent();
-    }
-    const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
-    await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
-      role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}) }, fence);
-    inserted += 1;
-  }
-  fence.assertCurrent();
-  return { inserted, hasMoreOlder };
+  const inserted = await importCloudHistoryMessages({
+    host: input.host,
+    sessionId: input.sessionId,
+    roomId: input.roomId,
+    messages,
+    fence,
+    ...(input.download ? { download: input.download } : {}),
+    ...(input.log ? { log: input.log } : {}),
+  });
+  return { inserted, hasMoreOlder, seenIds: new Set(messages.map(message => message.id)) };
 }
 
 export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {

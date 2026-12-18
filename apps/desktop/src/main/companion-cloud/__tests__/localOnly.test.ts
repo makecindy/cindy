@@ -1971,4 +1971,205 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
     expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
   });
+
+  it('catches up recent reports and verifies an explicit reportId across missing, gone, deleted, and older-than-overlap cases', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    let missingOnce = true;
+    const t = setup({
+      rows: [{ id: 'local-much-newer', createdAt: now }],
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [
+            {
+              id: 'report-recent',
+              seq: '60',
+              authorId: 'actor-1',
+              createdAt: new Date(now - 2 * 60_000).toISOString(),
+              content: [{ type: 'text', text: 'earlier offline report' }],
+            },
+          ];
+        }
+        if (route === `/conversations/${ROOM}/messages/report-old`) {
+          if (missingOnce) {
+            missingOnce = false;
+            throw rejection(404, 'NOT_FOUND');
+          }
+          return {
+            id: 'report-old',
+            seq: '50',
+            authorId: 'actor-1',
+            createdAt: new Date(now - 30 * 60_000).toISOString(),
+            content: [{ type: 'text', text: 'delayed private report' }],
+          };
+        }
+        if (route === `/conversations/${ROOM}/messages/report-gone`) {
+          throw rejection(410, 'GONE');
+        }
+        if (route === `/conversations/${ROOM}/messages/report-deleted`) {
+          return {
+            id: 'report-deleted',
+            seq: '51',
+            authorId: 'actor-1',
+            deleted: true,
+            createdAt: new Date(now - 25 * 60_000).toISOString(),
+            content: [],
+          };
+        }
+        if (route === `/conversations/${ROOM}/messages/report-malformed`) {
+          return {
+            id: 'report-malformed',
+            seq: '52',
+            authorId: 'actor-1',
+            createdAt: 'not-a-timestamp',
+            content: [],
+          };
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-old')).toBe(false);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:report-recent']);
+
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-old')).toBe(true);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:report-recent', 'cloud-history:report-old']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
+
+    const callsBeforeRecent = t.calls.length;
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-recent')).toBe(true);
+    expect(t.calls.slice(callsBeforeRecent).map(call => call.route))
+      .not.toContain(`/conversations/${ROOM}/messages/report-recent`);
+
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-gone')).toBe(true);
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-deleted')).toBe(true);
+    expect(await t.runtime.receivePrivateReport('bot_mia', 'report-malformed')).toBe(false);
+    expect(t.local.rows).toHaveLength(2);
+  });
+
+  it('marks pendingRebuild for caught-up messages even if the subsequent explicit report lookup fails transiently', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const t = setup({
+      rows: [{ id: 'local-now', createdAt: now }],
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [{
+            id: 'report-caught-up',
+            seq: '70',
+            authorId: 'actor-1',
+            createdAt: new Date(now - 60_000).toISOString(),
+            content: [{ type: 'text', text: 'caught up before lookup failure' }],
+          }];
+        }
+        if (route === `/conversations/${ROOM}/messages/report-transient`) {
+          throw Object.assign(new Error('SERVER_ERR'), { status: 503 });
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+
+    await expect(t.runtime.receivePrivateReport('bot_mia', 'report-transient')).rejects.toThrow('SERVER_ERR');
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:report-caught-up']);
+    expect(t.state.bot('bot_mia')?.pendingRebuild).toBe(true);
+  });
+
+  it('blocks setCloudSync(false) when localPrunedBefore is set and the actor registry cannot be verified, and prefers an active replacement over a disabled saved actor', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const t = setup({
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [{
+            id: 'archived-1',
+            seq: '1',
+            authorId: 'human',
+            createdAt: new Date(now - 86_400_000).toISOString(),
+            content: [{ type: 'text', text: 'restored before switch-off' }],
+          }];
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    t.actors.length = 0;
+
+    const failed = await t.runtime.setCloudSync('bot_mia', false);
+    expect(failed.ok).toBe(false);
+    expect(t.refresh).toHaveBeenCalledTimes(1);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: false });
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
+
+    t.refresh.mockImplementationOnce(async () => {
+      t.actors.push({ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'laptop' });
+    });
+    const moved = await t.runtime.setCloudSync('bot_mia', false);
+    expect(moved).toEqual({ ok: false, code: 'HOME_CONFLICT', homeDeviceId: 'laptop' });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: false });
+
+    t.actors.length = 0;
+    t.actors.push(
+      { id: 'actor-2', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'desk', disabled: false },
+      { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'desk', disabled: true },
+    );
+    const mismatched = await t.runtime.setCloudSync('bot_mia', false);
+    expect(mismatched.ok).toBe(false);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: false });
+
+    t.actors.length = 0;
+    t.refresh.mockImplementationOnce(async () => {
+      t.actors.push({ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'desk' });
+    });
+    const recovered = await t.runtime.setCloudSync('bot_mia', false);
+    expect(recovered).toEqual({ ok: true });
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:archived-1']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    expect(t.sync()).toEqual({ off: true });
+  });
+
+  it('aborts setCloudSync(false) rehydration if an active replacement actor appears mid-download', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const releaseHistory = Promise.withResolvers<void>();
+    const t = setup({
+      handler: async (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          await releaseHistory.promise;
+          return [{
+            id: 'archived-stale',
+            seq: '1',
+            authorId: 'human',
+            createdAt: new Date(now - 86_400_000).toISOString(),
+            content: [{ type: 'text', text: 'stale history' }],
+          }];
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+
+    const pending = t.runtime.setCloudSync('bot_mia', false);
+    await vi.waitFor(() => expect(t.calls.some(call => call.route.includes(`/conversations/${ROOM}/messages?`))).toBe(true));
+    t.actors[0]!.disabled = true;
+    t.actors.unshift({ id: 'actor-2', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: 'desk', disabled: false });
+    releaseHistory.resolve();
+
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: false });
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
+  });
 });
