@@ -1,6 +1,6 @@
 import type { Editor } from '@tiptap/core';
-import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { Fragment, Slice, type Node as ProseMirrorNode, type ResolvedPos } from '@tiptap/pm/model';
+import type { EditorView } from '@tiptap/pm/view';
 import {
   buildBotReferenceHref,
   parseTodoReferenceHref,
@@ -533,89 +533,68 @@ export function serializeEditorContent(editor: Editor): SerializedComposerConten
   return serializeComposerDocument(editor.state.doc, getDecoratedSlashCommandMatches(editor));
 }
 
+function restoreCopiedOrdinals(content: Fragment, $from: ResolvedPos, depth = 1): Fragment {
+  const first = content.firstChild;
+  if (!first || depth > $from.depth || first.type !== $from.node(depth).type) return content;
+
+  const children = restoreCopiedOrdinals(first.content, $from, depth + 1);
+  const start = first.type.name === 'orderedList'
+    ? Number($from.node(depth).attrs.start) + $from.index(depth)
+    : null;
+  const node = start !== null && start !== first.attrs.start
+    ? first.type.create({ ...first.attrs, start }, children)
+    : first.copy(children);
+  if (node === first) return content;
+  return content.replaceChild(0, node);
+}
+
+export function transformComposerCopiedSlice(slice: Slice, view: EditorView): Slice {
+  const { $from, $to, empty } = view.state.selection;
+  const inListItem = $from.depth > 1 && $from.node(-1).type.name === 'listItem';
+  if (
+    !empty &&
+    inListItem &&
+    $from.sameParent($to) &&
+    ($from.parentOffset > 0 || $to.parentOffset < $from.parent.content.size)
+  ) {
+    if (slice.openStart === 1 && slice.content.firstChild?.type.name === 'paragraph') return slice;
+    const selected = $from.parent.cut($from.parentOffset, $to.parentOffset);
+    return new Slice(Fragment.from(selected), 1, 1);
+  }
+
+  let { content, openStart, openEnd } = slice;
+  if (!empty) {
+    for (let depth = $from.depth - openStart; depth > 0; depth -= 1) {
+      content = Fragment.from($from.node(depth).copy(content));
+      openStart += 1;
+      openEnd += 1;
+    }
+  } else if (inListItem && content.firstChild?.type.name === 'paragraph') {
+    const item = $from.node(-1).copy(content);
+    content = Fragment.from($from.node(-2).copy(Fragment.from(item)));
+  }
+  content = restoreCopiedOrdinals(content, $from);
+  return content === slice.content ? slice : new Slice(content, openStart, openEnd);
+}
+
 export function serializeEditorSlice(editor: Editor | null, slice: Slice): string {
   if (!editor) {
     return slice.content.textBetween(0, slice.content.size, '\n');
   }
 
   try {
-    const emptyDoc = editor.state.schema.topNodeType.createAndFill();
-    if (!emptyDoc) throw new Error('composer schema cannot create an empty document');
-    const state = EditorState.create({ schema: editor.state.schema, doc: emptyDoc });
-    const { $from } = editor.state.selection;
-    let sourceList: ProseMirrorNode | null = null;
-    let sourceListDepth: number | null = null;
-    for (let depth = $from.depth; depth > 0; depth -= 1) {
-      const list = $from.node(depth);
-      if (list.type.name !== 'orderedList') continue;
-      sourceList = list;
-      sourceListDepth = depth;
-      break;
+    const { schema } = editor.state;
+    const { content } = transformComposerCopiedSlice(slice, editor.view);
+    const first = content.firstChild;
+    if (
+      content.childCount === 1 &&
+      first?.type.name === 'paragraph' &&
+      first.content.content.every((node) => node.isText || node.type.name === 'hardBreak')
+    ) {
+      return first.textBetween(0, first.content.size, '', '\n');
     }
-    let replaced = state.tr.replace(0, state.doc.content.size, slice).doc;
-    const sourceIndex = sourceListDepth === null ? null : $from.index(sourceListDepth);
-    const findFirstOrderedList = (
-      document: ProseMirrorNode,
-    ): { node: ProseMirrorNode; position: number } | null => {
-      let found: { node: ProseMirrorNode; position: number } | null = null;
-      document.descendants((node, position) => {
-        if (found === null && node.type.name === 'orderedList') {
-          found = { node, position };
-          return false;
-        }
-        return found === null;
-      });
-      return found;
-    };
-    let firstOrderedList = findFirstOrderedList(replaced);
-
-    if (sourceList && sourceIndex !== null && firstOrderedList === null) {
-      const itemType = editor.state.schema.nodes.listItem;
-      if (itemType?.validContent(replaced.content)) {
-        const copiedItem = itemType.create(null, replaced.content);
-        const copiedList = sourceList.copy(Fragment.from(copiedItem));
-        replaced = state.tr.replace(
-          0,
-          state.doc.content.size,
-          new Slice(Fragment.from(copiedList), 0, 0),
-        ).doc;
-        firstOrderedList = findFirstOrderedList(replaced);
-      }
-    }
-
-    const copiedStart =
-      sourceList && sourceIndex !== null ? Number(sourceList.attrs.start) + sourceIndex : null;
-    if (copiedStart !== null) {
-      let firstContentPosition: number | null = null;
-      replaced.descendants((node, position) => {
-        if (firstContentPosition === null && (node.isText || node.isAtom)) {
-          firstContentPosition = position;
-          return false;
-        }
-        return firstContentPosition === null;
-      });
-      let orderedListPosition: number | null =
-        firstContentPosition === null ? (firstOrderedList?.position ?? null) : null;
-      if (firstContentPosition !== null) {
-        const $firstContent = replaced.resolve(firstContentPosition);
-        for (let depth = $firstContent.depth; depth > 0; depth -= 1) {
-          if ($firstContent.node(depth).type.name !== 'orderedList') continue;
-          orderedListPosition = $firstContent.before(depth);
-          break;
-        }
-      }
-      if (orderedListPosition !== null) {
-        const node = replaced.nodeAt(orderedListPosition);
-        if (node) {
-          const replacedState = EditorState.create({ schema: editor.state.schema, doc: replaced });
-          replaced = replacedState.tr.setNodeMarkup(orderedListPosition, node.type, {
-            ...node.attrs,
-            start: copiedStart,
-          }).doc;
-        }
-      }
-    }
-    return serializeComposerDocument(replaced, []).text;
+    const doc = schema.topNodeType.create(null, content);
+    return serializeComposerDocument(doc, []).text;
   } catch {
     return slice.content.textBetween(0, slice.content.size, '\n');
   }
