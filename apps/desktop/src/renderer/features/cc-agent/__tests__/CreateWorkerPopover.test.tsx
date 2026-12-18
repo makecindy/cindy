@@ -3066,6 +3066,77 @@ describe('CreateWorkerPopover', () => {
     }
   });
 
+  it('keeps runtime saves, identity saves, and archive requests mutually exclusive', async () => {
+    const leadSessionId = 'member-settings-lead';
+    const member: WorkerInfo = {
+      workerId: 'settings-member', sessionId: 'settings-task', teamId: 'settings-team', leadSessionId,
+      role: 'developer', label: 'developer', agent: 'codex', model: 'nova-pro', effort: 'low',
+      status: 'running', focused: false, idleSince: null,
+    };
+    const updateWorker = vi.fn().mockResolvedValue({ ok: true, workerId: member.workerId, role: member.role, label: 'changed' });
+    (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { orcaWorkflows: { updateWorker } } };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [member], hardLimit: 8 }));
+    let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      return null;
+    }
+    render(<Harness />);
+    await act(async () => { await view.openCreate('team'); });
+    const saved = Promise.withResolvers<void>();
+    const started = vi.fn(async () => saved.promise);
+    let writing: Promise<void>;
+    await act(async () => {
+      writing = view.dialog.appendMemberRuntime!.run(member.workerId, () => true, true, started);
+      await Promise.resolve();
+    });
+    expect(started).toHaveBeenCalledOnce();
+    const confirmArchive = vi.fn(async () => false);
+    await act(async () => {
+      await view.dialog.appendMemberArchive!.request(member.workerId, confirmArchive);
+      expect(await view.dialog.appendMemberEdit!(member.workerId, { label: 'changed' })).toBeUndefined();
+    });
+    expect(confirmArchive).not.toHaveBeenCalled();
+    expect(updateWorker).not.toHaveBeenCalled();
+    await act(async () => { saved.resolve(); await writing; });
+    await act(async () => { await view.dialog.appendMemberEdit!(member.workerId, { label: 'changed' }); });
+    expect(updateWorker).toHaveBeenCalledWith({ leadSessionId, workerId: member.workerId, label: 'changed' });
+  });
+
+  it('drops a cross-device operation if the refreshed roster points to a different Worker task', async () => {
+    const leadSessionId = 'cross-settings-lead';
+    const member: WorkerInfo = {
+      workerId: 'cross-settings-member', sessionId: 'lead-placeholder', teamId: 'settings-team', leadSessionId,
+      role: 'developer', label: 'developer', agent: 'codex', model: 'nova-pro', effort: 'low',
+      status: 'idle', focused: false, idleSince: null,
+      executionDevice: { deviceId: 'execution', remoteSessionId: 'initial', deviceName: null, reachable: true, workingDir: null },
+    };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [member], hardLimit: 8 }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { orcaWorkflows: {} } };
+    setCurrentAuthDeviceId('local-demo');
+    onTestFinished(() => setCurrentAuthDeviceId(null));
+    let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      return null;
+    }
+    render(<Harness />);
+    await act(async () => { await view.openCreate('team'); });
+    refresh.mockResolvedValue({
+      status: 'applied', hardLimit: 8,
+      workers: [{ ...member, executionDevice: { ...member.executionDevice!, remoteSessionId: 'replaced' } }],
+    });
+    const write = vi.fn(async () => {});
+    await expect(view!.dialog.appendMemberRuntime!.run(member.workerId, () => true, true, write)).rejects.toThrow('scope');
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('shows a refusal when the single-member queue cannot start without bypassing it', async () => {
     const onCreate = vi.fn();
     const onSingleSubmit = vi.fn(() => false);

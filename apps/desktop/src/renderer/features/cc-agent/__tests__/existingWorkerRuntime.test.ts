@@ -1,0 +1,262 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import type { Session } from '@/lib/ccAgent.types';
+import {
+  readWorkerRuntime, resolveWorkerRuntimeTarget, saveWorkerRuntime, workerRuntimeFeatures, workerRuntimeSelection,
+  WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
+} from '../existingWorkerRuntime';
+import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from '../useExistingWorkerRuntime';
+import type { WorkerInfo } from '../hooks/workerProjectionStore';
+
+const api = vi.hoisted(() => ({
+  local: { switchSessionAgent: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn(),
+    setPermissionMode: vi.fn(), getSessionAgentSwitchIntent: vi.fn() },
+  invoke: vi.fn(), localSession: vi.fn(), remoteSession: vi.fn(), origin: vi.fn(),
+  resolve: vi.fn(), bindSession: vi.fn(), commit: vi.fn(), getSessionBinding: vi.fn(), unbindSession: vi.fn(),
+}));
+vi.mock('@/lib/sessionService', () => ({ get: api.localSession }));
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: api.origin }));
+
+const team = { id: 'team', leadSessionId: 'lead-task', leadDeviceId: 'lead-computer', localDeviceId: 'here' };
+const worker: WorkerInfo = {
+  teamId: team.id, leadSessionId: team.leadSessionId, workerId: 'member', sessionId: 'worker-task',
+  role: 'reviewer', label: 'review', status: 'running', focused: false, idleSince: null, agent: 'codex', effort: 'high',
+};
+const localTarget = { sessionId: 'worker-task', deviceId: null, crossDevice: false };
+const remoteTarget = { sessionId: 'worker-task', deviceId: 'lead-computer', crossDevice: false };
+const settings = {
+  id: 'worker-task', status: 'active', orcaRole: 'worker', workingDir: '/demo/layout', orcaLeadSessionId: 'lead-task', agentKind: 'codex',
+  model: 'nova', providerId: 'provider', effort: 'high', fastMode: false, permissionMode: 'ask',
+} as Session;
+const current = () => {};
+const check = async () => {};
+const connection = (deviceId: string, reachable: boolean | null = true) => ({
+  deviceId, remoteSessionId: 'actual-task', deviceName: 'Demo computer', reachable, workingDir: null,
+});
+const modern = {
+  supportsSessionAgentSwitch: true, supportsSessionAgentSwitchCas: true,
+  availableModels: [], effortLevels: [], permissionModes: [], hasFastMode: true,
+} satisfies AgentCapabilities;
+const baseline = (): WorkerRuntimeRead => ({
+  session: settings, effective: workerRuntimeSelection(settings), pending: null, binding: null, groupSupport: 'available', intentKnown: true,
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  setDataOwnerGeneration('worker-runtime-test');
+  api.localSession.mockResolvedValue(settings);
+  api.remoteSession.mockResolvedValue(settings);
+  api.local.getSessionAgentSwitchIntent.mockResolvedValue(null);
+  api.getSessionBinding.mockResolvedValue(null);
+  api.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return api.remoteSession(...args);
+    if (channel === 'maker:get-session-agent-switch-intent' || channel === 'model-groups:get-session-binding') return null;
+    return undefined;
+  });
+  vi.stubGlobal('electronAPI', { maker: api.local, deviceLink: { invoke: api.invoke }, modelGroups: api });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  setDataOwnerGeneration(null);
+});
+
+describe('worker task ownership', () => {
+  it('routes local, remote same-host, cross-device, cross-device back to this computer, and buddy tasks', () => {
+    expect(resolveWorkerRuntimeTarget(worker, { ...team, leadDeviceId: null })).toEqual(localTarget);
+    expect(resolveWorkerRuntimeTarget(worker, team)).toEqual(remoteTarget);
+    expect(resolveWorkerRuntimeTarget({ ...worker, executionDevice: connection('worker-computer') }, team)).toEqual({
+      sessionId: 'actual-task', deviceId: 'worker-computer', crossDevice: true,
+    });
+    expect(resolveWorkerRuntimeTarget({ ...worker, executionDevice: connection('here', false) }, team)).toEqual({
+      sessionId: 'actual-task', deviceId: null, crossDevice: true,
+    });
+    expect(resolveWorkerRuntimeTarget({ ...worker, bot: { id: 'bot-id', name: 'Demo', avatar: '', avatarColor: '' } }, team))
+      .toEqual(remoteTarget);
+  });
+
+  it('rejects an unresolved route, an unreachable computer, a Lead placeholder, and a worker from another team', () => {
+    expect(() => resolveWorkerRuntimeTarget({ ...worker, executionDeviceUnresolved: true }, team)).toThrow('unknownDevice');
+    expect(() => resolveWorkerRuntimeTarget({ ...worker, executionDevice: connection('offline', false) }, team)).toThrow('offline');
+    expect(() => resolveWorkerRuntimeTarget({ ...worker, sessionId: team.leadSessionId }, team)).toThrow('scope');
+    expect(() => resolveWorkerRuntimeTarget({ ...worker, teamId: 'previous-team' }, team)).toThrow('scope');
+  });
+
+  it('reads the Worker on its explicit host, rejecting sticky conflicts, SSH and released cross-device tasks', async () => {
+    await readWorkerRuntime(remoteTarget, team, current);
+    expect(api.invoke).toHaveBeenCalledWith('lead-computer', 'local-db:sessions:get', ['worker-task']);
+    expect(api.localSession).not.toHaveBeenCalled();
+    api.origin.mockReturnValue('another-computer');
+    await expect(readWorkerRuntime(remoteTarget, team, current)).rejects.toThrow('scope');
+    api.origin.mockReturnValue(undefined);
+    api.remoteSession.mockResolvedValue({ ...settings, remoteHostId: 'ssh' });
+    await expect(readWorkerRuntime(remoteTarget, team, current)).rejects.toThrow('scope');
+    api.remoteSession.mockResolvedValue({ ...settings, workingDir: null });
+    await expect(readWorkerRuntime(remoteTarget, team, current)).rejects.toThrow('scope');
+    api.remoteSession.mockResolvedValue({ ...settings, source: 'shared' });
+    await expect(readWorkerRuntime(remoteTarget, team, current)).rejects.toThrow('scope');
+    const target = resolveWorkerRuntimeTarget({ ...worker, executionDevice: connection('peer') }, team);
+    api.remoteSession.mockResolvedValue({
+      ...settings, id: target.sessionId, orcaRemoteLead: { leadDeviceId: team.leadDeviceId, leadSessionId: team.leadSessionId, releasedAt: 1 },
+    });
+    await expect(readWorkerRuntime(target, team, current)).rejects.toThrow('scope');
+  });
+
+  it('requires the two remote switch capabilities and the appropriate relocation capability', () => {
+    expect(workerRuntimeFeatures(remoteTarget, { ...modern, supportsSessionAgentSwitchCas: false }))
+      .toEqual({ cas: false, engine: false, relocate: false });
+    expect(workerRuntimeFeatures(remoteTarget, modern)).toEqual({ cas: true, engine: true, relocate: false });
+    const caps = { ...modern, supportsOrcaRemoteWorkerAgentRelocation: true };
+    expect(workerRuntimeFeatures(remoteTarget, caps).relocate).toBe(false);
+    expect(workerRuntimeFeatures({ ...remoteTarget, crossDevice: true }, caps).relocate).toBe(true);
+  });
+});
+
+describe('runtime writes', () => {
+  it('keeps the provider device in switch options and the Worker device as the transport target', async () => {
+    const target = { sessionId: 'actual-task', deviceId: 'execution-computer', crossDevice: true };
+    const read = baseline();
+    api.invoke.mockResolvedValue({ switched: false, deferred: true, engineReady: true });
+    const features = workerRuntimeFeatures(target, { ...modern, supportsOrcaRemoteWorkerAgentRelocation: true });
+    await expect(saveWorkerRuntime(target, read, {
+      ...read.effective, model: 'sol', agentKind: 'claude-code', agentDeviceId: 'provider-computer',
+    }, features, check)).resolves.toBe('deferred');
+    expect(api.invoke.mock.calls).toEqual([[
+      'execution-computer', 'maker:switch-session-agent',
+      ['actual-task', 'claude-code', 'sol', 'provider', 'high', false, { agentDeviceId: 'provider-computer' }],
+    ]]);
+    expect(api.local.switchSessionAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(['SESSION_RUNNING', 'CONFLICT', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'])('preserves %s from the task host', async code => {
+    const read = baseline();
+    api.invoke.mockRejectedValue(new Error(`[${code}] rejected on the host`));
+    await expect(saveWorkerRuntime(remoteTarget, read, { ...read.effective, agentKind: 'pi' },
+      workerRuntimeFeatures(remoteTarget, modern), check)).rejects.toThrow(code);
+  });
+
+  it('uses the ACP provider in set-model and disables Fast when editing the existing plugin', async () => {
+    const read = baseline();
+    read.effective = { ...read.effective, agentKind: 'acp', providerId: 'acp:example' };
+    await expect(saveWorkerRuntime(localTarget, read, { ...read.effective, model: 'plugin-model', fastMode: true },
+      workerRuntimeFeatures(localTarget, modern), check)).resolves.toBe('effective');
+    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'plugin-model', 'acp:example', undefined, { effort: 'high', fastMode: false });
+  });
+
+  it('does not claim success or commit a decision when the model changes but binding fails', async () => {
+    const read = baseline();
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', decisionId: 'decision',
+      route: { agentKind: 'codex', providerId: 'provider', model: 'new-model', effort: 'high' },
+    });
+    api.bindSession.mockResolvedValue({ deferred: false, sessionId: 'different-session' });
+    await expect(saveWorkerRuntime(localTarget, read, { ...read.effective, group: { type: 'route', id: 'demo-group' } },
+      workerRuntimeFeatures(localTarget, modern), check)).rejects.toBeInstanceOf(WorkerRuntimePartial);
+    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'new-model', 'provider', undefined, { effort: 'high', fastMode: false });
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
+  it('does not send any IPC when the request loses its scope before a write', async () => {
+    const read = baseline();
+    await expect(saveWorkerRuntime(remoteTarget, read, { ...read.effective, model: 'sol' },
+      workerRuntimeFeatures(remoteTarget, modern), async () => { throw new WorkerRuntimeUnavailable('scope'); }))
+      .rejects.toThrow('scope');
+    expect(api.invoke).not.toHaveBeenCalled();
+  });
+});
+
+function setupHook(target: WorkerRuntimeTarget = localTarget) {
+  const observed = vi.fn();
+  const access: WorkerRuntimeAccess = {
+    key: 'test-route',
+    observe: observed,
+    async run(_member, active, _writing, operation) {
+      const assertCurrent = () => { if (!active()) throw new WorkerRuntimeUnavailable('scope'); };
+      return operation(target, target.deviceId ? team : { ...team, leadDeviceId: null }, assertCurrent, async () => {
+        assertCurrent();
+        return target.deviceId ? api.remoteSession() : api.localSession();
+      });
+    },
+  };
+  const view = renderHook(({ member }: { member: string }) => useExistingWorkerRuntime(access, member), {
+    initialProps: { member: 'member' },
+  });
+  return { ...view, observed };
+}
+
+it('preserves an independent model draft when full access is canceled or saved', async () => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    result.current.changeRuntime({ ...result.current.runtime!, model: 'alternate-model' });
+    result.current.changePermission('bypassPermissions');
+  });
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(() => result.current.save('permission', confirm));
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionDirty).toBe(true);
+  api.local.setPermissionMode.mockImplementation(async () => {
+    api.localSession.mockResolvedValue({ ...settings, permissionMode: 'bypassPermissions' });
+  });
+  await act(() => result.current.save('permission', confirm));
+  expect(api.local.setPermissionMode).toHaveBeenCalledOnce();
+  expect(api.local.setPermissionMode).toHaveBeenCalledWith('worker-task', 'bypassPermissions');
+  expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
+  expect(result.current.runtimeDirty).toBe(true);
+  await act(() => result.current.save('permission', confirm));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(api.local.setModel).not.toHaveBeenCalled();
+});
+
+it('saves permissions on the remote task host without requiring relocation capabilities', async () => {
+  const { result } = setupHook(remoteTarget);
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  api.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:sessions:get') return api.remoteSession();
+    if (channel === 'maker:set-permission-mode') api.remoteSession.mockResolvedValue({ ...settings, permissionMode: 'auto' });
+    return null;
+  });
+  act(() => result.current.changePermission('auto'));
+  await act(() => result.current.save('permission'));
+  expect(api.invoke).toHaveBeenCalledWith('lead-computer', 'maker:set-permission-mode', ['worker-task', 'auto']);
+  expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
+  expect(workerRuntimeFeatures(remoteTarget, modern).relocate).toBe(false);
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it('retains a runtime draft after the host rejects it and preserves the permission draft', async () => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    result.current.changeRuntime({ ...result.current.runtime!, model: 'alternate-model' });
+    result.current.changePermission('auto');
+  });
+  api.local.setModel.mockRejectedValue(new Error('[SESSION_RUNNING] worker running'));
+  await act(() => result.current.save('runtime'));
+  expect(result.current.runtimeFeedback).toEqual({ error: expect.any(Error) });
+  expect(result.current.runtime?.model).toBe('alternate-model');
+  expect(result.current.permission).toBe('auto');
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it('ignores late configuration and aborts confirmation after switching the account or member', async () => {
+  const { result, rerender, observed } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  const confirm = Promise.withResolvers<boolean>();
+  act(() => result.current.changePermission('bypassPermissions'));
+  let pending: Promise<void>;
+  act(() => { pending = result.current.save('permission', () => confirm.promise); });
+  await waitFor(() => expect(result.current.saving).toBe('permission'));
+  act(() => {
+    setDataOwnerGeneration('different-account');
+    rerender({ member: 'different-worker' });
+  });
+  await act(async () => { confirm.resolve(true); await pending; });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionDirty).toBe(false);
+  expect(getDataOwnerGeneration().dataOwnerId).toBe('different-account');
+  expect(observed.mock.calls.at(-1)?.[0]).toBe('different-worker');
+});

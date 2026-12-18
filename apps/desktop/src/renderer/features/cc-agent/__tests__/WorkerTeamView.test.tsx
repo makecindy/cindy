@@ -7,11 +7,13 @@ import { AppearanceMotionContext } from '@/appearance/AppearanceMotionContext';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import englishCommon from '@/i18n/locales/en/common.json';
+import type { Session } from '@/lib/ccAgent.types';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
+import { MODEL_GROUPS_DEFAULTS } from '../../../../shared/modelGroups';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
 import { OrcaTeamEngineMark } from '../OrcaTeamEngineMark';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTeamMemberFields';
@@ -115,7 +117,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -130,6 +132,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   initiallyEmpty?: boolean;
   initialMembers?: WorkerMemberDraft[];
   existingMembers?: readonly WorkerTeamExistingMember[];
+  existingMemberRuntime?: React.ComponentProps<typeof WorkerTeamView>['existingMemberRuntime'];
   onSaveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember'];
   onArchiveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onArchiveExistingMember'];
   activeCreationDeviceIds?: ReadonlySet<string | null>;
@@ -173,6 +176,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
         draft={draft}
         existingMembers={existingMembers}
         onSaveExistingMember={onSaveExistingMember}
+        existingMemberRuntime={existingMemberRuntime}
         onArchiveExistingMember={onArchiveExistingMember}
         submitHint={submitHint}
         onDraftChange={setDraft}
@@ -447,6 +451,58 @@ it('keeps a running companion edit and the append draft separate, including a du
   await waitFor(() => expect(append.disabled).toBe(false));
   fireEvent.click(append);
   expect(submit.mock.calls[0]?.[0].map((member: WorkerMemberDraft) => member.values.initialTask)).toEqual(['Draft: ', 'Check the patch.']);
+});
+
+it('guards the append footer and member switches for a permission draft and blocks archive during its save', async () => {
+  const task = {
+    id: 'settings-task', status: 'active', orcaRole: 'worker', workingDir: '/demo/layout', orcaLeadSessionId: 'lead-task', agentKind: 'codex',
+    model: 'nova', providerId: 'provider', effort: 'high', fastMode: false, permissionMode: 'ask',
+  } as Session;
+  const commit = Promise.withResolvers<void>();
+  const write = vi.fn(async () => { await commit.promise; task.permissionMode = 'auto'; });
+  vi.stubGlobal('electronAPI', {
+    maker: {
+      getCapabilities: async () => ({
+        availableModels: [], effortLevels: [], hasFastMode: false,
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'auto', displayName: 'Auto' }],
+      }),
+      getSessionAgentSwitchIntent: async () => null,
+      setPermissionMode: write,
+    },
+    modelGroups: { getSessionBinding: async () => null, get: async () => MODEL_GROUPS_DEFAULTS },
+    localDb: { sessions: { get: async () => ({ ...task }) } },
+  });
+  const archive = vi.fn();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[editingMember]} onArchiveExistingMember={archive}
+    existingMemberRuntime={{
+      key: 'settings',
+      run: (_id, active, _writing, operation) => operation(
+        { deviceId: null, sessionId: task.id, crossDevice: false },
+        { id: 'team', leadDeviceId: null, localDeviceId: null, leadSessionId: 'lead-task' },
+        () => { if (!active()) throw new Error('stale'); },
+        async () => ({ ...task }),
+      ),
+      observe: () => {},
+    }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = within(screen.getByRole('group', { name: 'Demo companion' }));
+  fireEvent.click(card.getByRole('button', { name: 'Demo companion' }));
+  const permissionField = within(await screen.findByRole('region', { name: 'orca.createWorker.permissionLabel' }));
+  fireEvent.click(await permissionField.findByRole('button', { name: /permissionSelector.triggerAria/ }));
+  fireEvent.click(await screen.findByRole('option', { name: 'newChat.permissionSelector.modes.codex.auto.label' }));
+  const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  expect(append.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+  fireEvent.click(permissionField.getByRole('button', { name: 'orca.teamView.existingEdit.savePermission' }));
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+  const archiveButton = card.getByRole<HTMLButtonElement>('button', { name: 'orca.rolePill.archiveWorkerAria' });
+  expect(archiveButton.disabled).toBe(true);
+  fireEvent.click(archiveButton);
+  expect(archive).not.toHaveBeenCalled();
+  await act(async () => commit.resolve());
+  expect(await permissionField.findByText('orca.teamView.existingEdit.effective')).toBeTruthy();
+  expect(append.disabled).toBe(false);
 });
 
 it('shows a read-only member with a separately focusable archive action and clears a removed selection', () => {
