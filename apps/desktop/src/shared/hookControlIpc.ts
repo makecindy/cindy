@@ -41,7 +41,7 @@ export const HOOK_CONTROL_EVENT = {
 
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
-export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
+export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 
 export type NeutralHookProvider = Exclude<HookProvider, 'slack'>;
 
@@ -129,6 +129,8 @@ export const HOOK_BIND_REASON_APP_CHANGED = 'app_changed';
 
 export const HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED = 'wecom_bot_not_configured';
 
+export const HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED = 'dingtalk_bot_not_configured';
+
 export const HOOK_BIND_REASON_ALREADY_BOUND = 'already-bound';
 
 export interface HookTeamBindingView {
@@ -178,6 +180,7 @@ export interface SlackHookView {
   feishu: ProviderHookView;
   discord: ProviderHookView;
   wecom: ProviderHookView;
+  dingtalk: ProviderHookView;
 }
 
 export const HOOK_WORKSPACE_ALIAS_RE =

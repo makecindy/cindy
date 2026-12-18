@@ -1,5 +1,5 @@
 import { createPrivacyDispatch } from './privacyConsentCore.js';
-import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
+import { stripWindowMetadata, nativeWindowPublicKeySpki, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
   isMarketShareGuardedChannel,
@@ -27,6 +27,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
+  HOST_WINDOW_KEY_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_FOCUS_CHANNEL,
@@ -137,6 +138,8 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
 );
 
 const PLUGIN_APPROVAL_PATHS = new Set([
+  hostIpcPath('ghosts:install'),
+  hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
 ]);
@@ -202,7 +205,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
-          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
+          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.streamId ? { [MODEL_CONNECTION_HEADER]: options.streamId } : {}),
           ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
@@ -595,7 +598,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const connected = documentPolicy.requiresDocumentConnection(entry.channel);
+    const scope = documentPolicy.documentScope(entry.channel, args);
+    const connected = scope === 'connection';
     let stream = connected ? deps.modelConnection?.() : undefined;
     if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
         owner.dataOwnerId && owner.canEnterApp && !deps.isOwnerBoundaryPending?.() && deps.waitForGuideConnection) {
@@ -691,7 +695,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (isCurrent && !isCurrent(instance)) return;
       let binding: DocumentLease['binding'];
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
-      if (documentPolicy.requiresDocumentLifetime(entry.channel)) {
+      if (scope !== null) {
         if (!caller?.id || !owner.dataOwnerId) throw createIpcError('PERMISSION_DENIED', 'Window authorization required');
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
@@ -966,7 +970,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (access !== 'read' || document?.pickedProject || documentPolicy.requiresDocumentLifetime(entry.channel)) {
+        if (access !== 'read' || document?.pickedProject || documentPolicy.requiresDocumentLifetime(entry.channel, args)) {
           forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }

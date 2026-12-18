@@ -27,9 +27,19 @@ import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwners
 import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
 import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
+import type { MaintenancePickerOwnerStamp } from '../localDb/maintenanceDirectoryPickerCore.js';
 
-export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
-  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>, applyPreference?: ReturnType<typeof createSessionPreferenceWindow>) {
+export function connectHostPlatformClient(
+  config: HostDelegationConfig,
+  getMainWindow?: () => Electron.BrowserWindow | null,
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>,
+  applyPreference?: ReturnType<typeof createSessionPreferenceWindow>,
+  maintenanceDirectoryPicker?: (
+    request: Record<string, unknown>,
+    owner: MaintenancePickerOwnerStamp,
+    signal: AbortSignal,
+  ) => Promise<unknown>,
+) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -163,6 +173,27 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
           return releaseWindowReview(op.ticket, op.operation, op.child);
         }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
+        case 'maintenance.chooseDirectory': {
+          if (!maintenanceDirectoryPicker || op.ownerId !== ownerId) {
+            throw Error('PLATFORM_MAINTENANCE_WINDOW_UNAVAILABLE');
+          }
+          const auth = getAuthState();
+          if (
+            auth.ownerBoundaryPending ||
+            auth.dataOwnerId !== ownerId ||
+            !Number.isSafeInteger(auth.ownerGeneration)
+          ) {
+            throw Error('PLATFORM_OWNER_CHANGED');
+          }
+          const reply = await maintenanceDirectoryPicker(
+            op,
+            { ownerId, ownerGeneration: auth.ownerGeneration },
+            signal,
+          );
+          check();
+          signal.throwIfAborted();
+          return reply;
+        }
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();
         case 'computer.secureTarget': return computer.isSecureTarget?.(op.target);

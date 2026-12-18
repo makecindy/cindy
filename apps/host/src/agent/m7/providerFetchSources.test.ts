@@ -8,13 +8,16 @@ import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
-import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, hostIpcFingerprint, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { buildUserProvider } from '@cindy/model-providers';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { setCustomProviders } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { createHostIpcRoute } from '../../ipc-route.mjs';
+import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { hostOutbound } from '../../outbound.mjs';
 import { createProviderFetchSources } from './providerFetchSources.js';
 import { providerCustomFamily } from '../../assembly/provider-custom.js';
@@ -22,7 +25,9 @@ import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom
 import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
 import type { HostAssemblyContext } from '../../assembly/context.js';
 
-async function fixture(t: TestContext, writable = false) {
+type CaptureDocument = Parameters<typeof createProviderFetchSources>[0]['document'];
+
+async function fixture(t: TestContext, writable = false, captureDocument?: CaptureDocument) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-fetch-')));
   configureUserDataDir(root);
   const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
@@ -64,10 +69,10 @@ async function fixture(t: TestContext, writable = false) {
     authority: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => state.boundary, profileHoldGeneration: () => state.hold,
       assertWritable() { if (state.held) throw Error('profile held'); } },
     admission: () => lease,
-    document() {
+    document: captureDocument ?? (() => {
       const identity = state.document;
       return { identity, assertCurrent() { if (identity !== state.document) throw Error('document retired'); } };
-    },
+    }),
     oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
       return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
     }, remove: () => assert.fail() },
@@ -216,8 +221,8 @@ test('saved OAuth model discovery refreshes through the guarded transport and pr
   assert.deepEqual(f.db.prepare('SELECT value FROM tokens').get(), { value: 'replacement' });
 });
 
-async function refreshFixture(t: TestContext) {
-  const fixtureState = await fixture(t, true);
+async function refreshFixture(t: TestContext, captureDocument?: CaptureDocument) {
+  const fixtureState = await fixture(t, true, captureDocument);
   const { sources, url } = fixtureState;
   const initial = { id: 'fixture', name: 'Fixture', runtimes: { codex: { baseUrl: url, models: [{ id: 'manual', name: 'Manual' }] } } };
   await createCustomProvider(initial);
@@ -248,30 +253,76 @@ async function refreshFixture(t: TestContext) {
 }
 
 test('persists a Host listing only for the document that discovered the models', async t => {
-  const { sources, makeCaller, spec, update, initial, read, respond, state } = await refreshFixture(t);
+  const { sources, makeCaller, spec, update, initial, read, respond } = await refreshFixture(t, caller => {
+    const identity = getHostDocumentLifetime(caller);
+    return { identity, assertCurrent: () => identity.throwIfAborted() };
+  });
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const updateEntry = findHostIpcEntry('maker:provider:custom:update')!;
+  const owner = makeCaller().owner;
+  const connection = new AbortController();
+  t.after(() => connection.abort());
+  const stream = {
+    id: 'fixture-stream', signal: connection.signal,
+    registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }),
+  };
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry, updateEntry], readOwnerStamp: () => owner, assertWritable() {},
+    bindings: {
+      [fetchEntry.channel]: ([input], caller) => sources.modelsFetch(caller, input as typeof spec),
+      [updateEntry.channel]: update,
+    },
+  });
+  const call = (document: string, channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => connection.signal.throwIfAborted(),
+    headers: { 'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': document,
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!) },
+    body: { ...body, owner },
+  });
+  const open = async (document: string) => {
+    const reply = await call(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+    assert.equal(reply.status, 200);
+    return reply.body.result;
+  };
+  const document = 'provider-settings';
+  const ticket = await open(document);
+  const otherDocument = 'other-settings';
+  const otherTicket = await open(otherDocument);
+  const list = async () => {
+    const reply = await call(document, fetchEntry.channel, {
+      args: [{ ...spec, savedProviderId: initial.id }], documentTicket: ticket,
+    });
+    assert.equal(reply.status, 200);
+    const result = reply.body.result as Awaited<ReturnType<typeof sources.modelsFetch>>;
+    assert.ok(result.listingReceipt);
+    return result.listingReceipt;
+  };
+  const save = (args: unknown[]) => call(document, updateEntry.channel, { args, documentTicket: ticket });
+  assert.deepEqual((await call(document, updateEntry.channel, {
+    args: [{ ...initial, name: 'Renamed' }, {}, { listingReceipts: {} }],
+  })).body, { ok: true, result: { ok: true } });
+  assert.equal((await read())?.name, 'Renamed');
+
   respond((_req, res) => res.end(JSON.stringify({ data: [{ id: 'upstream' }] })));
-  const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
-  assert.ok(result.listingReceipt);
-  const config = structuredClone(initial);
+  const config = structuredClone({ ...initial, name: 'Renamed' });
   const models = [...config.runtimes.codex.models, { id: 'upstream', name: 'Upstream', discoveredMetadata: {}, listedUpstream: true }];
   config.runtimes.codex.models = models;
-  const args = [config, {}, { listingReceipts: { codex: result.listingReceipt } }];
-  const original = state.document;
-  state.document = {};
-  await assert.rejects(async () => update(args, makeCaller()));
-  state.document = original;
-  await update(args, makeCaller());
+  const args = [config, {}, { listingReceipts: { codex: await list() } }];
+  assert.equal((await call(document, updateEntry.channel, { args })).status, 403);
+  assert.equal((await call(otherDocument, updateEntry.channel, { args, documentTicket: otherTicket })).status, 409);
+  assert.deepEqual((await save(args)).body, { ok: true, result: { ok: true } });
   assert.deepEqual((await read())?.runtimes.codex?.models.filter(model => model.listedUpstream).map(model => model.id), ['upstream']);
-  await assert.rejects(async () => update(args, makeCaller()));
+  assert.equal((await save(args)).status, 409);
   for (const missing of [true, false]) {
     const id = missing ? 'replacement' : 'upstream';
     respond((_req, res) => res.end(JSON.stringify({ data: [{ id }] })));
-    const next = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
-    assert.ok(next.listingReceipt);
     const refreshed = structuredClone(config);
     refreshed.runtimes.codex.models = models.map(model => model.id === 'upstream' && missing
       ? { ...model, missingUpstream: true } : model);
-    await update([refreshed, {}, { listingReceipts: { codex: next.listingReceipt } }], makeCaller());
+    assert.deepEqual((await save([refreshed, {}, { listingReceipts: { codex: await list() } }])).body,
+      { ok: true, result: { ok: true } });
     const stored = (await read())?.runtimes.codex?.models;
     assert.deepEqual(stored?.map(model => model.id), ['manual', 'upstream']);
     assert.deepEqual(stored?.filter(model => model.missingUpstream).map(model => model.id), missing ? ['upstream'] : []);

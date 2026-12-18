@@ -444,7 +444,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
     h.local.options = options;
     h.local.setPending = setPending;
     return {
-      pendingUploads, pastePlaceholderCount: 0,
+      pendingUploads, pastePlaceholderCount: 0, getUploadedAttachmentId: () => undefined,
       addImages: h.local.addImages, addDocument: h.local.addDocument, addPastedImages: h.local.addPastedImages,
       beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), enqueueUploads: h.local.enqueueUploads,
       removePendingUpload: h.local.removePendingUpload, retryPendingUpload: vi.fn(),
@@ -4738,6 +4738,48 @@ describe('mobile group threads', () => {
     expect(react).not.toHaveBeenCalled();
     await longPress(`botGroup.reaction.${rootId}.👍`);
     expect(byId('botGroup.reactions.detailsSheet')).not.toBeNull();
+    await click('botGroup.reactions.detailsSheet.close');
+  });
+
+  it('omits former-member tags and shows remaining count only when capped at one page', async () => {
+    resetOptimisticReactionsForTest();
+    setMobileAuthOwner('reaction-roster-owner');
+    onTestFinished(() => setMobileAuthOwner(null));
+    h.chat.server = true;
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      actorId: `a-${i}`,
+      name: i === 0 ? 'Maya' : i === 1 ? 'Elena' : `Member ${i}`,
+      isSelf: i === 0,
+      formerMember: i === 1,
+    }));
+    h.chat.reactors = vi.fn(async (_messageId: string, emoji: string) => (
+      emoji === '🎉' ? page.slice(0, 2) : page
+    ));
+    const msg = message(rootId, 1, {
+      authorKind: 'user',
+      isSelf: false,
+      content: 'Many reactions',
+      reactions: [
+        { emoji: '👍', count: 128, me: true },
+        { emoji: '❤️', count: 100, me: false },
+        { emoji: '🎉', count: 5, me: false },
+      ],
+    });
+    await render(threadGroup({ messages: [msg] }), 'ready', undefined, '');
+
+    await longPress(`botGroup.reaction.${rootId}.👍`);
+    const sheetText = byId('botGroup.reactions.detailsSheet')?.textContent ?? '';
+    expect(sheetText).toContain('Maya');
+    expect(sheetText).toContain('groupChat.reactions.you');
+    expect(sheetText).toContain('Elena');
+    expect(sheetText).not.toContain('groupChat.reactions.formerMember');
+    expect(byId('botGroup.reactions.remaining')?.textContent).toBe('groupChat.reactions.remaining(count=28)');
+
+    await click('botGroup.reactions.tab.❤️');
+    expect(byId('botGroup.reactions.remaining')).toBeNull();
+
+    await click('botGroup.reactions.tab.🎉');
+    expect(byId('botGroup.reactions.remaining')).toBeNull();
     await click('botGroup.reactions.detailsSheet.close');
   });
 

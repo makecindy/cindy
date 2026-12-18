@@ -3,11 +3,13 @@ import path from 'node:path';
 
 import type { WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import type { WindowsRuntimeSyncFailure } from '../service/windowsNodeRuntime.js';
+import type { WindowsClipboardFailure } from './windowsClipboard.js';
 import type { WindowsMuteFailure } from './windowsMute.js';
 
 type WindowsDiagnosticFailure = {
   hostMute: WindowsMuteFailure;
   editableClick: WindowsEditableFailure;
+  clipboard: WindowsClipboardFailure;
   supervisorSync: WindowsRuntimeSyncFailure;
   nodeRuntime: WindowsRuntimeSyncFailure;
 };
@@ -15,6 +17,7 @@ type WindowsDiagnosticFailure = {
 const LOG_FILES: Record<keyof WindowsDiagnosticFailure, string> = {
   hostMute: 'host-mute.log',
   editableClick: 'editable-click.log',
+  clipboard: 'clipboard.log',
   supervisorSync: 'supervisor-sync.log',
   nodeRuntime: 'node-runtime.log',
 };
