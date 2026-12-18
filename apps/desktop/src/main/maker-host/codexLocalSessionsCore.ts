@@ -1264,6 +1264,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return path.basename(file).replace(/^(?:rollout-cindy-(?:adopted|empty-recovery|synthetic)(?:-\d+)?-)+/, '');
   }
 
+  function canonicalPaginatedRolloutName(threadId: string, rolloutPath: string): string | undefined {
+    const filename = originalCodexRolloutName(rolloutPath);
+    const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl$/i);
+    const timestamp = match?.[1]?.replace(/T(\d{2})-(\d{2})-(\d{2})$/, 'T$1:$2:$3');
+    if (!match || match[2]!.toLowerCase() !== threadId.toLowerCase() || !timestamp
+      || !Number.isFinite(Date.parse(`${timestamp}Z`))
+      || new Date(`${timestamp}Z`).toISOString().slice(0, 19) !== timestamp) return;
+    return filename;
+  }
+
   function uncompressedCodexRolloutName(file: string): string {
     return originalCodexRolloutName(file).replace(/\.zst$/, '');
   }
@@ -1551,18 +1561,21 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         }
       }
     };
-    const canonicalRoot = path.join(path.dirname(rolloutPath), originalCodexRolloutName(rolloutPath));
-    const rootStatePathMatches = (pointer: string, expectedPath: string) => {
-      if (canonicalRoot === rolloutPath) return samePath(pointer, expectedPath);
+    const statePathMatches = (location: ThreadLocation, home: string, pointer: string, expectedPath: string, expectedSnapshot?: NonEmptyRolloutSnapshot) => {
+      const canonicalName = originalCodexRolloutName(location.path);
+      if (canonicalName === path.basename(location.path)) return samePath(pointer, expectedPath);
+      const canonical = path.join(path.dirname(location.path), canonicalName);
       const normalized = (value: string) => path.resolve(normalizeCodexWindowsPath(value));
-      if (normalized(pointer) !== normalized(canonicalRoot)) {
-        return expectedPath === rolloutPath && samePath(pointer, rolloutPath);
+      if (normalized(pointer) !== normalized(canonical)) {
+        return expectedPath === location.path && samePath(pointer, location.path);
       }
-      const identity = readAncestorIdentity(rolloutPath);
-      return identity !== undefined && identity === readAncestorIdentity(canonicalRoot)
-        && privateRolloutPublicationStillMatches(targetHome, { path: canonicalRoot, created: false, snapshot: rootSnapshot });
+      const snapshot = expectedSnapshot ?? readPrivateNonEmptyRolloutSnapshot(home, location.path);
+      const identity = readAncestorIdentity(location.path);
+      return !!snapshot && identity !== undefined && identity === readAncestorIdentity(canonical)
+        && canonicalPaginatedRolloutName(location.threadId, location.path) === canonicalName
+        && privateRolloutPublicationStillMatches(home, { path: canonical, created: false, snapshot });
     };
-    const validateState = (location: ThreadLocation, expectedPath: string, expectedDb?: string) => {
+    const validateState = (location: ThreadLocation, expectedPath: string, expectedSnapshot?: NonEmptyRolloutSnapshot, expectedDb?: string) => {
       const home = historyHomeForRollout(location.path);
       const sqliteHome = location.sqliteHome ?? home;
       ancestorIndex!.checkHome(home);
@@ -1570,7 +1583,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const db = findLatestStateDb(sqliteHome);
       const pointer = db && isPathInside(sqliteHome, db) && readThreadRolloutPath(db, location.threadId);
       if (!db || (expectedDb !== undefined && !samePath(db, expectedDb)) ||
-          !pointer || !(location === ancestorIndex!.root ? rootStatePathMatches(pointer, expectedPath) : samePath(pointer, expectedPath))) {
+          !pointer || !statePathMatches(location, home, pointer, expectedPath, expectedSnapshot)) {
         throw resumePreparationBlocked(threadId, 'indexed paginated history state is unavailable or changed');
       }
       return { home, db };
@@ -1580,13 +1593,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (!ancestorIndex || indexed.size === 0) return;
       try {
         ancestorIndex.verify(ancestorIndex.root);
-        validateState(ancestorIndex.root, rootPath, rootDb);
+        validateState(ancestorIndex.root, rootPath, rootSnapshot, rootDb);
         if (!privateRolloutPublicationStillMatches(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })) {
           throw resumePreparationBlocked(threadId, 'selected paginated history changed');
         }
         for (const [location, evidence] of indexed) {
           ancestorIndex.verify(location);
-          validateState(location, location.path, evidence.db);
+          validateState(location, location.path, evidence.snapshot, evidence.db);
           if (!readPrivateNonEmptyRolloutSnapshot(evidence.home, location.path) ||
               !nonEmptyRolloutStillMatches(location.path, evidence.snapshot)) {
             throw resumePreparationBlocked(threadId, 'indexed paginated history ancestor changed');
@@ -1631,7 +1644,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         if (!location) return;
         if (!allowIndexedPublication) throw new IndexedAncestorPublicationRequired();
         ancestorIndex.verify(ancestorIndex.root);
-        rootDb ??= validateState(ancestorIndex.root, rolloutPath).db;
+        rootDb ??= validateState(ancestorIndex.root, rolloutPath, rootSnapshot).db;
         for (const home of [targetHome, sourceHome].filter((home): home is string => !!home)) {
           const candidates = await rolloutPaths(home, undefined, samePath(home, targetHome), true);
           const known = pending ? await files(home) : [];
@@ -1808,12 +1821,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'the selected paginated rollout belongs to another thread');
     }
 
-    const filename = originalCodexRolloutName(rolloutPath);
-    const match = filename.match(/^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl$/i);
-    const timestamp = match?.[1]?.replace(/T(\d{2})-(\d{2})-(\d{2})$/, 'T$1:$2:$3');
-    if (!match || match[2]!.toLowerCase() !== threadId.toLowerCase() || !timestamp
-      || !Number.isFinite(Date.parse(`${timestamp}Z`))
-      || new Date(`${timestamp}Z`).toISOString().slice(0, 19) !== timestamp) {
+    const filename = canonicalPaginatedRolloutName(threadId, rolloutPath);
+    if (!filename) {
       throw resumePreparationBlocked(threadId, 'the original paginated rollout filename cannot be recovered');
     }
 

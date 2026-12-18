@@ -200,7 +200,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     const parentId = '019dcd5a-6e54-7960-95e0-aa68117a28d2';
     const grandparentId = '019dcd5a-6e54-7960-95e0-aa68117a28d3';
 
-    async function fixture(scenario: string) {
+    async function fixture(scenario: string, adoptedId = scenario === 'adopted-root' ? id : undefined) {
       const account = (name: string, owner = h.owner) => legacyCodexAccountHome(h.profile, owner, name);
       const target = account('child-account');
       const parentHome = account('parent-account', scenario === 'other-owner' ? 'other-user' : h.owner);
@@ -208,7 +208,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       const sourceHome = process.env.CODEX_HOME!;
       const filename = (threadId: string) => 'rollout-2026-11-14T00-00-00-' + threadId + '.jsonl';
       const write = (home: string, threadId: string, base?: { thread_id: string; end_byte_offset: number; end_ordinal_exclusive: number }) => {
-        const name = threadId === id && scenario === 'adopted-root' ? `rollout-cindy-adopted-${filename(threadId)}` : filename(threadId);
+        const name = threadId === adoptedId ? `rollout-cindy-adopted-${filename(threadId)}` : filename(threadId);
         const file = path.join(home, 'sessions', name);
         const line = JSON.stringify({ type: 'session_meta', ordinal: 0, payload: {
           id: threadId, history_mode: 'paginated', ...(base ? { history_base: base } : {}),
@@ -251,6 +251,74 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       expect(await index().read(id)).toBe(f.child.file);
       expect(await index().read(parentId)).toBe(f.parent.file);
     });
+
+    it.each(['parent', 'grandparent'] as const)(
+      'restores a child after resolving the canonical indexed %s without registering it', async ancestor => {
+        const ancestorId = ancestor === 'parent' ? parentId : grandparentId;
+        const f = await fixture('valid', ancestorId);
+        const original = f[ancestor].file;
+        const home = path.dirname(path.dirname(original));
+        const canonical = path.join(path.dirname(original), path.basename(original).replace('rollout-cindy-adopted-', ''));
+        expect(await binding().resolveCodexThreadStorage(ancestorId)).toEqual({ historyHome: home, sqliteHome: home, rolloutPath: canonical });
+        expect(await index().read(ancestorId)).toBe(original);
+        expect(fs.statSync(canonical, { bigint: true }).ino).toBe(fs.statSync(original, { bigint: true }).ino);
+        const dbPath = path.join(home, 'state_1.sqlite');
+        const db = new Database(dbPath);
+        try {
+          expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(ancestorId)).toEqual({ rollout_path: canonical });
+        } finally { db.close(); }
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parent.contents);
+        expect(fs.readFileSync(f.localGrandparent, 'utf8')).toBe(f.grandparent.contents);
+        expect(await index().read(ancestorId)).toBe(original);
+        const after = snapshot(root);
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(snapshot(root)).toEqual(after);
+      },
+    );
+
+    it.each(['replacement', 'unrelated pointer', 'outside pointer', 'replacement after publication', 'pointer after publication'] as const)(
+      'rejects an invalid canonical indexed ancestor (%s)', async scenario => {
+        const f = await fixture('valid', parentId);
+        const canonical = path.join(path.dirname(f.parent.file), path.basename(f.parent.file).replace('rollout-cindy-adopted-', ''));
+        expect((await binding().resolveCodexThreadStorage(parentId))?.rolloutPath).toBe(canonical);
+        const dbPath = path.join(f.parentHome, 'state_1.sqlite');
+        const unrelated = scenario === 'outside pointer' ? path.join(root, path.basename(canonical)) : canonical.replace('T00-00-00-', 'T00-00-01-');
+        const replace = () => {
+          fs.unlinkSync(canonical);
+          fs.writeFileSync(canonical, f.parent.contents);
+          expect(fs.statSync(canonical, { bigint: true }).ino).not.toBe(fs.statSync(f.parent.file, { bigint: true }).ino);
+        };
+        const changePointer = () => {
+          fs.linkSync(f.parent.file, unrelated);
+          const writer = new Database(dbPath);
+          try { writer.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(unrelated, parentId); }
+          finally { writer.close(); }
+        };
+        const afterPublication = scenario.endsWith('after publication');
+        const link = fsp.link;
+        const publish = vi.spyOn(fsp, 'link').mockImplementation(async (source, dest) => {
+          await link(source, dest);
+          if (afterPublication && dest === f.localParent) {
+            if (scenario === 'replacement after publication') replace();
+            else changePointer();
+          }
+        });
+        if (!afterPublication) {
+          if (scenario === 'replacement') replace();
+          else changePointer();
+        }
+        try {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        } finally { publish.mockRestore(); }
+        expect(fs.existsSync(f.localParent)).toBe(afterPublication);
+        expect(await index().read(parentId)).toBe(f.parent.file);
+        expect(fs.readFileSync(f.parent.file, 'utf8')).toBe(f.parent.contents);
+        const before = snapshot(root);
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        expect(snapshot(root)).toEqual(before);
+      },
+    );
 
     it('keeps using the local and verified source history when the ancestor has no index', async () => {
       const f = await fixture('missing-index');
