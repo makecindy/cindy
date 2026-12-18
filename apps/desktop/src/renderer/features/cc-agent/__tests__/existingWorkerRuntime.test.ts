@@ -308,6 +308,62 @@ describe('runtime writes', () => {
     }));
   });
 
+  it.each([
+    { model: 'nova-lite', providerId: 'provider', override: null },
+    { model: 'nova', providerId: 'alternate', override: 'medium' },
+  ] as const)('stages the first route pick for a new source on the same engine: $model / $providerId', async ({ model, providerId, override }) => {
+    const hostTeam = { ...team, leadDeviceId: null };
+    const group = { type: 'route' as const, id: 'drafting' };
+    api.localSession.mockResolvedValue({ ...settings, agentKind: 'claude-code' });
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', supportsDeferredSessionSelection: true, decisionId: 'preview',
+      route: { agentKind: 'cc', model, providerId, effort: override ?? 'low' },
+    });
+    api.local.setModel.mockResolvedValue({ deferred: true, pendingUntilSend: true });
+    api.bindSession.mockImplementation(async ({ selection, deferSelection }) => {
+      if (!deferSelection) return undefined;
+      api.getSessionBinding.mockResolvedValue({
+        selection, routeName: 'Drafting', autoSwitch: false, pendingSwitch: true, deferredEffort: deferSelection.effort,
+      });
+      return { deferred: true };
+    });
+    const before = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(before.pending).toBeNull();
+    const write = await saveWorkerRuntime(localTarget, before, {
+      ...before.effective, group, routeTaskEffort: override,
+    }, workerRuntimeFeatures(localTarget, modern), check);
+    const context = override ? { effort: override, taskEffort: true } : {};
+    expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({ sessionId: settings.id, selection: group, deferSelection: context });
+    expect(api.local.setModel).not.toHaveBeenCalled();
+    expect(api.local.switchSessionAgent).not.toHaveBeenCalled();
+    expect(api.commit).not.toHaveBeenCalled();
+    const after = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(after.pending).toMatchObject({ group, routeTaskEffort: override });
+    expect(confirmWorkerRuntimeWrite(after, write)).toBe('deferred');
+  });
+
+  it.each([
+    { agentKind: 'codex', providerId: 'provider', model: 'nova' },
+    { agentKind: 'acp', providerId: 'acp:example', model: 'plugin-model' },
+  ] as const)('keeps immediate binding on the current $agentKind source', async ({ agentKind, providerId, model }) => {
+    const group = { type: 'route' as const, id: 'drafting' };
+    const route = { agentKind, providerId, model };
+    api.localSession.mockResolvedValue({ ...settings, agentKind, providerId });
+    const before = await readWorkerRuntime(localTarget, { ...team, leadDeviceId: null }, current);
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', supportsDeferredSessionSelection: true, route: { ...route, effort: 'high' },
+    });
+    api.bindSession.mockResolvedValue({
+      deferred: false, sessionId: settings.id, selection: group, pickedKey: modelGroupCandidateKey(route),
+    });
+    const write = await saveWorkerRuntime(localTarget, before, { ...before.effective, group },
+      workerRuntimeFeatures(localTarget, modern), check);
+    expect(write.decision).toBe('effective');
+    expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: settings.id, selection: group, route, confirmBinding: true, taskEffort: false,
+    });
+  });
+
   it('stages a route over a pending model change instead of racing an agent switch intent', async () => {
     const hostTeam = { ...team, leadDeviceId: null };
     const group = { type: 'route' as const, id: 'demo-group' };
