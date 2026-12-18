@@ -294,10 +294,10 @@ test('the real route delivers a committed write under a same-account hold and wi
   }
 });
 
-test('the 28 actions without an Electron-free original holder are refused before any read or write', async t => {
+test('the 30 actions without an Electron-free original holder are refused before any read or write', async t => {
   const f = await fixture(t);
   const unported = PROVIDER_SHARE_COMMAND_ACTIONS.filter(action => !isProviderSharePureNodeAction(action));
-  assert.equal(unported.length, 28);
+  assert.equal(unported.length, 30);
   for (const action of unported) {
     await assert.rejects(f.call({ action, providerId: PROVIDER, shareId: 'share-1', memberId: 'm', requestId: 'r' }),
       (error: { code?: string; message?: string }) => code(error) === 'UNSUPPORTED_CAPABILITY'

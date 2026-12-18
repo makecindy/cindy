@@ -21,7 +21,7 @@ import {
 } from '@/components/new-chat/SlashCommandDecoration';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
-import { createWorkerLabel } from '../workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from '../workerLabel';
 import { createWorkerDraft } from '../workerFormDraft';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck } from '../newTaskTeamDraft';
 import * as draftStore from '@/state/newMakerDraft';
@@ -319,6 +319,7 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 async function submit(options: {
   bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
+  suggestWorkerLabels?: NonNullable<Window['electronAPI']['orcaSuggestWorkerLabels']>;
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
   directoryFails?: boolean;
@@ -419,6 +420,7 @@ async function submit(options: {
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
+  writableDirs?: string[];
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
   toastError?: ReturnType<typeof vi.fn>;
@@ -531,6 +533,7 @@ async function submit(options: {
   vi.stubGlobal('window', { electronAPI: {
     remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
+    orcaSuggestWorkerLabels: options.suggestWorkerLabels,
     worktreeDetectCwd: detectCwd,
     worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
     worktreeListSparseProfiles: async () => ({ profiles: [] }),
@@ -712,7 +715,7 @@ async function submit(options: {
     remoteDraftPermissionForDevice: options.remoteDraftPermissionForDevice ?? null,
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
-    effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
+    effectiveExtraDirs: [], effectiveWritableDirs: options.writableDirs ?? [], effectiveFastMode: false, effectivePlanMode: false,
     effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
@@ -752,7 +755,7 @@ async function submit(options: {
     remoteProjectsStore,
     createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
-    makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
+    makerChatStore: { setSessionRuntime: vi.fn(), sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
@@ -859,7 +862,8 @@ async function submit(options: {
   }
   if (options.collab) {
     environment.draftEnableOrcaOptions = runInNewContext(collabBuilderCode, {
-      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel, createWorkerLabel,
+      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel,
+      createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel,
     });
   }
   const localDraftEffort = runInNewContext(executable('localDraftEffort'), environment)();
@@ -2397,6 +2401,24 @@ describe('homepage submission to Main admission and first-message handoff', () =
           workerAgent: 'codex', model: 'remote-only', providerId: 'remote-provider',
           executionDeviceId: 'work-pc', workingDir: '/worker', agentDeviceId: 'model-pc',
         }),
+      }),
+    }));
+  });
+
+  it.each(['send', 'goal'] as const)('hands off a suggested label and the original role when creating a remote %s', async entry => {
+    const suggestWorkerLabels = vi.fn().mockResolvedValue({ 'ui设计师': 'ui-designer' });
+    const result = await submit({
+      entry, deviceId: 'host-b', suggestWorkerLabels,
+      collab: { enabled: true, worker: 'codex', workerConfig: {
+        role: 'UI设计师', model: 'remote-only', providerId: 'remote-provider', initialTask: 'private first task',
+      } },
+    });
+    expect(result.errors).toEqual([]);
+    expect(suggestWorkerLabels).toHaveBeenCalledExactlyOnceWith(['UI设计师']);
+    const setPending = entry === 'send' ? result.setPending : result.setPendingGoal;
+    expect(setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        options: expect.objectContaining({ label: 'ui-designer', role: 'UI设计师', delegateTask: 'private first task' }),
       }),
     }));
   });
@@ -4272,6 +4294,61 @@ describe('plugin engine draft collaboration', () => {
     expect(result.listAgentSkills).not.toHaveBeenCalled();
     expect(result.sendMessage).toHaveBeenCalledOnce();
     expect(result.sendMessage.mock.calls[0][1]).toBe('/cindy-plugin-creator hello');
+  });
+});
+
+describe.each([
+  { writableDirs: [] },
+  { writableDirs: ['/fixture/extra'] },
+])('first send with writable directories $writableDirs', ({ writableDirs }) => {
+  it.each([
+    { workingDir: '/remote/project', remoteHostId: 'ssh-host', expected: 'ssh-host' },
+    { workingDir: '/fixture/repo', remoteHostId: undefined, expected: null },
+    { workingDir: '', remoteHostId: 'ssh-host', expected: null },
+  ])('sets the host before sending in "$workingDir" with host $remoteHostId', async ({ workingDir, remoteHostId, expected }) => {
+    const result = await submit({ workingDir, remoteHostId, writableDirs });
+    const { setSessionRuntime } = result.environment.makerChatStore;
+    expect(result.errors).toEqual([]);
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledWith(
+      result.sendMessage.mock.calls[0][0], expect.objectContaining({ remoteHostId: expected }),
+    );
+    expect(setSessionRuntime).toHaveBeenCalledBefore(result.sendMessage);
+  });
+});
+
+describe('local worktree project selection', () => {
+  it.each([
+    ['send', 'apps/first', true],
+    ['send', 'apps/second', false],
+    ['goal', 'apps/first', false],
+  ] as const)('keeps the selected directory for %s in %s (on demand: %s)', async (entry, subdir, onDemand) => {
+    const workingDir = `/fixture/repo/${subdir}`;
+    const result = await submit({
+      entry, workingDir, worktree: { enabled: true, sourceBranch: 'feature/marker', onDemand },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir, workspaceKind: 'project' }));
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      baseRepo: '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
+    }));
+    expect(result.environment.sessionsStore.patchLocal).toHaveBeenCalledWith('created', {
+      workingDir: '/fixture/repo/.cindy-worktrees/creator',
+    });
+    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
+    else expect(result.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the plugin checkout rooted at the repository and identifies the selected subdirectory separately', async () => {
+    const workingDir = '/fixture/repo/apps/first';
+    const result = await submit({
+      workingDir, activePluginEngine: syntheticPluginEngine, worktree: { enabled: true, sourceBranch: 'feature/marker' },
+    });
+    expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+      workingDir: '/fixture/repo', localPluginWorktree: { sourceDir: workingDir, sourceBranch: 'feature/marker' },
+    });
+    expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
   });
 });
 

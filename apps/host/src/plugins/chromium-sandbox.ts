@@ -17,6 +17,7 @@ export interface HeadlessPluginSandboxPorts {
   isCurrent: (ghost: InstalledGhost, ownerKey: string) => boolean;
   profileHoldMessage?(): string | null;
   pageHandler: (ghost: InstalledGhost, origin: string, current: () => boolean) => (request: Request) => Promise<Response>;
+  ping?: (ghost: InstalledGhost) => Promise<unknown> | unknown;
   send: (ghost: InstalledGhost, payload: unknown) => Promise<unknown>;
 }
 interface Partition {
@@ -28,6 +29,7 @@ interface Partition {
   retire: () => boolean;
   context: BrowserContext;
   installingBindings: Set<Promise<unknown>>;
+  inFlightRequests: Set<Promise<unknown>>;
   handler: (request: Request) => Promise<Response>;
 }
 
@@ -60,8 +62,9 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
   function closePartition(partition: Partition) {
     if (!partition.retire()) return;
     const closeContext = () => partition.context.close();
-    trackClose(partition.installingBindings.size
-      ? waitForBindings(partition.installingBindings).then(closeContext)
+    const active = [...partition.installingBindings, ...partition.inFlightRequests];
+    trackClose(active.length
+      ? waitForBindings(active).then(closeContext)
       : closeContext());
   }
   function browser() {
@@ -127,6 +130,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
               return true;
             },
             installingBindings: new Set(),
+            inFlightRequests: new Set(),
           };
           await context.route('**/*', async route => {
             if (!current()) { await route.abort('blockedbyclient'); return; }
@@ -187,6 +191,7 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
       let destroyed = false;
       let page: Page | undefined;
       let bindingSetup: Promise<unknown> | undefined;
+      const pageRequests = new Set<Promise<unknown>>();
       let stopLoading: (() => void) | undefined;
       let gone: ((details: { reason: string }) => void) | undefined;
       const id = installedGhostStoragePart(ghost);
@@ -211,11 +216,23 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
               new URL(source.frame.url()).origin !== partition.origin) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
           assertNotHeld();
           if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          if (kind === 'ping') return { ok: true, id };
-          if (kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
-          const result = await ports.send(ghost, payload);
-          if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
-          return result;
+          if (kind !== 'ping' && kind !== 'send') throw new Error('PLUGIN_REQUEST_INVALID');
+          const run = (async () => {
+            const result = kind === 'ping'
+              ? (ports.ping ? await ports.ping(ghost) : { ok: true, id })
+              : await ports.send(ghost, payload);
+            assertNotHeld();
+            if (!valid()) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
+            return result;
+          })();
+          partition.inFlightRequests.add(run);
+          pageRequests.add(run);
+          try {
+            return await run;
+          } finally {
+            partition.inFlightRequests.delete(run);
+            pageRequests.delete(run);
+          }
         });
         bindingSetup = binding;
         partition.installingBindings.add(binding);
@@ -253,7 +270,8 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           const stoppedPage = page;
           if (!stoppedPage) return;
           const closePage = () => stoppedPage.close();
-          trackClose(bindingSetup ? waitForBindings([bindingSetup]).then(closePage) : closePage());
+          const active = [...(bindingSetup ? [bindingSetup] : []), ...pageRequests];
+          trackClose(active.length ? waitForBindings(active).then(closePage) : closePage());
         },
         crashForTest() {
           if (page) void page.context().newCDPSession(page).then(cdp => cdp.send('Page.crash')).catch(() => undefined);

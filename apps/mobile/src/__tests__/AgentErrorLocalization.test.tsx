@@ -336,13 +336,15 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
     const verifyRaw = 'Google account verification is required.';
     const licenseRaw = 'The Google account has no valid license for this product.';
-    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license] = normalizeRemoteMessages([
+    const sourceRaw = 'The current model source is unavailable.';
+    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license, source] = normalizeRemoteMessages([
       { ...row(quotaRaw), id: 'acp-limit', clientId: 'acp-limit', content: JSON.stringify({ message: quotaRaw, reason: 'acp-usage-limit' }) },
       { ...row(quotaRaw), id: 'acp-text', clientId: 'acp-text' },
       { ...row('Upstream busy'), id: 'acp-busy', clientId: 'acp-busy', content: JSON.stringify({ message: 'Upstream busy', reason: 'acp-overloaded' }) },
       { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
       { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
       { ...row(licenseRaw), id: 'acp-license', clientId: 'acp-license', content: JSON.stringify({ message: licenseRaw, reason: 'acp-auth-required' }) },
+      { ...row(sourceRaw), id: 'acp-source', clientId: 'acp-source', content: JSON.stringify({ message: sourceRaw, reason: 'provider_auth_or_access' }) },
     ]);
     expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
@@ -350,6 +352,7 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
     expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
+    expect(source.body).toBe(i18n.t('chat.subscriptionAccountError.sourceUnavailable'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
       readOnlyReason={null} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
@@ -439,6 +442,16 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     await i18n.changeLanguage(locale);
     const message = '403 proxy: [REMOTE_AGENT_MEMBER_BUDGET_PAUSED] technical fallback';
     const key = 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+    expect(requiresAgentErrorConfigurationChange(message)).toBe(true);
+    expect(remoteActionErrorI18nKey(message)).toBe(key);
+    const [normalized] = normalizeRemoteMessages([row(message)]);
+    expect(normalized.body).toBe(i18n.t(key));
+    expect(normalized.body).not.toContain('technical fallback');
+  });
+  it('keeps a wrapped member 30d token limit pause understandable in history and action errors', async () => {
+    await i18n.changeLanguage(locale);
+    const message = '403 proxy: [REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] technical fallback';
+    const key = 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
     expect(requiresAgentErrorConfigurationChange(message)).toBe(true);
     expect(remoteActionErrorI18nKey(message)).toBe(key);
     const [normalized] = normalizeRemoteMessages([row(message)]);
