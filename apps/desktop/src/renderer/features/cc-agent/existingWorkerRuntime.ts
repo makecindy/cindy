@@ -103,7 +103,9 @@ export async function readWorkerRuntimeSession(target: WorkerRuntimeTarget, team
     || (target.crossDevice
       ? !remoteLead || remoteLead.releasedAt !== undefined || remoteLead.leadSessionId !== team.leadSessionId
         || remoteLead.leadDeviceId !== (team.leadDeviceId ?? team.localDeviceId)
-      : session.orcaRole !== 'worker' || session.orcaLeadSessionId !== team.leadSessionId || !session.workingDir || !!remoteLead)) {
+      : session.orcaRole !== 'worker'
+        || (session.orcaLeadSessionId != null && session.orcaLeadSessionId !== team.leadSessionId)
+        || !session.workingDir || !!remoteLead)) {
     throw new WorkerRuntimeUnavailable('scope');
   }
   if (isRemoteSessionWriteBlocked(session)) throw new WorkerRuntimeUnavailable('offline');
@@ -158,7 +160,12 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
       } : binding?.pendingSwitch ? effective : null;
   return {
     session, effective,
-    pending: pending && { ...pending, group: binding?.pendingSwitch ? binding.selection : pending.group },
+    pending: pending && binding?.pendingSwitch ? {
+      ...pending,
+      group: binding.selection,
+      effort: binding.deferredEffort ?? pending.effort,
+      fastMode: binding.deferredFastMode ?? pending.fastMode,
+    } : pending,
     binding,
     groupSupport: group.status === 'fulfilled' ? 'available' : extractRemoteOptionalReadMiss(group.reason, 'model-groups:get-session-binding') !== null ? 'unsupported' : 'loadFailed',
     intentKnown: intent.status === 'fulfilled' || extractRemoteOptionalReadMiss(intent.reason, 'maker:get-session-agent-switch-intent') !== null,
@@ -220,10 +227,15 @@ export function confirmWorkerRuntimeWrite(
     }, selection);
   if (write.stagedGroup) {
     const { effort, fastMode } = write.stagedGroup;
-    if (read.binding?.pendingSwitch && sameWorkerModelGroup(read.binding.selection, selection.group)
-      && (effort === undefined || read.binding.deferredEffort === effort)
-      && (fastMode === undefined || (read.binding.deferredFastMode ?? false) === fastMode)) return 'deferred';
-    throw new Error('[CONFLICT]');
+    const matchesOptions = (candidateEffort: string | null | undefined, candidateFastMode: WorkerRuntimeSelection['fastMode']) =>
+      (effort === undefined || candidateEffort === effort) && (fastMode === undefined || candidateFastMode === fastMode);
+    if (read.binding?.pendingSwitch) {
+      if (sameWorkerModelGroup(read.binding.selection, selection.group)
+        && matchesOptions(read.binding.deferredEffort, read.binding.deferredFastMode ?? false)) return 'deferred';
+      throw new Error('[CONFLICT]');
+    }
+    const candidate = read.pending ?? read.effective;
+    if (!matchesOptions(candidate.effort, candidate.fastMode)) throw new Error('[CONFLICT]');
   }
   if (read.pending) {
     if (matches(read.pending)) return 'deferred';
