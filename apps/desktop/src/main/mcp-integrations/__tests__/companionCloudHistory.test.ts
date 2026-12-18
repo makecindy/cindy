@@ -294,6 +294,41 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       })).resolves.toMatchObject({ hits: [] });
     });
 
+    it('flags own-room search incomplete when explicit selection skips unattributed cloud hits after rotation', async () => {
+      linkPreviousSession('deleted');
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'old-archived', role: 'user' as const, text: 'lighthouse', createdAt: 1_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'cloud-only', role: 'assistant' as const, text: 'lighthouse cloud', createdAt: 2_000 },
+          ],
+          failed: [], incomplete: false,
+        })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: 'lighthouse', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user', 'assistant'], fromMs: null, toMs: null,
+      })).resolves.toEqual({ hits: [], failed: [], incomplete: true });
+    });
+
+    it('does not flag own-room search incomplete when every cloud hit resolves to a selected session source', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({
+        id: 'receipt', sessionId: 'bot-a-main', clientId: 'chat-direct:exec:current',
+        role: 'user', text: 'current', createdAt: 3_000,
+      });
+      const hit = { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'current', role: 'user' as const, text: 'current', createdAt: 2_000 };
+      const { callbacks } = makeHarness({
+        searchOwnRoom: vi.fn(async () => ({ hits: [hit], failed: [], incomplete: false })),
+      });
+      await expect(callbacks.searchCompanionRooms({
+        query: 'current', localCandidateIds: [], callerSessionId: 'bot-a-main',
+        requestedSessionIds: ['bot-a-main'], scopedSessionIds: ['bot-a-main'], scopeUnrestricted: false,
+        roles: ['user'], fromMs: null, toMs: 2_500,
+      })).resolves.toEqual({ hits: [{ ...hit, sessionId: 'bot-a-main' }], failed: [], incomplete: false });
+    });
+
     it('deduplicates all local pagination candidates in a scoped companion search and isolates other companions', async () => {
       insertLocalMessage({ id: 'loc-1', sessionId: 'bot-a-main', role: 'user', text: 'coffee', createdAt: 1_000, clientId: 'cloud-history:c1' });
       insertLocalMessage({ id: 'loc-2', sessionId: 'bot-a-main', role: 'user', text: 'coffee mobile', createdAt: 2_400, clientId: 'chat-direct:exec:c2' });
@@ -560,6 +595,54 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       });
       const result = await callbacks.searchCompanionRooms({ ...search, requestedSessionIds: null, scopedSessionIds: broad.sessionIds });
       expect(result?.hits.map(hit => hit.messageId)).toEqual(['old', 'current', 'unknown']);
+    });
+
+    it('flags cloudIncomplete when explicit selection skips cloud messages without a local source after rotation', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({ id: 'current-local', sessionId: 'bot-a-main', role: 'user', text: 'current local', createdAt: 3_000 });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [
+            { id: 'old-archived', seq: '1', role: 'user' as const, text: 'archived secret', createdAt: 1_000 },
+            { id: 'cloud-only', seq: '2', role: 'assistant' as const, text: 'cloud only current', createdAt: 4_000 },
+          ],
+          incomplete: false, failed: null, snapshotBefore: '3',
+        })),
+      });
+      const explicit = await getMessages(baseArgs({ sessionIds: ['bot-a-main'], requestedSessionIds: ['bot-a-main'], order: 'asc' }));
+      expect(explicit).toMatchObject({
+        ok: true, cloudIncomplete: true,
+        page: { items: [{ id: 'current-local', sessionId: 'bot-a-main' }] },
+      });
+      const broad = await getMessages(baseArgs({
+        sessionIds: ['bot-a-main', 'bot-a-old'], requestedSessionIds: null, scopeUnrestricted: true, order: 'asc',
+      }));
+      expect(broad).toMatchObject({
+        ok: true,
+        page: { items: [
+          { id: 'cloud:old-archived', sessionId: 'bot-a-main' },
+          { id: 'current-local', sessionId: 'bot-a-main' },
+          { id: 'cloud:cloud-only', sessionId: 'bot-a-main' },
+        ] },
+      });
+      expect(broad.ok && broad.cloudIncomplete).toBeUndefined();
+    });
+
+    it('does not flag cloudIncomplete when every cloud message in the window resolves to the selected session', async () => {
+      linkPreviousSession('deleted');
+      insertLocalMessage({
+        id: 'receipt', sessionId: 'bot-a-main', clientId: 'chat-direct:exec:current',
+        role: 'user', text: 'marker current', createdAt: 3_000,
+      });
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'current', seq: '1', role: 'user' as const, text: 'marker current', createdAt: 1_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const res = await getMessages(baseArgs({ toMs: 2_000, order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'cloud:current', sessionId: 'bot-a-main' }] } });
+      expect(res.ok && res.cloudIncomplete).toBeUndefined();
     });
 
     it('uses the linked session metadata for each selected source, even outside the local search candidates', async () => {

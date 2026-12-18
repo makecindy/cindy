@@ -462,6 +462,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       if (!deps.isScopeCurrent(db)) return null;
 
+      let ownIncomplete = false;
       let ownHits: Array<{
         teammateId: string;
         teammateName: string;
@@ -482,8 +483,18 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
         ownHits = ownResult.hits.flatMap(hit => {
-          const session = resolveSource(hit.messageId)?.session;
-          if (!session || matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
+          const resolved = resolveSource(hit.messageId);
+          const session = resolved?.session;
+          if (!session) {
+            // Explicit/narrowed selection after canonical rotation can only attribute
+            // messages through local source rows. The cloud API does not return the
+            // original session id, so an unattributed hit may belong to an archived
+            // session or be a cloud-only message of the selected session: skip it
+            // instead of mislabelling it, and surface that the result may be missing.
+            if (!resolved) ownIncomplete = true;
+            return [];
+          }
+          if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
           return [{ ...hit, sessionId: session.id }];
         });
       }
@@ -501,7 +512,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
       const hits = [...(useOwnRoom ? ownHits : []), ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
-      const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
+      const incomplete = Boolean((useOwnRoom && (ownResult?.incomplete || ownIncomplete)) || otherResult?.incomplete);
       return { hits, failed, incomplete };
     },
 
@@ -596,9 +607,19 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const windowMessages = cloudResult.messages.filter(matchesWindow);
           const { localRows, resolveSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
+          let unattributedCloud = false;
           const scopedMessages = windowMessages.flatMap(message => {
             const source = resolveSource(message.id);
-            return source ? [{ message, session: source.session }] : [];
+            if (!source) {
+              // No local source row in the selected sessions and no fallback attribution:
+              // the cloud API does not expose the original session id, so this candidate
+              // cannot be attributed safely (it may be an archived-session message or a
+              // cloud-only message of the current session). Skip it and mark the page as
+              // incomplete instead of attaching it to the current canonical session.
+              unattributedCloud = true;
+              return [];
+            }
+            return [{ message, session: source.session }];
           });
           const snapshotDigest = createHash('sha256')
             .update(JSON.stringify(scopedMessages.map(({ message: { id, seq, createdAt, role }, session }) =>
@@ -648,7 +669,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             cloudMessages: scopedMessages.flatMap(({ message, session }) =>
               session && !matcher.has(message) ? [{ message, session }] : []),
             filter: { ...args, cursor },
-            cloudIncomplete: cloudResult.incomplete,
+            cloudIncomplete: cloudResult.incomplete || unattributedCloud,
             cloudFailed: [],
           });
           const prefix = `${ROOM_CURSOR_PREFIX}${cloudResult.snapshotBefore}:${snapshotDigest}:`;
