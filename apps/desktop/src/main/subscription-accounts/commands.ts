@@ -4,6 +4,7 @@ import {
   isAccountProviderIdShape,
   isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
+  isSwitchableAccountIdentity,
   isSubscriptionProvider,
   type PluginEngineSessionAccountQuery,
   type SubscriptionAccountCommand,
@@ -133,8 +134,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'accept-sign-in' && localSettings && isPluginEngineProviderIdShape(providerId)
     && isAntigravityProviderId(providerId) && accountIdValid(accountId)) {
     const { previousIdentity, signedInIdentity } = value;
-    if (typeof previousIdentity !== 'string' || typeof signedInIdentity !== 'string'
-      || ![previousIdentity, signedInIdentity].every(id => id.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(id))
+    if (!isSwitchableAccountIdentity(previousIdentity) || !isSwitchableAccountIdentity(signedInIdentity)
       || previousIdentity.toLowerCase() === signedInIdentity.toLowerCase())
       throwIpcError('INVALID_PARAMS', 'Invalid account switch');
     return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };

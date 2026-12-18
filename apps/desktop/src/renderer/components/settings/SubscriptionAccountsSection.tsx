@@ -55,6 +55,7 @@ import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import {
   isPluginEngineProviderIdShape,
+  isSwitchableAccountIdentity,
   isUnusedDefaultAccount,
   type SubscriptionAccountCommand,
   type SubscriptionAccountView,
@@ -670,7 +671,9 @@ export function SubscriptionAccountsSection({
                   date: formatDate(expiresAt),
                 }) : expiryText;
                 const switchTo = plugin && isAntigravityProviderId(providerId) && account.authIssue === 'account-mismatch'
-                  && identity ? account.signedInIdentity : undefined;
+                  && isSwitchableAccountIdentity(identity) && isSwitchableAccountIdentity(account.signedInIdentity)
+                  && identity.toLowerCase() !== account.signedInIdentity.toLowerCase()
+                  ? account.signedInIdentity : undefined;
                 const signIn = async () => {
                   if (switchTo) {
                     const accepted = await confirm({
