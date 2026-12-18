@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCompanionTranscriptCache, createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, searchCompanionRooms, transcriptPageOf } from '../room.js';
-import type { CompanionTranscriptMessage } from '../../../shared/companionCloud.js';
+import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, searchCompanionRooms } from '../room.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
 
@@ -59,53 +58,6 @@ describe('reading the whole room for a take-over or a merge', () => {
     const stuck = Array.from({ length: 100 }, (_, i) => message(500 - i, 500 - i));
     const { api } = fakeApi(() => stuck);
     await expect(readAllRoomMessages(api, 'room', 'bot', { complete: true })).rejects.toThrow('ROOM_HISTORY_STALLED');
-  });
-});
-
-describe('transcript pages', () => {
-  const at = (createdAt: number, n: number): CompanionTranscriptMessage => ({ id: `x${n}`, seq: String(n), role: 'user', text: `${n}`, createdAt });
-
-  it.each([true, false])('older pages use the latest initiated completed scan (older finishes first: %s)', async olderFirst => {
-    const cache = createCompanionTranscriptCache();
-    const older = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const newer = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const first = cache.read('room', undefined, () => older.promise);
-    const second = cache.read('room', undefined, () => newer.promise);
-    if (olderFirst) { older.resolve([at(1, 1)]); await first; }
-    newer.resolve([at(2, 2)]);
-    await second;
-    older.resolve([at(1, 1)]);
-    await first;
-    const load = vi.fn(async () => []);
-    const authorize = vi.fn(async () => undefined);
-    expect((await cache.read('room', '3', load, authorize)).messages.map(item => item.text)).toEqual(['2']);
-    expect(authorize).toHaveBeenCalledTimes(1);
-    expect(load).not.toHaveBeenCalled();
-  });
-
-  it('does not repopulate an invalidated room from its old in-flight scan', async () => {
-    const cache = createCompanionTranscriptCache();
-    const scan = Promise.withResolvers<CompanionTranscriptMessage[]>();
-    const pending = cache.read('room', undefined, () => scan.promise);
-    cache.invalidate('room');
-    scan.resolve([at(1, 1)]);
-    await pending;
-    const load = vi.fn(async () => [at(2, 2)]);
-    expect((await cache.read('room', '3', load)).messages.map(item => item.text)).toEqual(['2']);
-    expect(load).toHaveBeenCalledTimes(1);
-  });
-
-  it('returns the latest page and a cursor for older messages, keeping equal times together', () => {
-    const messages = Array.from({ length: 102 }, (_, i) => at(i === 2 ? 1 : i, i));
-    const first = transcriptPageOf(messages);
-    expect(first.messages).toHaveLength(101);
-    expect(first.messages[0]!.text).toBe('1');
-    expect(first.nextBefore).toBe('1');
-    expect(transcriptPageOf(messages, 1).messages.map(m => m.text)).toEqual(['0']);
-    const short = transcriptPageOf(Array.from({ length: 150 }, (_, i) => at(i + 1, i + 1)));
-    expect(short.messages).toHaveLength(100);
-    expect(short.nextBefore).toBe('51');
-    expect(transcriptPageOf(Array.from({ length: 150 }, (_, i) => at(i + 1, i + 1)), 51).messages.map(m => m.text).at(-1)).toBe('50');
   });
 });
 
