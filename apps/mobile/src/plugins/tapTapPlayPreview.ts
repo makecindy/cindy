@@ -64,3 +64,10 @@ export function playSource(shell: NonNullable<Awaited<ReturnType<typeof prepareP
   const html = shell.feed.replace('<head>', () => '<head>' + policy).replace(marker, () => config);
   return { html, baseUrl };
 }
+
+export function allowPlayNavigation(request: { url: string; isTopFrame?: boolean }, shellUrl: string, entry: string | undefined,
+  os: string) {
+  if (request.url === 'about:blank' || request.url === shellUrl) return true;
+  if (!entry || !request.url.startsWith(new URL(entry).origin + '/')) return false;
+  return os === 'android' || !request.isTopFrame;
+}

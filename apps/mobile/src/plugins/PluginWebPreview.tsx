@@ -14,7 +14,7 @@ import { HTML_BROWSER_CONTROL_SIZE } from '@/session/HtmlBrowserChrome.types';
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
-import { isPlayPreview, preparePlayShell, playSource } from './tapTapPlayPreview';
+import { allowPlayNavigation, isPlayPreview, preparePlayShell, playSource } from './tapTapPlayPreview';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
 interface PluginWebPreviewProps {
@@ -122,8 +122,7 @@ function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: Plugin
         containerStyle={Platform.OS === 'android' ? { marginLeft: insets.left, marginRight: insets.right } : undefined}
         originWhitelist={['*']} allowFileAccess={false} setSupportMultipleWindows={false}
         mediaCapturePermissionGrantType="deny" automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
-        onShouldStartLoadWithRequest={request => request.url === 'about:blank' || request.url === player.baseUrl ||
-          (!request.isTopFrame && !!entry && request.url.startsWith(new URL(entry).origin + '/'))}
+        onShouldStartLoadWithRequest={request => allowPlayNavigation(request, player.baseUrl, entry, Platform.OS)}
         onHttpError={({ nativeEvent }) => {
           if (entry && (nativeEvent.url === entry || nativeEvent.url === new URL('/_m/index.html', entry).href)) leavePlayer();
         }}

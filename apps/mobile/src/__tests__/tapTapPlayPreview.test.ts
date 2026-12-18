@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { isPlayPreview, playSource, preparePlayShell } from '@/plugins/tapTapPlayPreview';
+import { allowPlayNavigation, isPlayPreview, playSource, preparePlayShell } from '@/plugins/tapTapPlayPreview';
 
 const source = 'http://127.0.0.1:4000/_m/index.html?cindyView=immersive&cindyTitle=MyGame';
 const player = 'https://play.taptap.com/create/app-preview-v1.json';
@@ -59,4 +59,17 @@ it.each([
   transfer.mockRejectedValueOnce(new Error('Missing manifest'));
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
   expect(await preparePlayShell(source, vi.fn(), new AbortController().signal)).toBeUndefined();
+});
+
+it.each([
+  ['ios', false, true], ['ios', true, false], ['android', true, true], ['android', false, true],
+])('allows the game frame on %s (top frame: %s) -> %s', (os, isTopFrame, allowed) => {
+  expect(allowPlayNavigation({ url: entry + '/index.html', isTopFrame }, 'http://127.0.0.1:1/?noguide=1&nosplash=1', entry, os)).toBe(allowed);
+});
+
+it.each(['ios', 'android'])('blocks foreign navigation on %s', os => {
+  const shell = 'http://127.0.0.1:1/?noguide=1&nosplash=1';
+  expect(allowPlayNavigation({ url: 'https://example.org/', isTopFrame: false }, shell, entry, os)).toBe(false);
+  expect(allowPlayNavigation({ url: 'http://127.0.0.1:4002/x', isTopFrame: true }, shell, entry, os)).toBe(false);
+  expect(allowPlayNavigation({ url: 'about:blank', isTopFrame: true }, shell, entry, os)).toBe(true);
 });
