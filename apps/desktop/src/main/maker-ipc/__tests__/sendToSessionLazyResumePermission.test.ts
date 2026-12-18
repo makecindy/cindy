@@ -58,7 +58,7 @@ import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } 
 import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
-import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, isRestartRecoverableInput, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
@@ -342,6 +342,7 @@ function botTaskDispatchHarness(
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
     canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    isRestartRecoverableInput, activeOwnerScopeKey: () => 'user:1', isAppSessionBoundaryPending: () => false,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -458,11 +459,18 @@ describe('keyed script dispatch', () => {
   function fixture() {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT,
+        FOREIGN KEY (session_id) REFERENCES sessions (id));
+      CREATE UNIQUE INDEX agent_input_queue_snapshots_session_idx ON agent_input_queue_snapshots (session_id);
+      CREATE UNIQUE INDEX task_inbox_ingress_key_idx ON agent_input_queue_snapshots (source, message_id);
+      CREATE UNIQUE INDEX task_inbox_receipt_idx ON agent_input_queue_snapshots (target_session_id, target_client_id);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
     `);
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run('other-target');
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     onTestFinished(() => {
       clearCurrentDbClient(db);
