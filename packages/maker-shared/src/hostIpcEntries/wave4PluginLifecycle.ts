@@ -95,6 +95,21 @@ const handoffListResult: HostIpcSchema = {
     { type: 'void' },
   ],
 };
+const installedTargetInput = object({
+  instanceId: id,
+  expected: optional(object({ directory: { ...text, nonBlank: true, maxLength: 4096 }, approvalToken: id })),
+});
+const publisherVisibilityAudience: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: ['all', 'matchAny'] },
+    membershipIds: { type: 'array', items: { type: 'string', maxLength: 256 }, maxItems: 1000, optional: true },
+    departmentIds: { type: 'array', items: { type: 'string', maxLength: 191 }, maxItems: 500, optional: true },
+    emails: { type: 'array', items: { type: 'string', maxLength: 320 }, maxItems: 1000, optional: true },
+    roles: { type: 'array', items: { type: 'string', maxLength: 128 }, maxItems: 200, optional: true },
+  },
+};
+const publisherStartResult = object({ transferId: text, uploadId: nt });
 const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', nativeOnly: true,
   documentScope: 'connection', access: 'read' } as const;
 const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
@@ -149,4 +164,13 @@ export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
       status: choice('approved', 'rejected', 'disabled', 'archived', 'revoked', 'enabled'), decidedAt: text, unread: bool })) },
   { ...read, channel: 'plugin-contributions:submission',
     params: [object({ pluginId: id, submissionId: id })], result: release },
+  { ...write, channel: 'plugin-publisher:resolve-confirm',
+    params: [object({
+      requestId: { ...text, nonBlank: true, maxLength: 128 },
+      confirmed: bool,
+      visibilityAudience: optional(publisherVisibilityAudience),
+    })],
+    result: object({ handled: bool }) },
+  { ...write, channel: 'plugin-publisher:start-installed',
+    params: [installedTargetInput], result: publisherStartResult },
 ] satisfies readonly HostIpcEntry[];

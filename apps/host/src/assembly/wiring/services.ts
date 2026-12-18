@@ -44,6 +44,7 @@ import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { setPluginTransferRoutes } from './plugins.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -884,6 +885,11 @@ export function batchThreeSources(s: BatchSource, source: {
         return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
       },
     }),
+    publisherTransfers: {
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers);
+      },
+    },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),
     issues: {
