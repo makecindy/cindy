@@ -2010,12 +2010,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const deviceName = runsOn && !runsOn.here ? remoteDevices.find(device => device.deviceId === runsOn.deviceId)?.deviceName ?? '' : '';
         const target = (speaker.executionId ? workTargets.get(speaker.executionId) : undefined)
           ?? (runsOn && !runsOn.here && runsOn.sessionId ? { sessionId: runsOn.sessionId, deviceId: runsOn.deviceId, deviceName, botId: speaker.botId } : undefined);
-        const name = member ? botGroupMemberDisplayName(member) : '';
-        const displayName = speaker.requesterName ? t('bots.groupChat.assistant.actingFor', { name, person: speaker.requesterName }) : name;
+        const displayName = member ? botGroupMemberDisplayName(member) : '';
         return member ? [{ ...speaker, isSelfRequested: speaker.isSelfRequested ?? (!group.serverBacked && !speaker.executionId), member, displayName, sessionId: speaker.sessionId || target?.sessionId || null, target,
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
-    : []), [group, memberById, workTargets, remoteDevices, t]);
+    : []), [group, memberById, workTargets, remoteDevices]);
   const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
@@ -2361,6 +2360,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   stepNumber={stepNumbers.get(message.id)}
                   members={members}
                   mentionLabels={mentionLabels}
+                  selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
                   sharing={sharing}

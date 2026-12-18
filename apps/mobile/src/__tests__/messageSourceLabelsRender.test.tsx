@@ -33,6 +33,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
   ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
+  ...await import('../../../../packages/maker-shared/src/botDmThread'),
 }));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
@@ -84,6 +85,7 @@ vi.mock("react-native", async () => {
         "data-reading-fill": wall.mode ? layoutStyle.backgroundColor : undefined,
         "data-reading-ink": wall.mode ? layoutStyle.color : undefined,
         "data-min-height": layoutStyle.minHeight,
+        "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
@@ -281,7 +283,16 @@ vi.mock("react-native-uitextview", async () => {
     } } : {}),
   }, createElement(Text, props)) };
 });
-vi.mock("expo-image", () => ({ Image: () => null }));
+const previewEvents = vi.hoisted(() => new Map<string, {
+  onLoad: (event: { source: { width: number; height: number } }) => void;
+  onDisplay: () => void;
+  onError: () => void;
+  contentFit: string;
+}>());
+vi.mock("expo-image", () => ({ Image: (props: any) => {
+  if (props.source?.uri) previewEvents.set(props.source.uri, props);
+  return null;
+} }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -400,6 +411,7 @@ import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadMod
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
+import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
@@ -435,6 +447,7 @@ const msg = (
 });
 
 afterEach(() => {
+  previewEvents.clear();
   pendingBubbleHarness.longMessage = false;
   pendingBubbleHarness.sentInlineText = null;
 });
@@ -844,6 +857,25 @@ it('updates retained companion cells when topic replies change without new messa
   } finally {
     h.unmount();
     viewportHarness.memoizedCells = false;
+  }
+});
+
+it('opens an agent-created private topic before its first reply', () => {
+  const rootClientId = 'bot-topic-anchor:fixture';
+  const open = vi.fn();
+  const h = mount([{ ...msg(rootClientId, 'Review the build', { turnCompleted: true }), role: 'assistant' }], {
+    companion: true, companionThreads: {
+      avatar: null, busy: false, open,
+      threads: new Map([[rootClientId, { rootClientId, replyCount: 0 }]]),
+    },
+  });
+  try {
+    const summary = h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    expect(summary).not.toBeNull();
+    act(() => summary!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) }));
+  } finally {
+    h.unmount();
   }
 });
 
@@ -1715,7 +1747,7 @@ describe("queued message text while an ask card blocks the composer", () => {
   const longQueuedText = '排队长正文'.repeat(700);
   function mountQueuedBody(
     text: string,
-    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean } = {},
+    options: { longMessage?: boolean; companion?: boolean; atoms?: boolean; onOpenSessionLink?: (url: string) => void } = {},
   ) {
     pendingBubbleHarness.longMessage = options.longMessage === true;
     pendingBubbleHarness.sentInlineText = options.atoms ? text : null;
@@ -1735,9 +1767,22 @@ describe("queued message text while an ask card blocks the composer", () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     act(() => root.render(<MessageRenderer items={[pendingItem as any]}
-      pendingSend={pendingSend} companion={options.companion === true} />));
+      pendingSend={pendingSend} companion={options.companion === true} onOpenSessionLink={options.onOpenSessionLink} />));
     return { host, unmount: () => act(() => root.unmount()) };
   }
+
+  it('opens the original task link from expanded queued text', () => {
+    const onOpenSessionLink = vi.fn();
+    const url = 'cindy://session/example?device=remote';
+    const h = mountQueuedBody(`查看[排查任务](${url})后继续`, { onOpenSessionLink });
+    try {
+      const link = [...h.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+        !span.childElementCount && span.textContent?.includes('排查任务'));
+      expect(link).toBeDefined();
+      act(() => link!.click());
+      expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(url);
+    } finally { h.unmount(); }
+  });
 
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });
@@ -1797,6 +1842,63 @@ it('opens cross-device source labels while redacted sources remain inert', () =>
   act(() => labels.forEach(label => label.dispatchEvent(new MouseEvent('click', { bubbles: true }))));
   expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::task-1');
   act(() => root.unmount());
+});
+
+it.each([false, true])('holds generated image frames through delayed decode and reentry on Android (companion=%s)', async companion => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const urls = ['b', 'c'].map(char => `cindy-media://blobs/${char.repeat(64)}.png`);
+  const images = [{ width: 1400, height: 700 }, { width: 1400, height: 350 }];
+  const items = buildMobileMessageRenderItems([
+    { ...msg('step', { toolName: 'generate_image', toolUseId: 'step', input: {} }, null), role: 'tool_use', toolUseId: 'step' },
+    { ...msg('result', { xdt_image_urls: urls }, null), role: 'tool_result', toolUseId: 'step' },
+    { ...msg('reading', 'Reading here', { turnCompleted: true }), role: 'assistant' },
+  ]);
+  const finish: Array<() => void> = [];
+  const resolve = vi.fn(({ url }: { url: string }) => new Promise(done => {
+    finish.push(() => done({ url: `file:///${urls.indexOf(url)}.png`, previewable: true }));
+  }));
+  const complete = () => act(async () => { for (const done of finish.splice(0)) done(); });
+  const mounted = mount([], { items, companion, scrollResetKey: 'original', onResolveRemoteMedia: resolve });
+  const frames = () => Array.from(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'),
+    button => Number(button.firstElementChild?.getAttribute('data-frame-height')));
+  try {
+    expect(mounted.host.textContent).toContain('Reading here');
+    expect(frames()).toEqual([180, 180]);
+    await complete();
+    expect(frames()).toEqual([180, 180]);
+    for (const [index, source] of images.entries()) {
+      const image = previewEvents.get(`file:///${index}.png`)!;
+      act(() => image.onLoad({ source }));
+      act(() => image.onDisplay());
+      expect(frames()).toEqual([180, 180]);
+      expect(image.contentFit).toBe('scale-down');
+    }
+    expect(resolve).toHaveBeenCalledTimes(2);
+    mounted.rerender({ items: items.filter(item => item.type !== 'tool_media') });
+    expect(frames()).toEqual([]);
+    mounted.rerender({ items });
+    expect(frames()).toEqual([180, 180]);
+    await complete();
+    expect(frames()).toEqual([180, 180]);
+    mounted.rerender({ items, scrollResetKey: 'reopened' });
+    expect(frames()).toEqual([140, 70]);
+    await complete();
+    act(() => previewEvents.get('file:///0.png')!.onLoad({ source: { width: 732, height: 364 } }));
+    expect(frames()).toEqual([140, 70]);
+    await act(async () => previewEvents.get('file:///1.png')!.onError());
+    expect(resolve).toHaveBeenLastCalledWith(expect.objectContaining({ url: urls[1], thumbnail: true }),
+      expect.objectContaining({ forceRefresh: true }));
+    expect(frames()).toEqual([140, 70]);
+    await complete();
+    await act(async () => previewEvents.get('file:///1.png')!.onError());
+    expect(mounted.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
+    expect(frames()).toEqual([140, 70]);
+  } finally {
+    mounted.unmount();
+    clearAttachmentIntrinsicSizes();
+    Platform.OS = previous;
+  }
 });
 
 it('frees queued Android thumbnails when buffered rows leave and loads a tall row below the item threshold', async () => {

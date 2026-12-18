@@ -49,7 +49,7 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   const localMotion = useSessionListDrawerMotion();
   const sessionListDrawerMotion = presentation?.motion ?? localMotion;
   const sessionListDrawerOpenCommittedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (sessionListDrawerOpen) sessionListDrawerOpenCommittedRef.current = true;
     else if (!sessionListDrawerOverlayMounted) sessionListDrawerOpenCommittedRef.current = false;
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);

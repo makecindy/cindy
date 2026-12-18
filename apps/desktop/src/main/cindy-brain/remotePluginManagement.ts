@@ -218,6 +218,9 @@ export class RemotePluginManagement {
   private listForRead() {
     return this.deps.listForRead?.() ?? this.deps.list();
   }
+  activeCount(): number {
+    return this.inFlight.size;
+  }
   async drain(): Promise<void> {
     await Promise.allSettled(this.inFlight);
   }

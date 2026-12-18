@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 之 Cindy 所致",
+    "sourcePeerUnnamed": "Cindy 之訊一則",
     "sourceLocalApp": "此機應用程式「{{name}}」所遣",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言僅供參酌。",
@@ -376,6 +378,8 @@
     "loadingOriginal": "方載原圖…",
     "sourceMissing": "原圖已不在此機，請重納原卷。",
     "deviceOffline": "機尚未連線，請復連後再試。",
+    "agentNetUnavailable": "請查手機與電腦是否皆已啟用 Agent-Net，復連後再試。",
+    "checkAgentNet": "請查 Agent-Net 設定",
     "cancelAnnotation": "罷標註",
     "cancel": "罷",
     "undoLastStroke": "撤上一筆",
@@ -431,6 +435,10 @@
     "moveUp": "前移一位",
     "moveDown": "後移一位",
     "cancelSend": "罷遣",
+    "hold": "暫止發送",
+    "releaseHold": "續發送",
+    "held": "已暫止",
+    "heldCount": "{{n}} 條已暫止，點訊下「已暫止」可續發",
     "collapseQueued": "收排隊之訊",
     "expandRemainingQueued": "展餘 {{n}} 條排隊之訊",
     "collapse": "收",
@@ -565,7 +573,8 @@
       "syntheticHint": "此乃系統自生之指令，可罷之，然不可修或插言遣之。",
       "steeringHint": "插言方遣入今輪，暫不可修或移。",
       "editHint": "此訊方修，機上暫止自遣。",
-      "interactionHint": "佇列方排序或為他互動所鎖，暫不可修。"
+      "interactionHint": "佇列方排序或為他互動所鎖，暫不可修。",
+      "heldSteerDisabled": "此條已暫止，先續發乃可插話。"
     }
   },
   "payloadPresentation": {
@@ -647,6 +656,7 @@
     "sendTextUnavailable": "未能擬就待傳之訊。",
     "sendFailed": "訊未呈，所填猶存",
     "playVideo": "播影",
+    "switchToOriginalVideo": "今為略覽，播原影",
     "downloadVideo": "取下此影",
     "openVideoSource": "啟原影",
     "calculationUnavailable": "此項暫不可算。",

@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde"
   },
   "renderer": {
+    "sourcePeer": "Do Cindy de {{name}}",
+    "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "sourceLocalApp": "Enviado pelo aplicativo local “{{name}}”",
     "sourceLocalAppId": "ID do aplicativo: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. Seu conteúdo serve apenas como referência.",
@@ -376,6 +378,8 @@
     "loadingOriginal": "Carregando imagem original…",
     "sourceMissing": "A imagem de origem não está neste computador. Importe o arquivo original novamente.",
     "deviceOffline": "O computador está desconectado. Reconecte e tente novamente.",
+    "agentNetUnavailable": "Confira se o Agent-Net está ativado no celular e no computador. Reconecte os dois e tente novamente.",
+    "checkAgentNet": "Confira o Agent-Net",
     "cancelAnnotation": "Cancelar anotação",
     "cancel": "Cancelar",
     "undoLastStroke": "Desfazer último traço",
@@ -431,6 +435,10 @@
     "moveUp": "Mover para antes",
     "moveDown": "Mover para depois",
     "cancelSend": "Cancelar envio",
+    "hold": "Pausar envio",
+    "releaseHold": "Retomar envio",
+    "held": "Pausada",
+    "heldCount": "{{n}} pausada(s) · toque em “Pausada” abaixo da mensagem para retomar",
     "collapseQueued": "Recolher mensagens na fila",
     "expandRemainingQueued": "Expandir mais {{n}} mensagens na fila",
     "collapse": "Recolher",
@@ -566,7 +574,8 @@
       "syntheticHint": "Esta instrução foi gerada pelo sistema. Você pode cancelá-la, mas não pode editá-la nem enviá-la como intervenção.",
       "steeringHint": "A intervenção está sendo enviada ao turno atual, por isso ainda não pode ser editada nem movida.",
       "editHint": "Esta mensagem está sendo editada, e o envio automático pelo computador está pausado.",
-      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada."
+      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada.",
+      "heldSteerDisabled": "Esta mensagem está pausada. Retome-a antes de orientar."
     }
   },
   "payloadPresentation": {
@@ -649,6 +658,7 @@
     "sendTextUnavailable": "Não foi possível preparar a mensagem para envio.",
     "sendFailed": "A mensagem não foi enviada. O que você digitou continua aqui.",
     "playVideo": "Reproduzir vídeo",
+    "switchToOriginalVideo": "Prévia · Reproduzir original",
     "downloadVideo": "Baixar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",

@@ -97,8 +97,9 @@ export function confirmedQueueClientIds(projection: InputProjection, deviceId: s
     ? new Set(receipt.clientIds) : undefined;
 }
 
-export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
+export function normalizeInputProjection(value: unknown, fallbackSessionId = '', deviceId?: string): InputProjection {
   const record = readRecord(value);
+  const boundary = record?.clearBoundaryMs;
   const pendingQueue = readQueuedMessages(record?.pendingQueue);
   const withdrawnQueueClientIds = readStringArray(record?.withdrawnQueueClientIds);
   const unsentInputs = Array.isArray(record?.unsentInputs) ? record.unsentInputs.flatMap(value => {
@@ -115,12 +116,15 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
       : 'legacy';
   return {
     sessionId: readString(record?.sessionId) ?? fallbackSessionId,
+    ...(deviceId && (boundary === null || (typeof boundary === 'number' && Number.isFinite(boundary) && boundary >= 0))
+      ? { clearBoundary: { deviceId, value: boundary === null ? null : Math.floor(boundary) } } : {}),
     pendingQueue,
     ...(withdrawnQueueClientIds.length ? { withdrawnQueueClientIds } : {}),
     ...(unsentInputs?.length ? { unsentInputs } : {}),
     steerUnsupported: record?.steerUnsupported === true,
     steeringQueueClientIds: readStringArray(record?.steeringQueueClientIds),
     queuePaused: record?.queuePaused === true,
+    ...(record?.queueHoldPerMessage === true ? { queueHoldPerMessage: true } : {}),
     queueExpanded: record?.queueExpanded === true,
     queueInteractionLocks: readStringArray(record?.queueInteractionLocks),
     queueEditLocks: readStringArray(record?.queueEditLocks),

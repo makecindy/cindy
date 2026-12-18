@@ -149,6 +149,10 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
+  const horizontalPadding = (style: unknown, edge: 'paddingLeft' | 'paddingRight') => {
+    const flat = Object.assign({}, ...[style].flat());
+    return flat[edge] ?? flat.paddingHorizontal;
+  };
   const box = (tag: string) => ({ children, testID, accessibilityLabel, style, onLayout, onTouchStart, ref }: any) =>
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
       'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
@@ -171,10 +175,12 @@ vi.mock('react-native', () => {
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
       },
       style: { minHeight: Object.assign({}, ...[style].flat()).minHeight,
+        alignItems: Object.assign({}, ...[style].flat()).alignItems,
+        paddingTop: Object.assign({}, ...[style].flat()).paddingTop,
         flexShrink: Object.assign({}, ...[style].flat()).flexShrink,
         paddingBottom: [style].flat().filter(Boolean).findLast((item: any) => item.paddingBottom !== undefined)?.paddingBottom,
-        paddingLeft: [style].flat().filter(Boolean).findLast((item: any) => item.paddingLeft !== undefined)?.paddingLeft,
-        paddingRight: [style].flat().filter(Boolean).findLast((item: any) => item.paddingRight !== undefined)?.paddingRight,
+        paddingLeft: horizontalPadding(style, 'paddingLeft'),
+        paddingRight: horizontalPadding(style, 'paddingRight'),
         opacity: [style].flat().filter(Boolean).findLast((item: any) => item.opacity !== undefined)?.opacity,
         height: [style].flat().filter(Boolean).findLast((item: any) => item.height !== undefined)?.height,
         display: [style].flat().filter(Boolean).findLast((item: any) => item.display !== undefined)?.display } }, children);
@@ -438,7 +444,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
     h.local.options = options;
     h.local.setPending = setPending;
     return {
-      pendingUploads, pastePlaceholderCount: 0,
+      pendingUploads, pastePlaceholderCount: 0, getUploadedAttachmentId: () => undefined,
       addImages: h.local.addImages, addDocument: h.local.addDocument, addPastedImages: h.local.addPastedImages,
       beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), enqueueUploads: h.local.enqueueUploads,
       removePendingUpload: h.local.removePendingUpload, retryPendingUpload: vi.fn(),
@@ -529,10 +535,11 @@ const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
-import { palettes } from '@/theme/tokens';
+import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
-import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import { GeometryContext, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
+import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { HEADER_BLUR_FADE_OUTSIDE } from '@/session/edgeBlurMask';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
 
@@ -1081,6 +1088,64 @@ describe('group timeline', () => {
     await screen();
     expect(h.spacer.restingBottom).toBe(34);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(clearance);
+  });
+
+  it.each([
+    { width: 1194, height: 834, inset: 0, messageId: 'm2', persistent: true },
+    { width: 1194, height: 834, inset: 0, messageId: 'm1', persistent: true },
+    { width: 844, height: 390, inset: 47, messageId: 'm2', persistent: false },
+    { width: 390, height: 844, inset: 0, messageId: 'm2', persistent: false },
+  ])('keeps the long-press menu for $messageId in the chat pane at $width × $height', async ({ width, height, inset, messageId, persistent }) => {
+    const geometry = { width, height, insets: { top: 24, bottom: 20, left: inset, right: inset },
+      regularWidth: width >= 600, regularHeight: height >= 600, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+    const layout = sessionPaneLayout(geometry);
+    expect(layout.persistent).toBe(persistent);
+    const { x, width: paneWidth } = layout.detail;
+    const originalWindow = h.window;
+    try {
+      h.window = { ...originalWindow, width, height };
+      h.insets = geometry.insets;
+      h.chat = { ...h.chat, state: { kind: 'ready', group: group() } };
+      await act(async () => root.render(
+        <GeometryContext.Provider value={geometry}>
+          <PaneViewportProvider value={{ ...layout.detail, height }}>
+            <BotGroupChatScreen deviceId="mac" deviceName="Mac" groupId="g1" />
+          </PaneViewportProvider>
+        </GeometryContext.Provider>,
+      ));
+      await openTopicMenu(messageId);
+      const placement = byId(`botGroup.thread.context.${messageId}`)?.parentElement?.parentElement?.style;
+      expect(placement?.alignItems).toBe(messageId === 'm1' ? 'flex-end' : 'flex-start');
+      if (width === 390) expect(placement?.paddingTop).toBe(`${62 + spacing.md}px`);
+      expect(placement?.paddingLeft).toBe(`${x + spacing.lg}px`);
+      expect(placement?.paddingRight).toBe(`${width - x - paneWidth + spacing.lg}px`);
+    } finally {
+      h.window = originalWindow;
+    }
+  });
+
+  it('keeps the last long-press action reachable below quick reactions in landscape', async () => {
+    const originalWindow = h.window;
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const menuId = 'botGroup.thread.context.' + messageId;
+    try {
+      h.window = { ...originalWindow, width: 844, height: 390 };
+      h.insets = { top: 24, bottom: 20, left: 47, right: 47 };
+      h.chat.server = true;
+      await render(group({ serverBacked: true, openPlan: null, messages: [
+        message(messageId, 1, { authorKind: 'user', content: 'Landscape', canLock: true, canDelete: true }),
+      ] }), 'ready', undefined, '');
+      await openTopicMenu(messageId);
+      const top = parseFloat(byId(menuId)!.parentElement!.parentElement!.style.paddingTop);
+      expect(byId('botGroup.messageMenu.quickReactions')).not.toBeNull();
+      const scrollId = 'botGroup.messageMenu.actions';
+      expect(byId(scrollId)?.contains(byId(menuId + '.action.delete'))).toBe(true);
+      expect(top + 56 + h.scrolls[scrollId].style.maxHeight).toBeLessThanOrEqual(390 - h.insets.bottom);
+      await click(menuId + '.action.quote');
+      expect(byId('botGroup.quote')?.textContent).toContain('Landscape');
+    } finally {
+      h.window = originalWindow;
+    }
   });
 
   it('uses the in-pane iOS header beside the persistent sidebar and the native bar when narrow', async () => {
@@ -2934,18 +2999,18 @@ describe('group settings', () => {
     await act(async () => {
       h.inputFocused = true; h.keyboardVisible = true;
       h.row.onFocus(); h.row.onChangeText('保留未发送的文字');
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onLayout({ nativeEvent: { layout: { height: 500 } } });
       (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 260, height: 80 } } });
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
-      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
     });
     const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
     await click('botGroup.mentions');
     await act(async () => { await vi.advanceTimersToNextFrame(); });
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
     await act(async () => {
-      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
-      h.scroll.onTouchStart();
+      h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+      h.scrolls['botGroup.timeline'].onTouchStart();
     });
     const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
     scheduleTimer.mockRestore();
@@ -2960,7 +3025,7 @@ describe('group settings', () => {
     expect(readIds).toEqual([]);
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
 
-    await act(async () => h.scroll.onTouchStart());
+    await act(async () => h.scrolls['botGroup.timeline'].onTouchStart());
     await advance(799);
     expect(readIds).toEqual([]);
     await advance(1);
@@ -7186,6 +7251,71 @@ describe('Topic Mode interactive UI flows', () => {
     };
     await render(memberGroup, 'ready', undefined, '');
     expect(byId('botGroup.composer.slowmode')).not.toBeNull();
+  });
+
+  describe('topic lock through a paired computer', () => {
+    const hostTopicGroup = ({ management = true, canLock = true, locked = false, archived = false } = {}) => parseBotGroupChatData({
+      ...group({ messages: [] }),
+      serverBacked: true,
+      chatMode: 'topic',
+      supportsTopicMode: true,
+      supportsTopicLock: true,
+      ...(management ? { supportsTopicLockManagement: true } : {}),
+      ...(archived ? { archived: true } : {}),
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: canLock ? 'owner' : 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: canLock ? 'member' : 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        { id: 'host-root', sequence: 1, serverSequence: '1', kind: 'message', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '待锁定的话题', content: '话题正文',
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1, replyCount: 1,
+          ...(canLock ? { canLock: true } : {}), ...(locked ? { locked: true } : {}) },
+        { id: 'host-reply', sequence: 2, serverSequence: '2', kind: 'message', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', threadRootId: 'host-root', content: '已有回复',
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: 2 },
+      ],
+    })!;
+    const lockAction = () => byId('botGroup.thread.context.host-root.action.lockTopic');
+
+    it('locks a topic from the long-press menu, keeps it retryable after a refusal and offers unlock after the receipt', async () => {
+      h.chat.act.mockRejectedValueOnce(Object.assign(new Error('TOPIC_LOCK_FORBIDDEN'), { code: 'INVALID_PARAMS' }));
+      await render(hostTopicGroup(), 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      expect(lockAction()?.textContent).toContain('groupChat.thread.lockTopic');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: true });
+      expect(h.alert.mock.lastCall?.slice(0, 1)).toEqual(['groupChat.errors.topicLockForbidden']);
+      expect(byId('botGroup.topicCard.lockedBadge')).toBeNull();
+
+      await openTopicMenu('host-root');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenCalledTimes(2);
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: true });
+      const alerts = h.alert.mock.calls.length;
+
+      await render(hostTopicGroup({ locked: true }), 'ready', undefined, 'mac');
+      expect(byId('botGroup.topicCard.lockedBadge')).not.toBeNull();
+      await openTopicMenu('host-root');
+      expect(lockAction()?.textContent).toContain('groupChat.thread.unlockTopic');
+      await act(async () => { lockAction()!.click(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenLastCalledWith('lockTopic', { messageId: 'host-root', locked: false });
+      expect(h.alert.mock.calls.length).toBe(alerts);
+    });
+
+    it.each([
+      ['an older computer without the declaration', { management: false }],
+      ['a member the computer did not allow to lock', { canLock: false }],
+      ['an archived group', { archived: true }],
+    ])('hides topic lock for %s', async (_case, options) => {
+      const data = hostTopicGroup(options);
+      expect(data.supportsTopicLock).toBe(true);
+      await render(data, 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      expect(lockAction()).toBeNull();
+      expect(h.chat.act).not.toHaveBeenCalledWith('lockTopic', expect.anything());
+    });
   });
 
   it('shows self tag and @mention/unread badges on topic cards in topic mode', async () => {

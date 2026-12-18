@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { botDmThreadRouteKey, buddyChatRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../shared/botDmThread.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
@@ -10,9 +12,10 @@ import type { BotGroupsCreateLaneResult } from './client/tx/types.js';
 import { canonicalReplyCompleted, canonicalReplyVisibility } from './ipc/botDirectoryCore.js';
 import { parseJson } from './ipc/botProfileWriterCore.js';
 import { botSessionPayload, botSessionRouteFields } from './ipc/botSessionCore.js';
-import { extractMessagePreview } from './mapper.js';
+import { extractMessagePreview, messageToCamel } from './mapper.js';
 import { botProfiles, botProfileVersions, botSessionLinks, messages, sessions } from './schema.js';
 import { openSession } from './sessionOpening.js';
+import { botDmThreadAnchorVisibleSql } from './botDmThreadAuthorityCore.js';
 
 interface Scope {
   client: DbClient;
@@ -27,6 +30,7 @@ interface CreatePorts extends Scope {
   syncBotLanePermission(id: string): Promise<void>;
   syncBotLinkedLanePermissions(id: string): Promise<void>;
   onCreated?(id: string, subject: string, title: string): void;
+  onAnchor?(message: ReturnType<typeof messageToCamel>): void;
 }
 
 interface ListPorts extends Scope {
@@ -36,13 +40,15 @@ interface ListPorts extends Scope {
 
 export type EnsureBotDmThreadResult =
   | { ok: true; sessionId: string; created: boolean }
-  | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE'; message: string };
+  | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL' | 'ROOT_UNAVAILABLE' | 'IDEMPOTENCY_CONFLICT' | 'PERMISSION_DENIED'; message: string };
 
 export async function ensureDmThread(owner: CreatePorts, input: {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
   independent?: boolean;
+  caller?: { sessionId: string; clearedAt: number | null };
+  summary?: string;
 }): Promise<EnsureBotDmThreadResult> {
   const { client, guard } = owner;
   const db = client.drizzle;
@@ -54,7 +60,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
     )).limit(1);
     if (!home) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
   }
-  const [existing] = await db
+  const findExisting = async () => (await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
@@ -65,12 +71,37 @@ export async function ensureDmThread(owner: CreatePorts, input: {
       isNull(botSessionLinks.archivedAt),
       eq(sessions.source, 'bot'),
       eq(sessions.status, 'active'),
+      input.caller ? isNull(sessions.remoteHostId) : undefined,
     ))
-    .limit(1);
+    .limit(1))[0];
+  const existing = await findExisting();
+  async function readRoot() {
+    const [root] = await db.select({ role: messages.role, content: messages.content })
+      .from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(eq(messages.sessionId, input.rootSessionId), eq(messages.clientId, input.rootClientId),
+        sql.raw(botDmThreadAnchorVisibleSql('messages')),
+        sql`(${sessions.clearedAt} IS NULL OR ${messages.createdAt} > ${sessions.clearedAt})`,
+        input.caller?.clearedAt != null ? gt(messages.createdAt, input.caller.clearedAt) : undefined)).limit(1);
+    return root;
+  }
+  const rootUnavailable = { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: '原消息已不在私聊里' } as const;
+  const conflictingSummary = { ok: false, errorCode: 'IDEMPOTENCY_CONFLICT',
+    message: 'Idempotency key already used for a different summary' } as const;
+  const root = input.independent ? undefined : await readRoot();
+  if (!input.independent && !root && (existing || input.summary === undefined)) return rootUnavailable;
+  if (!input.independent && input.summary !== undefined && root && (root.role !== 'assistant' || root.content !== JSON.stringify(input.summary))) {
+    return conflictingSummary;
+  }
   if (existing) {
     owner.assertCurrent();
     await owner.syncBotLanePermission(existing.sessionId);
+    if (input.independent) {
+      owner.assertDeliveryCurrent();
+      return { ok: true, sessionId: existing.sessionId, created: false };
+    }
+    const stillVisible = (await findExisting())?.sessionId === existing.sessionId && await readRoot();
     owner.assertDeliveryCurrent();
+    if (!stillVisible) return rootUnavailable;
     return { ok: true, sessionId: existing.sessionId, created: false };
   }
   const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
@@ -97,15 +128,14 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   owner.assertCurrent();
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
-  const [root] = input.independent ? [] : await db.select({ role: messages.role, content: messages.content })
-    .from(messages).where(and(eq(messages.sessionId, input.rootSessionId),
-      eq(messages.clientId, input.rootClientId), isNull(messages.rewindAt))).limit(1);
-  const subject = root ? extractMessagePreview(root.content, root.role) ?? '' : '';
+  const rootMessage = root;
+  const subject = input.independent ? '' : input.summary ?? (rootMessage ? extractMessagePreview(rootMessage.content, rootMessage.role) ?? '' : '');
   const title = normalizeAutoTitle(subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
   const sessionId = resolveBusinessSessionId(undefined);
   let committed = false;
-  let result: BotGroupsCreateLaneResult;
+  let result: BotGroupsCreateLaneResult & { anchorCreated?: boolean };
+  const anchor = input.summary === undefined ? undefined : { id: randomUUID(), summary: input.summary };
   try {
     ({ value: result } = await openSession({
       id: sessionId, now, source: 'bot',
@@ -113,25 +143,40 @@ export async function ensureDmThread(owner: CreatePorts, input: {
       assertWritable: guard,
       body: { title, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
     }, async row => {
-      const saved = await client.tx<BotGroupsCreateLaneResult>('bots.createThreadLane', {
+      const saved = await client.tx<typeof result>('bots.createThreadLane', {
         botId: input.botId,
         routeKey,
         rootSessionId: input.rootSessionId,
         rootClientId: input.rootClientId,
         ...(input.independent ? { independent: true } : {}),
+        ...(input.caller ? { caller: input.caller } : {}),
+        ...(anchor ? { anchor } : {}),
         session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
       }, undefined, guard);
       committed = true;
+      if (input.caller && saved.created) {
+        owner.assertDeliveryCurrent();
+        if (saved.anchorCreated && anchor && owner.onAnchor) {
+          const [row] = await db.select().from(messages).where(eq(messages.id, anchor.id)).limit(1);
+          owner.assertDeliveryCurrent();
+          if (row && row.rewindAt === null) owner.onAnchor(messageToCamel(row));
+        }
+        if (subject) owner.onCreated?.(saved.sessionId, subject, title);
+      }
       return saved;
     }));
   } catch (cause) {
     const code = (cause as { code?: unknown } | null)?.code;
     const message = cause instanceof Error ? cause.message : '';
     if (code === 'ROOT_UNAVAILABLE' || message.includes('原消息已不在私聊里')) {
-      return { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: '原消息已不在私聊里' };
+      return rootUnavailable;
     }
     if (code === 'BOT_UNAVAILABLE' || message.includes('伙伴当前不可用')) {
       return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
+    }
+    if (code === 'IDEMPOTENCY_CONFLICT') return conflictingSummary;
+    if (code === 'PERMISSION_DENIED') {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Private conversation authority changed' };
     }
     throw cause;
   }
@@ -140,7 +185,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
     await owner.syncBotLinkedLanePermissions(result.permissionRepairCanonicalSessionId);
     owner.assertDeliveryCurrent();
   }
-  if (result.created && subject) owner.onCreated?.(result.sessionId, subject, title);
+  if (!input.caller && result.created && subject) owner.onCreated?.(result.sessionId, subject, title);
   return { ok: true, sessionId: result.sessionId, created: result.created };
 }
 
@@ -164,10 +209,19 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
       eq(sessions.source, 'bot'),
       eq(sessions.status, 'active'),
     ));
+  const visibleRoots = async () => new Set((await owner.client.query<{ clientId: string }>(`
+    SELECT anchor.client_id AS clientId FROM messages anchor
+    JOIN sessions root ON root.id = anchor.session_id
+    JOIN bot_session_links link ON link.route_key = 'dm-thread:' || root.id || ':' || anchor.client_id
+      AND link.bot_id = ? AND link.role = 'thread' AND link.archived_at IS NULL
+    WHERE anchor.session_id = ? AND ${botDmThreadAnchorVisibleSql('anchor')}
+      AND (root.cleared_at IS NULL OR anchor.created_at > root.cleared_at)
+  `, [botId, rootSessionId])).map(row => row.clientId));
+  const roots = await visibleRoots();
   const result: BotDmThreadSummary[] = [];
   for (const link of links) {
     const root = parseBotDmThreadRouteKey(link.routeKey);
-    if (!root || root.rootSessionId !== rootSessionId) continue;
+    if (!root || root.rootSessionId !== rootSessionId || !roots.has(root.rootClientId)) continue;
     owner.assertCurrent();
     await owner.flushAssistantSamplingMetadata(link.sessionId, owner.guard && owner.assertCurrent);
     owner.assertDeliveryCurrent();
@@ -195,7 +249,7 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
       lastReplyAt ??= row.createdAt;
       if (row.role === 'assistant') lastAssistantAt ??= row.createdAt;
     }
-    if (replyCount === 0) continue;
+    if (replyCount === 0 && !root.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) continue;
     result.push({
       sessionId: link.sessionId,
       rootSessionId: root.rootSessionId,
@@ -206,6 +260,7 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
       createdAt: link.createdAt,
     });
   }
+  const currentRoots = await visibleRoots();
   owner.assertDeliveryCurrent();
-  return result;
+  return result.filter(thread => currentRoots.has(thread.rootClientId));
 }

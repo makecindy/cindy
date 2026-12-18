@@ -21,6 +21,7 @@ import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
@@ -120,7 +121,13 @@ async function startDesktop(): Promise<void> {
     userDataDir,
     appVersion: app.getVersion(),
   });
-  app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+  app.commandLine.appendSwitch(
+    'enable-features',
+    process.platform === 'win32'
+      ? 'SharedArrayBuffer,AllowWgcScreenCapturer,AllowWgcScreenZeroHz'
+      : 'SharedArrayBuffer',
+  );
+  app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/');
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
@@ -190,7 +197,8 @@ async function startDesktop(): Promise<void> {
     try {
       authenticatedClientSingleton(directory, process.env);
       if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
-      const occupancy = enterLegacyWriter(directory);
+      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory) : undefined;
+      const occupancy = recovery ?? enterLegacyWriter(directory);
       occupied.add(directory);
       process.once('exit', occupancy.release);
     } catch (error) {

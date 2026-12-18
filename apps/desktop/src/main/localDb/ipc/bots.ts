@@ -2,6 +2,7 @@ import { reviewBuddyChat } from '../../maker-ipc/botReviewCore.js';
 import { requestUtilityText } from '../../utility-model/oneShotCandidates.js';
 import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 import { isProjectProtectedFromHibernation, isTaskWaitingOrPendingForArchive } from '../../task-management/service.js';
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -411,15 +412,18 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
     )).orderBy(desc(sessions.updatedAt));
+  const activeTopics = new Set(personalSessions.some(session => session.role === 'thread' && session.status === 'active')
+    ? (await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {
     ...visibleProfile,
     canonicalSessionId: canonicalResolution.canonicalSessionId ?? undefined,
     dmThreadsSupported: true,
-    sessions: personalSessions.map(({ routeKey, ...row }) => ({ ...row,
-      ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
-    })),
+    sessions: personalSessions.filter(session => session.role !== 'thread' || session.status !== 'active' || activeTopics.has(session.id))
+      .map(({ routeKey, ...row }) => ({ ...row,
+        ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
+      })),
   };
 }
 

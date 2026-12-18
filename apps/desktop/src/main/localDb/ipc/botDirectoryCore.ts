@@ -1,3 +1,4 @@
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
@@ -249,6 +250,8 @@ export async function readBotProfileProjection(
     profile.attentionAt !== null &&
     failureReason !== null &&
     isBotFailureAttentionWorthy(failureReason);
+  const activeTopics = new Set(links.some(link => link.role === 'thread' && byId.get(link.sessionId)?.status === 'active')
+    ? (await owner.client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   return {
     id: profile.id,
@@ -325,7 +328,7 @@ export async function readBotProfileProjection(
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);
-      if (!row) return [];
+      if (!row || (link.role === 'thread' && row.status === 'active' && !activeTopics.has(row.id) && !link.routeKey?.startsWith(BUDDY_CHAT_PREFIX))) return [];
       const groupId = link.role === 'group' ? parseBotGroupIdFromRouteKey(link.routeKey) : null;
       const threadRoot = link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey) : null;
       return [

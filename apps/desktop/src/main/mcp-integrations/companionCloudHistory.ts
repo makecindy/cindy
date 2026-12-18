@@ -84,8 +84,7 @@ function historyWindowMatcher({ fromMs, toMs, roles }: HistoryWindow) {
 
 export function mergeHistoryMessagesWithCloud(input: {
   localPage: HistoryPage<HistoryMessage>;
-  cloudMessages: readonly CompanionTranscriptMessage[];
-  cloudSession: CloudHistorySessionMeta;
+  cloudMessages: ReadonlyArray<{ message: CompanionTranscriptMessage; session: CloudHistorySessionMeta }>;
   filter: HistoryWindow & {
     cursor: HistoryCursor | null;
     limit: number;
@@ -98,10 +97,10 @@ export function mergeHistoryMessagesWithCloud(input: {
   cloudIncomplete?: boolean;
   cloudFailed?: CompanionCloudHistoryFailure[];
 } {
-  const { localPage, cloudMessages, cloudSession, filter, cloudIncomplete, cloudFailed } = input;
+  const { localPage, cloudMessages, filter, cloudIncomplete, cloudFailed } = input;
   const matchesWindow = historyWindowMatcher(filter);
   const cloudAfterCursor: HistoryMessage[] = [];
-  for (const msg of cloudMessages) {
+  for (const { message: msg, session: cloudSession } of cloudMessages) {
     if (!matchesWindow(msg)) continue;
     const text = formatCloudMessageText(msg);
     if (!text) continue;
@@ -153,26 +152,43 @@ const DIRECT_CLIENT_PREFIX_START = 'chat-direct:';
 const DIRECT_CLIENT_PREFIX_END = 'chat-direct;';
 const SQL_IN_CHUNK_SIZE = 400;
 
-async function readLocalDedupRows(
+function roomSourceId(clientId: string) {
+  return clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+    ? clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
+    : directRoomSourceId(clientId);
+}
+
+async function readLocalRoomMatches(
   db: DbClient,
-  sessionIds: readonly string[],
+  room: SelectedRoom,
   cloudMessages: ReadonlyArray<{ id: string; createdAt: number }>,
   matchesWindow: ReturnType<typeof historyWindowMatcher>,
   localCandidateIds?: readonly string[],
-): Promise<Array<LocalCloudDedupRow & { id: string }>> {
-  if (sessionIds.length === 0 || cloudMessages.length === 0) return [];
+) {
+  const localRows: Array<LocalCloudDedupRow & { id: string }> = [];
+  const sources = new Map<string, { session: CloudHistorySessionMeta | null }>();
+  const fallback = room.fallbackSession && { session: room.fallbackSession };
+  const resolveSource = (id: string) => sources.get(id) ?? fallback;
+  const sessionList = room.sessionIds;
+  if (sessionList.length === 0 || cloudMessages.length === 0) return { localRows, resolveSource };
   const timestamps = [...new Set(cloudMessages.map((m) => m.createdAt))];
   const cloudClientIds = [...new Set(cloudMessages.map((m) => `${COMPANION_HISTORY_CLIENT_PREFIX}${m.id}`))];
-  const collected: Array<LocalCloudDedupRow & { id: string }> = [];
   const seen = new Set<string>();
   const candidates = localCandidateIds && new Set(localCandidateIds);
-  const pushRows = (rows: Array<{ id: string; role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
+  const pushRows = (rows: Array<{ id: string; sessionId: string; role: string; createdAt: number; clientId: string; rewindAt: number | null }>) => {
     for (const row of rows) {
       if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      const sourceId = roomSourceId(row.clientId);
+      const session = room.sessions.get(row.sessionId);
+      if (sourceId && session) {
+        const previous = sources.get(sourceId);
+        if (!previous) sources.set(sourceId, { session });
+        else if (previous.session !== session) previous.session = null;
+      }
       const removed = row.rewindAt !== null || row.role === 'message_tombstone';
       if (!removed && (!matchesWindow(row) || (candidates && !candidates.has(row.id)))) continue;
-      seen.add(row.id);
-      collected.push({
+      localRows.push({
         id: row.id,
         role: row.role,
         createdAt: row.createdAt,
@@ -183,12 +199,12 @@ async function readLocalDedupRows(
   };
   const selectFields = {
     id: messages.id,
+    sessionId: messages.sessionId,
     role: messages.role,
     createdAt: messages.createdAt,
     clientId: messages.clientId,
     rewindAt: messages.rewindAt,
   };
-  const sessionList = [...sessionIds];
   for (let i = 0; i < timestamps.length; i += SQL_IN_CHUNK_SIZE) {
     const chunk = timestamps.slice(i, i + SQL_IN_CHUNK_SIZE);
     const rows = await db.drizzle
@@ -221,13 +237,14 @@ async function readLocalDedupRows(
       lt(messages.clientId, DIRECT_CLIENT_PREFIX_END),
     ));
   pushRows(directRows);
-  return collected;
+  return { localRows, resolveSource };
 }
 
 interface CompanionCallerContext {
   botId: string;
   callerRole: string | null;
-  directSessionIds: string[];
+  directSessions: CloudHistorySessionMeta[];
+  hasMultipleDirectSessions: boolean;
   canonicalSession: CloudHistorySessionMeta | null;
   hasActiveCanonicalSession: boolean;
 }
@@ -255,15 +272,12 @@ async function resolveCompanionCallerContext(
 
   const directRows = await db.drizzle
     .select({
-      sessionId: botSessionLinks.sessionId,
       role: botSessionLinks.role,
       archivedAt: botSessionLinks.archivedAt,
-      workingDir: sessions.workingDir,
-      agentKind: sessions.agentKind,
-      title: sessions.title,
+      session: { id: sessions.id, workingDir: sessions.workingDir, agentKind: sessions.agentKind, title: sessions.title },
     })
     .from(botSessionLinks)
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+    .leftJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
     .where(and(
       eq(botSessionLinks.botId, scope.botId),
       inArray(botSessionLinks.role, ['canonical', 'history']),
@@ -275,16 +289,9 @@ async function resolveCompanionCallerContext(
       desc(botSessionLinks.createdAt),
     );
 
-  const directSessionIds = [...new Set(directRows.map((row) => row.sessionId))];
-  const primary = directRows[0];
-  let canonicalSession: CloudHistorySessionMeta | null = primary
-    ? {
-      id: primary.sessionId,
-      workingDir: primary.workingDir,
-      agentKind: primary.agentKind,
-      title: primary.title,
-    }
-    : null;
+  const directSessions = directRows.flatMap(row => row.session ?? []);
+  const primary = directRows.find(row => row.session !== null);
+  let canonicalSession: CloudHistorySessionMeta | null = primary?.session ?? null;
   if (!canonicalSession) {
     const [callerSession] = await db.drizzle
       .select({ id: sessions.id, workingDir: sessions.workingDir, agentKind: sessions.agentKind, title: sessions.title })
@@ -310,27 +317,33 @@ async function resolveCompanionCallerContext(
     context: {
       botId: scope.botId,
       callerRole: callerLink?.role ?? null,
-      directSessionIds,
+      directSessions,
+      hasMultipleDirectSessions: directRows.length > 1,
       canonicalSession,
       hasActiveCanonicalSession: primary?.role === 'canonical' && primary.archivedAt === null,
     },
   };
 }
 
+interface SelectedRoom {
+  sessions: ReadonlyMap<string, CloudHistorySessionMeta>;
+  sessionIds: string[];
+  fallbackSession: CloudHistorySessionMeta | null;
+}
+
 function selectOwnRoom(
-  { canonicalSession, directSessionIds, hasActiveCanonicalSession }: CompanionCallerContext,
+  { canonicalSession, directSessions, hasActiveCanonicalSession, hasMultipleDirectSessions }: CompanionCallerContext,
   requestedSessionIds: readonly string[] | null | undefined,
   allowedSessionIds: readonly string[] | null | undefined,
-): { session: CloudHistorySessionMeta; dedupSessionIds: string[] } | null {
+): SelectedRoom | null {
   if (!canonicalSession) return null;
   const isSelected = (id: string) => (requestedSessionIds?.includes(id) ?? true)
     && (allowedSessionIds?.includes(id) ?? true);
   if (!isSelected(canonicalSession.id)
     || (requestedSessionIds != null && !hasActiveCanonicalSession)) return null;
-  return {
-    session: canonicalSession,
-    dedupSessionIds: directSessionIds.filter(isSelected),
-  };
+  const selected = new Map(directSessions.filter(session => isSelected(session.id)).map(session => [session.id, session]));
+  const requiresSource = hasMultipleDirectSessions && (requestedSessionIds != null || selected.size < directSessions.length);
+  return { sessions: selected, sessionIds: [...selected.keys()], fallbackSession: requiresSource ? null : canonicalSession };
 }
 
 export type CompanionHistoryRuntime = Pick<CompanionCloudRuntime, 'searchOtherRooms' | 'searchOwnRoom' | 'readOwnRoomHistory'>;
@@ -449,6 +462,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       if (!deps.isScopeCurrent(db)) return null;
 
+      let ownIncomplete = false;
       let ownHits: Array<{
         teammateId: string;
         teammateName: string;
@@ -459,19 +473,64 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         createdAt: number;
       }> = [];
       if (ownRoom && ownResult && ownResult.hits.length > 0) {
-        const localRows = await readLocalDedupRows(
+        const { localRows, resolveSource } = await readLocalRoomMatches(
           db,
-          ownRoom.dedupSessionIds,
+          ownRoom,
           ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })),
           historyWindowMatcher(filter),
           localCandidateIds,
         );
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
-        const canonicalId = ownRoom.session.id;
-        ownHits = ownResult.hits
-          .filter((hit) => !matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt }))
-          .map((hit) => ({ ...hit, sessionId: canonicalId }));
+        ownHits = ownResult.hits.flatMap(hit => {
+          const resolved = resolveSource(hit.messageId);
+          const session = resolved?.session;
+          if (!session) {
+            if (!resolved) ownIncomplete = true;
+            return [];
+          }
+          if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
+          return [{ ...hit, sessionId: session.id }];
+        });
+      }
+
+      let otherHits: typeof ownHits = otherResult?.hits ?? [];
+      if (otherHits.length > 0) {
+        const localLinks = await db.drizzle
+          .select({ botId: botSessionLinks.botId, session: { id: sessions.id, workingDir: sessions.workingDir, agentKind: sessions.agentKind, title: sessions.title } })
+          .from(botSessionLinks)
+          .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(
+            inArray(botSessionLinks.botId, [...new Set(otherHits.map((hit) => hit.teammateId))]),
+            inArray(botSessionLinks.role, ['canonical', 'history']),
+            sql`(${botSessionLinks.routeKey} IS NULL OR ${botSessionLinks.routeKey} NOT LIKE 'delegation:%')`,
+            sql`NOT EXISTS (SELECT 1 FROM bot_delegations d WHERE d.child_session_id = ${botSessionLinks.sessionId} AND d.target_bot_id = ${botSessionLinks.botId})`,
+          ))
+          .orderBy(sql`CASE WHEN ${botSessionLinks.role} = 'canonical' AND ${botSessionLinks.archivedAt} IS NULL THEN 0 WHEN ${botSessionLinks.role} = 'canonical' THEN 1 ELSE 2 END`, desc(botSessionLinks.createdAt));
+        if (!deps.isScopeCurrent(db)) return null;
+        if (localLinks.length > 0) {
+          const linksByBot = new Map<string, CloudHistorySessionMeta[]>();
+          for (const row of localLinks) (linksByBot.get(row.botId) ?? linksByBot.set(row.botId, []).get(row.botId)!).push(row.session);
+          const filtered: typeof ownHits = [];
+          const hitsByBot = new Map<string, typeof ownHits>();
+          for (const hit of otherHits) {
+            if (!linksByBot.has(hit.teammateId)) { filtered.push(hit); continue; }
+            (hitsByBot.get(hit.teammateId) ?? hitsByBot.set(hit.teammateId, []).get(hit.teammateId)!).push(hit);
+          }
+          for (const [botId, botHits] of hitsByBot) {
+            const botSessions = linksByBot.get(botId) ?? [];
+            const room: SelectedRoom = { sessions: new Map(botSessions.map((s) => [s.id, s])), sessionIds: botSessions.map((s) => s.id), fallbackSession: botSessions[0] ?? null };
+            const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })), historyWindowMatcher(filter), localCandidateIds);
+            if (!deps.isScopeCurrent(db)) return null;
+            const matcher = buildLocalCloudMessageMatcher(localRows);
+            for (const hit of botHits) {
+              if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) continue;
+              const session = resolveSource(hit.messageId)?.session;
+              filtered.push(session ? { ...hit, sessionId: session.id } : hit);
+            }
+          }
+          otherHits = filtered;
+        }
       }
 
       try {
@@ -485,9 +544,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       const useOwnRoom = ownBotId !== undefined && deps.getRuntime(ownBotId) === runtime;
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
-      const hits = [...(useOwnRoom ? ownHits : []), ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+      const hits = [...(useOwnRoom ? ownHits : []), ...otherHits].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
-      const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
+      const incomplete = Boolean((useOwnRoom && (ownResult?.incomplete || ownIncomplete)) || otherResult?.incomplete);
       return { hits, failed, incomplete };
     },
 
@@ -580,20 +639,28 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
           const matchesWindow = historyWindowMatcher(args);
           const windowMessages = cloudResult.messages.filter(matchesWindow);
+          const { localRows, resolveSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
+          if (!deps.isScopeCurrent(db)) return accountChanged;
+          let unattributedCloud = false;
+          const scopedMessages = windowMessages.flatMap(message => {
+            const source = resolveSource(message.id);
+            if (!source) {
+              unattributedCloud = true;
+              return [];
+            }
+            return [{ message, session: source.session }];
+          });
           const snapshotDigest = createHash('sha256')
-            .update(JSON.stringify(windowMessages.map(({ id, seq, createdAt, role }) => [id, seq, createdAt, role])))
+            .update(JSON.stringify(scopedMessages.map(({ message: { id, seq, createdAt, role }, session }) =>
+              [id, seq, createdAt, role, session?.id])))
             .digest('hex');
           if (roomSnapshot && roomSnapshot[2] !== snapshotDigest) return restartHistory;
-          const localRows = await readLocalDedupRows(db, ownRoom.dedupSessionIds, windowMessages, matchesWindow);
-          if (!deps.isScopeCurrent(db)) return accountChanged;
 
-          const sourcePositions = new Map(windowMessages.map((msg) => [msg.id, cloudHistoryPosition(msg)]));
+          const sourcePositions = new Map(scopedMessages.map(({ message }) => [message.id, cloudHistoryPosition(message)]));
           const localLinkBySource = new Map<string, { id: string; position: HistoryCursor }>();
           for (const row of localRows) {
             if (!matchesWindow(row) || (row.removed && !args.includeRewound)) continue;
-            const sourceId = row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
-              ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
-              : directRoomSourceId(row.clientId);
+            const sourceId = roomSourceId(row.clientId);
             if (!sourceId) continue;
             const position = sourcePositions.get(sourceId);
             if (!position) continue;
@@ -605,7 +672,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             cursor,
             tieBreaker: 'cloud-id',
             roomOrder: {
-              sessionIds: ownRoom.dedupSessionIds,
+              sessionIds: ownRoom.sessionIds,
               sourceIds: [...sourcePositions.keys()],
               positions: new Map([...localLinkBySource.values()].map(({ id, position }) => [id, position])),
             },
@@ -614,10 +681,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const afterLocal = currentRoom();
           if (afterLocal !== runtime) return await readBase(afterLocal !== null);
 
-          const dedupSessions = new Set(ownRoom.dedupSessionIds);
           const snapshotRowIds = new Set(localRows.map((row) => row.id));
           for (const item of localPage.items) {
-            if (item.clientId === undefined || !dedupSessions.has(item.sessionId) || snapshotRowIds.has(item.id)) continue;
+            if (item.clientId === undefined || !ownRoom.sessions.has(item.sessionId) || snapshotRowIds.has(item.id)) continue;
             localRows.push({
               id: item.id,
               role: item.role,
@@ -629,10 +695,10 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const matcher = buildLocalCloudMessageMatcher(localRows);
           const merged = mergeHistoryMessagesWithCloud({
             localPage,
-            cloudMessages: windowMessages.filter((msg) => !matcher.has(msg)),
-            cloudSession: ownRoom.session,
+            cloudMessages: scopedMessages.flatMap(({ message, session }) =>
+              session && !matcher.has(message) ? [{ message, session }] : []),
             filter: { ...args, cursor },
-            cloudIncomplete: cloudResult.incomplete,
+            cloudIncomplete: cloudResult.incomplete || unattributedCloud,
             cloudFailed: [],
           });
           const prefix = `${ROOM_CURSOR_PREFIX}${cloudResult.snapshotBefore}:${snapshotDigest}:`;
