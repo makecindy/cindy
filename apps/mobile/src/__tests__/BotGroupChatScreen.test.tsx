@@ -444,7 +444,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
     h.local.options = options;
     h.local.setPending = setPending;
     return {
-      pendingUploads, pastePlaceholderCount: 0,
+      pendingUploads, pastePlaceholderCount: 0, getUploadedAttachmentId: () => undefined,
       addImages: h.local.addImages, addDocument: h.local.addDocument, addPastedImages: h.local.addPastedImages,
       beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), enqueueUploads: h.local.enqueueUploads,
       removePendingUpload: h.local.removePendingUpload, retryPendingUpload: vi.fn(),

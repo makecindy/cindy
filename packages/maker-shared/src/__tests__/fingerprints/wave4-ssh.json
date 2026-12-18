@@ -1,5 +1,13 @@
 {
   "git-context:get-for-ssh-draft": "4ee2ae21351e9cba",
+  "maker:remote-ssh:build-install-cmd": "2aea7a3138f4e601",
   "maker:remote-ssh:cc-mgr-dismiss-pending-upgrade": "6cf86fbdcfc92ec3",
+  "maker:remote-ssh:check-codex-auth": "32fcd2cc12c2d030",
+  "maker:remote-ssh:list-local-keys": "88bd6e7cb038b744",
+  "maker:remote-ssh:list-remote-dir": "4307a035e5fd69db",
+  "maker:remote-ssh:mkdir-p-remote": "ef6846e1ff7a5a5a",
+  "maker:remote-ssh:read-pubkey": "8e8ed120529e40e0",
+  "maker:remote-ssh:stat-remote-path": "398b1437a2f59d37",
+  "ssh-access:request": "25b88cf88f3e667c",
   "worktree:generate-name": "ac1b6645ecc1ff7a"
 }

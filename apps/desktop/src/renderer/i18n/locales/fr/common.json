@@ -571,6 +571,37 @@
       "enforcement": "S'applique aux messages suivants. La consommation déjà en cours peut dépasser la limite.",
       "modelUnavailable": "Modèle indisponible"
     },
+    "memberTokenLimit": {
+      "menuItem": "Limite d’utilisation",
+      "title": "Limite d’utilisation",
+      "description": "Définissez le plafond de tokens pour {{name}} sur les 30 derniers jours calendaires. Illimité par défaut. Compte uniquement les tokens d’entrée et de sortie (hors cache), n’affecte pas votre propre usage et s’applique aussi aux appels repartagés par cette personne.",
+      "currentUsedLabel": "Utilisé sur 30 jours (hors cache)",
+      "window": "Période : {{start}} — {{end}}",
+      "empty": "Aucune utilisation enregistrée",
+      "unavailable": "Données d’utilisation indisponibles",
+      "loading": "Chargement de la limite…",
+      "enable": "Limiter l’utilisation de tokens sur 30 jours",
+      "maxTokens": "Maximum sur 30 jours",
+      "placeholder": "ex. 100",
+      "unitLabel": "Unité",
+      "unitB": "B",
+      "unitM": "M",
+      "unitK": "K",
+      "unitToken": "Token",
+      "pausedOnSave": "Les relevés actuels atteignent déjà cette limite. L’enregistrement mettra en pause les nouvelles requêtes de ce membre.",
+      "enforcement": "S’applique aux messages suivants. Les réponses en cours ne sont pas interrompues et l’accès reprend automatiquement lorsque l’utilisation passe sous la limite ou que celle-ci augmente.",
+      "invalid": "Saisissez une limite positive valide.",
+      "loadFailed": "Impossible de charger la limite d’utilisation. Rouvrez ce réglage.",
+      "saveFailed": "Impossible d’enregistrer la limite d’utilisation. Réessayez.",
+      "needsUpdate": "Mettez à jour Cindy sur l’ordinateur hébergeant ce fournisseur avant de modifier les limites d’utilisation.",
+      "statusBlocked": "Limite atteinte",
+      "rowSummary": "Limite 30 j {{used}} / {{limit}}",
+      "rowSummaryUnavailable": "Limite 30 j {{limit}} · indisponible",
+      "yourLimit": "Ma limite d’utilisation sur 30 jours",
+      "progress": "30 derniers jours : {{used}} / {{limit}} (hors cache)",
+      "progressUnavailable": "Limite {{limit}} · données indisponibles",
+      "paused": "Ce fournisseur partagé a atteint la limite d’utilisation sur 30 jours fixée par la personne qui partage. Passez à un autre fournisseur ou demandez-lui d’ajuster la limite."
+    },
     "modelAccess": {
       "title": "Modèles autorisés pour l'utilisation à distance",
       "description": "Limite uniquement l'utilisation à distance. L'utilisation locale n'est pas modifiée. Les modifications enregistrées s'appliquent à la création d'une tâche, au changement de modèle ou à l'envoi du message suivant.",
@@ -639,7 +670,7 @@
         "removeAria": "Retirer le partage avec {{name}}",
         "expandAria": "Développer la consommation de modèles de {{name}}",
         "collapseAria": "Réduire la consommation de modèles de {{name}}",
-        "empty": "Vous n'avez encore partagé avec personne. Créez un lien de partage et envoyez-le ; une fois que la personne aura demandé l'accès et que vous l'aurez approuvé, elle apparaîtra ici.",
+        "empty": "Vous n’avez encore partagé ce fournisseur avec personne. Créez un lien et envoyez-le ; dès qu’il est ouvert, la personne apparaît ici et vous pouvez suspendre ou retirer son accès à tout moment.",
         "table": {
           "turns": "Messages",
           "input": "Entrée",
@@ -688,6 +719,11 @@
         "save": "Enregistrer la note",
         "saving": "Enregistrement de la note…",
         "saveFailed": "Impossible d'enregistrer la note"
+      },
+      "unusedLinks": {
+        "title": "Liens de partage non utilisés",
+        "createdAt": "Créé {{time}}",
+        "revoke": "Révoquer"
       }
     },
     "toast": {
@@ -695,11 +731,12 @@
       "rejected": "Demande de {{name}} refusée ; le lien ne fonctionne plus",
       "paused": "Partage avec {{name}} mis en pause ; les tâches en cours d'exécution ont été arrêtées",
       "resumed": "Partage avec {{name}} repris",
-      "removed": "Partage avec {{name}} retiré"
+      "removed": "Partage avec {{name}} retiré",
+      "linkRevoked": "Lien de partage révoqué ; il ne fonctionne plus"
     },
     "link": {
       "title": "Lien de partage {{provider}} créé",
-      "description": "Envoyez le lien. Le partage commence une fois que vous avez reçu et approuvé la demande.",
+      "description": "Envoyez ce lien puis fermez cette fenêtre quand vous voulez : la personne peut l’ouvrir pour rejoindre directement. Vous pouvez suspendre ou retirer des membres à tout moment dans Partage.",
       "fieldLabel": "Lien de partage",
       "copy": "Copier le lien",
       "copied": "Copié",
@@ -708,10 +745,15 @@
       "expired": "Expiré",
       "regenerateHint": "Vous pourrez en créer un nouveau après son expiration",
       "generating": "Création du lien…",
-      "back": "Retour au partage",
+      "back": "Terminé",
       "regenerate": "Créer un nouveau lien",
       "regenerated": "Nouveau lien créé",
-      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement."
+      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement.",
+      "validFor24Hours": "Valable 24 heures",
+      "expiresInHours": "Expire dans {{hours}} h",
+      "expiresInHoursMinutes": "Expire dans {{hours}} h {{minutes}} min",
+      "revokedStatus": "Révoqué · ne fonctionne plus",
+      "currentBadge": "Actuel"
     },
     "pairing": {
       "label": "Code d'appairage",
@@ -740,9 +782,9 @@
       "factFilesDetail": "Les autorisations de votre tâche restent applicables",
       "factPrivacy": "Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche",
       "factPrivacyDetail": "{{name}} et les propriétaires d'autres ordinateurs dont l'accord est nécessaire ne voient que votre pseudo et votre avatar",
-      "factApproval": "Une fois envoyée, votre demande ne prend effet qu'après approbation par {{name}}",
+      "factApproval": "Acceptez pour rejoindre directement, sans attendre d’approbation",
       "factApprovalDetail": "{{name}} peut suspendre ou retirer ce partage à tout moment",
-      "send": "Envoyer la demande",
+      "send": "Accepter le partage",
       "cancel": "Annuler",
       "waitTitle": "En attente de l'approbation de {{name}}…",
       "waitTitleGeneric": "En attente d'approbation…",
@@ -751,15 +793,15 @@
       "close": "Fermer la fenêtre",
       "withdraw": "Retirer la demande",
       "withdrawn": "Demande retirée ; le lien ne fonctionne plus",
-      "doneTitle": "{{name}} a partagé {{provider}} avec vous",
-      "doneTitleGeneric": "Votre demande a été approuvée",
+      "doneTitle": "Vous avez rejoint {{provider}} de {{name}}",
+      "doneTitleGeneric": "Partage ajouté",
       "doneDescription": "Retrouvez « {{label}} » parmi les fournisseurs distants dans la liste des modèles.",
       "doneDescriptionGeneric": "Retrouvez-le parmi les fournisseurs distants dans la liste des modèles.",
       "newTask": "Nouvelle tâche",
       "later": "Plus tard",
       "usedTitle": "Ce lien de partage ne fonctionne plus",
-      "usedDescription": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à {{name}}.",
-      "usedDescriptionGeneric": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à la personne qui l'a partagé.",
+      "usedDescription": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à {{name}}.",
+      "usedDescriptionGeneric": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à la personne qui l’a partagé.",
       "selfTitle": "Il s'agit de votre propre fournisseur",
       "selfDescription": "Vos autres ordinateurs peuvent l'utiliser directement ; aucune demande n'est nécessaire.",
       "memberTitle": "Vous disposez déjà de ce partage",
@@ -800,7 +842,7 @@
       "left": "Vous avez quitté {{provider}} partagé par {{name}}",
       "pasteDialog": {
         "title": "Saisir un lien de partage",
-        "description": "Collez le lien de partage de fournisseur que vous avez reçu. Vous verrez les détails avant de décider d'envoyer ou non une demande.",
+        "description": "Collez ici le lien de partage de fournisseur reçu. Vous verrez les détails avant de décider d’accepter.",
         "label": "Lien de partage",
         "placeholder": "Collez le lien ici",
         "empty": "Collez d'abord un lien de partage",
@@ -1483,6 +1525,8 @@
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
+    "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
+    "privacyConnectWithoutHint": "Restez déconnecté si la confidentialité sur place est nécessaire. Sans écran de confidentialité, l’écran de l’ordinateur distant reste visible sur place.",
     "privacyStartTimeout": "Le délai de confirmation de l’écran de confidentialité a expiré. Connexion interrompue.",
     "connectWithoutPrivacy": "Désactiver l’écran de confidentialité et se connecter",
     "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
@@ -1604,7 +1648,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modèle non changé : l'ordinateur qui exécuterait l'Agent est injoignable. Assurez-vous qu'il est en ligne et qu'il autorise le contrôle à distance, puis réessayez.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modèle non changé : cet ordinateur ne dispose pas de ce modèle, ou n'a pas activé « Autoriser l'utilisation à distance » pour ce fournisseur. Choisissez un autre modèle.",
     "PROVIDER_SHARE_LINK_USED": "Ce lien de partage a déjà été utilisé. Les liens ne fonctionnent qu'une fois ; demandez-en un nouveau à la personne qui l'a partagé.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 5 minutes ; demandez-en un nouveau à la personne qui l'a partagé.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 24 heures ; demandez-en un nouveau à la personne qui l’a partagé.",
     "PROVIDER_SHARE_SELF": "Il s'agit de votre propre fournisseur. Vos autres ordinateurs peuvent l'utiliser directement.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Vous disposez déjà de ce partage ; inutile de le demander à nouveau.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Impossible de vérifier votre compte. Reconnectez-vous, puis réessayez.",
@@ -2299,6 +2343,7 @@
       "footnote": "Phase A : gestion des connexions SSH uniquement. L'exécution d'Agents sur la machine distante arrivera dans une prochaine mise à jour.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "Cet alias SSH est défini à la fois dans la configuration gérée par Cindy et dans une configuration externe. Les détails de connexion sont en lecture seule et cet hôte ne peut pas être retiré ici.",
+      "clientModeHint": "En mode client, vous ne pouvez pas ajouter, modifier ou supprimer des hôtes.",
       "readOnlyFromSshConfig": "Les détails de connexion proviennent de la configuration SSH",
       "importedAgentHint": "S’authentifie via l’agent local de clés SSH (ssh-agent). Une connexion ssh réussie dans le terminal ne garantit pas que l’agent est prêt.",
       "agentError": {
@@ -2640,6 +2685,10 @@
           "wordmark": "Logotype Cindy",
           "mark": "Symbole Cindy"
         }
+      },
+      "liveView": {
+        "label": "Fenêtre de diffusion",
+        "hint": "Une fenêtre en lecture seule affiche la vue actuelle, y compris la barre latérale et les brouillons non envoyés. Vérifiez qu’aucune information privée n’est visible avant de lancer le direct."
       },
       "sidebarAndPanels": "Barre latérale et panneaux",
       "themeLabel": "Thème",
@@ -3278,6 +3327,18 @@
       "description": "Versions d'exécution de l'application et des Agents intégrés.",
       "appVersionLabel": "Version de l'application",
       "desktopClientVersionLabel": "Version du client de bureau",
+      "checkForUpdates": {
+        "button": "Rechercher des mises à jour",
+        "checking": "Vérification…",
+        "downloading": "Téléchargement",
+        "downloadingProgress": "Téléchargement {{progress}}%",
+        "ready": "Mise à jour prête",
+        "tooltip": "Vérifier maintenant si une nouvelle version est disponible",
+        "downloadingTooltip": "Téléchargement en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
+        "downloadingTooltipVersion": "Téléchargement de {{version}} en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
+        "readyTooltip": "Mise à jour prête — redémarrez depuis la fenêtre principale pour l’appliquer",
+        "readyTooltipVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer"
+      },
       "hostVersionLabel": "Version de {{name}} dans le service d’arrière-plan",
       "hostHarnessUpdateUnavailable": "Le service d’arrière-plan de Cindy gère les mises à jour des moteurs. Cette version ne permet pas de les lancer depuis le client de bureau.",
       "claudeCodeVersionLabel": "Version de Claude Code",
@@ -5447,7 +5508,7 @@
           "not-found": "Modèle introuvable. Vérifiez le nom dans la bibliothèque ou le lien.",
           "unauthorized": "Ce modèle nécessite une connexion à Hugging Face pour être téléchargé.",
           "refused": "Impossible de joindre le service de modèles locaux. Vérifiez qu'Ollama est en cours d'exécution.",
-          "generic": "Impossible de télécharger le modèle"
+          "generic": "Échec du téléchargement du modèle. Vérifiez la connexion et l’espace disque disponible, puis réessayez."
         },
         "added": "Modèle ajouté à Cindy",
         "status": {
@@ -5566,6 +5627,7 @@
         "manualModel": "ID de modèles (si la détection n'est pas disponible)",
         "modelTypeAutomatic": "Détecter automatiquement",
         "manualModelTypeHint": "Utilisez le même ID pour mettre à jour son type. La détection automatique restaure le type du catalogue.",
+        "realtimeHttpsRequired": "Cette adresse HTTP n’est pas une adresse de bouclage et ne peut donc pas servir à la voix en temps réel. Saisissez l’URL HTTPS de votre fournisseur.",
         "mediaOnlyTestHint": "Cette connexion ne contient que des modèles autres que de conversation. Récupérez la liste des modèles pour vérifier l'accès au catalogue ; l'exécution des modèles n'est pas testée ici.",
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
@@ -8041,6 +8103,8 @@
           "unlink": "Dissocier WeCom",
           "unlinkConfirmTitle": "Dissocier WeCom (organisation) ?",
           "unlinkConfirmDescription": "WeCom ne transmettra plus de messages à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "pluginLabel": "Mes documents et agenda · plugin WeCom",
+          "pluginOpen": "Ouvrir",
           "status": {
             "checking": "Vérification de la prise en charge par le serveur…",
             "unavailable": "Indisponible sur ce serveur",
@@ -10549,7 +10613,7 @@
         "hostTools_terminal": "Terminal et commandes",
         "codeDetailFiles": "La page du plugin reste isolée. Cindy exécute les opérations autorisées dans les répertoires que vous sélectionnez.",
         "hostTools_discovery": "Voir les capacités de l’hôte",
-        "hostTools_discoveryDetail": "Lire les services de l’ordinateur d’exécution et les groupes déclarés et autorisés de ce plugin. Ne permet pas d’installer, désactiver ou révoquer d’autres plugins.",
+        "hostTools_discoveryDetail": "Lire les services de l’ordinateur d’exécution, la disponibilité des ordinateurs du même compte et les groupes déclarés et autorisés de ce plugin. Ne permet pas d’installer, désactiver ou révoquer d’autres plugins.",
         "hostTools_browser": "Contrôle du navigateur",
         "hostTools_browserDetail": "Lire et utiliser les pages du navigateur choisi dans Cindy. Peut passer à Mon navigateur, accéder aux pages où vous êtes connecté et envoyer des fichiers.",
         "hostTools_computer": "Contrôle de l’ordinateur",
@@ -12879,8 +12943,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Vous utilisez la dernière version",
-      "downloading": "Téléchargement de la nouvelle version, veuillez patienter…",
-      "ready": "Nouvelle version prête : cliquez dans la barre latérale pour l'appliquer",
+      "downloading": "Nouvelle version détectée — téléchargement en arrière-plan. Redémarrez depuis la fenêtre principale une fois terminé.",
+      "downloadingVersion": "Version {{version}} détectée — téléchargement en arrière-plan. Redémarrez depuis la fenêtre principale une fois terminé.",
+      "ready": "Mise à jour prête — redémarrez depuis la fenêtre principale pour l’appliquer.",
+      "readyVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer.",
       "manifestFailed": "Échec de la recherche de mises à jour, vérifiez votre réseau",
       "downloadFailed": "Échec du téléchargement de la nouvelle version, réessayez plus tard",
       "manualDownload": "Téléchargez dans l'application, puis choisissez quand redémarrer. Seules les installations système .deb nécessitent un mot de passe système."
@@ -13897,6 +13963,7 @@
       "doneCount_one": "{{count}} terminée",
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
+      "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
       "outputMeta": "{{time}} · {{task}}",
@@ -14886,6 +14953,16 @@
         "reactionCount": "{{emoji}} · {{count}} réactions",
         "reactionTotal": "{{emoji}} · {{count}} réactions",
         "reactionWho": "{{emoji}} · {{count}} réactions : {{names}}",
+        "reactionPeople_many": "{{count}} réactions",
+        "reactionPeople_one": "{{count}} réaction",
+        "reactionPeople_other": "{{count}} réactions",
+        "reactorsShown_many": "{{count}} personnes chargées",
+        "reactorsShown_one": "{{count}} personne chargée",
+        "reactorsShown_other": "{{count}} personnes chargées",
+        "reactorsRemaining_many": "et {{count}} autres personnes",
+        "reactorsRemaining_one": "et {{count}} autre personne",
+        "reactorsRemaining_other": "et {{count}} autres personnes",
+        "reactorsLoadFailed": "Impossible de charger les noms",
         "reactorSelf": "Vous",
         "reactorFormer": "{{name}} (ne fait plus partie du groupe)",
         "reactorsUnavailable_one": "Nom indisponible pour {{count}} autre membre",
@@ -16165,6 +16242,7 @@
       "needsYou": "Action requise",
       "inProgress": "En cours",
       "openInMain": "Ouvrir dans la vue principale",
+      "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
       "summaryNeedsYou_one": "{{count}} action requise",
@@ -17623,6 +17701,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Autoriser cette fenêtre à parcourir et à créer des dossiers dans ce projet distant ?",
+      "allowWindow": "Autoriser l’accès",
       "title": "Ajouter un projet distant",
       "hint": "Choisissez un hôte distant connecté ou un appareil contrôlable, puis sélectionnez le dossier de ce projet.",
       "host": "Hôte distant / appareil",
@@ -18111,7 +18191,9 @@
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",
-      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement."
+      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement.",
+      "heldStatus": "En pause",
+      "heldMessageHint": "Seul ce message est retenu ; les autres sont envoyés dans l’ordre."
     },
     "newChatView": {
       "missing": {
@@ -18271,8 +18353,6 @@
     },
     "planReview": {
       "title": "Passer en revue le plan de l'Agent",
-      "hintSelect": "Sélectionnez du texte pour laisser un commentaire à l'Agent",
-      "hintEditMode": "Utilisez le mode @ Commentaire pour laisser des commentaires en ligne",
       "restoreAria": "Restaurer la visionneuse de plan",
       "toolbar": {
         "edit": "Modifier le plan",
@@ -18326,6 +18406,8 @@
       "alwaysAllowScoped": "Toujours autoriser {{scope}} dans cette tâche",
       "alwaysAllowScopedHint": "S'applique à toute la tâche, et uniquement à ce qui est listé ici.",
       "alwaysAllowSessionHint": "S'applique à toute la tâche, pas seulement à cette demande.",
+      "alwaysAllowForgePlugin": "Toujours autoriser",
+      "alwaysAllowForgePluginHint": "Ne plus demander de confirmation lors des mises à jour de ce plugin développé localement depuis le même dossier.",
       "autoReviewUnavailable": "La revue automatique n'a pas pu aboutir. Confirmez si vous autorisez cette action.",
       "autoReviewReason": "La revue automatique nécessite votre décision : {{reason}}",
       "titleCommand": "Autoriser l'exécution de cette commande ?",
@@ -19063,13 +19145,7 @@
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
-      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
-      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
-      "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
-      "attachmentOnly_many": "{{count}} pièces jointes",
-      "hiddenEarlier_many": "{{count}} prompts précédents non affichés"
+      "attachmentOnly_many": "{{count}} pièces jointes"
     },
     "messageActionBar": {
       "copy": "Copier le message",
@@ -19253,6 +19329,7 @@
       "gatewayProxyTokenInvalid": "Les identifiants Cindy AI ne sont plus valides. Cliquez sur Réessayer. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "gatewayProxyTokenInvalidNoRetry": "Les identifiants Cindy AI ne sont plus valides. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "modelAccessDenied": "Votre compte actuel chez le fournisseur de modèles n’a pas accès à ce modèle. Changez de modèle ou vérifiez les droits d’accès.",
+      "claudeRefusalFallbackUnavailable": "Une règle de sécurité a bloqué la réponse du modèle initial. Claude Code a réessayé, mais le modèle de secours était indisponible chez ce fournisseur.",
       "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "switchModelAndRetry": "Changer de modèle et réessayer",
       "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
@@ -19959,6 +20036,7 @@
       "prAlreadyInHeader": "Déjà dans l’en-tête",
       "prAddedToHeader": "Ajouté à l’en-tête — le statut accompagne cette tâche.",
       "prAssociatedNotInHeader": "Liée, absente de l’en-tête",
+      "prSaved": "Lien enregistré.",
       "prSavedNotInHeader": "Lien enregistré. Les trois places de l’en-tête sont prises ; épinglez cette PR dans la gestion des PR de l’en-tête de la tâche.",
       "linkCopied": "Lien copié",
       "viewSourceFile": "Voir la source",
@@ -20392,7 +20470,9 @@
       "connectionAdded": "Adresse de connexion de « {{label}} » ajoutée"
     },
     "ghostPreview": {
-      "opened": "Page d'aperçu ouverte"
+      "opened": "Page d'aperçu ouverte",
+      "remoteExpiredTitle": "Cet aperçu a expiré",
+      "remoteExpiredBody": "Revenez à la conversation et cliquez à nouveau sur le bouton de la carte du plugin."
     },
     "sideChat": {
       "returnMain": "Retour à la tâche principale",
@@ -20519,6 +20599,7 @@
       "limitedUntil": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Réinitialisation prévue : {{resetAt}}. Attendez cette date ou choisissez une autre source de modèles.",
       "loginRequired": "Le compte avec abonnement utilisé par cette tâche nécessite une nouvelle connexion. Reconnectez-vous sur l’ordinateur qui exécute la tâche, puis réessayez.",
       "verificationRequired": "Le compte Google utilisé par cette tâche doit être validé. Connectez-vous à Google avec ce compte dans un navigateur, terminez la validation, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
+      "sourceUnavailable": "La source du modèle actuel n’est pas disponible. Choisissez une autre source ou réessayez plus tard.",
       "licenseRequired": "Le compte Google utilisé par cette tâche n’a pas de licence pour ce service. Pour un compte professionnel ou scolaire, demandez à votre administrateur de vous attribuer une licence. Pour un compte personnel, mettez Antigravity à jour vers la dernière version, reconnectez-vous, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",
@@ -22225,6 +22306,8 @@
       "cleanBatch": "Nettoyer ce lot",
       "retryScanLater": "L’analyse n’a pas avancé. Réessayez plus tard.",
       "measurementProgress": "Mesurés dans ce lot {{measured}}/{{total}}",
+      "measuring": "Mesure en cours",
+      "measuringTip": "Mesure de l’espace occupé par le worktree actuel",
       "notCounted": "Non mesuré",
       "notMeasured": "Non estimé",
       "lastMeasured": "Dernière estimation : {{time}}",
@@ -24882,6 +24965,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Revenir au canevas",
       "appendTitle": "Ajouter des membres à l’équipe",
       "alreadyOnTeam": "Déjà dans l’équipe",
       "existingCount_one": "{{count}} dans l’équipe",
@@ -24904,7 +24988,9 @@
       "companionModel": "Modèle de l’ami",
       "acpEngine": "ACP",
       "companionBadge": "Ami",
-      "fillInitialTask": "Insérer une tâche initiale habituelle : {{task}}",
+      "fillInitialTask": "Insérer une tâche habituelle",
+      "appendInitialTask": "Ajouter une tâche habituelle",
+      "inheritedRoleSettings": "Derniers réglages de cette équipe",
       "waitForLead": "Les membres sans instructions initiales attendent les consignes de Lead.",
       "closeAddMember": "Fermer l’ajout de membres",
       "addMemberHint": "Choisissez un rôle pour ajouter un membre, puis ajustez ses réglages à droite.",
@@ -28150,7 +28236,7 @@
   },
   "modelGroups": {
     "alignment": {
-      "activityTitle": "Ajuster les tâches aux nouveaux réglages",
+      "activityTitle": "Ajuster les sources",
       "activityWindow": "Tâches utilisées depuis",
       "activityDays_other": "{{count}} jours",
       "activityDays_one": "{{count}} jour",
@@ -28158,30 +28244,52 @@
       "entry_many": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_one": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
       "entry_other": "Tâches ajustables selon les nouveaux réglages : {{count}} · Voir",
-      "title_many": "Ajuster les tâches aux nouveaux réglages ({{count}})",
-      "title_one": "Ajuster les tâches aux nouveaux réglages ({{count}})",
-      "title_other": "Ajuster les tâches aux nouveaux réglages ({{count}})",
-      "applyDescription": "Une fois les changements appliqués, chaque tâche changera de source à son prochain message. Les caches expirés et les conversations courtes sont prioritaires. Les tâches en cours passent en dernier et changent après le tour actuel. Les tâches sur les sources désactivées sont incluses quelle que soit la période.",
+      "applyDescription": "Chaque changement s’applique au prochain message. Les traitements en cours terminent d’abord leur tour.",
       "plannedTarget": "Après application → {{target}}",
-      "pendingEntry_many": "Changements en attente : {{count}} · Voir",
-      "pendingEntry_one": "Changements en attente : {{count}} · Voir",
-      "pendingEntry_other": "Changements en attente : {{count}} · Voir",
+      "pendingEntry_many": "Changements prévus · {{count}} · Voir",
+      "pendingEntry_one": "Changements prévus · {{count}} · Voir",
+      "pendingEntry_other": "Changements prévus · {{count}} · Voir",
       "otherComputers_other": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
       "otherComputers_many": "Hors {{count}} tâches créées sur d’autres ordinateurs.",
       "otherComputers_one": "Hors {{count}} tâche créée sur un autre ordinateur.",
       "pendingTitle": "Changements de source en attente",
-      "pendingDescription_many": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
-      "pendingDescription_one": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
-      "pendingDescription_other": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
+      "pendingDescription_many": "Changements prévus : {{count}}. Chacun s’applique au prochain message. La source d’origine reste visible jusque-là.",
+      "pendingDescription_one": "Changements prévus : {{count}}. Chacun s’applique au prochain message. La source d’origine reste visible jusque-là.",
+      "pendingDescription_other": "Changements prévus : {{count}}. Chacun s’applique au prochain message. La source d’origine reste visible jusque-là.",
       "error": "Impossible de mettre à jour l’alignement. Vérifiez le plan actuel, puis réessayez.",
       "apply": "Appliquer l’alignement",
       "cancel": "Annuler",
       "undo": "Retirer l’alignement",
       "close": "Fermer",
-      "ratioMoves": "Déplacements pour ajuster la répartition · {{count}}",
-      "disabledMoves": "Déplacements depuis les sources désactivées · {{count}}",
-      "rangeSources": "Sources de la période sélectionnée",
-      "pendingList": "Tâches en attente de changement",
+      "pendingList": "Changements prévus · {{count}}",
+      "queuedOut": "Actuel {{actual}} · {{count}} départs prévus",
+      "queuedIn": "Actuel {{actual}} · {{count}} arrivées prévues",
+      "queueUnchanged": "Actuel {{actual}} · inchangé",
+      "appliedBadge": "Appliqué",
+      "newMoves": "Nouveaux changements à appliquer · {{count}}",
+      "applySuccess": "Changements prévus : {{count}}. Chacun prend effet au prochain message de la tâche.",
+      "ratioTab": "Ajuster la proportion",
+      "retiringTab": "Déplacer depuis les sources désactivées",
+      "recentLabel": "Utilisation récente",
+      "disabledBadge": "Désactivée",
+      "noMoves": "Aucun changement à effectuer.",
+      "expandTasks": "Afficher {{count}} de plus",
+      "collapseTasks": "Afficher moins",
+      "nextTarget": "Prochain tour : {{target}}",
+      "destinationCount": "{{name}} ({{count}})",
+      "destinationPair": "{{first}} et {{second}}",
+      "footerCounts": "Selon la proportion {{ratio}} · Depuis les sources désactivées {{retiring}}",
+      "applyAll": "Appliquer les {{count}} changements",
+      "ratioSummary": "Objectif {{ratio}} · {{count}} au total",
+      "retiringSummary": "Sans limite de dates · {{count}} changements selon la proportion {{ratio}} vers {{destinations}}",
+      "retiringSummaryApplied": "Sans limite de dates · {{count}} changements prévus selon la proportion {{ratio}} vers {{destinations}}",
+      "retiringSummaryMixed": "Sans limite de dates · {{count}} changements nouveaux ou prévus vers {{destinations}}",
+      "retiringNoTarget": "Sans limite de dates · Aucun changement disponible.",
+      "ratioList": "Changements selon la proportion",
+      "retiringList": "Changements depuis les sources désactivées",
+      "ratioHint": "Cache expiré et historique court en priorité",
+      "retiringHint": "Calcul indépendant de la proportion d’utilisation",
+      "pendingHeading": "Changements prévus",
       "waiting": "En attente du prochain message",
       "taskCount_many": "{{count}} tâches",
       "taskCount_one": "{{count}} tâche",
@@ -28349,7 +28457,18 @@
         "off": "Aucune réserve (0%)",
         "option": "Réserver {{percent}}%",
         "optionRecommended": "Réserver {{percent}}% (Recommandé)",
-        "summary": "Réserve ≥{{percent}}%"
+        "summary": "Réserve ≥{{percent}}%",
+        "hintOff": "Aucune réserve avant épuisement · Ne s’applique pas aux sources à l’usage",
+        "hintActive": "Arrête la source à ≤{{percent}}% restants · Ne s’applique pas aux sources à l’usage",
+        "rangeError": "Saisissez un entier de 0 à 99 ; 100% désactive toutes les sources par abonnement",
+        "presetOff": "Aucune",
+        "presetRecommended": "{{percent}}% Recommandé",
+        "customBadge": "Personnalisé · {{percent}}%",
+        "decrease": "Diminuer de 1%",
+        "increase": "Augmenter de 1%",
+        "sliderAria": "Curseur de réserve minimale de quota",
+        "presetsAria": "Préréglages de réserve de quota",
+        "scaleOff": "0% (Aucune)"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",
@@ -29053,5 +29172,137 @@
     "routeBrowserXvfbHint": "Utilisez DISPLAY {{display}} pour lancer des sessions navigateur sans tête sur cet écran virtuel.",
     "routeBrowserMissing": "Aucun navigateur géré par Cindy en cours d'exécution. Démarrez d’abord l’automatisation navigateur.",
     "permissionRequired": "Accordez l’autorisation Accessibilité dans les Réglages Système pour déplacer les fenêtres sans voler le focus."
+  },
+  "peerInbox": {
+    "messageSource": "Du Cindy de {{name}}",
+    "messageSourceUnnamed": "Un message Cindy",
+    "title": "Messages",
+    "taskTitle": "Messages de {{name}}",
+    "bell": {
+      "new": "Nouveaux messages"
+    },
+    "list": {
+      "open": "À traiter",
+      "done": "Traités",
+      "emptyTitle": "Pas encore de messages",
+      "emptyHint": "Les messages envoyés par le Cindy de vos collègues et contacts s'affichent ici."
+    },
+    "summary": {
+      "ask": "En attente de votre décision",
+      "scheduled": "Traités toutes les {{n}} min",
+      "now": "Traités dès réception"
+    },
+    "status": {
+      "recalled": "Retiré par l'expéditeur",
+      "working": "Cindy s'en occupe",
+      "requested": "Démarrage imminent",
+      "requestedOn": "En attente de {{device}}",
+      "failed": "Échec du traitement. En attente de votre décision",
+      "capped": "Limite horaire atteinte. En attente de votre décision",
+      "ask": "En attente de votre décision",
+      "scheduled": "En attente du prochain passage",
+      "now": "En attente de traitement",
+      "replied": "Répondu",
+      "noReply": "Traité, aucune réponse nécessaire",
+      "manual": "Marqué comme traité"
+    },
+    "request": {
+      "status": "Souhaite vous ajouter",
+      "body": "{{name}} souhaite vous ajouter à ses contacts. Si vous acceptez, son Cindy pourra vous envoyer des messages.",
+      "accept": "Accepter",
+      "decline": "Refuser"
+    },
+    "detail": {
+      "mine": "Mon Cindy",
+      "handle": "Confier à Cindy",
+      "handleOn": "Traiter sur {{device}}",
+      "markDone": "Marquer comme traité",
+      "markOpen": "Marquer comme à traiter",
+      "openTask": "Ouvrir la tâche",
+      "recalled": "L'expéditeur a retiré ce message."
+    },
+    "note": {
+      "person": "Cindy le traitera dans la tâche de {{name}}.",
+      "message": "Cindy ouvrira une nouvelle tâche pour ce message."
+    },
+    "arrival": {
+      "label": "À réception",
+      "ask": "Je décide",
+      "scheduled": "Selon un horaire",
+      "now": "Tout de suite",
+      "default": "Par défaut ({{value}})"
+    },
+    "settings": {
+      "title": "Réglages des messages",
+      "receive": "Recevoir des messages",
+      "modeLabel": "Où vont les messages",
+      "device": "Traités sur",
+      "thisDevice": "Cet ordinateur",
+      "otherDevice": "Un autre ordinateur",
+      "useThis": "Utiliser cet ordinateur",
+      "every": "Intervalle",
+      "minutes": "{{n}} min",
+      "cap": "Limite auto par personne",
+      "capValue": "{{n}} par heure",
+      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+    },
+    "mode": {
+      "person": "Une tâche par personne",
+      "personHint": "Chaque personne a sa propre tâche, ses messages suivants y arrivent",
+      "message": "Une tâche par message",
+      "messageHint": "Chaque message ouvre sa propre tâche"
+    },
+    "welcome": {
+      "title": "Activer les messages",
+      "body": "Le Cindy de vos collègues et contacts pourra alors vous envoyer des messages. Ils attendent votre décision, et seul cet ordinateur les traite.",
+      "enable": "Activer",
+      "hint": "Vous pourrez modifier cela plus tard en haut de Messages."
+    },
+    "unavailable": {
+      "title": "Les messages ne sont pas disponibles pour le moment",
+      "body": "Connectez-vous à votre compte Cindy, vérifiez votre connexion, puis réessayez."
+    },
+    "people": {
+      "title": "Personnes",
+      "add": "Ajouter une personne",
+      "search": "Rechercher des collègues",
+      "friends": "Contacts",
+      "pending": "En attente de son acceptation",
+      "colleagues": "Collègues",
+      "emptyTitle": "Personne à contacter pour l'instant",
+      "emptyHint": "Partagez votre code de carte ou collez celui de quelqu'un pour l'ajouter.",
+      "receiving": "Reçoit les messages",
+      "notReceiving": "Ne reçoit pas encore les messages",
+      "send": "Demander à Cindy d'envoyer un message",
+      "remove": "Retirer le contact",
+      "removeConfirm": "Confirmer le retrait",
+      "recent": "Récents",
+      "noRecent": "Rien pour l'instant",
+      "back": "Retour aux messages",
+      "sendDraft": "Envoie un message Cindy à {{name}} : "
+    },
+    "add": {
+      "myCode": "Mon code de carte",
+      "copy": "Copier",
+      "copied": "Copié",
+      "theirCode": "Son code de carte",
+      "find": "Rechercher",
+      "request": "Envoyer la demande",
+      "requested": "Demande envoyée. En attente de son acceptation",
+      "already": "Vous pouvez déjà vous envoyer des messages",
+      "self": "C'est votre propre code de carte",
+      "notFound": "Personne n'a ce code de carte",
+      "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."
+    },
+    "error": {
+      "UNAVAILABLE": "Les messages ne sont pas disponibles pour le moment",
+      "RATE_LIMITED": "Trop de tentatives. Réessayez plus tard",
+      "NOT_FOUND": "Cet élément n'existe plus",
+      "CONFLICT": "Déjà traité",
+      "NOT_HANDLING_DEVICE": "Cet ordinateur n'est pas celui qui traite les messages",
+      "DEVICE_REQUIRED": "Cet ordinateur ne peut pas encore traiter les messages",
+      "OFFLINE": "Connexion impossible. Réessayez plus tard",
+      "FAILED": "Cela n'a pas fonctionné. Réessayez plus tard"
+    }
   }
 }

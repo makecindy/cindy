@@ -16,6 +16,7 @@ interface SnapshotMeta {
   elements?: Map<string, number>;
   frames?: Map<number, ElementFrame>;
   secureElements?: Set<number>;
+  secureFocused?: boolean;
 }
 
 export interface WindowObservationScope {
@@ -164,12 +165,17 @@ export class WindowSnapshotTracker {
     meta.elements = new Map();
     meta.frames = new Map();
     meta.secureElements = new Set();
+    meta.secureFocused = false;
     for (const element of elements.slice(0, 2000)) {
+      const secure = isSecureElementMetadata(element);
+      if (secure && (element.focused === true || element.is_focused === true || element.isFocused === true)) {
+        meta.secureFocused = true;
+      }
       if (typeof element?.element_index !== 'number') continue;
       if (typeof element.element_token === 'string') meta.elements.set(element.element_token, element.element_index);
       const frame = readFrame(element.frame);
       if (frame) meta.frames.set(element.element_index, frame);
-      if (isSecureElementMetadata(element)) meta.secureElements.add(element.element_index);
+      if (secure) meta.secureElements.add(element.element_index);
     }
   }
 
@@ -177,10 +183,11 @@ export class WindowSnapshotTracker {
     sessionId: string | undefined,
     pid: number,
     windowId: number | undefined,
-    index: number,
+    index: number | undefined,
     snapshotId?: string,
   ): boolean {
-    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.secureElements?.has(index) === true;
+    const meta = this.targetMeta(sessionId, pid, windowId, snapshotId);
+    return index === undefined ? meta?.secureFocused === true : meta?.secureElements?.has(index) === true;
   }
 
   isCarried(sessionId: string | undefined, pid: number, windowId: number | undefined, snapshotId?: string): boolean {

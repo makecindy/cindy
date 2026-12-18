@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
+import * as reservation from '../worktree/checkoutReservationCore';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
@@ -817,6 +818,37 @@ describe('durable worktree maintenance', () => {
     notifyWorktreeRecycleOpportunity(request.meta.path);
     await vi.advanceTimersByTimeAsync(100);
     expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', state.rows[0].status);
+  });
+  it('notifies once when a deleted reservation stops retrying and again when it is released', async () => {
+    const request = state.records[0];
+    request.meta.pendingCommit = 'a'.repeat(40);
+    request.meta.generation = request.generation;
+    state.rows[0].status = 'deleted';
+    const released = vi.spyOn(reservation, 'isReservationReleased').mockResolvedValue(false);
+    const completed = vi.fn(async () => {});
+    maintenance.options.onAttemptComplete = completed;
+    try {
+      await maintenance.start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(true);
+      expect(completed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(released).toHaveBeenCalledTimes(3);
+      expect(completed).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+      released.mockResolvedValue(true);
+      notifyWorktreeRecycleOpportunity(request.meta.path);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(state.records[0].phase).toBe('removed');
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).toHaveBeenCalledTimes(2);
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+    } finally {
+      released.mockRestore();
+    }
   });
   it('bounds genuine prerequisite failures without executing the removal core', async () => {
     read.mockRejectedValue(new Error('journal unavailable'));

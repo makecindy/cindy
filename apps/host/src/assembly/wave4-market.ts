@@ -1,7 +1,8 @@
 import type { MarketSource, MarketSourceSummary, PluginMarketDetail, PluginMarketItem, PluginMarketSnapshot,
   PluginMarketPage, PluginReviewTarget, PluginMarketLocalIconResult } from '../../../desktop/src/shared/pluginMarket.js';
+import type { ShareContent } from '../../../desktop/src/shared/share.js';
 import { bindMarketReadSources, type MarketReadSources } from '../agent/m7/marketReadSources.js';
-import type { MyPluginReviewResponse, PluginReviewsPage, PutMyPluginReviewResponse } from '@cindy/plugin-protocol';
+import type { LocalPluginShareSnapshot, MyPluginReviewResponse, PluginReviewsPage, PutMyPluginReviewResponse } from '@cindy/plugin-protocol';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
@@ -18,14 +19,15 @@ declare module './family-ports.js' {
 const commands = [
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:my-review',
-  'plugin-market:put-my-review', 'plugin-market:local-icons',
+  'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
+  'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
 type MarketCommand = typeof commands[number];
 
 const item = {
   ratingStatistics: 'optional', reviewSource: 'optional', usageStatistics: 'optional', downloadStatistics: 'optional',
   sortValue: 'optional', pluginId: 'required', ghostId: 'required', namespace: 'optional', name: 'required',
-  description: 'required', author: 'required', marketCategory: 'optional', publisherKind: 'optional', installedAuthor: 'optional',
+  description: 'required', whenToUse: 'optional', author: 'required', marketCategory: 'optional', publisherKind: 'optional', installedAuthor: 'optional',
   scope: 'required', organizationId: 'required', defaultInstall: 'required', organizationAdopted: 'optional',
   releaseId: 'required', version: 'required', sizeBytes: 'optional', publishedAt: 'required', icon: 'required',
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
@@ -66,6 +68,17 @@ const summary = {
   'result.summary': { average: 'required', count: 'required', distribution: 'required' } satisfies ResultFields<PluginReviewsPage['summary']>,
   'result.summary.distribution': { '1': 'required', '2': 'required', '3': 'required', '4': 'required', '5': 'required' } satisfies ResultFields<PluginReviewsPage['summary']['distribution']>,
 };
+const shareContentFields = {
+  title: 'required', url: 'required', imageSvg: 'required', attribution: 'optional',
+} as const satisfies ResultFields<ShareContent>;
+const shareAttributionFields = {
+  displayName: 'required',
+} as const satisfies ResultFields<NonNullable<ShareContent['attribution']>>;
+const localShareSnapshotFields = {
+  schemaVersion: 'required', snapshotId: 'required', ghostId: 'required', name: 'required',
+  description: 'required', author: 'required', version: 'required', sha256: 'required',
+  contentSha256: 'optional', sizeBytes: 'required', createdAt: 'required', icon: 'required',
+} as const satisfies ResultFields<LocalPluginShareSnapshot>;
 
 export const wave4MarketFamily = {
   family: 'wave4-market',
@@ -105,6 +118,18 @@ export const wave4MarketFamily = {
     'plugin-market:put-my-review': {
       result: { review: 'required', summary: 'required' } satisfies ResultFields<PutMyPluginReviewResponse>,
       ...own, ...summary,
+    },
+    'plugin-market:local-share-detail': {
+      result: localShareSnapshotFields,
+    },
+    'plugin-market:prepare-share': {
+      result: shareContentFields,
+      'result.attribution': shareAttributionFields,
+    },
+    'plugin-market:prepare-local-share': {
+      'result|0': shareContentFields,
+      'result|0.attribution': shareAttributionFields,
+      'result|1': { confirmationRequired: 'required' },
     },
     'plugin-market:local-icons': {
       'result[]|0': { pluginId: 'required', expectedIconKey: 'required', status: 'required', dataUrl: 'required' } satisfies ResultFields<Extract<PluginMarketLocalIconResult, { status: 'loaded' }>>,

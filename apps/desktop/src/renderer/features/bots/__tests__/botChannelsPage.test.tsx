@@ -650,7 +650,10 @@ describe('BotChannelsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /bots\.channels\.removeAria/ }));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith({ id: 'a1b2c3d4e5f6' }));
     expect(mocks.confirm).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'bots.channels.removeConfirm.description:{"name":"Mia"}' }),
+      expect.objectContaining({
+        layer: 'modal-nested',
+        description: 'bots.channels.removeConfirm.description:{"name":"Mia"}',
+      }),
     );
     expect(onApplied).toHaveBeenCalledWith({ connections: [], archivedSessionIds: ['lane-1'] });
   });
@@ -694,6 +697,27 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     adopt: vi.fn(),
     onChanged: vi.fn(() => () => undefined),
     ...extra,
+  });
+
+  it('keeps the remote connection on cancel and presents a failed removal above its settings', async () => {
+    const api = remoteApi();
+    const own = renderRemote(api);
+    await openConnectionDetail('telegram');
+    const remove = await screen.findByRole('button', { name: /bots\.channels\.removeAria/ });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(remove);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(api.remove).not.toHaveBeenCalled();
+    api.remove.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(remove);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'bots.channels.removeConfirm.failed',
+      layer: 'modal-nested',
+      showCancel: false,
+    })));
+    expect(api.remove).toHaveBeenCalledTimes(1);
+    expect(own.remove).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /bots\.channels\.removeAria/ }).hasAttribute('disabled')).toBe(false));
   });
 
   it('lists and removes connections through the other computer, never this window', async () => {

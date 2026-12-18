@@ -39,14 +39,36 @@ const migration = object({
   pendingMigrationOffer: flag,
 });
 
+const source = object({
+  deviceId: text, name: text, platform: text, online: bool, lastSeenAt: nullable, unavailable: optional,
+});
+const count = { type: 'number' } as const;
+const guide = object({
+  show: bool, migration: bool, legacyMigrated: bool, hasOtherDesktops: flag,
+  otherDesktops: { ...array(source), optional: true },
+  recommendedSource: { ...object({
+    deviceId: text, name: text, platform: text, plugins: count, skills: count, providers: count,
+    mcpServers: count, sshHosts: count, settings: count,
+  }), nullable: true, optional: true },
+});
+const ticket = { ...text, maxLength: 64 };
+const deviceId = { ...text, maxLength: 200 };
+const preview = { type: 'oneOf', variants: [object({ ticket, deviceId }), object({ consume: ticket, deviceId })] } as const;
+
 export const WAVE4_DEVICE_OPS_IPC = [
+  { ...write, channel: 'cindy-files:open', timeoutMs: 120_000, params: [object({ ticket: { ...text, maxLength: 36 } })],
+    result: { type: 'oneOf', variants: [
+      object({ type: { ...text, enum: ['plugin'] }, packageSha256: { ...text, maxLength: 64 } }),
+      object({ type: { ...text, enum: ['theme'] }, names: array(text) }),
+      object({ type: { ...text, enum: ['unsupported', 'invalid', 'failed', 'cancelled'] } }),
+    ] } },
   { ...write, channel: 'maker:android:prepare-adb', params: [], result: preparation },
   { ...write, channel: 'maker:android:set-adb-path', params: [object({ adbPathOverride: nullable })], result: settings },
   { ...write, channel: 'maker:android:set-default-device', params: [object({ defaultDeviceSerial: nullable })], result: settings },
   { ...read, channel: 'maker:android:status', params: [], result: status },
   { ...write, channel: 'setup-migration:dismiss', params: [dismiss], result: migration },
-  { ...read, channel: 'setup-migration:sources', params: [], result: array(object({
-    deviceId: text, name: text, platform: text, online: bool, lastSeenAt: nullable, unavailable: optional,
-  })) },
+  { ...write, channel: 'setup-migration:first-run-guide', timeoutMs: 420_000, params: [object({ ticket, recheck: flag, pendingOnly: flag })], result: guide },
+  { ...write, channel: 'setup-migration:preview', timeoutMs: 180_000, params: [preview], result: object({ planId: ticket }) },
+  { ...read, channel: 'setup-migration:sources', params: [], result: array(source) },
   { ...write, channel: 'task-export-directory:reset', params: [], result: object({ path: nullable, exists: bool, unreadable: bool }) },
 ] as const satisfies readonly HostIpcEntry[];

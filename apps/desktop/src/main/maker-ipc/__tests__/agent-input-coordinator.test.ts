@@ -1993,6 +1993,26 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
   });
+
+  it('exposes CHANNEL_REPLY_SOURCE_UNAVAILABLE pre-accept failures as a visible queue block', async () => {
+    const h = createHarness(), sid = 'channel-reply-blocked';
+    h.sendToAgent.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE: the original reply destination could not be verified; no fallback message was sent'));
+    h.coordinator.enqueue(sid, makeItem('q-channel-1', 'done receipt', {
+      origin: { kind: 'session', senderSessionId: 'child-1', displayText: 'done receipt' },
+    }));
+    await flush();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-channel-1']);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+    expect(h.coordinator.getQueueBlock(sid)).toMatchObject({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },
@@ -2644,7 +2664,6 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
         return { stopOutcome: 'requested' as const, queuePaused: false };
       },
       getWorkerQueuePaused: () => h.coordinator.isQueuePaused(sid),
-      getWorkerQueueHeld: () => h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true),
       holdQueuedMessage: (sessionId, clientId) => {
         h.coordinator.hold(sessionId, clientId);
       },
@@ -7149,6 +7168,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.lastCall?.[3][HOST_WAKE_ROUTE]).toBe(state === 'host' ? route : undefined);
   });
 
+  it.each(['done', 'error', 'clear'] as const)('handles an early retry terminal before dispatch returns: %s', async terminal => {
+    const h = createHarness();
+    const sid = 'retry-early-terminal';
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('original', 'original task'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      if (terminal === 'clear') h.coordinator.clearSession(sessionId);
+      else h.coordinator.onTurnEvent(sessionId, terminal, terminal === 'error' ? 'retry failed' : undefined);
+      return sendSuccess();
+    });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.supersedeRetriedUserTurn).toHaveBeenCalledTimes(terminal === 'clear' ? 0 : 1);
+    if (terminal !== 'clear') {
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledWith(sid, {
+        supersededUserClientId: 'original',
+        retryUserClientId: h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.clientId,
+      });
+    }
+  });
+
   it('zero-progress retry supersedes the failed user row once the clone is dispatched', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-basic';
@@ -7173,6 +7221,28 @@ describe('AgentInputCoordinator send transaction', () => {
       supersededUserClientId: 'q-first',
       retryUserClientId: persist?.clientId,
     });
+  });
+
+  it.each([false, true])('keeps the peer inbox claim across retries with assistant progress %s', async progress => {
+    const h = createHarness();
+    const sid = 'peer-inbox-retry';
+    const messageId = '20000000-0000-4000-8000-000000000001';
+    const clientId = `peer-inbox:${messageId}:2`;
+    h.setHasAssistantProgressAfter(async () => progress);
+    h.coordinator.enqueue(sid, makeItem(clientId, 'inbox message', { peerInbox: { messageId } }));
+    await flush();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+      await flush();
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attempt + 2);
+      const send = h.sendToAgent.mock.lastCall?.[3];
+      expect(send?.persistUserMessage?.clientId).not.toBe(clientId);
+      expect(send?.peerInbox).toEqual({ messageId, claimClientId: clientId });
+    }
   });
 
   it('continue-prompt retry (turn made progress) never supersedes the original row', async () => {
@@ -9717,7 +9787,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
   });
 
-  it.each(['auto-bridge', 'lead', 'session', 'effort', 'hold'] as const)('stops a mixed Worker report batch at %s', async boundary => {
+  it.each(['auto-bridge', 'lead', 'session', 'effort'] as const)('stops a mixed Worker report batch at %s', async boundary => {
     const h = createHarness();
     const sid = `mixed-worker-boundary-${boundary}`;
     const dispatched = trackDispatches(h);
@@ -9729,14 +9799,31 @@ describe('AgentInputCoordinator send transaction', () => {
     if (boundary === 'lead') c.persistedContent = JSON.stringify({ orcaSource: 'lead', content: 'three' });
     if (boundary === 'session') c.origin = { kind: 'session', senderSessionId: 'A-session', displayText: 'three' };
     if (boundary === 'effort') c.effort = 'high';
-    if (boundary === 'hold') c.held = true;
     for (const row of [a, b, c, makeWorkerReportBatchItem('d', 'four', 'C')]) h.coordinator.enqueue(sid, row);
-    if (boundary === 'hold') h.coordinator.hold(sid, 'c');
     finishTurn(h, sid);
     await dispatched.next('b');
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b']);
     expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c', 'd']);
+  });
+
+  it('batches Worker reports around a paused report and leaves it queued', async () => {
+    const h = createHarness();
+    const sid = 'mixed-worker-paused-report';
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    for (const row of [
+      makeWorkerReportBatchItem('a', 'one', 'A'),
+      makeWorkerReportBatchItem('b', 'two', 'B'),
+      makeWorkerReportBatchItem('c', 'three', 'A'),
+      makeWorkerReportBatchItem('d', 'four', 'C'),
+    ]) h.coordinator.enqueue(sid, row);
+    h.coordinator.hold(sid, 'c');
+    finishTurn(h, sid);
+    await dispatched.next('b');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b', 'd']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c']);
   });
 
   it.each([
@@ -15489,7 +15576,7 @@ describe('AgentInputCoordinator queue mutations', () => {
     expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-4', 'q-3']);
   });
 
-  it('rejects an anchored move that a newly held row now blocks instead of clamping it beside the hold', async () => {
+  it('keeps anchored moves working across a paused row', async () => {
     const h = createHarness();
     const sid = 'move-anchor-hold';
     h.coordinator.enqueue(sid, makeItem('q-1', 'running'));
@@ -15500,14 +15587,12 @@ describe('AgentInputCoordinator queue mutations', () => {
     const ids = () => latestProjection(h.projections).pendingQueue.map((q) => q.clientId);
     expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
 
-    expect(() => h.coordinator.move(sid, 'q-2', 4, { afterClientId: 'q-5' }))
-      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
-    expect(() => h.coordinator.move(sid, 'q-5', 0, { beforeClientId: 'q-2' }))
-      .toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
-    expect(ids()).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
-
-    h.coordinator.move(sid, 'q-2', 4);
-    expect(ids()).toEqual(['q-3', 'q-2', 'q-4', 'q-5']);
+    h.coordinator.move(sid, 'q-2', 4, { afterClientId: 'q-5' });
+    expect(ids()).toEqual(['q-3', 'q-4', 'q-5', 'q-2']);
+    h.coordinator.move(sid, 'q-5', 0, { beforeClientId: 'q-3' });
+    expect(ids()).toEqual(['q-5', 'q-3', 'q-4', 'q-2']);
+    expect(latestProjection(h.projections).pendingQueue.filter((q) => q.held === true).map((q) => q.clientId))
+      .toEqual(['q-4']);
   });
 
   it('updates pending row text and clears stale quote metadata before acceptance', async () => {
@@ -16924,6 +17009,39 @@ describe('AgentInputCoordinator 意识拦截钩(订阅槽①,will-user-message)'
 describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => {
   const schedulerOrigin = (scheduleId: string) =>
     ({ kind: 'scheduler', scheduleId, scheduleName: `任务 ${scheduleId}` }) as const;
+
+  it('keeps a delegated first input visible to admission while queued or screened and releases it when blocked', async () => {
+    const h = createHarness();
+    let screening = false;
+    const finish = Promise.withResolvers<void>();
+    const sessionId = 'new-handoff-task';
+    h.setScreenUserMessage(async (id) => {
+      if (id !== sessionId) return { action: 'allow' };
+      screening = true;
+      await finish.promise;
+      return { action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' };
+    });
+    h.coordinator.setInteractionLock('existing-task', 'test-hold', true);
+    h.coordinator.enqueue('existing-task', makeItem('existing-input', 'ordinary message'));
+    h.coordinator.setInteractionLock(sessionId, 'worktree-provisioning', true);
+    h.coordinator.enqueue(sessionId, makeItem('first-input', 'delegated work'), {
+      handoffFirstInput: true,
+      deferDrain: true,
+    });
+    try {
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([]);
+      h.coordinator.setInteractionLock(sessionId, 'worktree-provisioning', false);
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([sessionId]);
+      h.coordinator.wakeSession(sessionId, 'test');
+      await vi.waitFor(() => expect(screening).toBe(true));
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([sessionId]);
+    } finally {
+      finish.resolve();
+    }
+    await vi.waitFor(() => {
+      expect([...h.coordinator.listSessionsPreparingHandoffFirstInput()]).toEqual([]);
+    });
+  });
 
   it('hasQueuedItemWhere 同时覆盖 pending 行与派发中的 activeTurn 项', async () => {
     const h = createHarness();
@@ -19533,6 +19651,42 @@ describe('Orca report durable recovery', () => {
       } finally { vi.useRealTimers(); }
     },
   );
+
+  it.each(['enabled', 'disabled'] as const)('respects smart routing for a terminal ACP source notice (%s)', async policy => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const { modelGroupInputs, runtimeFallback } = wireHostReportRecovery(h);
+      runtimeFallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } });
+      const item = makeItem('original', 'check the draft');
+      item.createOpts.agentKind = 'acp';
+      item.createOpts.providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+      modelGroupInputs.set(item.createOpts, policy);
+      h.coordinator.enqueue('task', item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setRunning(false);
+      const message = 'The current model source is unavailable.';
+      h.coordinator.onTurnEvent('task', 'error', message, { reason: 'provider_auth_or_access' });
+      expect(h.coordinator.isAutoResumePending('task')).toBe(policy === 'enabled');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flush();
+      if (policy === 'disabled') {
+        expect(runtimeFallback).not.toHaveBeenCalled();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection('task').error).toBe(message);
+      } else {
+        expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith('task', 1, expect.any(Number), true, expect.any(Function),
+          expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'check the draft' });
+        expect(h.sendToAgent.mock.calls[0][3].persistUserMessage?.clientId).toBe('original');
+        const replay = h.sendToAgent.mock.calls[1][3].persistUserMessage;
+        expect(replay).toMatchObject({ autoResume: true, automaticReplaySourceClientId: 'original' });
+        expect(replay?.clientId).not.toBe('original');
+      }
+    } finally { vi.useRealTimers(); }
+  });
 
   it('auto-switches a direct Worker assignment bound to smart routing and supports provider-group failover', async () => {
     vi.useFakeTimers();
@@ -25267,7 +25421,7 @@ describe('remote-exec background wakeup lifecycle in coordinator', () => {
   });
 });
 
-describe('queue message hold (stop point)', () => {
+describe('queue message hold (single message)', () => {
   const heldIds = (h: ReturnType<typeof createHarness>, sid: string) =>
     h.coordinator
       .getProjection(sid)
@@ -25293,27 +25447,42 @@ describe('queue message hold (stop point)', () => {
     h.coordinator.wakeSession(sid, 'turn-done');
   }
 
-  it('keeps exactly one stop point and clears the previous one', async () => {
+  it('pauses several messages independently and marks the projection as per-message', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
 
     h.coordinator.hold(sid, 'b');
     expect(heldIds(h, sid)).toEqual(['b']);
     h.coordinator.hold(sid, 'c');
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(heldIds(h, sid)).toEqual(['b', 'c']);
     expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
+    expect(h.coordinator.getProjection(sid).queueHoldPerMessage).toBe(true);
   });
 
-  it('clamps or rejects a reorder that would cross the stop point', async () => {
+  it('moves rows freely around a paused message and keeps it paused', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'held', 'after']);
     h.coordinator.hold(sid, 'held');
 
     h.coordinator.move(sid, 'a', 4);
-    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
-    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(queuedIds(h, sid)).toEqual(['b', 'held', 'after', 'a']);
 
-    h.coordinator.move(sid, 'after', 0);
-    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
+    h.coordinator.move(sid, 'held', 0);
+    expect(queuedIds(h, sid)).toEqual(['held', 'b', 'after', 'a']);
     expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  it('sends the new first unpaused message when a reorder changes it behind a paused head', async () => {
+    const { h, sid } = await withQueued(['held', 'editing', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.coordinator.setEditLock(sid, 'editing', true);
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.move(sid, 'next', 1);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h, sid)).toEqual(['held', 'editing']);
   });
 
   it('keeps an automatic report delivery credential across hold and release', async () => {
@@ -25340,7 +25509,7 @@ describe('queue message hold (stop point)', () => {
     expect(released).not.toHaveProperty('orcaReportDeliveryFence');
   });
 
-  it('does not coalesce a stop point into the head auto-bridge batch', async () => {
+  it('does not coalesce a paused message into the head auto-bridge batch', async () => {
     const h = createHarness();
     const sid = 'hold-batch';
     await h.coordinator.ensureQueueRestored(sid);
@@ -25365,7 +25534,7 @@ describe('queue message hold (stop point)', () => {
     expect(heldIds(h, sid)).toEqual(['b']);
   });
 
-  it('keeps every message after the stop point out of the queue note', async () => {
+  it('sends the other collaboration messages and leaves only the paused one queued', async () => {
     const h = createHarness();
     const sid = 'hold-note';
     await h.coordinator.ensureQueueRestored(sid);
@@ -25387,8 +25556,8 @@ describe('queue message hold (stop point)', () => {
     const sentText = String((h.sendToAgent.mock.calls[0]![1] as { content?: unknown }).content ?? '');
     expect(sentText).toContain('来自 Worker 的第一条');
     expect(sentText).not.toContain('来自 Worker 的第二条');
-    expect(sentText).not.toContain('来自 Worker 的第三条');
-    expect(queuedIds(h, sid)).toEqual(['b', 'c']);
+    expect(sentText).toContain('来自 Worker 的第三条');
+    expect(queuedIds(h, sid)).toEqual(['b']);
     expect(heldIds(h, sid)).toEqual(['b']);
   });
 
@@ -25403,37 +25572,50 @@ describe('queue message hold (stop point)', () => {
     expect(heldIds(h, sid)).toEqual(['b']);
   });
 
-  it('stops dispatch at the stop point and resumes the head on release', async () => {
+  it('sends the messages behind a paused head and resumes the paused one on release', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
 
     finishTurn(h, sid);
     await flush();
-    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('b');
+    expect(queuedIds(h, sid)).toEqual(['a']);
 
-    h.coordinator.releaseHold(sid);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledOnce();
-    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
-    expect(queuedIds(h, sid)).toEqual(['b']);
+
+    h.coordinator.releaseHold(sid, 'a');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+    expect(queuedIds(h, sid)).toEqual([]);
   });
 
-  it('dispatches the freed rows when the stop point moves further back', async () => {
+  it('resumes only the named message and keeps other paused messages waiting', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     h.coordinator.hold(sid, 'a');
+    h.coordinator.hold(sid, 'b');
+    h.coordinator.hold(sid, 'c');
     finishTurn(h, sid);
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
 
-    h.coordinator.hold(sid, 'c');
+    h.coordinator.releaseHold(sid, 'c');
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledOnce();
-    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('c');
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a', 'b']);
+
+    h.coordinator.releaseHold(sid);
+    expect(heldIds(h, sid)).toEqual([]);
   });
 
-  it('still dispatches the head when the stop point sits behind it', async () => {
+  it('still dispatches the head when a later message is paused', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'b');
 
@@ -25446,26 +25628,26 @@ describe('queue message hold (stop point)', () => {
     expect(heldIds(h, sid)).toEqual(['b']);
   });
 
-  it('holds a queued compact request behind the stop point', async () => {
+  it('runs a queued compact request without waiting for a paused message', async () => {
     const { h, sid } = await withQueued(['a']);
     h.coordinator.hold(sid, 'a');
 
     await h.coordinator.compact(sid, makeItem('q-compact', 'ignored').createOpts);
     finishTurn(h, sid);
     await flush();
-    expect(h.sendToAgent).not.toHaveBeenCalled();
 
-    h.coordinator.releaseHold(sid);
-    await flush();
-    expect(h.sendToAgent.mock.calls[0]![1]).toEqual({ type: 'user', content: 'message a' });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![1]).toEqual({ type: 'user', content: '/compact' });
+    expect(queuedIds(h, sid)).toEqual(['a']);
+    expect(heldIds(h, sid)).toEqual(['a']);
   });
 
-  it('moves the stop point to the next row when the held row is removed', async () => {
+  it('drops the pause with a removed message instead of passing it on', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     h.coordinator.hold(sid, 'b');
 
     h.coordinator.remove(sid, 'b');
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(heldIds(h, sid)).toEqual([]);
 
     finishTurn(h, sid);
     await flush();
@@ -25474,7 +25656,7 @@ describe('queue message hold (stop point)', () => {
     expect(queuedIds(h, sid)).toEqual(['c']);
   });
 
-  it('clears the stop point with the queue and lets later messages run', async () => {
+  it('clears the pause with the queue and lets later messages run', async () => {
     const { h, sid } = await withQueued(['a']);
     h.coordinator.hold(sid, 'a');
 
@@ -25488,7 +25670,7 @@ describe('queue message hold (stop point)', () => {
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('later');
   });
 
-  it('keeps the stop point across Stop that preserves the queue', async () => {
+  it('keeps a paused message paused across Stop that preserves the queue', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
 
@@ -25496,6 +25678,44 @@ describe('queue message hold (stop point)', () => {
 
     expect(heldIds(h, sid)).toEqual(['a']);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it.each([false, true])('dispatches a paused unsent input once on explicit retry (restart=%s)', async (restart) => {
+    const harness = createHarness();
+    const sid = 'paused-unsent-retry';
+    await harness.coordinator.ensureQueueRestored(sid);
+    harness.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'before dispatch'));
+    harness.coordinator.enqueue(sid, makeItem('failed', 'first'));
+    await flush();
+    harness.coordinator.hold(sid, 'failed');
+    expect(heldIds(harness, sid)).toEqual(['failed']);
+    harness.coordinator.enqueue(sid, makeItem('later', 'second'));
+    await flush();
+    harness.coordinator.enqueue(sid, makeItem('other', 'keep paused'));
+    harness.coordinator.hold(sid, 'other');
+    harness.setRunning(false);
+    harness.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    const current = restart ? createHarness() : harness;
+    if (restart) {
+      const snapshot = structuredClone(harness.persistQueueSnapshot.mock.calls.at(-1)![1]);
+      current.setLoadQueueSnapshot(async () => snapshot);
+      await current.coordinator.ensureQueueRestored(sid);
+      expect(current.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+      await flush();
+      expect(current.sendToAgent).not.toHaveBeenCalled();
+    }
+    const generation = current.coordinator.getProjection(sid).unsentInputs![0]!.generation;
+    const retry = { clientId: 'failed', action: 'retry' as const, generation };
+    await Promise.all([
+      current.coordinator.mutateUnsentInput(sid, retry),
+      current.coordinator.mutateUnsentInput(sid, retry),
+    ]);
+    await flush();
+    const attempts = current.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId);
+    expect(attempts).toEqual(restart ? ['failed'] : ['failed', 'later', 'failed']);
+    expect(queuedIds(current, sid)).toEqual(['other']);
+    expect(heldIds(current, sid)).toEqual(['other']);
   });
 
   it('keeps queue-head recovery intact across hold and release', async () => {
@@ -25524,7 +25744,292 @@ describe('queue message hold (stop point)', () => {
     expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
   });
 
-  it('keeps the stop point behind a reserved head insertion', async () => {
+  it('reports and retries a failed message that sits behind a paused one', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'a');
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'private fixture path'));
+
+    finishTurn(h, sid);
+    await flush();
+
+    h.coordinator.move(sid, 'a', 0);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      recovery: { kind: 'queue-head', clientId: 'b' },
+      errorRetryText: 'message b',
+    });
+    expect(h.coordinator.getQueueBlock(sid)).toMatchObject({ code: 'WORKDIR_MISSING', queuedMessageId: 'b' });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('resumes an automatic account wait for a message behind a paused one', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    vi.useFakeTimers();
+    try {
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.coordinator.move(sid, 'a', 0);
+      expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+      expect(heldIds(h, sid)).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a displaced account retry wait when releasing a paused message ahead of it', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    vi.useFakeTimers();
+    try {
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.coordinator.move(sid, 'a', 0);
+      expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'b',
+      });
+
+      h.coordinator.releaseHold(sid, 'a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.sendToAgent.mock.calls[2]![3].persistUserMessage?.clientId).toBe('b');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a displaced account retry wait when pausing the waiting dispatch head', async () => {
+    vi.useFakeTimers();
+    try {
+      const { h, sid } = await withQueued(['a', 'b']);
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'a',
+      });
+
+      h.coordinator.hold(sid, 'a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+      expect(heldIds(h, sid)).toEqual(['a']);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      const single = createHarness();
+      const singleSid = 'hold-single-account-wait';
+      single.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+      single.coordinator.enqueue(singleSid, makeItem('only', 'only'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(single.coordinator.getProjection(singleSid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'only',
+      });
+
+      single.coordinator.hold(singleSid, 'only');
+      expect(single.coordinator.getProjection(singleSid).recovery).toBeNull();
+      expect(single.coordinator.getProjection(singleSid).error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(single.sendToAgent).toHaveBeenCalledOnce();
+
+      single.coordinator.releaseHold(singleSid, 'only');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(single.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(single.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('only');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a displaced credential switch wait on hold and releaseHold', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'hold-credential-switch-wait';
+      h.sendToAgent
+        .mockResolvedValueOnce(
+          hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+            busySessionIds: ['other-session'],
+          }),
+        )
+        .mockResolvedValueOnce({ kind: 'session-dispatch', source: 'test', dispatched: true });
+
+      h.coordinator.enqueue(sid, makeItem('a', 'first'));
+      await vi.advanceTimersByTimeAsync(0);
+      h.coordinator.enqueue(sid, makeItem('b', 'second'));
+      expect(h.coordinator.getProjection(sid).credentialSwitchWait?.clientId).toBe('a');
+
+      h.coordinator.hold(sid, 'a');
+      expect(h.coordinator.getProjection(sid).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+
+      const h2 = createHarness();
+      const sid2 = 'release-credential-switch-wait';
+      h2.setRunning(true);
+      h2.coordinator.enqueue(sid2, makeItem('a', 'first'));
+      h2.coordinator.enqueue(sid2, makeItem('b', 'second'));
+      h2.coordinator.hold(sid2, 'a');
+      h2.sendToAgent
+        .mockResolvedValueOnce(
+          hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+            busySessionIds: ['other-session'],
+          }),
+        )
+        .mockResolvedValueOnce({ kind: 'session-dispatch', source: 'test', dispatched: true });
+      h2.setRunning(false);
+      h2.coordinator.wakeSession(sid2, 'idle');
+      await vi.advanceTimersByTimeAsync(0);
+      h2.coordinator.move(sid2, 'a', 0);
+      expect(queuedIds(h2, sid2)).toEqual(['a', 'b']);
+      expect(h2.coordinator.getProjection(sid2).credentialSwitchWait?.clientId).toBe('b');
+
+      h2.coordinator.releaseHold(sid2, 'a');
+      expect(h2.coordinator.getProjection(sid2).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h2.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h2.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+
+      const h3 = createHarness();
+      const sid3 = 'hold-only-credential-switch-wait';
+      h3.sendToAgent.mockResolvedValueOnce(
+        hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+          busySessionIds: ['other-session'],
+        }),
+      );
+      h3.coordinator.enqueue(sid3, makeItem('only', 'only'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h3.coordinator.getProjection(sid3).credentialSwitchWait?.clientId).toBe('only');
+
+      h3.coordinator.hold(sid3, 'only');
+      expect(h3.coordinator.getProjection(sid3).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h3.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents held queue-head usage waits from auto-dispatching another message and supersedes manual retry if held during beforeMutation', async () => {
+    const h = createHarness();
+    const sid = 'hold-usage-wait-no-wrong-dispatch';
+    const snapshotItem = makeItem('b', 'quota message');
+    const restoredToken = h.coordinator.restoreUsageLimitRecovery(
+      sid,
+      {
+        kind: 'queue-head',
+        item: snapshotItem,
+        error: 'SUBSCRIPTION_ACCOUNT_LIMITED: wait',
+      },
+      0,
+    );
+    expect(restoredToken).not.toBeNull();
+    expect(h.coordinator.armUsageLimitWait(sid, restoredToken!, 9_000_000)).toBe(true);
+    h.coordinator.enqueue(sid, makeItem('c', 'follower', { origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Check' } }));
+
+    h.coordinator.hold(sid, 'b');
+    expect(h.coordinator.getProjection(sid).errorRetryText).toBeNull();
+    expect(
+      await h.coordinator.continueAfterUsageLimitReset(sid, restoredToken!, {
+        reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 0,
+      }),
+    ).toBe('no-progress');
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const manual = createHarness();
+    const manualSid = 'hold-during-manual-retry-before-mutation';
+    manual.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'failed head'));
+    manual.coordinator.enqueue(manualSid, makeItem('only', 'only'));
+    await flush();
+    expect(manual.coordinator.getProjection(manualSid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'only',
+    });
+
+    const result = await manual.coordinator.retryLastErrorWithOutcome(manualSid, undefined, undefined, {
+      beforeMutation: async () => {
+        manual.coordinator.hold(manualSid, 'only');
+      },
+    });
+    expect(result.outcome).toBe('superseded');
+    expect(manual.coordinator.getProjection(manualSid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'only',
+    });
+    expect(manual.sendToAgent).toHaveBeenCalledOnce();
+
+    const remoteRead = createHarness();
+    const remoteReadSid = 'discard-held-remote-read-continuation';
+    const continuationItem = makeItem('remote-cont', 'continue');
+    const netToken = remoteRead.coordinator.restoreNetworkRecovery(
+      remoteReadSid,
+      {
+        kind: 'queue-head',
+        item: continuationItem,
+        error: 'network lost',
+      },
+      0,
+    );
+    expect(netToken).not.toBeNull();
+    remoteRead.coordinator.hold(remoteReadSid, 'remote-cont');
+    remoteRead.coordinator.discardRemoteReadRecovery(remoteReadSid, netToken!, true);
+    expect(remoteRead.coordinator.getProjection(remoteReadSid).pendingQueue).toEqual([]);
+    expect(remoteRead.coordinator.getProjection(remoteReadSid).recovery).toBeNull();
+  });
+
+  it('keeps a paused message paused behind a reserved head insertion', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
 
@@ -25559,7 +26064,7 @@ describe('queue message hold (stop point)', () => {
     );
   });
 
-  it('does not recreate untouched rows when a stop point moves', async () => {
+  it('does not recreate untouched rows when a message is paused', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     const rowsBefore = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
 
@@ -25571,19 +26076,19 @@ describe('queue message hold (stop point)', () => {
     expect(rowsAfter[1]).toBe(rowsBefore[1]);
   });
 
-  it('moves the stop point without recreating the adopting row', async () => {
+  it('leaves the next row untouched when a paused message is removed', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     h.coordinator.hold(sid, 'a');
-    const adoptingRow = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[1]!;
+    const nextRow = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[1]!;
 
     h.coordinator.remove(sid, 'a');
 
-    const adopted = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
-    expect(adopted).toBe(adoptingRow);
-    expect(adopted.held).toBe(true);
+    const head = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(head).toBe(nextRow);
+    expect(head.held).toBeUndefined();
   });
 
-  it('keeps the stop point behind a UI continue inserted at the head', async () => {
+  it('keeps a paused message paused behind a UI continue inserted at the head', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
 
@@ -25595,7 +26100,7 @@ describe('queue message hold (stop point)', () => {
     expect(heldIds(h, sid)).toEqual(['a']);
   });
 
-  it('never steers a queued row that is already the stop point', async () => {
+  it('never steers a queued row that is paused', async () => {
     const h = createHarness();
     const sid = 'hold-steer-held';
     h.setRunning(true);
@@ -25650,7 +26155,7 @@ describe('queue message hold (stop point)', () => {
     expect(rejected).toBe(true);
   });
 
-  it('ignores a forged stop point that arrives with enqueued input', async () => {
+  it('ignores a forged pause that arrives with enqueued input', async () => {
     const h = createHarness();
     const sid = 'hold-forged-enqueue';
     await h.coordinator.ensureQueueRestored(sid);
@@ -25665,7 +26170,7 @@ describe('queue message hold (stop point)', () => {
     ).toBe(false);
   });
 
-  it('keeps a host-owned stop point through an edit and drops a forged one', async () => {
+  it('keeps a host-owned pause through an edit and drops a forged one', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
     const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
@@ -25684,7 +26189,7 @@ describe('queue message hold (stop point)', () => {
     ).toEqual(['a']);
   });
 
-  it('restores a cold queue before writing the stop point', async () => {
+  it('restores a cold queue before pausing a message and keeps restored pauses', async () => {
     const h = createHarness();
     const sid = 'hold-cold-restore';
     h.setLoadQueueSnapshot(async () => [
@@ -25694,10 +26199,10 @@ describe('queue message hold (stop point)', () => {
     const projection = await applyQueueHold(h.coordinator, sid, 'a');
 
     expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
-    expect(heldIds(h, sid)).toEqual(['a']);
+    expect(heldIds(h, sid)).toEqual(['a', 'b']);
   });
 
-  it('refuses a merge that would swallow the stop point', async () => {
+  it('refuses a merge that would swallow a paused message', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     h.coordinator.hold(sid, 'b');
 
@@ -25713,11 +26218,13 @@ describe('queue message hold (stop point)', () => {
     expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
 
     h.coordinator.hold(sid, 'c');
+    expect(merge(['a', 'b'])).toBe(false);
+    h.coordinator.releaseHold(sid, 'b');
     expect(merge(['a', 'b'])).toBe(true);
     expect(heldIds(h, sid)).toEqual(['c']);
   });
 
-  it('never leaves the stop point on an answered async question', async () => {
+  it('never pauses an answered async question', async () => {
     const h = createHarness();
     const sid = 'hold-async-tail';
     h.setRunning(true);
@@ -25736,7 +26243,7 @@ describe('queue message hold (stop point)', () => {
     expect(hasHold()).toBe(false);
   });
 
-  it('moves the stop point past a hidden answer to the next visible message', async () => {
+  it('does not hand a removed pause to the message behind a hidden answer', async () => {
     const h = createHarness();
     const sid = 'hold-async-middle';
     h.setRunning(true);
@@ -25747,11 +26254,11 @@ describe('queue message hold (stop point)', () => {
     await flush();
     h.coordinator.hold(sid, 'a');
     h.coordinator.remove(sid, 'a');
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(heldIds(h, sid)).toEqual([]);
     expect(queuedIds(h, sid)).toEqual(['question-reply:answered:q1', 'c']);
   });
 
-  it('never leaves the stop point on a hidden background wakeup row', async () => {
+  it('never pauses a hidden background wakeup row', async () => {
     const h = createHarness();
     const sid = 'hold-wakeup-hidden';
     h.setRunning(true);
@@ -25768,11 +26275,11 @@ describe('queue message hold (stop point)', () => {
     h.coordinator.hold(sid, 'a');
     expect(hasHold()).toBe(true);
     h.coordinator.remove(sid, 'a');
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(heldIds(h, sid)).toEqual([]);
     expect(queuedIds(h, sid)).toEqual(['remote-exec-bg:job-hold', 'c']);
   });
 
-  it('never hands the stop point to a row that is being steered', async () => {
+  it('does not move a pause onto other rows when its message is removed during a steer', async () => {
     const h = createHarness();
     const sid = 'hold-steer-race';
     h.setRunning(true);
@@ -25793,22 +26300,22 @@ describe('queue message hold (stop point)', () => {
       }),
     ).resolves.toBe('steered');
 
-    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(heldIds(h, sid)).toEqual([]);
   });
 
-  it('retries the freed queue after the stop point itself is moved back', async () => {
+  it('keeps a paused message paused after moving it and sends the new head', async () => {
     const { h, sid } = await withQueued(['a', 'b', 'c']);
     h.coordinator.hold(sid, 'a');
+
+    h.coordinator.move(sid, 'a', 2);
+    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'c']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+
     finishTurn(h, sid);
     await flush();
-    expect(h.sendToAgent).not.toHaveBeenCalled();
-
-    h.coordinator.move(sid, 'a', 3);
-    await flush();
-
-    expect(heldIds(h, sid)).toEqual(['a']);
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('b');
+    expect(queuedIds(h, sid)).toEqual(['a', 'c']);
   });
 
   it('dispatches a direct composer steer ahead of a Stop-paused queue without unpausing remaining rows', async () => {
@@ -25929,8 +26436,8 @@ describe('queue message hold (stop point)', () => {
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 
-  it('dispatches a direct composer steer ahead of a held queue head while keeping the stop point intact', async () => {
-    const { h, sid } = await withQueued(['a', 'b']);
+  it('dispatches a direct composer steer while a paused message keeps waiting', async () => {
+    const { h, sid } = await withQueued(['a']);
     h.coordinator.hold(sid, 'a');
     finishTurn(h, sid);
     await flush();
@@ -25943,13 +26450,13 @@ describe('queue message hold (stop point)', () => {
 
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('urgent-held');
-    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(queuedIds(h, sid)).toEqual(['a']);
     expect(heldIds(h, sid)).toEqual(['a']);
 
     finishTurn(h, sid);
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledOnce();
-    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(queuedIds(h, sid)).toEqual(['a']);
     expect(heldIds(h, sid)).toEqual(['a']);
   });
 
