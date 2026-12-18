@@ -478,7 +478,7 @@ export function providerRoutingForModel(
 
   const inherited = { ...routing };
   delete inherited.requestPath;
-  if (agent === 'codex' && provider.source === 'user'
+  if (agent === 'codex' && isCustomRoutedProvider(provider)
     && modelRoute?.wireProtocol === 'openai-responses'
     && routing.authStrategy !== 'oauth-passthrough'
     && inherited.supportsResponsesCustomTools === undefined) {
@@ -540,12 +540,17 @@ export function getProviderRoutingDescriptor(
   providerId: string | null | undefined,
   agent: AgentKind,
   wireModel?: string,
+  sessionId?: string,
 ): RoutingDescriptor | null {
   const id = providerId?.trim();
   if (!id || isProviderRouteMutationInProgress(id)) return null;
   if (id === 'xd' && !getAppCapabilities().canUseCindyGateway) return null;
   const provider = getActiveCatalog().providers.find((candidate) => candidate.id === id);
-  const routing = provider ? providerRoutingForModel(provider, agent, wireModel) : null;
+  const routing = provider
+    ? (sessionId
+      ? sessionProviderRoutingForModel(sessionId, provider, agent, wireModel)
+      : providerRoutingForModel(provider, agent, wireModel))
+    : null;
   if (!routing || !routingServesWireModel(routing, wireModel)) return null;
   return routing;
 }

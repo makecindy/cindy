@@ -68,7 +68,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
     routing[agent] = {
       upstream: agent === 'codex' ? `${inferenceBase}/v1` : inferenceBase,
       authStrategy: 'api-key-header',
-      ...(agent === 'codex' ? { forceCindyCodexOriginator: true } : {}),
+      ...(agent === 'codex' ? { forceCindyCodexOriginator: true, supportsResponsesCustomTools: false } : {}),
       wireProtocol: agent === 'claude-code' ? 'anthropic-messages' : 'openai-responses',
       ...(agent === 'codex' && provider.imageBinding
         ? {

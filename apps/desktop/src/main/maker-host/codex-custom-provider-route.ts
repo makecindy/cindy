@@ -139,6 +139,13 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
         if (!model.route) return [model.id, { ...frozenRouting }];
         const inherited = { ...frozenRouting };
         delete inherited.requestPath;
+        if (
+          model.route.wireProtocol === 'openai-responses'
+          && frozenRouting.authStrategy !== 'oauth-passthrough'
+          && inherited.supportsResponsesCustomTools === undefined
+        ) {
+          inherited.supportsResponsesCustomTools = false;
+        }
         return [
           model.id,
           {

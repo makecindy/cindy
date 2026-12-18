@@ -297,3 +297,27 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   expect(priceOf(free.id)).toEqual({ kind: 'free' });
   expect(priceOf(unknown.id)).toBeNull();
 });
+
+it('marks BYOK Codex Responses routing as not supporting native custom tools', () => {
+  const provider = buildByokProvider({
+    provider: {
+      id: 'byok-codex',
+      name: 'Enterprise Codex',
+      connectionRevision: 1,
+      models: [{
+        ...chatModel,
+        id: 'byok-codex/sensenova-6.9-flash',
+        agents: ['codex', 'claude-code', 'pi'],
+        perAgent: {
+          codex: { wireProtocol: 'openai-responses' },
+          'claude-code': { wireProtocol: 'anthropic-messages' },
+          pi: { wireProtocol: 'openai-responses' },
+        },
+      }],
+    },
+    credential: { ...credential, providerId: 'byok-codex' },
+  });
+  expect(provider.routing.codex?.supportsResponsesCustomTools).toBe(false);
+  expect(provider.routing['claude-code']?.supportsResponsesCustomTools).toBeUndefined();
+  expect(provider.routing.pi?.supportsResponsesCustomTools).toBeUndefined();
+});
