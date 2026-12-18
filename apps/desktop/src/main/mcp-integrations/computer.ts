@@ -2634,6 +2634,19 @@ async function callCuaMcpTool(
   return parsed;
 }
 
+function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unknown>): boolean {
+  if (name !== 'hotkey' || !Array.isArray(args.keys)) return isTextEntryStep(name, args);
+  if (isTextEntryStep(name, args)) return true;
+  const modifiers: string[] = [];
+  let key: string | undefined;
+  for (const part of args.keys) {
+    if (typeof part !== 'string') continue;
+    if (/^(ctrl|control|shift|alt|win|windows|cmd|command)$/i.test(part)) modifiers.push(part);
+    else key = part;
+  }
+  return isTextEntryStep('press_key', { key, modifiers });
+}
+
 function windowsInputRefusal(code: keyof typeof SECURE_FIELD_MESSAGES) {
   return {
     ok: false, code, message: SECURE_FIELD_MESSAGES[code],
@@ -2665,7 +2678,7 @@ async function callCuaMcpToolWithTypeTextChunks(
   signal?.throwIfAborted();
   const initialActive = assertActive();
   if (initialActive) await initialActive;
-  const checkFocus = process.platform === 'win32' && isTextEntryStep(name, args)
+  const checkFocus = process.platform === 'win32' && isWindowsTextEntry(name, args)
     && name !== 'set_value' && args.element_token === undefined && args.element_index === undefined;
   let target: { pid: number; windowId: number } | undefined;
   if (checkFocus) {

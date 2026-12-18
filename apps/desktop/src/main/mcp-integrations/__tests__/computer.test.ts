@@ -2360,6 +2360,31 @@ describe('computer mcp integration', () => {
       }
     });
 
+    it('guards printable hotkeys like physical keys while preserving focus navigation', async () => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      const hotkey = async (keys: string[]) => {
+        const result = await server.hostTools.call('hotkey', { ...target, keys });
+        const first = result.content[0];
+        if (first.type !== 'text') throw new Error('Expected a Computer Use result');
+        return JSON.parse(first.text);
+      };
+      try {
+        probe.mockResolvedValue('password');
+        for (const keys of [['shift', '1'], ['a', 'Shift'], ['shift', 'space'], ['ctrl', 'alt', 'q']]) {
+          expect(await hotkey(keys)).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+        }
+        expect(sent()).toHaveLength(0);
+        expect(await hotkey(['shift', 'tab'])).toMatchObject({ ok: true });
+        expect(probe).toHaveBeenCalledTimes(4);
+        probe.mockResolvedValue('ordinary');
+        expect(await hotkey(['shift', '1'])).toMatchObject({ ok: true });
+        expect(probe).toHaveBeenCalledTimes(5);
+        expect(sent().map(call => call.arguments.keys)).toEqual([['shift', 'tab'], ['shift', '1']]);
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
     it('pins a unique window from the driver and refuses an ambiguous or missing recipient', async () => {
       const args = { pid: target.pid, text: 'fixture' };
       const windows = [target, { ...target, window_id: 8 }];
