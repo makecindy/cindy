@@ -1993,6 +1993,26 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
   });
+
+  it('exposes CHANNEL_REPLY_SOURCE_UNAVAILABLE pre-accept failures as a visible queue block', async () => {
+    const h = createHarness(), sid = 'channel-reply-blocked';
+    h.sendToAgent.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE: the original reply destination could not be verified; no fallback message was sent'));
+    h.coordinator.enqueue(sid, makeItem('q-channel-1', 'done receipt', {
+      origin: { kind: 'session', senderSessionId: 'child-1', displayText: 'done receipt' },
+    }));
+    await flush();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-channel-1']);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+    expect(h.coordinator.getQueueBlock(sid)).toMatchObject({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },

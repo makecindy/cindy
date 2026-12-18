@@ -1720,6 +1720,10 @@ export class AgentInputCoordinator {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Model selection failed before dispatch. Select an available model, verify the same message is still first in the queue, then retry. Resume alone will not retry it.' };
     }
+    if (state.error.startsWith('CHANNEL_REPLY_SOURCE_UNAVAILABLE:') && this.undispatchedQueueHeadRecoveries.has(state.recovery)) {
+      return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'The original channel reply destination could not be verified before dispatch. Restore the channel connection or withdraw the blocked message, then retry.' };
+    }
     if (/^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the session route and queue head, then retry or withdraw the blocked message.' };
