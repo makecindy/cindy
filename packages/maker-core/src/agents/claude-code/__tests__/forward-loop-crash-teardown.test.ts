@@ -17,6 +17,8 @@ const sdkMock = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  createSdkMcpServer: (config: unknown) => config,
+  tool: (name: string, description: string, schema: unknown, invoke: () => unknown) => ({ name, description, schema, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
@@ -129,7 +131,7 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-async function startCrashableSession(opts?: { collect?: boolean }) {
+async function startCrashableSession(opts?: { collect?: boolean; snapshot?: boolean }) {
   const configDir = await makeTempDir();
   process.env.CLAUDE_CONFIG_DIR = configDir;
   const workingDir = await makeTempDir();
@@ -156,6 +158,13 @@ async function startCrashableSession(opts?: { collect?: boolean }) {
     model: 'claude-opus-4-6',
     workingDir,
     permissionMode: 'acceptEdits',
+    ...(opts?.snapshot ? {
+      readOnlyTools: true,
+      imProjectQuery: {
+        requested: true,
+        snapshot: { commit: 'a'.repeat(40), read: async () => '', activate: async () => {} },
+      },
+    } : {}),
   });
 
   const events: AgentEvent[] = [];
@@ -167,7 +176,7 @@ async function startCrashableSession(opts?: { collect?: boolean }) {
         }
       })();
 
-  return { agent, handle, stream, fakeQuery, events, collected, logError };
+  return { agent, handle, stream, fakeQuery, events, collected, logError, workingDir };
 }
 
 async function withTimeout(p: Promise<void>, label: string): Promise<void> {
@@ -519,4 +528,63 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     expect(handle.listBackgroundTasks?.()).toBe(emptyA);
     expect(listener).not.toHaveBeenCalled();
   });
+});
+
+it('waits for the observed local Claude process to exit before closing a pending checkout', async () => {
+  const { handle, stream, collected, workingDir } = await startCrashableSession({ snapshot: true });
+  const { options } = sdkMock.query.mock.lastCall![0] as {
+    options: { spawnClaudeCodeProcess: (options: SpawnOptions) => SpawnedProcess };
+  };
+  const earlyChild = options.spawnClaudeCodeProcess({
+    command: process.execPath, args: ['-e', 'process.exit(0)'], cwd: workingDir,
+    env: {}, signal: new AbortController().signal,
+  });
+  await new Promise<void>((resolve) => earlyChild.once('exit', () => resolve()));
+  const child = options.spawnClaudeCodeProcess({
+    command: process.execPath,
+    args: ['-e', 'setInterval(() => {}, 1000)'],
+    cwd: workingDir,
+    env: {},
+    signal: new AbortController().signal,
+  });
+  let didExit = false;
+  const exited = new Promise<void>((resolve) => child.on('exit', () => {
+    didExit = true;
+    resolve();
+  }));
+  // real-wait: keep the real child alive across close until the delayed exit
+  const release = setTimeout(() => child.kill('SIGTERM'), 250);
+  try {
+    await handle.close({ reason: 'navigation' });
+    expect(didExit).toBe(true);
+  } finally {
+    clearTimeout(release);
+    if (!didExit) child.kill('SIGTERM');
+    await exited;
+    stream.end();
+    await collected;
+  }
+});
+
+it('bounds pending checkout close and accepts the late exit before a later close', async () => {
+  const { handle, stream, collected, workingDir } = await startCrashableSession({ snapshot: true });
+  const { options } = sdkMock.query.mock.lastCall![0] as {
+    options: { spawnClaudeCodeProcess: (options: SpawnOptions) => SpawnedProcess };
+  };
+  const spawnOptions: SpawnOptions = {
+    command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: workingDir,
+    env: {}, signal: new AbortController().signal,
+  };
+  const child = options.spawnClaudeCodeProcess(spawnOptions);
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  try {
+    await expect(handle.close({ reason: 'navigation' })).rejects.toThrow('Timed out waiting for the local Claude process to exit');
+    expect(() => options.spawnClaudeCodeProcess(spawnOptions)).toThrow('Claude checkout session is closed');
+  } finally {
+    child.kill('SIGTERM');
+    await exited;
+    stream.end();
+    await collected;
+  }
+  await expect(handle.close({ reason: 'navigation' })).resolves.toBeUndefined();
 });

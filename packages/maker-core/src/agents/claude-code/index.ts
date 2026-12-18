@@ -2973,6 +2973,22 @@ export class ClaudeCodeAgent extends BaseAgent {
     let replayableUserInput: SdkUserInput | null = null;
     let lastSendTitle: string | undefined;
     let closed = false;
+    const waitForCheckoutProcessExit = Boolean(imQuery?.snapshot && !opts.remoteHostId);
+    const checkoutProcessExits = new Set<Promise<void>>();
+    async function waitForLocalCheckoutProcesses(): Promise<void> {
+      if (checkoutProcessExits.size === 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.all(checkoutProcessExits),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for the local Claude process to exit')), 2_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     let activeRemoteQuery: { close: () => Promise<void>; detach?: () => Promise<void> } | null = null;
     const turnState: TurnState = {
       text: '',
@@ -4034,9 +4050,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           env: appliedMidConversationSystemFallback
             ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
             : env,
-          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth
+          ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || waitForCheckoutProcessExit
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
+                  if (waitForCheckoutProcessExit && closed) throw new Error('Claude checkout session is closed');
+                  const checkoutExit = waitForCheckoutProcessExit ? Promise.withResolvers<void>() : undefined;
                   if (hosted && spawnOptions.env.CLAUDE_CONFIG_DIR) {
                     recordHostedClaudeConfigDir(spawnOptions.env.CLAUDE_CONFIG_DIR);
                   }
@@ -4055,18 +4073,24 @@ export class ClaudeCodeAgent extends BaseAgent {
                             : {}),
                         }
                       : {}),
-                    registerProcess: (pid) =>
-                      this.deps.registerLocalAgentProcess?.({
+                    registerProcess: (pid) => {
+                      if (checkoutExit) checkoutProcessExits.add(checkoutExit.promise);
+                      return this.deps.registerLocalAgentProcess?.({
                         pid,
                         kind: 'claude',
                         role: 'task-host',
                         sessionId: opts.sessionId ?? null,
-                      }),
+                      });
+                    },
                     trackDebugFile: process.env.XDT_CC_DEBUG_NET === '1' && ccDebugFile
                       ? () => this.deps.trackCcDebugFile?.(ccDebugFile, opts.sessionId) ?? (() => {})
                       : undefined,
                     onStderr: vo.onStderrLine as ((line: string) => void) | undefined,
                     onExit: (observation) => {
+                      if (checkoutExit) {
+                        checkoutProcessExits.delete(checkoutExit.promise);
+                        checkoutExit.resolve();
+                      }
                       exitDiagnostics.noteExit(turnState.generation, observation);
                       const { pid, exitCode, signal, abortRequested } = observation;
                       const details = {
@@ -6748,7 +6772,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async close() {
-        if (closed) return;
+        if (closed) return waitForLocalCheckoutProcesses();
         runtimeState.settledProxyUsage = undefined;
         resetClaudeGenerationTiming(runtimeState.generation);
         discardActiveContinuation('session_closed');
@@ -6779,6 +6803,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn('remoteQuery.close threw (best-effort)', { error: String(e) });
           }
         }
+        await waitForLocalCheckoutProcesses();
       },
 
       ...(opts.remoteHostId
