@@ -1306,6 +1306,11 @@ interface ElectronAPI {
   };
 
   hostClientMode?: boolean;
+  firstServiceConnection?: boolean;
+  unattendedService?: {
+    readonly active: boolean;
+    openAssistant(): Promise<'opened' | 'unavailable'>;
+  };
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;

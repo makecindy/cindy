@@ -1,6 +1,8 @@
 import './boot-env.js';
 import './boot-settings.js';
-import './boot-cli.js';
+import { unattended } from './boot-cli.js';
+import { serviceStatus } from './unattended/cli.ts';
+import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
@@ -561,7 +563,11 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (command === 'providers') {
+if (command === 'unattended' && unattended) {
+  const status = await serviceStatus(unattended);
+  console.log(JSON.stringify(status, null, 2));
+  if (!status.ready) process.exitCode = 1;
+} else if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
@@ -703,6 +709,7 @@ if (command === 'providers') {
 } else if (command === 'login') {
   try {
     await proxyWarmup;
+    if (unattended) await assertUnattendedDesktopIdle(unattended);
     await runLoginCommand(process.argv.slice(3));
   } catch (error) {
     process.exitCode = reportLoginCommandFailure(error);
@@ -714,6 +721,9 @@ if (command === 'providers') {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
+if (unattended) await assertUnattendedDesktopIdle(unattended);
+if (unattended && !(await readAdoptedSessionState({ userDataDir: profileDir })).authenticated)
+  throw new Error('Sign in to the unattended Host before enabling the service. See cindy-host help unattended.');
 configureUserDataDir(profileDir);
 registerUserDataMarkers(profileDir);
 registerPiUserDataMarkers(profileDir);
@@ -743,7 +753,7 @@ let cutoverSignal: AbortSignal | undefined;
 const isHostProfileHeldSync = (): boolean =>
   cutoverSignal?.aborted === true || queueHeldForDesktop?.() === true || (runtime.state === 'blocked' && runtime.coexistence?.state === 'desktop-running');
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
-  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release).catch((error: unknown) => {
+  process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
     if (exitCode !== undefined) process.exit(exitCode);
     throw error;
@@ -956,7 +966,7 @@ async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
 }
 
 async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
-  if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
+  if (unattended || !isHostRemoteDaemonOptIn() || !deviceLink) return;
   const activeDeviceLink = deviceLink;
   const epoch = daemonEpoch;
   const ownerAtAttach = activeOwner;
@@ -6516,7 +6526,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   if (!address || typeof address === 'string') throw new Error('Host listener address is unavailable');
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
-    if (profileOccupancy.admission) {
+    if (profileOccupancy.admission || unattended) {
       closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
@@ -6595,6 +6605,10 @@ server.listen(PORT, '127.0.0.1', async () => {
     runtime.detail = error instanceof Error ? error.message : String(error);
     runtime.unavailable = classifyHostStartFailure(error);
     console.error('cindy-host initialization failed:', runtime.detail);
+    if (unattended && !shuttingDown && runtime.unavailable === 'HOST_SIGN_IN_SERVICE_UNREACHABLE') {
+      process.exitCode = 1;
+      stop();
+    }
   }).finally(() => {
     startupSettled = true;
     migrationProgress.finish();
