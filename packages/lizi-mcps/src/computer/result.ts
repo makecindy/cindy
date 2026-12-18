@@ -164,6 +164,12 @@ export function refusalAdvice(
   if (code === 'select_menu_would_raise_window') {
     return `Opening this dropdown in the background would raise the window. Choose the option without opening it: set_value({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},value:"<exact option text>"}). If the option texts are unknown, read them with get_window_state first. Do not click the dropdown again.`;
   }
+  if (name === 'zoom' && code === 'screenshot_context_missing') {
+    return 'Read this window with get_window_state and include_screenshot:true before zooming. If a fresh screenshot still fails, use the full screenshot or element tokens instead of repeating zoom.';
+  }
+  if (name === 'set_value' && /No option matching/i.test(message)) {
+    return 'Use the exact option text from the available choices and a current element_token. If the choice is missing, inspect the dropdown with get_window_state instead of guessing more values.';
+  }
   if (name === 'set_value' && /Allow JavaScript from Apple Events/i.test(message)) {
     return `Safari lets set_value choose a web dropdown option only through its "Allow JavaScript from Apple Events" developer setting, which is off. Do not change browser settings yourself, and do not retry set_value. Pick the option in the background by typing its first characters into the closed dropdown, which selects the first option that starts with them: type_text({pid:${String(args.pid)},window_id:${String(args.window_id ?? '…')},${target},text:"<start of the option text>"}), then confirm with observe:{include_screenshot:true}. Clicking an option in the opened menu is refused (the menu is its own window) and arrow keys do not reach it. If typing does not pick it, ask the person to turn that setting on, or to allow foreground clicks.`;
   }
@@ -185,7 +191,7 @@ export function normalizeInputFailureAdvice(name: string, code: string | undefin
   if (code === 'background_unavailable') {
     message = 'Background text input was refused. Stop and report the refusal; do not switch to foreground or shell-simulated input to bypass it. For Electron/browser/web-content fields, use get_window_state to inspect the target; set_value with a fresh element_token is the supported text route when continuing is appropriate. Cindy type_text does not accept x/y.';
   } else if (code === 'type_text_incomplete') {
-    message = 'Text input did not complete; some characters may already have been delivered. Do not resend the text or its suffix, switch delivery modes, or use shell-simulated input. Stop and report the incomplete input. Use get_window_state to inspect the current field before deciding how to continue; a successful observation does not mean the input completed.';
+    message = 'Text input did not complete; some characters may already have been delivered. Do not resend the text or its suffix, switch delivery modes, or use shell-simulated input. Stop and report the incomplete input. Inspect the current field with get_window_state. Check what actually arrived before any further edit, even when the delivered count is zero. Never overwrite the field automatically.';
   } else {
     return data;
   }
