@@ -756,7 +756,7 @@ export interface RolePillDropdownProps {
   activeWorkerCount: number;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  onEditWorker?: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   clearAttentionWhenVisible?: boolean;
   className?: string;
 }
@@ -846,7 +846,7 @@ function WorkerLayoutMenu({
   selectedWorkerId: string | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  onEditWorker?: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
@@ -1132,7 +1132,7 @@ function WorkerTab({
   onOpenChange: (open: boolean) => void;
   onSelect: () => void;
   onArchive: () => void;
-  onEdit?: () => void;
+  onEdit?: (restoreFocus: () => void) => void;
 }) {
   const { t } = useTranslation();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -1339,7 +1339,7 @@ function WorkerTab({
               onClick={() => {
                 focusTrigger();
                 closeDetails();
-                onEdit();
+                onEdit(focusTrigger);
               }}>
               <Pencil size={14} aria-hidden />
             </Button>
@@ -1403,7 +1403,7 @@ function WorkerTabsList({
   selectedWorkerId: string | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
-  onEditWorker?: (workerId: string) => void;
+  onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
   onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
@@ -1550,7 +1550,7 @@ function WorkerTabsList({
                 )}
                 onSelect={() => onSwitchFocus(worker.workerId)}
                 onArchive={() => void requestArchiveWorker(worker)}
-                onEdit={onEditWorker && (() => onEditWorker(worker.workerId))}
+                onEdit={onEditWorker && (restoreFocus => onEditWorker(worker.workerId, restoreFocus))}
               />
             );
           }}

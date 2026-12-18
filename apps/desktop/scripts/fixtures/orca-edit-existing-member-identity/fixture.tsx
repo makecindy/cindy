@@ -44,14 +44,15 @@ const worker: WorkerInfo = {
 };
 
 function Toolbar() {
-  const [editing, setEditing] = useState(false);
+  const [restoreFocus, setRestoreFocus] = useState<(() => void) | undefined>();
   return <main className="min-h-screen bg-content-area p-6 text-foreground">
     <div className="flex w-full max-w-[480px] items-center rounded-lg border border-[var(--border-default)] p-2">
       <WorkerListToolbar worker={worker} workers={[worker]} selectedWorkerId={worker.workerId} activeWorkerCount={1}
         softLimit={6} hardLimit={8} onOpenCreate={() => {}} onSwitchFocus={() => {}} onArchiveWorker={() => {}}
-        onEditWorker={() => setEditing(true)} />
+        onEditWorker={(_, restore) => setRestoreFocus(() => restore)} />
     </div>
-    <EditWorkerPopover open={editing} worker={worker} onClose={() => setEditing(false)} onSave={async () => true} />
+    <EditWorkerPopover open={!!restoreFocus} worker={worker} restoreFocus={restoreFocus}
+      onClose={() => setRestoreFocus(undefined)} onSave={async () => true} />
   </main>;
 }
 

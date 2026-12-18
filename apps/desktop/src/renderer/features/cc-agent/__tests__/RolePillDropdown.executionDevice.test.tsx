@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
+import { EditWorkerPopover } from '../EditWorkerPopover';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
@@ -421,11 +423,61 @@ describe('RolePillDropdown worker on another computer', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     hover();
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' }));
-    expect(onEdit).toHaveBeenCalledWith(member.workerId);
+    expect(onEdit).toHaveBeenCalledWith(member.workerId, expect.any(Function));
     expect(screen.queryByRole('dialog')).toBeNull();
     view.rerender(toolbar(false));
     hover();
     expect(screen.queryByRole('button', { name: 'orca.rolePill.editWorkerAria' })).toBeNull();
+  });
+
+  it('restores the pencil opener after closing in a hidden window without an animation event', async () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+      const style = getComputedStyle(element, pseudoElement);
+      if (element.matches('.modal-scrim, .modal-panel')) {
+        Object.defineProperty(style, 'animationName', {
+          get: () => element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in',
+        });
+      }
+      return style;
+    });
+    onTestFinished(() => { visibility.mockRestore(); styles.mockRestore(); });
+
+    const member = worker({ role: 'developer', label: 'developer-2' });
+    function Harness() {
+      const [restoreFocus, setRestoreFocus] = useState<(() => void) | undefined>();
+      return <>
+        <WorkerListToolbar worker={member} workers={[member]} selectedWorkerId={member.workerId}
+          activeWorkerCount={1} softLimit={4} hardLimit={8} onSwitchFocus={vi.fn()}
+          onOpenCreate={vi.fn()} onArchiveWorker={vi.fn()} onEditWorker={(_, restore) => setRestoreFocus(() => restore)} />
+        <EditWorkerPopover open={!!restoreFocus} worker={member} restoreFocus={restoreFocus}
+          onClose={() => setRestoreFocus(undefined)} onSave={async () => true} />
+      </>;
+    }
+
+    render(<Harness />);
+    const tab = screen.getByRole('button', { name: '开发 2' });
+    const matches = tab.matches.bind(tab);
+    const focusVisible = vi.spyOn(tab, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector));
+    onTestFinished(() => { focusVisible.mockRestore(); });
+    act(() => tab.focus());
+    const pencil = within(screen.getByRole('dialog', { name: '开发 2' })).getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    pencil.focus();
+    fireEvent.click(pencil);
+    const dialog = await screen.findByRole('dialog', { name: 'orca.editWorker.title' });
+    const scrim = dialog.closest('.modal-scrim');
+    expect(scrim).toBeTruthy();
+    const close = within(dialog).getByRole('button', { name: 'orca.editWorker.closeAria' });
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+
+    expect(scrim?.isConnected).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(tab));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
 });
