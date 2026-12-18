@@ -462,6 +462,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       if (!deps.isScopeCurrent(db)) return null;
 
+      let ownIncomplete = false;
       let ownHits: Array<{
         teammateId: string;
         teammateName: string;
@@ -482,10 +483,54 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
         ownHits = ownResult.hits.flatMap(hit => {
-          const session = resolveSource(hit.messageId)?.session;
-          if (!session || matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
+          const resolved = resolveSource(hit.messageId);
+          const session = resolved?.session;
+          if (!session) {
+            if (!resolved) ownIncomplete = true;
+            return [];
+          }
+          if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
           return [{ ...hit, sessionId: session.id }];
         });
+      }
+
+      let otherHits: typeof ownHits = otherResult?.hits ?? [];
+      if (otherHits.length > 0) {
+        const localLinks = await db.drizzle
+          .select({ botId: botSessionLinks.botId, session: { id: sessions.id, workingDir: sessions.workingDir, agentKind: sessions.agentKind, title: sessions.title } })
+          .from(botSessionLinks)
+          .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(
+            inArray(botSessionLinks.botId, [...new Set(otherHits.map((hit) => hit.teammateId))]),
+            inArray(botSessionLinks.role, ['canonical', 'history']),
+            sql`(${botSessionLinks.routeKey} IS NULL OR ${botSessionLinks.routeKey} NOT LIKE 'delegation:%')`,
+            sql`NOT EXISTS (SELECT 1 FROM bot_delegations d WHERE d.child_session_id = ${botSessionLinks.sessionId} AND d.target_bot_id = ${botSessionLinks.botId})`,
+          ))
+          .orderBy(sql`CASE WHEN ${botSessionLinks.role} = 'canonical' AND ${botSessionLinks.archivedAt} IS NULL THEN 0 WHEN ${botSessionLinks.role} = 'canonical' THEN 1 ELSE 2 END`, desc(botSessionLinks.createdAt));
+        if (!deps.isScopeCurrent(db)) return null;
+        if (localLinks.length > 0) {
+          const linksByBot = new Map<string, CloudHistorySessionMeta[]>();
+          for (const row of localLinks) (linksByBot.get(row.botId) ?? linksByBot.set(row.botId, []).get(row.botId)!).push(row.session);
+          const filtered: typeof ownHits = [];
+          const hitsByBot = new Map<string, typeof ownHits>();
+          for (const hit of otherHits) {
+            if (!linksByBot.has(hit.teammateId)) { filtered.push(hit); continue; }
+            (hitsByBot.get(hit.teammateId) ?? hitsByBot.set(hit.teammateId, []).get(hit.teammateId)!).push(hit);
+          }
+          for (const [botId, botHits] of hitsByBot) {
+            const botSessions = linksByBot.get(botId) ?? [];
+            const room: SelectedRoom = { sessions: new Map(botSessions.map((s) => [s.id, s])), sessionIds: botSessions.map((s) => s.id), fallbackSession: botSessions[0] ?? null };
+            const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt })), historyWindowMatcher(filter), localCandidateIds);
+            if (!deps.isScopeCurrent(db)) return null;
+            const matcher = buildLocalCloudMessageMatcher(localRows);
+            for (const hit of botHits) {
+              if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) continue;
+              const session = resolveSource(hit.messageId)?.session;
+              filtered.push(session ? { ...hit, sessionId: session.id } : hit);
+            }
+          }
+          otherHits = filtered;
+        }
       }
 
       try {
@@ -499,9 +544,9 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       const useOwnRoom = ownBotId !== undefined && deps.getRuntime(ownBotId) === runtime;
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
-      const hits = [...(useOwnRoom ? ownHits : []), ...(otherResult?.hits ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+      const hits = [...(useOwnRoom ? ownHits : []), ...otherHits].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
-      const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
+      const incomplete = Boolean((useOwnRoom && (ownResult?.incomplete || ownIncomplete)) || otherResult?.incomplete);
       return { hits, failed, incomplete };
     },
 
@@ -596,9 +641,14 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const windowMessages = cloudResult.messages.filter(matchesWindow);
           const { localRows, resolveSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
+          let unattributedCloud = false;
           const scopedMessages = windowMessages.flatMap(message => {
             const source = resolveSource(message.id);
-            return source ? [{ message, session: source.session }] : [];
+            if (!source) {
+              unattributedCloud = true;
+              return [];
+            }
+            return [{ message, session: source.session }];
           });
           const snapshotDigest = createHash('sha256')
             .update(JSON.stringify(scopedMessages.map(({ message: { id, seq, createdAt, role }, session }) =>
@@ -648,7 +698,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             cloudMessages: scopedMessages.flatMap(({ message, session }) =>
               session && !matcher.has(message) ? [{ message, session }] : []),
             filter: { ...args, cursor },
-            cloudIncomplete: cloudResult.incomplete,
+            cloudIncomplete: cloudResult.incomplete || unattributedCloud,
             cloudFailed: [],
           });
           const prefix = `${ROOM_CURSOR_PREFIX}${cloudResult.snapshotBefore}:${snapshotDigest}:`;

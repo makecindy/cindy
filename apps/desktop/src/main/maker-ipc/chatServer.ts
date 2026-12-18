@@ -348,8 +348,15 @@ function createChatServer(
   const DESKTOP_IDLE_ROOM_MESSAGES = 4_000;
   const DESKTOP_CHAT_HISTORY_MAX_PAGES = 20;
   const MAX_TRANSCRIPT_VIEWS = 8;
+  const CHAT_CACHE_PRUNE_INITIAL_DELAY_MS = 60_000;
+  const CHAT_CACHE_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  const CHAT_CACHE_PRUNE_RETRY_BACKOFF_MS = 5 * 60 * 1000;
   const histories = new Map<string, ChatHistory>();
   const transcriptViews = new Map<string, { generation: string; cursor: string; messages: Awaited<ReturnType<typeof readAllRoomMessages>> }>();
+  let chatCachePruneTimer: ReturnType<typeof setTimeout> | undefined;
+  let chatCachePruneInFlight = false;
+  let lastChatCachePruneAt = 0;
+  let chatCachePruneRetryAfter = 0;
   function history(reader = selfId): ChatHistory | undefined {
     if (!selfId || !deps.chatHistoryStore) return undefined;
     let value = histories.get(reader);
@@ -368,6 +375,50 @@ function createChatServer(
       histories.set(reader, value);
     }
     return value;
+  }
+  function scheduleChatCachePrune(): void {
+    if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneTimer || chatCachePruneInFlight) return;
+    const now = Date.now();
+    if (now < chatCachePruneRetryAfter) return;
+    if (lastChatCachePruneAt > 0 && now - lastChatCachePruneAt < CHAT_CACHE_PRUNE_INTERVAL_MS) return;
+    chatCachePruneTimer = setTimeout(() => {
+      chatCachePruneTimer = undefined;
+      if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneInFlight) return;
+      chatCachePruneInFlight = true;
+      const activeReaderIds = [
+        selfId,
+        ...(assistantActorId ? [assistantActorId] : []),
+        ...actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => a.id),
+        ...histories.keys(),
+      ];
+      const protectedRooms: Array<{ readerActorId: string; roomId: string }> = [];
+      for (const [reader, cached] of histories) {
+        for (const roomId of cached.cachedRooms()) {
+          protectedRooms.push({ readerActorId: reader, roomId });
+        }
+      }
+      for (const roomId of rooms.keys()) {
+        protectedRooms.push({ readerActorId: selfId, roomId });
+      }
+      void deps.pruneChatHistoryCache({
+        endpoint: config.baseUrl,
+        humanActorId: selfId,
+        activeReaderIds,
+        protectedRooms,
+        current: cacheCurrent,
+      }).then(
+        outcome => {
+          if (outcome.completed && current()) lastChatCachePruneAt = Date.now();
+        },
+        error => {
+          chatCachePruneRetryAfter = Date.now() + CHAT_CACHE_PRUNE_RETRY_BACKOFF_MS;
+          deps.log?.warn('Chat cache prune postponed', chatErrorDiagnostic(error));
+        },
+      ).finally(() => {
+        chatCachePruneInFlight = false;
+      });
+    }, CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
+    chatCachePruneTimer.unref?.();
   }
   function writableHistory(roomId: string, reader = selfId): ChatHistory | undefined {
     return canWriteRoom(roomId) ? history(reader) : undefined;
@@ -1427,6 +1478,7 @@ function createChatServer(
       }
       profileFailures = failures;
       registrationFailures = 0; registrationRetryAt = 0;
+      scheduleChatCachePrune();
       const key = JSON.stringify([selfId, assistantActorId, actors.map(a => [a.id, a.kind, a.externalId, a.name, a.avatar ?? null]),
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
       if (key !== registryKey) {
@@ -1564,7 +1616,8 @@ function createChatServer(
     }
     if (key !== JSON.stringify(host.homes.persistedShadows())) host.homes.setPersistedShadows(shadows);
     host.homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
-      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup, localOnly: companion.localOnly() }));
+      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup,
+      localPrunedBefore: companion.localPrunedBefore, localOnly: companion.localOnly() }));
   }
   async function syncActorProfiles(botId: string) {
     actorsStale = true;
@@ -3913,7 +3966,7 @@ function createChatServer(
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
       threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); edits.dispose();
-      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); histories.clear(); transcriptViews.clear(); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
+      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); if (chatCachePruneTimer) clearTimeout(chatCachePruneTimer); chatCachePruneTimer = undefined; histories.clear(); transcriptViews.clear(); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
       attachmentRefreshes.clear();

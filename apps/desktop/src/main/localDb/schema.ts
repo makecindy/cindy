@@ -715,6 +715,12 @@ export const messages = sqliteTable(
     idxActiveErrorTail: index('idx_messages_active_error_tail')
       .on(t.sessionId, t.createdAt)
       .where(sql`${t.role} = 'error' AND ${t.rewindAt} IS NULL`),
+    idxSessionBoundary: index('idx_messages_session_boundary')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('context_rebuild', 'agent_switch')`),
+    idxSessionVisible: index('idx_messages_session_visible')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'assistant') AND ${t.rewindAt} IS NULL`),
   }),
 );
 

@@ -344,6 +344,7 @@ export interface SessionsSetTerminalStatusArgs {
   deleteTarget?: 'side-chat' | 'task';
   sideChatCloseParentId?: string;
   idleArchiveCutoff?: number;
+  botGroupIdleCutoff?: number;
   archivedAt?: number | null;
   unusedOnly?: boolean;
 }
@@ -491,11 +492,24 @@ export interface ProjectAliasesReplaceIdentityArgs {
 export interface CompactSessionToolResultsArgs {
   sessionId: string;
   now: number;
+  allowActive?: boolean;
+  beforeCreatedAt?: number;
+  afterCreatedAt?: number;
+  afterRowid?: number;
+  maxScanRows?: number;
+  maxCompactRows?: number;
+  skipMessageScan?: boolean;
+  pruneSubagentTranscripts?: boolean;
+  maxDeleteTranscriptRows?: number;
 }
 
 export interface CompactSessionToolResultsResult {
   compactedRows: number;
   originalBytes: number;
+  deletedSubagentTranscriptRows?: number;
+  hasMore?: boolean;
+  nextAfterCreatedAt?: number;
+  nextAfterRowid?: number;
 }
 
 export interface SessionImportShareSessionRow {
@@ -813,6 +827,8 @@ export interface BotsCreateThreadLaneArgs {
   routeKey: string;
   rootSessionId: string;
   rootClientId: string;
+  caller?: { sessionId: string; clearedAt: number | null };
+  anchor?: { id: string; summary: string };
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
@@ -1528,7 +1544,7 @@ export type DbTxResultByName = {
   'bots.persistSessionPermission': { updated: boolean };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
-  'bots.createThreadLane': BotGroupsCreateLaneResult;
+  'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
   'bots.archiveChannelLanes': { archivedSessionIds: string[] };
   'bots.pruneEmptyLegacyRoutineHistory': { removed: number; botIds: string[] };
   'botGroups.create': undefined;

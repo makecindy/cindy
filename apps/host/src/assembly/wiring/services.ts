@@ -373,6 +373,7 @@ export function createLiveRuntimePorts(source: {
       };
       const receipt = authorize.receipt;
       const scoped = Object.assign(check, { receipt: receipt && {
+        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },

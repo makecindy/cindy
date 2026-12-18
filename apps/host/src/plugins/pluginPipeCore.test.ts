@@ -26,6 +26,8 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -1214,4 +1216,93 @@ test('pluginPipe records autonomous activity only for admitted work and never fo
   assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
   assert.equal(f.runtime.isPluginBusy(f.id), false);
   assertSlowFsObserved(t);
+});
+
+test('pending origin belongs to one endorsed call and is retired with the dispatcher or document', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const { dispatcher, taskOrigins } = f.runtime;
+  const broker = createHostConfirmations({ current: () => true, onRegistered() {} });
+  t.after(() => broker.close());
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 2 };
+  const connection = broker.connect('local', () => false);
+  const lease = { assertCurrent() {} };
+  for (const path of ['background', 'unendorsed', 'claimed', 'finished', 'reloaded', 'revoked', 'paused']) {
+    const request = {
+      caller: 'local' as const, callerDocument: path, nativeHostInstance: 'instance', owner,
+      signal: t.signal, assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
+    };
+    const sender = Object.assign(() => true, {
+      bindWindow: () => ({ windowRole: 'main' as const, connectionGeneration: 1 }),
+    });
+    const registration = connection.registerDocument(path, owner, path === 'unendorsed' ? () => true : sender);
+    assert.ok(registration);
+    assert.ok(registration.bindAuthenticatedRequest(request));
+    const scope = broker.captureDocument(request, () => owner, lease);
+    assert.ok(scope);
+    const call = { ghostId: f.id, sessionId: 'sess-active', tool: 'echo', args: {}, callId: path };
+    const dispatch = () => dispatchPluginTaskOrigin({
+      request, scope, dispatcher, sessionId: call.sessionId, plugin: f.id, revision: 'original',
+      lease, check: () => broker.assertEndorsed(scope.registration),
+    }, dispatcher, call, input => dispatcher.callGhostTool(input));
+    if (path === 'unendorsed') {
+      assert.throws(dispatch, /PERMISSION_DENIED/);
+      assert.equal(browser.delivered.some(item => item.callId === path), false);
+      continue;
+    }
+    const result = path === 'background' ? dispatcher.callGhostTool(call) : dispatch();
+    if (path !== 'background') assert.throws(dispatch, /ANSWER_CALL_CHANGED/);
+    while (!browser.delivered.some(item => item.type === 'tool-call' && item.callId === path)) {
+      t.signal.throwIfAborted();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const finish = async () => {
+      await page.send('send', { type: 'tool-result', callId: path, ok: true, result: 'done' });
+      assert.deepEqual(await result, { ok: true, result: 'done' });
+    };
+    let revision = 'original';
+    const begin = () => taskOrigins.begin(f.id, path, 'request', captured => assert.equal(captured, revision));
+    assert.equal(taskOrigins.begin('other', path, 'request', assert.fail), undefined);
+    if (path === 'background') {
+      assert.equal(begin(), undefined);
+      await finish();
+      continue;
+    }
+    const capture = begin();
+    assert.ok(capture);
+    assert.equal(begin(), undefined);
+    const receipt = { id: 'target', pluginId: f.id, operation: 'create' as const, targetId: '',
+      requestKey: 'request', fingerprint: 'input', payload: '{}', revision: 1, createdAt: 2 };
+    capture(receipt);
+    receipt.fingerprint = 'changed';
+    assert.equal(taskOrigins.claimOrigin('other', 'target'), null);
+    if (path === 'paused') {
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+      assert.equal(taskOrigins.claimOrigin(f.id, 'target'), null);
+      assert.equal((await result).ok, false);
+      continue;
+    }
+    if (path === 'finished') await finish();
+    if (path === 'reloaded') registration.retire();
+    if (path === 'revoked') {
+      revision = 'replacement';
+      assert.throws(() => taskOrigins.claimOrigin(f.id, 'target'), /original/);
+      revision = 'original';
+    }
+    const claim = () => taskOrigins.claimOrigin(f.id, 'target');
+    const [first, second] = await Promise.all([Promise.resolve().then(claim), Promise.resolve().then(claim)]);
+    assert.equal(second, null);
+    if (path === 'claimed') {
+      assert.ok(first);
+      assert.equal(first.receipt.fingerprint, 'input');
+      first.check();
+    } else assert.equal(first, null);
+    capture(receipt);
+    assert.equal(claim(), null);
+    if (path !== 'finished') await finish();
+    if (first) assert.throws(first.check);
+  }
 });
