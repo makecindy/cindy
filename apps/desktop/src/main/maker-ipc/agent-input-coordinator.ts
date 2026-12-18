@@ -3597,10 +3597,12 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    const activeBypassesQueuePause = state.activeTurn?.bypassQueuePause === true;
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
-    state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
+    const preserveActiveInput = preserveQueue && !opts?.discardActiveInput;
+    state.lastStopPreservedQueue = preserveActiveInput;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') this.blockAutomaticOrcaReports(state);
@@ -3657,7 +3659,9 @@ export class AgentInputCoordinator {
     clearErrorProjectionSignals(state);
     state.stickyError = null;
     state.recovery = null;
-    this.cancelPreSendActiveTurn(sessionId, state, preserveQueue && !opts?.discardActiveInput);
+    this.cancelPreSendActiveTurn(sessionId, state, preserveActiveInput, {
+      allowUnreservedHostSend: preserveActiveInput && !activeBypassesQueuePause,
+    });
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
       state.activeTurn.continuationOwnerClientId = null;
     }

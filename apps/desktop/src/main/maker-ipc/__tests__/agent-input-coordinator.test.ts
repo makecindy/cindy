@@ -26646,6 +26646,140 @@ describe('queue message hold (single message)', () => {
     expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('next');
   });
 
+  it.each(['while paused', 'after resume'] as const)('restores an unreserved send behind a paused head when Stop reconciles idle before the send returns (%s)', async lateResult => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.setAgentKind('pi');
+    h.coordinator.hold(sid, 'held');
+    const enteredSend = deferred<void>();
+    const sendResult = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      enteredSend.resolve();
+      return sendResult.promise;
+    });
+    h.reconcileTurnIdle.mockReturnValueOnce(true);
+
+    finishTurn(h, sid);
+    await enteredSend.promise;
+    const sendOpts = h.sendToAgent.mock.calls[0]![3];
+    expect(sendOpts.persistUserMessage?.clientId).toBe('next');
+    expect(h.onUserMessagePersisting).not.toHaveBeenCalled();
+    expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('next');
+    const generationBeforeStop = h.coordinator.getGeneration(sid);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(h.reconcileTurnIdle).toHaveBeenCalledWith(sid);
+    expect(sendOpts.signal?.aborted).toBe(true);
+    expect(h.coordinator.getGeneration(sid)).toBe(generationBeforeStop + 1);
+    const afterStop = h.coordinator.getProjection(sid);
+    if (lateResult === 'while paused') {
+      sendResult.resolve(sessionDispatchFailure('before-session'));
+      await flush();
+    }
+
+    expect(afterStop.queueSnapshot?.dispatchClientId).toBeNull();
+    expect(afterStop.queuePaused).toBe(true);
+    expect(afterStop.pendingQueue.map(item => item.clientId)).toEqual(['held', 'next']);
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+
+    h.coordinator.releaseHold(sid, 'held');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('held');
+    if (lateResult === 'after resume') {
+      sendResult.resolve(sessionDispatchFailure('before-session'));
+      await flush();
+      expect(h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('held');
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    }
+    expect(queuedIds(h, sid)).toEqual(['next']);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent.mock.calls[2]![3].persistUserMessage?.clientId).toBe('next');
+    expect(queuedIds(h, sid)).toEqual([]);
+  });
+
+  it('pauses the queue when Stop restores its only unreserved sending message', async () => {
+    const { h, sid } = await withQueued(['next']);
+    h.setAgentKind('pi');
+    const enteredSend = deferred<void>();
+    const sendResult = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      enteredSend.resolve();
+      return sendResult.promise;
+    });
+    h.reconcileTurnIdle.mockReturnValueOnce(true);
+
+    finishTurn(h, sid);
+    await enteredSend.promise;
+    expect(queuedIds(h, sid)).toEqual([]);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    sendResult.resolve(sessionDispatchFailure('before-session'));
+    await flush();
+
+    expect(queuedIds(h, sid)).toEqual(['next']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('next');
+    expect(queuedIds(h, sid)).toEqual([]);
+  });
+
+  it('does not restore a persisted and reserved send when Stop reconciles idle before the dispatch receipt', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.setAgentKind('pi');
+    h.coordinator.hold(sid, 'held');
+    const dispatched = deferred<void>();
+    const sendResult = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      sendOpts.onVendorTurnReserved?.(1);
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      h.setRunning(true);
+      dispatched.resolve();
+      return sendResult.promise;
+    });
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      return true;
+    });
+
+    finishTurn(h, sid);
+    await dispatched.promise;
+    expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held']);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(h.reconcileTurnIdle).toHaveBeenCalledWith(sid);
+    expect(h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBeNull();
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    sendResult.resolve(sendSuccess());
+    await flush();
+    expect(queuedIds(h, sid)).toEqual(['held']);
+    h.coordinator.releaseHold(sid, 'held');
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('held');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(queuedIds(h, sid)).toEqual([]);
+  });
+
   it('restores batch rows around a paused row in their original positions after a pre-dispatch Stop', async () => {
     const h = createHarness();
     const sid = 'hold-batch-pre-dispatch-stop';
