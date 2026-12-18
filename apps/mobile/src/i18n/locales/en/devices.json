@@ -31,6 +31,7 @@
     "title": "Device Management",
     "openDevice": "View details for {{name}}",
     "details": "Device details",
+    "savedDetails": "Saved details",
     "retry": "Retry",
     "unknown": "Not available",
     "notFound": "This device is no longer in your account.",

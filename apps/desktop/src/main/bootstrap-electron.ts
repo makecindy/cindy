@@ -816,6 +816,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
@@ -2762,13 +2763,13 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if ((isHostGhostMirrorPush(channel) || ((channel.startsWith('ghosts:') || channel === 'plugin-publisher:progress') && ownerStamp !== undefined))
+      if ((isHostGhostMirrorPush(channel) || (channel.startsWith('ghosts:') && ownerStamp !== undefined))
         && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
       if (channel === 'ghosts:changed') {
         void ghostsSync?.refresh().catch(() => undefined);
       }
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
-        'ghosts:ui-prompts-changed', 'plugin-publisher:progress',
+        'ghosts:ui-prompts-changed',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
@@ -11315,6 +11316,7 @@ async function initializeReadyDesktop(): Promise<void> {
       disableDesktop,
       loadIce: peer => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       onActivity: syncControlledOverlay,
+      onMacStandbyReady: () => { void showMacStandbyPermissions(); },
       onChange: changed => {
         const unregister = [
           onDeviceLinkSettingChanged(key => {

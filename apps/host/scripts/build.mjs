@@ -24,6 +24,7 @@ const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectron
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
 const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -214,6 +215,8 @@ try {
   await fs.mkdir(path.join(resources, 'native'));
   await stageSqliteVec(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec),
     path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
+  await stageHostTreeObserver({ destination: path.join(resources, 'native', 'cindy-tree-observer'),
+    platform: process.platform, arch: process.arch });
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {

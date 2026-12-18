@@ -31,6 +31,7 @@
     "title": "裝置管理",
     "openDevice": "查看 {{name}} 的裝置詳細資訊",
     "details": "裝置詳細資訊",
+    "savedDetails": "上次取得的資訊",
     "retry": "重試",
     "unknown": "暫無資訊",
     "notFound": "此裝置已不在你的帳號中。",

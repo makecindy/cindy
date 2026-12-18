@@ -31,6 +31,7 @@
     "title": "Gestion des appareils",
     "openDevice": "Voir les détails de {{name}}",
     "details": "Détails de l'appareil",
+    "savedDetails": "Infos enregistrées",
     "retry": "Réessayer",
     "unknown": "Non disponible",
     "notFound": "Cet appareil ne fait plus partie de votre compte.",

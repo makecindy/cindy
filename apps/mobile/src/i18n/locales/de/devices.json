@@ -31,6 +31,7 @@
     "title": "Geräteverwaltung",
     "openDevice": "Details zu {{name}} anzeigen",
     "details": "Gerätedetails",
+    "savedDetails": "Gespeicherte Daten",
     "retry": "Erneut versuchen",
     "unknown": "Nicht verfügbar",
     "notFound": "Dieses Gerät gehört nicht mehr zu deinem Konto.",

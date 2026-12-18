@@ -1819,6 +1819,16 @@ it('lets a controller fall back to individual reads when a detail batch exceeds 
   });
 });
 
+it('lets a controller fall back to paged history when a nav-index response exceeds the frame budget', () => {
+  const client = mkClient();
+  client.sendInvokeResult.mockImplementationOnce(() => { throw tooLarge(); });
+  expect(__testing.sendInvokeResultSafe(client as never, 'ctrl-1', 'nav',
+    { ok: true, result: [{ id: 'large-nav' }] }, 'local-db:messages:nav-index')).toBe(true);
+  expect(client.sendInvokeResult).toHaveBeenLastCalledWith('ctrl-1', 'nav', {
+    ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE' },
+  });
+});
+
 
 describe('remote recorded-turn actions', () => {
   const channel = 'maker:turn-change-set:apply';

@@ -3312,6 +3312,18 @@
       "description": "Versões em execução do aplicativo e dos Agents integrados.",
       "appVersionLabel": "Versão do aplicativo",
       "desktopClientVersionLabel": "Versão do cliente desktop",
+      "checkForUpdates": {
+        "button": "Verificar atualizações",
+        "checking": "Verificando…",
+        "downloading": "Baixando",
+        "downloadingProgress": "Baixando {{progress}}%",
+        "ready": "Atualização pronta",
+        "tooltip": "Verificar agora se há uma versão mais recente",
+        "downloadingTooltip": "Baixando em segundo plano — reinicie pela janela principal quando terminar",
+        "downloadingTooltipVersion": "Baixando {{version}} em segundo plano — reinicie pela janela principal quando terminar",
+        "readyTooltip": "Atualização pronta — reinicie pela janela principal para aplicar",
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar"
+      },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gerencia as atualizações dos mecanismos. Esta versão não permite atualizá-los pelo cliente desktop.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
@@ -12916,8 +12928,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Você está na versão mais recente",
-      "downloading": "Baixando nova versão, aguarde…",
-      "ready": "Nova versão pronta — clique na barra lateral para aplicar",
+      "downloading": "Nova versão encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "downloadingVersion": "Versão {{version}} encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "ready": "Atualização pronta — reinicie pela janela principal para aplicar.",
+      "readyVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar.",
       "manifestFailed": "Falha ao verificar atualizações. Verifique sua conexão",
       "downloadFailed": "Falha ao baixar a nova versão. Tente novamente mais tarde",
       "manualDownload": "Baixe no aplicativo e depois escolha quando reiniciar. Apenas instalações .deb do sistema exigem uma senha do sistema."
@@ -18162,7 +18176,9 @@
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",
-      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente."
+      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente.",
+      "heldStatus": "Pausada",
+      "heldMessageHint": "Só esta mensagem fica retida; as outras são enviadas em ordem."
     },
     "newChatView": {
       "missing": {
@@ -19114,13 +19130,7 @@
       "jumpAria": "Ir para o prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
-      "hiddenEarlierOwn_one": "{{count}} pergunta anterior sua não exibida",
-      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores suas não exibidas",
-      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores suas não exibidas",
-      "hiddenEarlier_one": "{{count}} prompt anterior não exibido",
-      "hiddenEarlier_other": "{{count}} prompts anteriores não exibidos",
-      "attachmentOnly_many": "{{count}} anexos",
-      "hiddenEarlier_many": "{{count}} prompts anteriores não exibidos"
+      "attachmentOnly_many": "{{count}} anexos"
     },
     "messageActionBar": {
       "copy": "Copiar mensagem",
@@ -19304,6 +19314,7 @@
       "gatewayProxyTokenInvalid": "As credenciais do Cindy AI não são mais válidas. Clique em Tentar novamente. Se acontecer de novo, saia e entre novamente",
       "gatewayProxyTokenInvalidNoRetry": "As credenciais do Cindy AI não são mais válidas. Se acontecer de novo, saia e entre novamente",
       "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
+      "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou novamente, mas o modelo alternativo não estava disponível nesse provedor.",
       "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "switchModelAndRetry": "Trocar modelo e tentar novamente",
       "switchModelAndRetryTitle": "Escolher outro modelo e tentar este turno novamente",
