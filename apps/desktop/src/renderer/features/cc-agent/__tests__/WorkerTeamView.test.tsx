@@ -421,6 +421,21 @@ const editingMember: WorkerTeamExistingMember = {
   worktreeBranch: 'demo-worktree',
 };
 
+it('asks before leaving a dirty existing member edit for soft-limit settings', async () => {
+  const user = userEvent.setup();
+  const onOpenLimitSettings = vi.fn();
+  render(<Planner onSubmit={vi.fn()} limits={{ activeCount: 1, softLimit: 2, hardLimit: 8 }}
+    existingMembers={[editingMember]} onSaveExistingMember={vi.fn()} onOpenLimitSettings={onOpenLimitSettings} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  await user.click(screen.getByRole('button', { name: 'Demo companion' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'demo-next' } });
+  await user.click(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' }));
+  expect(onOpenLimitSettings).not.toHaveBeenCalled();
+  const confirmation = within(screen.getByRole('alertdialog', { name: 'orca.teamView.existingEdit.unsaved' }));
+  await user.click(confirmation.getByRole('button', { name: 'orca.teamView.existingEdit.discard' }));
+  expect(onOpenLimitSettings).toHaveBeenCalledOnce();
+});
+
 it('finishes viewing the team and confirms unsaved edits before closing', async () => {
   const user = userEvent.setup();
   const submit = vi.fn();
@@ -923,13 +938,20 @@ describe('team planner header and footer', () => {
   });
 
   it('replaces the normal footer hint with the soft limit warning and restores it when there is room', () => {
-    const planner = (softLimit: number) => <Planner onSubmit={vi.fn()} limits={{ ...limitsWithRoom, softLimit }}
-      submitHint="Send a first message to create the team." />;
-    const view = render(planner(2));
+    const openSettings = vi.fn();
+    const planner = (softLimit: number, onOpenLimitSettings?: () => void) => <Planner onSubmit={vi.fn()} limits={{ ...limitsWithRoom, softLimit }}
+      onOpenLimitSettings={onOpenLimitSettings} submitHint="Send a first message to create the team." />;
+    const view = render(planner(2, openSettings));
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
     const footer = within(screen.getByRole('dialog').querySelector('footer')!);
     expect(footer.getByText('Send a first message to create the team.')).toBeTruthy();
+    const settingsName = 'orca.rolePill.settingsCollaboration';
+    expect(footer.queryByRole('button', { name: settingsName })).toBeNull();
+    view.rerender(planner(1, openSettings));
+    fireEvent.click(footer.getByRole('button', { name: settingsName }));
+    expect(openSettings).toHaveBeenCalledOnce();
     view.rerender(planner(1));
+    expect(footer.queryByRole('button', { name: settingsName })).toBeNull();
     expect(footer.getByRole('status').textContent).toBe('orca.rolePill.softLimitHint 1');
     expect(footer.queryByText('Send a first message to create the team.')).toBeNull();
     view.rerender(planner(2));

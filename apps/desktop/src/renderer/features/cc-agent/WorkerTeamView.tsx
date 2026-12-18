@@ -1402,7 +1402,7 @@ export function WorkerTeamView({
                   aria-label={t(progress ? 'orca.teamProgress.title' : 'orca.teamView.memberSettings')}
                   className={cn('min-w-0 border-t border-[var(--border-default)] p-4 min-[720px]:overflow-y-auto min-[720px]:border-l min-[720px]:border-t-0',
                     !progress && 'worker-team-settings flex flex-col')}>
-                  {progress ? progress.details : <>
+                  {progress ? progress.details(onOpenLimitSettings) : <>
                     {existing ? (
                       <ExistingWorkerEditor member={existing} fields={editFields} onChange={(fields) => {
                         setIdentityFields(fields);
@@ -1513,7 +1513,7 @@ export function WorkerTeamView({
                     {showFooterLoading ? loadingHint : null}
                   </span>}
                 </p>}
-                {full && onOpenLimitSettings && (
+                {!cancelEmpty && (full || aboveSoftLimit) && onOpenLimitSettings && (
                   <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => {
                     void afterVoiceSettles(() => onOpenLimitSettings());
                   }}>{t('orca.rolePill.settingsCollaboration')}</Button>

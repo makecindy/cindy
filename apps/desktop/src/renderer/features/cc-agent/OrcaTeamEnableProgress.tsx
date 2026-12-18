@@ -24,7 +24,7 @@ export interface WorkerTeamCreationProgress {
   memberStatus: ReadonlyMap<string, ReactNode>;
   memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
   existingNames?: ReadonlyMap<string, string>;
-  details: ReactNode;
+  details: (onOpenLimitSettings?: () => void) => ReactNode;
   actions: ReactNode;
   onClose: () => void;
   onEscape: () => void;
@@ -113,7 +113,17 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
   const headingStatus = appending ? (running ? t('orca.teamProgress.headingCreating', counts) : summary) : undefined;
-  const details = <>
+  const finish = async (afterDone?: () => void) => {
+    if (completing) return;
+    setCompletingQueue(queue);
+    try {
+      await onDone();
+      afterDone?.();
+    } finally {
+      setCompletingQueue(current => current === queue ? undefined : current);
+    }
+  };
+  const details = (onOpenLimitSettings?: () => void) => <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
     <div
@@ -126,7 +136,19 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     >
       <div className="worker-team-progress-fill h-full bg-[var(--status-info)]" style={{ width: `${100 * createdCount / Math.max(1, members.length)}%` }} />
     </div>
-    {aboveSoftLimit && <p className="mt-3 text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>}
+    {aboveSoftLimit && <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+      <p className="text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>
+      {!run.leadDeviceId && onOpenLimitSettings && (
+        <Button type="button" size="xs" variant="secondary" tone="quiet" disabled={completing} onClick={() => {
+          if (running) {
+            onBackground();
+            onOpenLimitSettings();
+          } else {
+            void finish(onOpenLimitSettings);
+          }
+        }}>{t('orca.rolePill.settingsCollaboration')}</Button>
+      )}
+    </div>}
     <ul className="mt-2 divide-y divide-[var(--border-default)]">
       {snapshot.members.map(({ id, progress }, index) => {
         const { form } = members[index];
@@ -224,13 +246,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     <span role="status" className={cn('text-12 text-[var(--text-secondary)]', !completing && 'sr-only')}>
       {completing ? t('orca.teamProgress.checkingTeam') : null}
     </span>
-    <Button variant="cta" palette="confirmation" size="md" loading={completing} onClick={running ? onBackground : () => {
-      if (completing) return;
-      setCompletingQueue(queue);
-      void Promise.resolve(onDone()).finally(() => {
-        setCompletingQueue(current => current === queue ? undefined : current);
-      });
-    }}>
+    <Button variant="cta" palette="confirmation" size="md" loading={completing} onClick={running ? onBackground : () => void finish()}>
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;

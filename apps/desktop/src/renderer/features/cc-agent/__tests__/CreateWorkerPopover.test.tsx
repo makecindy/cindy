@@ -155,6 +155,7 @@ const mocks = vi.hoisted(() => ({
     >;
   }>,
   sidebarWindow: false,
+  navigate: vi.fn<(path: string) => void>(),
   localExecutionSources: [] as Array<{ deviceId: string; name: string }>,
   localExecutionSourceReads: vi.fn(),
   confirm: vi.fn<(_options: { content?: ReactNode }) => Promise<boolean>>(async () => true),
@@ -324,7 +325,7 @@ vi.mock('@/lib/sidebarWindow', () => ({
 
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => vi.fn(mocks.navigate),
 }));
 
 vi.mock('@/components/new-chat/ModelSelector', () => ({
@@ -512,6 +513,7 @@ describe('CreateWorkerPopover', () => {
     mocks.remoteUnsupported = false;
     mocks.hiddenModels = [];
     mocks.sidebarWindow = false;
+    mocks.navigate.mockReset();
     mocks.pluginEngineCalls.length = 0;
     mocks.pluginEngines = null;
     mocks.pluginEnginesSettled = true;
@@ -3619,14 +3621,15 @@ describe('CreateWorkerPopover', () => {
         explicit: { name: 'Review buddy', model: 'Selected model', followsCompanionModel: false },
       },
     };
-    const created = (workerId: string): OrcaMemberCreationResult => ({
+    const created = (workerId: string): Extract<OrcaMemberCreationResult, { status: 'created' }> => ({
       status: 'created', leadSessionId, workerId, workerSessionId: `task-${workerId}`, label: workerId, dispatched: false,
     });
     const first = Promise.withResolvers<OrcaMemberCreationResult>();
+    const second = Promise.withResolvers<OrcaMemberCreationResult>();
     const enableFirst = vi.fn(() => first.promise);
     const run = orcaTeamEnableRuns.start({
       translate: key => key,
-      leadSessionId, members: queueMembers, enableFirst, append: async () => created('next-worker'),
+      leadSessionId, members: queueMembers, enableFirst, append: () => second.promise,
       readActiveTeamState: async () => ({
         teamId: enableFirst.mock.calls.length ? 'team' : null, hardLimit: 5,
         workers: enableFirst.mock.calls.length ? [{ workerId: 'first-worker', sessionId: 'task-first-worker', label: 'custom-1', status: 'idle' as const }] : [],
@@ -3639,21 +3642,21 @@ describe('CreateWorkerPopover', () => {
     const confirmation = Promise.withResolvers<void>();
     const onDone = vi.fn(() => confirmation.promise);
     const user = userEvent.setup();
-    function Harness() {
+    function Harness({ deviceId }: { deviceId?: string }) {
       const [shown, setShown] = useState(true);
       const progress = useOrcaTeamCanvasProgress(shown ? run : undefined, {
-        onBackground: () => setShown(false),
+        onBackground: () => { orcaTeamEnableRuns.continueInBackground(run, 'soft-limit-view'); setShown(false); },
         onClose: () => { onClose(); setShown(false); },
         onEscape: () => { onEscape(); setShown(false); },
-        onDone,
+        onDone: async () => { await onDone(); setShown(false); },
         onSwitchToSingle,
       });
       return <>
         <button onClick={() => setShown(true)}>Open progress</button>
-        <CreateWorkerPopover open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} executionDevicesEnabled teamProgress={progress} />
+        <CreateWorkerPopover deviceId={deviceId} open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} executionDevicesEnabled teamProgress={progress} />
       </>;
     }
-    render(<Harness />);
+    const { rerender } = render(<Harness />);
     expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
     const canvasStatus = (name: string, id: string, status: string) => {
       const canvas = within(screen.getByTestId('worker-team-canvas'));
@@ -3682,14 +3685,35 @@ describe('CreateWorkerPopover', () => {
     team.focus();
     await user.keyboard('{ArrowLeft}{Space}');
     expect(onSwitchToSingle).not.toHaveBeenCalled();
+    await act(async () => first.resolve({ ...created('first-worker'), softLimitExceeded: true }));
+    await screen.findByText('orca.teamProgress.softLimitExceeded');
+    const settings = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'orca.rolePill.settingsCollaboration' });
+    rerender(<Harness deviceId="remote-lead" />);
+    expect(settings()).toBeNull();
+    mocks.sidebarWindow = true;
+    rerender(<Harness />);
+    expect(settings()).toBeNull();
+    mocks.sidebarWindow = false;
+    rerender(<Harness />);
+    act(() => orcaTeamEnableRuns.view(run, 'soft-limit-view'));
+    await user.click(settings()!);
+    expect(run.queue.getSnapshot().status).not.toBe('finished');
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
+    await user.click(screen.getByRole('button', { name: 'Open progress' }));
+    mocks.navigate.mockClear();
+
     await act(async () => {
-      first.resolve(created('first-worker'));
+      second.resolve(created('next-worker'));
       await run.queue.start();
       orcaTeamEnableRuns.captureLeadInputAcceptance(leadSessionId)?.();
     });
-    expect(single.disabled).toBe(false);
-    expect(team.disabled).toBe(false);
-    await user.click(single);
+    const finishedSingle = screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
+    expect(finishedSingle.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.team' }).disabled).toBe(false);
+    await user.click(finishedSingle);
     expect(onSwitchToSingle).toHaveBeenCalledOnce();
     const details = within(screen.getByRole('complementary', { name: 'orca.teamProgress.title' }));
     const rows = details.getAllByRole('listitem');
@@ -3715,17 +3739,19 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByTestId('worker-team-local-device')).toBeTruthy();
     const done = screen.getByRole('button', { name: 'orca.teamProgress.done' });
     expect(screen.queryByText('orca.teamProgress.checkingTeam')).toBeNull();
-    await user.click(done);
+    await user.click(settings()!);
     expect(onDone).toHaveBeenCalledOnce();
     expect(done.getAttribute('aria-busy')).toBe('true');
     const checking = screen.getByText('orca.teamProgress.checkingTeam');
     expect(checking.getAttribute('role')).toBe('status');
     expect(checking.classList.contains('sr-only')).toBe(false);
-    await user.click(done);
+    expect(settings()?.disabled).toBe(true);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    await user.click(settings()!);
     expect(onDone).toHaveBeenCalledOnce();
     await act(async () => confirmation.resolve());
-    expect(done.getAttribute('aria-busy')).toBeNull();
-    expect(screen.queryByText('orca.teamProgress.checkingTeam')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
   });
 
   it.each([
