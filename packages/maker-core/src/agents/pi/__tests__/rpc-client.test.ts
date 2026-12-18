@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { formatPiRunExit } from '../run-exit-message.js';
+
 import {
-  formatPiRunExit,
   PI_RPC_OVERSIZED_FRAME_ERROR,
   PiRpcProcess,
   PiRpcRequestTimeoutError,
