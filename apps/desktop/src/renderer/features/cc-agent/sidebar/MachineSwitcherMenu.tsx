@@ -17,7 +17,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
-import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
+import {
+  deviceInstanceSuffixes,
+  formatDeviceInstanceName,
+  isDevelopmentDevice,
+} from '@/features/device-link/deviceInstanceIdentity';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   isMachineSelected,
@@ -435,7 +439,7 @@ function MachineMenuItem({
             type="button"
             tabIndex={-1}
             data-machine-remote-desktop="true"
-            aria-label={`${t('remoteDesktop.shortcut.open')}: ${label}`}
+            aria-label={`${t('remoteDesktop.shortcut.open')}: ${formatDeviceInstanceName(label, suffix, development)}`}
             onKeyDown={(event) => {
               if (event.key === 'ArrowLeft') {
                 event.preventDefault();

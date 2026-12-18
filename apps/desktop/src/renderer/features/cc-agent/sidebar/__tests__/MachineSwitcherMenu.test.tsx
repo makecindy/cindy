@@ -181,6 +181,37 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
     expect(mocks.select).toHaveBeenCalledWith([development.deviceId]);
   });
 
+  it('distinguishes same-name remote desktop shortcuts and opens each selected full ID from the keyboard', async () => {
+    const user = userEvent.setup();
+    const release = { ...mocks.directory[0], deviceId: 'release-workstation-123456', name: 'Workstation', appVersion: '0.1.190' };
+    const development = { ...release, deviceId: 'dev-workstation-654321', appVersion: '0.0.0' };
+    mocks.directory = [release, development];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const targets = [
+      { deviceId: release.deviceId, label: 'Workstation · v0.1.190', rowName: /Workstation.*v0\.1\.190/ },
+      { deviceId: development.deviceId, label: 'Workstation · v0.0.0 · DEV', rowName: /Workstation.*v0\.0\.0.*DEV/ },
+    ];
+    for (const [index, target] of targets.entries()) {
+      const row = within(index === 0 ? menu : await screen.findByRole('menu')).getByRole('menuitemcheckbox', {
+        name: target.rowName,
+      });
+      act(() => row.focus());
+      await user.keyboard('{ArrowRight}');
+      const button = within(row).getByRole('button', { name: `remoteDesktop.shortcut.open: ${target.label}` });
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Enter}');
+      expect(mocks.openRemoteDesktop).toHaveBeenNthCalledWith(index + 1, expect.objectContaining({ deviceId: target.deviceId }));
+      if (index === 0) fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+    }
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(2);
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+  });
+
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {
     const menu = await openMenu();
 
