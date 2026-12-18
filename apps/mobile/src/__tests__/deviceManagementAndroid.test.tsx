@@ -749,6 +749,30 @@ describe("Android device management follows iOS interactions", () => {
     }
   });
 
+  it('does not reuse the saved-details note as the reason an update is blocked', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const devices = captured.devices;
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      captured.platform = 'ios';
+      captured.loadError = 'apiErrors.requestTimeout';
+      captured.devices = [{ ...updatable('target'), platform: 'darwin', remoteControlEnabled: false }];
+      captured.invoke.mockResolvedValue({});
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+      expect(host.textContent?.match(/devices\.management\.savedDetails/g)).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      captured.devices = devices;
+      captured.platform = 'android';
+      captured.loadError = null;
+      captured.invoke.mockReset();
+      machineStatusStore.resetForTests();
+      peerAppUpdateStore.resetForTests();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps connection diagnostics visible in device details when online and hides them when offline', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const previousDevices = captured.devices;

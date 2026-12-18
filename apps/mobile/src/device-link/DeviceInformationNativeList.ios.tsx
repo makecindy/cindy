@@ -197,7 +197,7 @@ export function DeviceInformationNativeList({
                 {subtitle}
               </Text>
               <HStack spacing={spacing.sm} alignment="center">
-                <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
+                <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(2)]}>
                   {statusText}
                 </Text>
                 {power ? (

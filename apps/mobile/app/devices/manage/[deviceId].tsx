@@ -451,7 +451,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           update={!device.isSelf && isDesktopDevicePlatform(device.platform) ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
-            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? heroStatusText : linkStatus !== 'online'
+            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? statusText : linkStatus !== 'online'
               ? t('devices.management.peerUpdate.checkFailed')
               : !monitoring.updateEligible ? t('devices.management.peerUpdate.unsupported') : null,
             onCheckAgain: onCheckUpdateAgain,
@@ -507,7 +507,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 {heroSubtitle}
               </Text>
               <View style={styles.heroMetaRow}>
-                <Text numberOfLines={1} style={styles.heroMetaText}>
+                <Text numberOfLines={2} style={styles.heroMetaText}>
                   {heroStatusText}
                 </Text>
                 {powerLabel ? (
