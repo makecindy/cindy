@@ -43,7 +43,6 @@ export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolS
     full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom,
     ...(minWindowLeft !== undefined ? { minWindowLeft } : {}) };
 }
-/** Only email-shaped identities can be reviewed and accepted as a new sign-in. */
 export function isSwitchableAccountIdentity(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(value);
 }
