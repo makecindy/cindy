@@ -343,11 +343,11 @@ describe('describeDeviceHostedLinkActivity (#5764)', () => {
 });
 
 describe('deviceHostedGhostRoster', () => {
-  it('omits both snapshot and legacy local roster when cindy MCP is not mounted', () => {
+  it('gates snapshot delivery on cindy MCP while preserving legacy same-account fallback', () => {
     expect(deviceHostedGhostRoster(hosted({ mcpServers: ['client'] }), 'POLICY', () => 'LOCAL')).toBe('');
-    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['client'] }), undefined, () => 'LOCAL')).toBe('');
     expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), 'POLICY', () => 'LOCAL')).toBe('POLICY');
-    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), undefined, () => 'LOCAL')).toBe('LOCAL');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), '', () => 'LOCAL')).toBe('');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy_contacts'] }), undefined, () => 'LOCAL')).toBe('LOCAL');
     expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'], guest: true }), undefined, () => 'LOCAL')).toBe('');
   });
 });

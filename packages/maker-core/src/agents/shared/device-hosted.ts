@@ -94,8 +94,7 @@ export function deviceHostedGhostRoster(
   snapshot: string | undefined,
   legacyLocal: () => string,
 ): string {
-  if (!hosted.mcpServers.includes('cindy')) return '';
-  if (snapshot !== undefined) return snapshot;
+  if (snapshot !== undefined) return snapshot && hosted.mcpServers.includes('cindy') ? snapshot : '';
   return hosted.guest ? '' : legacyLocal();
 }
 
