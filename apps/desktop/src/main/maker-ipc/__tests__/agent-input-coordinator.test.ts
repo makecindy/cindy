@@ -1993,6 +1993,26 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
   });
+
+  it('exposes CHANNEL_REPLY_SOURCE_UNAVAILABLE pre-accept failures as a visible queue block', async () => {
+    const h = createHarness(), sid = 'channel-reply-blocked';
+    h.sendToAgent.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE: the original reply destination could not be verified; no fallback message was sent'));
+    h.coordinator.enqueue(sid, makeItem('q-channel-1', 'done receipt', {
+      origin: { kind: 'session', senderSessionId: 'child-1', displayText: 'done receipt' },
+    }));
+    await flush();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-channel-1']);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+    expect(h.coordinator.getQueueBlock(sid)).toMatchObject({
+      code: 'STARTUP_FAILED',
+      queuedMessageId: 'q-channel-1',
+      nextAction: 'list_session_queue',
+    });
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },
@@ -25658,6 +25678,44 @@ describe('queue message hold (single message)', () => {
 
     expect(heldIds(h, sid)).toEqual(['a']);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it.each([false, true])('dispatches a paused unsent input once on explicit retry (restart=%s)', async (restart) => {
+    const harness = createHarness();
+    const sid = 'paused-unsent-retry';
+    await harness.coordinator.ensureQueueRestored(sid);
+    harness.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'before dispatch'));
+    harness.coordinator.enqueue(sid, makeItem('failed', 'first'));
+    await flush();
+    harness.coordinator.hold(sid, 'failed');
+    expect(heldIds(harness, sid)).toEqual(['failed']);
+    harness.coordinator.enqueue(sid, makeItem('later', 'second'));
+    await flush();
+    harness.coordinator.enqueue(sid, makeItem('other', 'keep paused'));
+    harness.coordinator.hold(sid, 'other');
+    harness.setRunning(false);
+    harness.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    const current = restart ? createHarness() : harness;
+    if (restart) {
+      const snapshot = structuredClone(harness.persistQueueSnapshot.mock.calls.at(-1)![1]);
+      current.setLoadQueueSnapshot(async () => snapshot);
+      await current.coordinator.ensureQueueRestored(sid);
+      expect(current.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+      await flush();
+      expect(current.sendToAgent).not.toHaveBeenCalled();
+    }
+    const generation = current.coordinator.getProjection(sid).unsentInputs![0]!.generation;
+    const retry = { clientId: 'failed', action: 'retry' as const, generation };
+    await Promise.all([
+      current.coordinator.mutateUnsentInput(sid, retry),
+      current.coordinator.mutateUnsentInput(sid, retry),
+    ]);
+    await flush();
+    const attempts = current.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId);
+    expect(attempts).toEqual(restart ? ['failed'] : ['failed', 'later', 'failed']);
+    expect(queuedIds(current, sid)).toEqual(['other']);
+    expect(heldIds(current, sid)).toEqual(['other']);
   });
 
   it('keeps queue-head recovery intact across hold and release', async () => {

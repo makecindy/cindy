@@ -617,7 +617,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.STEER,',
     );
     expect(legacySend).toContain('assertTrustedAppRendererEvent(');
-    expect(legacySend).toContain('attachTrustedDesktopSendContext(message, sendOpts)');
+    expect(legacySend).toContain('stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext)');
     expect(registerSource).toContain('containsManagedAttachment(persisted?.content)');
     expect(registerSource).toContain('persisted?.autoResume === true');
     expect(registerSource).toContain('persisted?.origin !== undefined');
@@ -641,7 +641,7 @@ describe('session runtime control wiring', () => {
     expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
     expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
     expect(queuedInputOriginSource).toContain(
-      'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
+      'if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
     expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
@@ -654,7 +654,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.INPUT_UPDATE_CONTENT,',
     );
     expect(registerSource).toContain(
-      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true)',
+      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true })',
     );
     expect(updateText).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
     expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');

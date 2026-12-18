@@ -114,6 +114,13 @@ function isUnwrittenBackpressure(error: unknown): boolean {
   return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
+const unwrittenRemoteInputs = new WeakSet<Error>();
+
+export function isUndispatchedRemoteInput(error: unknown): boolean {
+  return error instanceof RemoteAgentRemoteError ? error.info.code === 'TURN_DISPATCH_REJECTED'
+    : error instanceof Error && unwrittenRemoteInputs.has(error);
+}
+
 function isInvokeResultTimeout(error: unknown): error is Error {
   if (!(error instanceof Error) || error.name === 'AbortError') return false;
   const transport = error instanceof DeviceLinkError ? error : error.cause;
@@ -391,6 +398,7 @@ export class RemoteAgentRunClient implements PolledRun {
     const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
     const hop = sendMethod ? this.sendDiagnosticHop : undefined;
     const startedAt = hop ? sendDiagnosticTime() : undefined;
+    let requestWritten = false;
     let receiptMissing = false;
     let receivedResult: boolean | undefined;
     const recordResult = (ok: boolean) => {
@@ -417,7 +425,10 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
-        ...(onRequestWritten ? { onRequestWritten } : {}),
+        ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
+          requestWritten = true;
+          onRequestWritten?.();
+        } } : {}),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
@@ -449,9 +460,9 @@ export class RemoteAgentRunClient implements PolledRun {
         await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
+        receiptMissing = true;
         const outcome = waitForStreamResult(result, error, signal);
         if (hop) {
-          receiptMissing = true;
           this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', () => ({
             callRef: callId.slice(0, 8),
           }));
@@ -459,7 +470,14 @@ export class RemoteAgentRunClient implements PolledRun {
         }
         return await outcome;
       }
+      requestWritten = true;
       return await result;
+    } catch (error) {
+      if (sendMethod && error instanceof Error) {
+        if (requestWritten || receiptMissing) unwrittenRemoteInputs.delete(error);
+        else unwrittenRemoteInputs.add(error);
+      }
+      throw error;
     } finally {
       this.pendingCalls.delete(callId);
     }

@@ -1711,6 +1711,7 @@ import {
   persistAndHydrateSessionProvider,
 } from './sessionProviderBootstrap.js';
 import { registerMakerSessionSendHandler } from './sessionSendHandler.js';
+import { stampDirectDeviceInput } from './directDeviceInput.js';
 import {
   registerReviewStartHandler,
   ReviewPreconditionError,
@@ -2055,7 +2056,6 @@ import {
   attachMainOwnedInputBoundary,
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
-  stampDirectSendSourceDevice,
   stripMainOnlySendOpts,
   stampMobileClientOrigin,
   type MainOwnedInputBoundaryStamp,
@@ -2108,7 +2108,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from './asyncQuestionInput.js';
 import {
   channelReplyRequestFor,
   captureHostWakeRoute,
@@ -6661,6 +6661,10 @@ export async function releaseSessionAfterHistoryAction(
   await sessionActionRuntime?.release(sessionId, opts);
 }
 
+export function markDeviceForReassertion(sessionId: string): void {
+  wireNoteMemory.markDeviceForReassertion(sessionId);
+}
+
 export async function withSessionInputStoppedForRewind<T>(
   sessionId: string,
   action: () => Promise<T>,
@@ -8811,26 +8815,33 @@ export function registerMakerDocuments(writeMemory: typeof setProviderModelMemor
       typeof groupId === 'string' ? groupId : undefined, () => execute(botGroupChatServiceHolder?.chatServer));
   }
   function taskWindow(event: IpcMainInvokeEvent) {
-    const { assertCurrent } = capture(event);
+    const { assertCurrent } = capture(event, true);
+    const document = documents.get(event.sender);
     const prompt = getDeepLinkMainWindow();
     const target = prompt && documents.get(prompt.webContents);
-    return () => {
+    if (!document || !target || !prompt) throwIpcError('PERMISSION_DENIED', 'Task window unavailable');
+    return Object.assign(() => {
       assertCurrent();
-      if (!target || !prompt || prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
+      if (prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
         throwIpcError('PERMISSION_DENIED', 'Task window changed');
-    };
+    }, { document, target });
   }
   return { capture, room, taskWindow };
 }
 
-type RecoveryGuard = (() => void) & { verifyReceipt?: (revision: number) => Promise<void> };
+type RecoveryGuard = (() => void) & {
+  verifyReceipt?: (revision: number) => Promise<void>;
+  beforeRequest?: () => void;
+  confirmWindow?: BrowserWindow;
+};
 
 export function registerTaskWriteRecovery(
   documents: ReturnType<typeof registerMakerDocuments>, pluginWriteAccessGate: PluginWriteAccessGate,
   pluginWriteAccessIdentity: (id: string) => string, pluginTaskServiceForCurrentOwner: () => Pick<PluginTaskService, 'get'>,
   handlePluginTask: (plugin: string, request: PluginTaskRequest, explicit: boolean, check: RecoveryGuard) => Promise<unknown>,
 ) {
-  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean, checkWindow?: () => void) => {
+  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean,
+    checkWindow: ReturnType<typeof documents.taskWindow>) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
     assertTrustedAppRendererEvent(event);
     if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
@@ -8838,7 +8849,7 @@ export function registerTaskWriteRecovery(
     if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
     const frame = event.senderFrame;
     const assertCallerCurrent = () => {
-      checkWindow?.();
+      checkWindow();
       if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
       assertTrustedAppRendererEvent(event);
     };
@@ -8867,10 +8878,14 @@ export function registerTaskWriteRecovery(
       };
       await verifyReceipt(task.revision);
       check();
-      const mode = pluginWriteAccessGate.recoverable(JSON.stringify([receipt.pluginId, taskId]), identity);
-      if (!retry || !mode) return { granted: false, available: !!mode };
+      const recovery = pluginWriteAccessGate.windowRecovery(JSON.stringify([receipt.pluginId, taskId]), identity, {
+        document: checkWindow.document, bindings: [owner, checkWindow.target], receipt: original,
+        revision: task.revision, generation: [task.permissionMode, task.status, Number(task.planModeEnabled)],
+      }, retry);
+      if (!retry || !recovery) return { granted: false, available: !!recovery };
+      const { mode, beforeRequest } = recovery;
       const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
-        true, Object.assign(check, { verifyReceipt })) as {granted: boolean};
+        true, Object.assign(check, { verifyReceipt, beforeRequest, confirmWindow: checkWindow.document.win })) as {granted: boolean};
       check();
       return { granted: result.granted, available: !result.granted, mode };
     } catch {
@@ -19405,6 +19420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         try {
           await withSessionRestartLock(task.taskId, assertIdle);
           assertRequestCurrent();
+          if (explicitWriteAccess) assertCallerCurrent.beforeRequest?.();
           return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
           assertRequestCurrent();
           const copy = mode === 'bypassPermissions'
@@ -19420,7 +19436,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 allow: t('pluginTaskWriteAccess.allow'),
                 cancel: t('pluginTaskWriteAccess.cancel'),
               })
-            : await confirmInWindow(getDeepLinkMainWindow(), {
+            : await confirmInWindow(assertCallerCurrent.confirmWindow ?? getDeepLinkMainWindow(), {
                 title: t(copy.title),
                 message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
                 detail: t(copy.detail),
@@ -24341,7 +24357,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readInputHandoffOwnerNote: (sessionId) =>
       getDeviceLinkInvokeContext()?.sharedTask ? null : (getInputHandoffService()?.ownerMessageNote(sessionId) ?? null),
     inputHandoffOwnerNoteDelivered: (sessionId) => getInputHandoffService()?.ownerMessageNoteDelivered(sessionId),
-    planRepeatableWireNotes: (sessionId, notes, opts) => wireNoteMemory.plan(sessionId, notes, opts),
+    planRepeatableWireNotes: wireNoteMemory.reserve,
     applyPendingAgentSwitch: async (sessionId, options) => {
       await agentSwitchPending.restore?.(sessionId);
       const quotaOrigin = options?.clientId ? agentInputCoordinatorHolder?.scheduledQuotaOrigin(sessionId, options.clientId) : undefined;
@@ -24723,7 +24739,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
     onRebuilt: (sessionId, source) => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
-      resetWireNotes: id => wireNoteMemory.reset(id),
+      resetWireNotes: wireNoteMemory.reset,
     }, sessionId, source),
     getRecoveryAbortSignal: (sessionId, claim) => desktopContextRecoveryAbortSignal({
       getCoordinator: () => agentInputCoordinatorHolder,
@@ -25000,9 +25016,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sessionId,
           message,
           createOpts,
-          isDeviceLinkInvoke()
-            ? stampDirectSendSourceDevice(sendOpts, readDeviceLinkInvokeSourceDevice())
-            : attachTrustedDesktopSendContext(message, sendOpts),
+          stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext),
         );
       },
       assertRemoteInputControlBoundary: (sessionId, opts) =>
@@ -25031,9 +25045,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await steerToAgentAccepted(
         sessionId,
         message,
-        deviceLinkInvoke
-          ? stampDirectSendSourceDevice(sanitizedSendOpts, readDeviceLinkInvokeSourceDevice())
-          : attachTrustedDesktopSendContext(message, sanitizedSendOpts),
+        stampDirectDeviceInput(message, sanitizedSendOpts, attachTrustedDesktopSendContext),
       );
     },
   );
@@ -26316,14 +26328,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
-    stampOrigin(item, sharedTask) {
-      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-      item = stampTrustedDeviceLinkQueuedOrigin(
-        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-      );
-      return item;
-    },
   });
 
   explicitStopImpl = async (sessionId, options) => {
@@ -27046,6 +27050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 isMobileControllerInvoke(),
               ),
               deviceLinkInvoke,
+              { rendererInput: true },
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
@@ -27374,6 +27379,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 isMobileControllerInvoke(),
               ),
               deviceLinkInvoke,
+              { rendererInput: true },
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
@@ -27686,7 +27692,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
     const stamped = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
+      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true }),
       remote,
       editor.sourceDevice,
     );
@@ -28190,7 +28196,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {
         if (agentInputCoordinatorHolder?.isExecutionPaused(pendingQuestion.sessionId)) return { accepted: false };
         const questionSession = maker.getSession(pendingQuestion.sessionId);
-        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, submitted.decision)) return { accepted: false };
+        if (!questionSession || !await submitIpcQuestionAnswer(questionSession, requestId, submitted.decision,
+          !isDeviceLinkInvoke() && isTrustedAppRendererEvent(event))) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
@@ -28909,7 +28916,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(typeof parsed.customInstructions === 'string'
             ? { customInstructions: parsed.customInstructions }
             : {}),
-        })),
+        }), undefined, wireNoteMemory.markDeviceForReassertion),
       );
       assertSessionTreeOwner(owner);
       if (result.cancelled) return { tree: result.tree, draftText: result.draftText, cancelled: true };

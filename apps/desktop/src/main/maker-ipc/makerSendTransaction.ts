@@ -35,6 +35,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   codexThreadStartupRejection,
+  TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
@@ -83,7 +84,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
-import { RemoteAgentRemoteError, RemoteStartupDeadlineError } from '../remote-agent/controller/runClient.js';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteStartupDeadlineError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -100,6 +101,8 @@ import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlu
 import {
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
+  isDeviceInputSource,
+  DEVICE_INPUT_ORIGIN, type DeviceInputOrigin,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice, readWireSourcePlugin } from './messageSourceNote.js';
 import { buildCindyMakeTaskNote } from '../cindy-make/taskNote.js';
@@ -112,7 +115,7 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
-import type { RepeatableWireNotes, WireNotePlan } from './wireNoteMemory.js';
+import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
   excludeDirectoryGrantConflicts,
   directoryGrantsForRuntime,
@@ -253,6 +256,7 @@ type MakerSendOptions = {
   onVendorTurnReserved?: (generation: number) => void;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
+  [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
@@ -537,8 +541,8 @@ export interface MakerSendTransactionDeps {
   planRepeatableWireNotes?(
     sessionId: string,
     notes: RepeatableWireNotes,
-    opts: { force: boolean },
-  ): WireNotePlan;
+    opts: { force: boolean; confirmedLocal?: boolean },
+  ): ReturnType<WireNoteMemory['reserve']>;
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
 }
@@ -1827,6 +1831,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
+      let awaitingSendAck = false;
       let reservedRetryGeneration: number | undefined;
       let undoSchedulerRetryDispatch: (() => void) | undefined;
       let sendAccepted = false;
@@ -2019,7 +2024,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : withReplyQuoteNote;
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
       const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
-      const mobileClientNote = allowsEnvironmentNotes
+      const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && !so.origin && isDeviceInputSource(so.persistUserMessage)
+        && !so.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] && !so[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        && !so[MCP_APP_MESSAGE_GUARD];
+      const mobileClientNote = allowsEnvironmentNotes && deviceInput
         ? buildClientEnvironmentNote({
             device: sourceDevice,
             host: sourceDevice ? deps.readHostDeviceIdentity?.() : undefined,
@@ -2049,8 +2057,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         'client-environment': mobileClientNote,
         'cindy-make': cindyMakeNote,
       };
-      const wireNotePlan = allowsEnvironmentNotes
-        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
+      using wireNotePlan = allowsEnvironmentNotes
+        ? (await deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {
+            force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local',
+          }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
       const voiceDictationNote = allowsEnvironmentNotes
@@ -2700,12 +2710,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
+          onProviderDispatch: () => { awaitingSendAck = true; },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
         if (sendEvidence?.liveQuotaRejection) throw sendEvidence.liveQuotaRejection.error;
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
-        if (sendResult.accepted) rosterNote?.accept();
+        if (sendResult.accepted) {
+          wireNotePlan?.commit();
+          rosterNote?.accept();
+        } else if (awaitingSendAck && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
+          wireNotePlan?.markDeviceUncertain();
+        } else {
+          wireNotePlan?.[Symbol.dispose]();
+        }
         if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;
@@ -2729,7 +2747,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             });
           }
           if (pendingHandoff !== null) deps.consumePendingHandoff?.(sessionId);
-          wireNotePlan?.commit();
         }
         if (workdirRecoveryNote && sendResult.accepted) {
           deps.consumeWorkingDirectoryRecoveryNote?.(sessionId, workdirRecoveryNote);
@@ -2766,7 +2783,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }),
         ) };
       } catch (error) {
-        const unconfirmed = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : undefined;
+        const failure = sendEvidence?.failure;
+        const uncertain = failure ? failure.kind === 'unconfirmed' : awaitingSendAck &&
+          !(error instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(error);
+        if (uncertain) {
+          wireNotePlan?.markDeviceUncertain();
+        } else {
+          wireNotePlan?.[Symbol.dispose]();
+        }
+        const unconfirmed = failure?.kind === 'unconfirmed' ? failure.error : undefined;
         const err = liveQuotaNativeId && unconfirmed && !(unconfirmed instanceof TurnDispatchUnconfirmedError)
           ? new TurnDispatchUnconfirmedError('The remote computer may have received this message.', { cause: unconfirmed })
           : unconfirmed ?? error;

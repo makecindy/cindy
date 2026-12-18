@@ -126,12 +126,14 @@ import {
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
   isKeyedScriptDelivery,
+  queuedDeviceInputOrigin,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   visibleReplayClientId,
 } from './queuedInputOrigin.js';
+import { DEVICE_INPUT_ORIGIN, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
   HostSendFailureCode,
@@ -347,6 +349,7 @@ export interface AgentInputSendOpts {
   turnAttemptToken?: number;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
+  [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
@@ -1720,6 +1723,10 @@ export class AgentInputCoordinator {
     if (state.error.startsWith('[MODEL_SELECTION_UNAVAILABLE]') && this.undispatchedQueueHeadRecoveries.has(state.recovery)) {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Model selection failed before dispatch. Select an available model, verify the same message is still first in the queue, then retry. Resume alone will not retry it.' };
+    }
+    if (state.error.startsWith('CHANNEL_REPLY_SOURCE_UNAVAILABLE:') && this.undispatchedQueueHeadRecoveries.has(state.recovery)) {
+      return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
+        message: 'The original channel reply destination could not be verified before dispatch. Restore the channel connection or withdraw the blocked message, then retry.' };
     }
     if (/^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
@@ -3124,8 +3131,9 @@ export class AgentInputCoordinator {
         referenceContexts,
       );
       const deliveryGuard = taskActionInputGuard(sessionId, item);
+      const appSourceGuard = queuedAppMessageGuard(item);
       const appMessageGuard = combineInputGuards(
-        queuedAppMessageGuard(item),
+        appSourceGuard,
         steersStoredQueueItem && deliveryGuard ? async () => {
           try {
             await deliveryGuard();
@@ -3198,6 +3206,7 @@ export class AgentInputCoordinator {
           ? { expectedTurnGeneration: opts.expectedTurnGeneration }
           : {}),
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
+        [DEVICE_INPUT_ORIGIN]: appSourceGuard || deliveryGuard ? 'unknown' : queuedDeviceInputOrigin(item),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
         ...(item.voiceDictation === true ? {
@@ -4522,6 +4531,7 @@ export class AgentInputCoordinator {
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
+    delete item.held;
     state.pendingQueue.push(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     if (state.queuePausedByRestore) {
@@ -6126,6 +6136,7 @@ export class AgentInputCoordinator {
     delete projected.quietArchiveOnSilentComplete;
     delete projected.contextFiles;
     delete projected.fromDeviceLinkClient;
+    delete projected.localRendererInput;
     delete projected.agentOmitsTriggerPrefix;
     delete projected.trustedSessionReferenceContexts;
     delete projected.sessionReferencesRequireTrustedSnapshot;
@@ -7181,6 +7192,7 @@ export class AgentInputCoordinator {
         expectedInputGeneration: active.generation,
         ...(head.origin?.kind === 'scheduler' ? { origin: head.origin } : {}),
         ...(head.fromMobileClient ? { fromMobileClient: true } : {}),
+        [DEVICE_INPUT_ORIGIN]: queuedDeviceInputOrigin(head),
         ...(head.uiLanguage ? { uiLanguage: head.uiLanguage } : {}),
         ...(head.classicalStyle ? { classicalStyle: head.classicalStyle } : {}),
         ...(head.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),

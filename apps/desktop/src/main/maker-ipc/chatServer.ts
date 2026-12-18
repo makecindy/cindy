@@ -345,14 +345,25 @@ function createChatServer(
   };
   let actors: Actor[] = [];
   let selfId = '';
+  const DESKTOP_IDLE_ROOM_MESSAGES = 4_000;
+  const DESKTOP_CHAT_HISTORY_MAX_PAGES = 20;
+  const MAX_TRANSCRIPT_VIEWS = 8;
   const histories = new Map<string, ChatHistory>();
   const transcriptViews = new Map<string, { generation: string; cursor: string; messages: Awaited<ReturnType<typeof readAllRoomMessages>> }>();
   function history(reader = selfId): ChatHistory | undefined {
     if (!selfId || !deps.chatHistoryStore) return undefined;
     let value = histories.get(reader);
     if (!value) {
-      value = createChatHistory({ api: route => api(route, 'GET', undefined, reader === selfId ? undefined : reader),
-        store: deps.chatHistoryStore(config.baseUrl, selfId, reader, cacheCurrent), current, newGeneration: randomUUID, readerId: reader, coalesceWrites: true });
+      value = createChatHistory({
+        api: route => api(route, 'GET', undefined, reader === selfId ? undefined : reader),
+        store: deps.chatHistoryStore(config.baseUrl, selfId, reader, cacheCurrent),
+        current,
+        newGeneration: randomUUID,
+        readerId: reader,
+        coalesceWrites: true,
+        maxIdleMessages: DESKTOP_IDLE_ROOM_MESSAGES,
+        maxPages: DESKTOP_CHAT_HISTORY_MAX_PAGES,
+      });
       if (connected) value.reconnect();
       histories.set(reader, value);
     }
@@ -1499,13 +1510,21 @@ function createChatServer(
         for (let attempt = 0; attempt < 3; attempt++) {
           const snapshot = await cache.snapshot(roomId);
           const previous = transcriptViews.get(key);
-          if (previous?.generation === snapshot.cacheGeneration && previous.cursor === snapshot.cursor) return previous.messages;
+          if (previous?.generation === snapshot.cacheGeneration && previous.cursor === snapshot.cursor) {
+            transcriptViews.delete(key);
+            transcriptViews.set(key, previous);
+            return previous.messages;
+          }
           const messages = await readAllRoomMessages(async <T>(route: string): Promise<T> => {
             const query = new URL(`https://chat.invalid${route}`).searchParams;
             return await cache.page(roomId, query) as T;
           }, roomId, actorId);
           if (cache.generation(roomId) === snapshot.cacheGeneration) {
+            transcriptViews.delete(key);
             transcriptViews.set(key, { generation: snapshot.cacheGeneration, cursor: snapshot.cursor, messages });
+            while (transcriptViews.size > MAX_TRANSCRIPT_VIEWS) {
+              transcriptViews.delete(transcriptViews.keys().next().value!);
+            }
             return messages;
           }
         }
@@ -3894,7 +3913,7 @@ function createChatServer(
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
       threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); edits.dispose();
-      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
+      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); histories.clear(); transcriptViews.clear(); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
       attachmentRefreshes.clear();
