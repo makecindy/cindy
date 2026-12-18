@@ -194,7 +194,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             })}
             {p.workspaceListLoading && !p.workspaceListIncomplete && !p.workspaces.length ? (
               <Text accessibilityLiveRegion="polite" testID="newSession.projectListLoading"
-                style={{ color: colors.textSecondary, fontSize: typeScale.footnote, paddingHorizontal: spacing.md }}>
+                style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md }}>
                 {t("devices.resources.loading")}
               </Text>
             ) : p.workspaceListIncomplete && p.onRetryWorkspaceList ? (
