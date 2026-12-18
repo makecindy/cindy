@@ -31,7 +31,7 @@ interface SettlementState {
   textProgress: Map<string, ChatExecutionTextProgress>;
   laneContext: (sessionId: string) => { key: string; contextTokens: number } | null;
   failureCodes: Map<string, BotGroupRuntimeFailureCode>;
-  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic) => void;
+  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']) => void;
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
@@ -401,7 +401,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               recordLocalFailureDiagnostic(failureKey, {
                 ...terminal.failureDiagnostic,
                 ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
-              });
+              }, run.unsupportedStartEffort);
             }
           }
           const startedTasks = run.startedTasks ?? [];

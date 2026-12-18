@@ -62,7 +62,7 @@ it('downgrades only legacy hook rows (stored prompt) and keeps local IM rows as 
     expect(source).toContain('&& !item.message.hookSource.userTextContent');
     expect(source).toContain("kind: 'system' as const, align: 'agent' as const");
     expect(source).toContain('testID="message.hookSource"');
-    expect(source).toContain('{imSourceHeaderTitle(hookSource.im)}');
+    expect(source).toContain('{imSourceHeaderTitle(hookSource.im, hookSource)}');
     expect(source).not.toContain("hookSource.im === 'x' ? 'X' : 'Slack'");
     expect(source).toContain('{hookSource.channelName}');
     expect(source).toContain('presentation.isUserAligned && !item.message.hookSource');

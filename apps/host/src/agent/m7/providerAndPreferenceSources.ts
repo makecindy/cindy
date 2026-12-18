@@ -1,3 +1,4 @@
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import { createDownloader } from '../../../../desktop/src/main/downloader/service.js';
 import { resolveHfRepository } from '../../../../desktop/src/main/local-model-runtime/llamaCppDownloads.js';
@@ -29,14 +30,31 @@ export function bindProviderAndPreferenceSources(sources: () => ProviderAndPrefe
     'maker:llamacpp:files': async ([repo]: readonly unknown[], ctx: M7ReadCaller) => {
       try {
         const current = sources();
-        const scope = captureM7Read(current, ctx);
+        const { sessionControl } = current;
+        const owner = { ...ctx.owner };
+        const lease = sessionControl?.current();
+        const scope = captureM7Read(current, { owner, signal: ctx.signal, assertCallerAuthorized: ctx.assertCallerAuthorized });
+        const deliver = () => {
+          if (!lease || !sessionControl || lease !== sessionControl.current() || lease.profile !== sessionControl.profile)
+            throwIpcError('PRECONDITION_FAILED', 'Session writer admission changed');
+          if (!('assertDeliveryCurrent' in lease) || typeof lease.assertDeliveryCurrent !== 'function') return scope.deliverable();
+          ctx.signal.throwIfAborted();
+          ctx.assertCallerAuthorized?.();
+          if (!matchesHostIpcOwnerStamp(current.readOwner(), owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
+          try { lease.assertDeliveryCurrent(); }
+          catch { throwIpcError('PRECONDITION_FAILED', 'Session writer admission changed'); }
+        };
+        ctx.registerReplyCheck?.(() => {
+          try { deliver(); return true; } catch { return false; }
+        });
+        scope.check();
         const fetch: typeof globalThis.fetch = (url, init) => {
           scope.check();
           return current.outbound(url, init, scope.check);
         };
         const files = await listLlamaRepositoryFiles(repo, (name, signal) => resolveHfRepository(name, signal, { fetch, transfer }),
-          scope.check, ctx.signal);
-        scope.check();
+          deliver, ctx.signal);
+        deliver();
         return files;
       } catch (error) {
         return llamaCppFailure(error);

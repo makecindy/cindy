@@ -506,4 +506,149 @@ describe('projectImportCore', () => {
       offRegistered();
     }
   });
+
+  it('preserves the cloned directory and completes if finalization fails after committing registration', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'Committed', repositoryUrl: 'https://github.com/org/committed' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const registered: string[] = [];
+    const offRegistered = subscribeProjectImportRegistered((event) =>
+      registered.push(event.createdProjectKey),
+    );
+    try {
+      const started = startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: 'Committed',
+        assertBackgroundCurrent: () => {},
+        finalize: async (callbacks) => {
+          callbacks?.onCommitted?.(`local:${reserved.directory}`);
+          throw new Error('post-commit snapshot failed');
+        },
+        deps: {
+          git: vi.fn(async () => {
+            await writeFile(path.join(reserved.directory, 'README.md'), 'cloned');
+            return { stdout: '', stderr: '', exitCode: 0 };
+          }) as never,
+        },
+      });
+
+      await vi.waitFor(() => expect(hasActiveProjectImports()).toBe(false));
+      expect(listProjectImports()).toMatchObject([
+        { id: started.id, status: 'completed', createdProjectKey: `local:${reserved.directory}` },
+      ]);
+      expect(registered).toEqual([`local:${reserved.directory}`]);
+      expect(await readdir(reserved.directory)).toEqual(['README.md']);
+    } finally {
+      offRegistered();
+    }
+  });
+
+  it('preserves the cloned directory and suppresses broadcasts when the account switches after commit', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'OwnerSwitch', repositoryUrl: 'https://github.com/org/owner-switch' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const registered: string[] = [];
+    const changedOwners: Array<string | null> = [];
+    const offRegistered = subscribeProjectImportRegistered((event) =>
+      registered.push(event.createdProjectKey),
+    );
+    const offChanged = subscribeProjectImportsChanged((event) =>
+      changedOwners.push(event.ownerStamp.dataOwnerId),
+    );
+    try {
+      startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: 'OwnerSwitch',
+        assertBackgroundCurrent: () => {},
+        finalize: async (callbacks) => {
+          callbacks?.onCommitted?.(`local:${reserved.directory}`);
+          currentOwner = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+          throw new Error('PRECONDITION_FAILED: Project account changed');
+        },
+        deps: {
+          git: vi.fn(async () => {
+            await writeFile(path.join(reserved.directory, 'README.md'), 'cloned');
+            return { stdout: '', stderr: '', exitCode: 0 };
+          }) as never,
+        },
+      });
+
+      await vi.waitFor(() => expect(hasActiveProjectImports()).toBe(false));
+      expect(listProjectImports()).toEqual([]);
+      expect(registered).toEqual([]);
+      expect(changedOwners).toEqual(['owner-1']);
+      expect(await readdir(reserved.directory)).toEqual(['README.md']);
+    } finally {
+      offChanged();
+      offRegistered();
+    }
+  });
+
+  it('cleans up the cloned directory when finalization throws before committing registration', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'PreCommitFail', repositoryUrl: 'https://github.com/org/pre-commit-fail' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    startAsyncProjectImport({
+      owner: currentOwner,
+      reserved,
+      name: 'PreCommitFail',
+      assertBackgroundCurrent: () => {},
+      finalize: async () => {
+        throw new Error('Could not register project directory');
+      },
+      deps: {
+        git: vi.fn(async () => {
+          await writeFile(path.join(reserved.directory, 'README.md'), 'cloned');
+          return { stdout: '', stderr: '', exitCode: 0 };
+        }) as never,
+      },
+    });
+
+    await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('preserves the cloned directory but marks failed when rollback fails after registration', async () => {
+    const reserved = await reserveNewProject(
+      { name: 'PreserveOnRollbackFail', repositoryUrl: 'https://github.com/org/preserve-on-rollback' },
+      () => {},
+      { root: async () => root, git: vi.fn() as never, github: async () => '/tools/gh' },
+    );
+    const registered: string[] = [];
+    const offRegistered = subscribeProjectImportRegistered((event) =>
+      registered.push(event.createdProjectKey),
+    );
+    try {
+      startAsyncProjectImport({
+        owner: currentOwner,
+        reserved,
+        name: 'PreserveOnRollbackFail',
+        assertBackgroundCurrent: () => {},
+        finalize: async (callbacks) => {
+          callbacks?.onPreserveDirectory?.();
+          throw new Error('visibility restore failed');
+        },
+        deps: {
+          git: vi.fn(async () => {
+            await writeFile(path.join(reserved.directory, 'README.md'), 'cloned');
+            return { stdout: '', stderr: '', exitCode: 0 };
+          }) as never,
+        },
+      });
+
+      await vi.waitFor(() => expect(listProjectImports()[0]?.status).toBe('failed'));
+      expect(registered).toEqual([]);
+      expect(await readdir(reserved.directory)).toEqual(['README.md']);
+    } finally {
+      offRegistered();
+    }
+  });
 });

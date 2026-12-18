@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
   MODEL_FAVORITES_GET,
@@ -7,19 +7,49 @@ import {
   type RemoteModelFavorite,
   type ModelFavoriteMutation,
 } from "@cindy/device-link";
-import {
-  useDeviceLink,
-  subscribeRemoteFavoritesChanged,
-} from "@/device-link/DeviceLinkContext";
+import { withTransientRemoteRetry } from "@cindy/maker-shared/device-link-contract";
+import { subscribeRemoteFavoritesChanged } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerRecovery } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { startFocusedTopicSubscription } from "@/device-link/focusedTopicSubscription";
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from "@/device-link/selfHostedRelayRouting";
 import { useUnresponsiveDevices } from "@/device-link/unresponsiveDevicesStore";
-import { subscribeMobileAuthOwner } from "@/auth/authOwnerGeneration";
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from "@/auth/authOwnerGeneration";
+import {
+  coldStartRelayKey,
+  getColdStartRevision,
+  getColdStartScope,
+  getColdStartValue,
+  putColdStartValue,
+  subscribeColdStart,
+} from "./mobileColdStartCache";
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
-subscribeMobileAuthOwner(() => lastFavorites.clear());
-export function __resetRemoteMobileFavoritesCacheForTest(): void {
+export function clearRemoteMobileFavoritesCache(): void {
   lastFavorites.clear();
+}
+subscribeMobileAuthOwner(clearRemoteMobileFavoritesCache);
+subscribeSelfHostedRelayRoute(clearRemoteMobileFavoritesCache);
+export function __resetRemoteMobileFavoritesCacheForTest(): void {
+  clearRemoteMobileFavoritesCache();
+}
+const getAuthOwnerGeneration = () => getMobileAuthOwner().generation;
+function canUseColdStartFavorites(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
 }
 
 export function mobileFavorite(item: RemoteModelFavorite): MobileModelFavorite {
@@ -83,12 +113,24 @@ function parseScopeIdentity(scope: string): { accountId: string; deviceId: strin
 
 export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   const { accountId, deviceId } = parseScopeIdentity(scope);
-  const { invoke, connectionEpoch, status, subscribe, unsubscribe, recoveringDeviceIds } =
-    useDeviceLink(deviceId || undefined);
+  const { invoke, openLink, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch, status, recovering } = useDeviceLinkPeerRecovery(deviceId || undefined);
   const unresponsiveDevices = useUnresponsiveDevices();
-  const cacheKey = JSON.stringify([accountId, deviceId]);
-  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recoveringDeviceIds.has(deviceId));
-  const binding = JSON.stringify([scope, connectionEpoch, status, visible]);
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const cacheKey = JSON.stringify([accountId, ownerGeneration, relayKey, relayGeneration, deviceId]);
+  const unavailable = !!deviceId && (unresponsiveDevices.has(deviceId) || recovering);
+  const binding = JSON.stringify([scope, ownerGeneration, relayKey, relayGeneration, connectionEpoch, status, visible]);
   const current = useRef(binding);
   current.current = binding;
   const seq = useRef(0);
@@ -104,17 +146,38 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
   const refresh = async (options?: { throwOnError?: boolean }) => {
     if (!deviceId || !visible || status !== "online" || unavailable) return;
     const request = ++seq.current;
+    const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     try {
       const items = parseModelFavorites(
-        await invoke(deviceId, MODEL_FAVORITES_GET, []),
+        await withTransientRemoteRetry(async () => {
+          if (openLink) await openLink(deviceId);
+          return invoke(deviceId, MODEL_FAVORITES_GET, []);
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => valid() && seq.current === request,
+        }),
       );
-      if (valid() && seq.current === request) {
+      if (
+        valid()
+        && seq.current === request
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      ) {
         lastFavorites.set(cacheKey, items);
+        if (canUseColdStartFavorites()) {
+          putColdStartValue("favorites", deviceId, items);
+        }
         setState({ binding, items });
         setErrorState(null);
       }
     } catch (error) {
-      if (valid() && seq.current === request) {
+      if (
+        valid()
+        && seq.current === request
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      ) {
         setErrorState({ binding, error });
       }
       if (options?.throwOnError) throw error;
@@ -144,8 +207,11 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     };
   }, [binding, deviceId, invoke, subscribe, unsubscribe, unavailable]);
   const cached = deviceId ? lastFavorites.get(cacheKey) : undefined;
+  const diskCached = cached === undefined && deviceId && canUseColdStartFavorites()
+    ? (getColdStartValue("favorites", deviceId) ?? undefined)
+    : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
-  const items = state?.binding === binding ? state.items : (cached ?? []);
+  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);
   const error = errorState?.binding === binding ? errorState.error : null;
   return {
     ready: !!deviceId && loaded && status === "online" && !unavailable,
@@ -157,9 +223,15 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       if (!deviceId || !valid() || !loaded || status !== "online")
         throw new Error("Favorites not ready");
       const saveSeq = ++seq.current;
+      const owner = getMobileAuthOwner();
+      const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
       try {
         const applied = await invoke(deviceId, MODEL_FAVORITES_APPLY, [mutation]);
-        if (!valid()) throw new Error("Device changed");
+        if (
+          !valid()
+          || !isMobileAuthOwnerCurrent(owner)
+          || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+        ) throw new Error("Device changed");
         let parsed: RemoteModelFavorite[] | null = null;
         try {
           parsed = parseModelFavorites(applied);
@@ -168,12 +240,19 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
         }
         if (parsed !== null && seq.current === saveSeq) {
           lastFavorites.set(cacheKey, parsed);
+          if (canUseColdStartFavorites()) {
+            putColdStartValue("favorites", deviceId, parsed);
+          }
           setState({ binding, items: parsed });
           setErrorState(null);
         }
         await refresh({ throwOnError: parsed === null });
       } catch (error) {
-        if (valid()) {
+        if (
+          valid()
+          && isMobileAuthOwnerCurrent(owner)
+          && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+        ) {
           setErrorState({ binding, error });
           void refresh();
         }

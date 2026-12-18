@@ -26,7 +26,7 @@ import type {
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { permitsProjectQuery, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_READ_ONLY_QUERIES, resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -69,6 +69,7 @@ import {
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
+  assertModelRefreshCurrent,
   type SendOptions,
   type TurnPermissionPolicy,
   type TurnContinuationCancellationReason,
@@ -185,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, type TurnState, type RuntimeState } from './translator.js';
+import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -454,6 +455,13 @@ function reviewGlobPatternEscapesScope(pattern: string): boolean {
   return /(^|[{(,|])(?:\/|[a-zA-Z]:\/)/.test(value);
 }
 
+function isReviewNegatedGrepGlob(selector: unknown): boolean {
+  if (typeof selector !== 'string') return false;
+  const trimmed = selector.trim();
+  if (!trimmed.startsWith('!') || trimmed.startsWith('!(') || /\s/.test(trimmed)) return false;
+  return !reviewGlobPatternEscapesScope(trimmed.slice(1));
+}
+
 function reviewFileSelectorIsAllowed(selector: unknown): selector is string {
   return (
     typeof selector === 'string' &&
@@ -474,6 +482,7 @@ async function resolveReviewReadToolInput(params: {
   if (
     params.toolName === 'Grep' &&
     params.toolInput?.glob !== undefined &&
+    !isReviewNegatedGrepGlob(params.toolInput.glob) &&
     !reviewFileSelectorIsAllowed(params.toolInput.glob)
   ) {
     return null;
@@ -570,7 +579,7 @@ type ClaudeSdkContentBlock =
 
 interface ClaudeInputImageResizer {
   process(absPath: string): Promise<string>;
-  validateBuffer(data: Buffer): Promise<boolean>;
+  validateBuffer(data: Buffer): Promise<boolean | null>;
 }
 
 const CLAUDE_INLINE_IMAGE_MAX_ENCODED_BYTES = 5 * 1024 * 1024;
@@ -605,8 +614,8 @@ function detectClaudeImageMediaType(data: Buffer): ClaudeImageMediaType | null {
 
 async function toClaudeImageBlock(
   imagePath: string,
-  validateBuffer: (data: Buffer) => Promise<boolean>,
-): Promise<ClaudeSdkContentBlock | null> {
+  validateBuffer: (data: Buffer) => Promise<boolean | null>,
+): Promise<ClaudeSdkContentBlock | null | 'invalid-image'> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
     handle = await fs.open(imagePath, 'r');
@@ -624,8 +633,10 @@ async function toClaudeImageBlock(
       || base64EncodedByteLength(data.length) > CLAUDE_INLINE_IMAGE_MAX_ENCODED_BYTES
     ) return null;
     const mediaType = detectClaudeImageMediaType(data);
+    const valid = await validateBuffer(data);
+    if (valid === false) return 'invalid-image';
+    if (valid === null) return null;
     if (!mediaType) return null;
-    if (!(await validateBuffer(data))) return null;
     const encodedData = data.toString('base64');
     return {
       type: 'image',
@@ -646,6 +657,7 @@ export async function toClaudeSdkContent(
   content: UserMessage['content'],
   imageResizer: ClaudeInputImageResizer = getDefaultImageResizer(),
   readImagePathsLocally = true,
+  onInvalidImage?: (notice: string) => void,
 ): Promise<string | ClaudeSdkContentBlock[]> {
   if (typeof content === 'string') return content;
 
@@ -657,7 +669,7 @@ export async function toClaudeSdkContent(
 
   const imageBlockPromises = new Map<
     number,
-    Promise<{ block: ClaudeSdkContentBlock | null; finalPath: string }>
+    Promise<{ block: ClaudeSdkContentBlock | null | 'invalid-image'; finalPath: string }>
   >();
   content.forEach((block, idx) => {
     if (block.type === 'image' && readImagePathsLocally) {
@@ -677,7 +689,7 @@ export async function toClaudeSdkContent(
   });
   const resolvedImages = new Map<
     number,
-    { block: ClaudeSdkContentBlock | null; finalPath: string }
+    { block: ClaudeSdkContentBlock | null | 'invalid-image'; finalPath: string }
   >();
   for (const [idx, promise] of imageBlockPromises) {
     resolvedImages.set(idx, await promise);
@@ -690,6 +702,12 @@ export async function toClaudeSdkContent(
       mentionBlock = { path: block.path, kind: block.kind };
     } else if (block.type === 'image') {
       const resolvedImage = resolvedImages.get(idx);
+      if (resolvedImage?.block === 'invalid-image') {
+        const name = JSON.stringify(path.basename(block.path)).replace(/@/g, '\\u0040');
+        onInvalidImage?.(`Image ${name} was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.`);
+        refs.push(`[Image omitted: ${name} failed image validation. Ask the user for a replacement if needed; do not reopen this image.]`);
+        return;
+      }
       if (resolvedImage?.block) return;
       mentionBlock = { path: resolvedImage?.finalPath ?? block.path, kind: 'file' as const };
     } else {
@@ -701,12 +719,23 @@ export async function toClaudeSdkContent(
   });
 
   const prefix = refs.length > 0 ? `${refs.join(' ')} ` : '';
-  const managedImageReferences = formatManagedImageReferences(content);
+  const hasOmittedImage = [...resolvedImages.values()].some(({ block }) => block === 'invalid-image');
+  const managedImageReferences = formatManagedImageReferences(
+    content.map((block, idx) => block.type === 'image' && resolvedImages.get(idx)?.block === 'invalid-image'
+      ? { ...block, managedUrl: undefined } : block),
+  );
   const textBody = managedImageReferences
     ? [...textParts, managedImageReferences].join('\n')
     : textParts.join('\n');
   const text = `${prefix}${textBody}`.trim();
-  const imageBlocks = [...resolvedImages.values()].flatMap(({ block }) => (block ? [block] : []));
+  let imageNumber = 0;
+  const imageBlocks = content.flatMap<ClaudeSdkContentBlock>((input, idx) => {
+    if (input.type !== 'image') return [];
+    imageNumber += 1;
+    const block = resolvedImages.get(idx)?.block;
+    if (!block || block === 'invalid-image') return [];
+    return hasOmittedImage ? [{ type: 'text', text: `[Original image ${imageNumber}]` }, block] : [block];
+  });
   if (imageBlocks.length === 0) return text || prefix.trim();
   return text ? [...imageBlocks, { type: 'text', text }] : imageBlocks;
 }
@@ -953,6 +982,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
   override async refreshLocalModels(options?: RefreshLocalModelsOptions): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
+    assertModelRefreshCurrent(options);
     nativeSubscriptionAccount?.assertCurrent();
     const deliver = options?.onSupportedModels ?? supportedModelsListener;
     if (!deliver) return false;
@@ -961,16 +991,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     let q: Query | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abortController = new AbortController();
+    const cancel = () => abortController.abort(options?.signal?.reason);
+    options?.signal?.addEventListener('abort', cancel, { once: true });
     const idleInput = createAsyncQueue<never>();
     try {
       const authState = await this.deps.auth.getState({ credentialMode: 'oauth-bearer', nativeSubscriptionAccount });
+      assertModelRefreshCurrent(options);
       if (!authState.authenticated) return false;
       probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-claude-models-'));
+      assertModelRefreshCurrent(options);
       const override = await findWorkspaceSettingsOverride(probeDir);
       if (override) {
         log.warn('probe skipped', { reason: workspaceSettingsOverrideMessage(override) });
         return false;
       }
+      assertModelRefreshCurrent(options);
       const env = await buildClaudeEnv(this.deps.auth, this.deps.runtimeConfig, {
         credentialMode: 'oauth-bearer',
         nativeSubscriptionAccount,
@@ -978,6 +1013,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         subagentModel: null,
       });
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
+      assertModelRefreshCurrent(options);
       q = sdkQuery({
         prompt: idleInput as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -1000,6 +1036,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           );
         }),
       ]);
+      assertModelRefreshCurrent(options);
       if (!Array.isArray(models)) return false;
       deliver(models);
       return true;
@@ -1008,6 +1045,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (options?.throwOnError) throw error;
       return false;
     } finally {
+      options?.signal?.removeEventListener('abort', cancel);
       if (timer) clearTimeout(timer);
       idleInput.end();
       try {
@@ -1088,7 +1126,7 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query);
+    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query, opts.signal);
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {
@@ -1508,8 +1546,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -1602,9 +1641,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
+    const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
+      ? ['cindy_memory', 'cindy']
+      : ['cindy_group_history', 'cindy_memory', 'cindy'];
     const mcpProviders = imQuery
-      ? (this.deps.mcpProviders ?? []).filter(p => ['cindy_group_history', 'cindy_memory', 'cindy'].includes(p.name))
+      ? (this.deps.mcpProviders ?? []).filter(p => imQueryAllowedMcpNames.includes(p.name))
       : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
@@ -1685,6 +1726,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       fingerprint: string;
     };
     let appliedHostMcpServers = new Map<string, AppliedClaudeMcpEntry>();
+    const closeSdkMcpConfig = (config: McpServerConfig | undefined): void => {
+      const sdkConfig = config as { type?: unknown; instance?: { close?: () => Promise<void> | void } } | undefined;
+      if (sdkConfig?.type !== 'sdk' || typeof sdkConfig.instance?.close !== 'function') return;
+      try {
+        void Promise.resolve(sdkConfig.instance.close()).catch(() => undefined);
+      } catch {
+      }
+    };
+    const closeAllAppliedHostMcpServers = (): void => {
+      for (const entry of appliedHostMcpServers.values()) {
+        closeSdkMcpConfig(entry.config);
+      }
+      appliedHostMcpServers.clear();
+    };
     const providerIdentityTokens = new WeakMap<McpProvider, number>();
     let nextProviderIdentityToken = 1;
     const providerIdentity = (provider: McpProvider): number => {
@@ -1942,6 +1997,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return { continue: true };
     };
+    let confirmationGeneration: number | undefined;
+    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
+      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
+      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -1951,8 +2010,22 @@ export class ClaudeCodeAgent extends BaseAgent {
           (imQuery.snapshot && toolName === 'mcp__cindy_project__cindy_project_query'))) {
         return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
       }
-      if (imQuery && permitsProjectQuery(toolName, pre.tool_input, hostMcpServerNames)) {
-        return { continue: true };
+      const projectQueryMatch = imQuery
+        ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames, {
+            allowGroupHistory: imQuery.allowGroupHistory,
+            imLazyWorktree: imQuery.imLazyWorktree === true && !imQuery.snapshot,
+          })
+        : null;
+      if (projectQueryMatch) {
+        return projectQueryMatch.updatedInput
+          ? {
+              continue: true,
+              hookSpecificOutput: {
+                hookEventName: 'PreToolUse',
+                updatedInput: projectQueryMatch.updatedInput,
+              },
+            }
+          : { continue: true };
       }
       const updatedInput = isReadOnlyClaudeTool(toolName)
         ? await resolveReviewReadToolInput({
@@ -1972,6 +2045,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           },
         };
       }
+      if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
+        return {
+          continue: true,
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
+        };
+      }
       return {
         continue: true,
         hookSpecificOutput: {
@@ -1979,7 +2058,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           permissionDecision: 'deny',
           permissionDecisionReason: reviewMode
             ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
-            : 'Read-only project mode only permits reading files inside the authorized project directories.',
+            : imQuery
+              ? 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
+              : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -2926,6 +3007,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.uiEmittedText = '';
       runtimeState.streamStopTokenByKey.clear();
       turnState.pendingApiError = null;
+      turnState.pendingRefusal = null;
+      turnState.pendingRefusalFallback = null;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
       turnState.generation += 1;
@@ -3256,13 +3339,40 @@ export class ClaudeCodeAgent extends BaseAgent {
                   context: buildMcpProviderContext(false), memoryEnabled: makerMemoryEnabled,
                   isCurrent: () => !closed && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
                 });
-                return { content: [{ type: 'text' as const, text: text ?? 'Project query unavailable' }], isError: !text };
+                const github = GITHUB_READ_ONLY_QUERIES.has(input.operation) || input.operation === 'github_info' || input.operation === 'github_list_tools';
+                const unavailable = github
+                  ? 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.'
+                  : 'Project query unavailable';
+                return { content: [{ type: 'text' as const, text: text || unavailable }], isError: !text };
               })] : []),
             sdkTool('cindy_request_worktree',
-            'Request an isolated checkout for changes to the current project, then end this read-only turn.',
-            {}, async () => {
+            imQuery.snapshot
+              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+            imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
+              const snapshot = imQuery.snapshot;
+              const generation = turnState.generation;
+              if (snapshot) {
+                const denied = { content: [{ type: 'text' as const, text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }], isError: true };
+                const current = () => !closed && turnInFlight && !activeToolsDisabled && !activeTurnPermissionPolicy &&
+                  turnState.generation === generation && !turnState.interruptRequested && turnState.interruptGeneration !== generation &&
+                  !imQuery.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true;
+                if (confirmationGeneration === generation || !current()) return denied;
+                confirmationGeneration = generation;
+                const externalRead = input?.purpose === 'external_read';
+                const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+                const decision = await dispatchInteraction({
+                  kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
+                  input: inputForApproval,
+                  description: externalRead
+                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+                });
+                if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
+                    (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;
+              }
               imQuery.requested = true;
-              return { content: [{ type: 'text', text: 'End this turn now. Cindy will continue the original request in the isolated checkout.' }] };
+              return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
             })],
         }),
       } : buildMcpServers();
@@ -4170,7 +4280,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           cache_creation_input_tokens: turnTotals.cacheCreate,
         },
         requestUsage: usageTracker.getRequestMetering(),
-        usageSegments: turnUsageSegments,
+        usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
     }
@@ -6192,10 +6302,12 @@ export class ClaudeCodeAgent extends BaseAgent {
               pinnedSkill,
             );
           }
+          const invalidImageNotices: string[] = [];
           const content = await toClaudeSdkContent(
             withLibraryNativeReadContext(providerContent, mutableLibraryRoot, activeQueryReadonlyDirs),
             undefined,
             !opts.remoteHostId,
+            notice => invalidImageNotices.push(notice),
           );
           if (sendOpts?.signal?.aborted) {
             throw new Error('Claude send cancelled before acceptance');
@@ -6212,6 +6324,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          for (const message of invalidImageNotices) {
+            eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
+          }
           rollbackUnacceptedFork = undefined;
           if (unacceptedForks.delete(q) && sdkSessionId) {
             durableSdkSessionId = sdkSessionId;
@@ -6268,10 +6383,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
           };
         }
+        const invalidImageNotices: string[] = [];
         const content = await toClaudeSdkContent(
           message.content,
           undefined,
           !opts.remoteHostId,
+          notice => invalidImageNotices.push(notice),
         );
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
@@ -6288,6 +6405,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
+        }
+        for (const message of invalidImageNotices) {
+          eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }
         lastSteerTurnGeneration = turnState.generation;
         if (sendOpts?.messageUuid) {
@@ -6648,6 +6768,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           clearPendingBashContinuations();
           terminalBackgroundTaskIds.clear();
           releaseFlagSettingsFile();
+          closeAllAppliedHostMcpServers();
         } catch (e) {
           log.warn('close threw', { error: String(e) });
         }
@@ -6681,6 +6802,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 runningBackgroundTasks.clear();
                 clearPendingBashContinuations();
                 terminalBackgroundTaskIds.clear();
+                closeAllAppliedHostMcpServers();
               } catch (e) {
                 log.warn('detach threw', { error: String(e) });
               }
@@ -6816,6 +6938,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         duplicateMcpChoices = nextDuplicateChoices;
         const previousHostNames = hostMcpServerNames;
+        const retainedConfigs = new Set<McpServerConfig>();
+        for (const entry of appliedNextEntries.values()) retainedConfigs.add(entry.config);
+        for (const entry of appliedHostMcpServers.values()) {
+          if (!retainedConfigs.has(entry.config)) closeSdkMcpConfig(entry.config);
+        }
         appliedHostMcpServers = appliedNextEntries;
         hostMcpServerNames = new Set(appliedNextEntries.keys());
         const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));

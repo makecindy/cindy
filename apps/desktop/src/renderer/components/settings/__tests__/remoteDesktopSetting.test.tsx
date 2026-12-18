@@ -117,3 +117,20 @@ it('skips the service refresh if setup finishes after unmount', async () => {
   expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(true);
   expect(state).toHaveBeenCalledExactlyOnceWith(true);
 });
+
+it('shows the independent service only while enabled and lets the same switch stop it', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true })
+    .mockResolvedValue({ enabled: true, backgroundService: true });
+  const enable = vi.fn(async () => {});
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { state, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.queryByText('remoteDesktop.backgroundService')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText('remoteDesktop.backgroundService')).toBeTruthy();
+  fireEvent.click(screen.getByRole('switch'));
+  await act(async () => {});
+  expect(enable).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.queryByText('remoteDesktop.backgroundService')).toBeNull();
+});

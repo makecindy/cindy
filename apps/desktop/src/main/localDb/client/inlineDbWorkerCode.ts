@@ -1,3 +1,13 @@
+import { createBotLanePermissionPolicy } from '@cindy/maker-shared/botGroupChat';
+import { normalizeBotName } from '../../../shared/botCreation.js';
+import {
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+  createBotTemplatePresetInference,
+} from '../../../shared/botTemplatePreset.js';
+import { createScheduledModelBaselineParser, SCHEDULED_BASELINE_PERMISSION_MODES } from '../../../shared/scheduledModelBaseline.js';
+import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts.js';
+import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
+import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
@@ -9,7 +19,7 @@ import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
-import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
@@ -19,6 +29,8 @@ import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
+import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
+import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
 import { recordPiUsage } from '../worker/opHandlers/piUsageTx.js';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
@@ -41,6 +53,28 @@ function buildInlineDbWorkerCode(): string {
   return `
 const readSqliteMemoryLimits = ${readSqliteMemoryLimits.toString()};
 const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const createBotLanePermissionPolicy = ${createBotLanePermissionPolicy.toString()};
+const createScheduledModelBaselineParser = ${createScheduledModelBaselineParser.toString()};
+const isPluginEngineProviderIdShape = ${isPluginEngineProviderIdShape.toString()};
+const SCHEDULED_BASELINE_PERMISSION_MODES = ${JSON.stringify(SCHEDULED_BASELINE_PERMISSION_MODES)};
+const createBotLanePermissionTransactions = ${createBotLanePermissionTransactions.toString()};
+const { parseScheduledModelBaseline } = createScheduledModelBaselineParser(isPluginEngineProviderIdShape, SCHEDULED_BASELINE_PERMISSION_MODES);
+const { botsReconcileLanePermission } = createBotLanePermissionTransactions({
+  asRecord, expectString, parseScheduledModelBaseline, ...createBotLanePermissionPolicy(),
+});
+const normalizeBotName = ${normalizeBotName.toString()};
+const createBotTemplatePresetInference = ${createBotTemplatePresetInference.toString()};
+const BOT_TEMPLATE_PRESET_IDS = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDS)};
+const BOT_TEMPLATE_PRESET_IDENTITIES = ${JSON.stringify(BOT_TEMPLATE_PRESET_IDENTITIES)};
+const CINDY_DEFAULT_IDENTITY = ${JSON.stringify(CINDY_DEFAULT_IDENTITY)};
+const PREVIOUS_CINDY_DEFAULT_IDENTITY = ${JSON.stringify(PREVIOUS_CINDY_DEFAULT_IDENTITY)};
+const inferBotTemplatePresetId = createBotTemplatePresetInference(
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+);
+const createBotProfileTransactions = ${createBotProfileTransactions.toString()};
+const { botsCreateProfile } = createBotProfileTransactions({
+  asRecord, expectString, expectNumber, invalidArgs, normalizeBotName, inferBotTemplatePresetId,
+});
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
@@ -85,11 +119,16 @@ const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
 const assertSessionDeleteTarget = ${assertSessionDeleteTarget.toString()};
 const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)};
 const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
+const ATTACHED_OWNED_REMOTE_WORKER_SQL = ${JSON.stringify(ATTACHED_OWNED_REMOTE_WORKER_SQL)};
 const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
+const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
+const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
+const updateVideoSettlementTurn = ${updateVideoSettlementTurn.toString()};
+const writeVideoSettlement = ${writeVideoSettlement.toString()};
 const writeModelUsage = ${writeModelUsage.toString()};
 const recordPiUsage = ${recordPiUsage.toString()};
 const fastModeToStorage = ${fastModeToStorage.toString()};
@@ -165,9 +204,11 @@ function applyPragmas(nextDb) {
   nextDb.pragma('synchronous = NORMAL');
   nextDb.pragma('temp_store = FILE');
   nextDb.pragma('journal_size_limit = 67108864');
+  nextDb.pragma('wal_autocheckpoint = 4000');
   nextDb.pragma('mmap_size = 268435456');
   nextDb.pragma('cache_size = -65536');
   nextDb.pragma('busy_timeout = 5000');
+  nextDb.pragma('analysis_limit = 1000');
 }
 
 function registerCjkSeg(nextDb) {
@@ -515,6 +556,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
   const request = asRecord(payload, 'tx args');
   const name = expectString(request.name, 'name');
   switch (name) {
+    case 'usage.writeVideoSettlement':
+      return writeVideoSettlement(readyDb, request.args, { plan: planGatewayVideoSettlementWrite, fromRow: videoSettlementFromRow, updateTurn: updateVideoSettlementTurn, recordSpend: recordMediaSpend });
     case 'usage.recordMediaSpend':
       return recordMediaSpend(readyDb, request.args);
     case 'usage.recordModelUsage':
@@ -586,6 +629,10 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'bots.createProfile':
+      return botsCreateProfile(readyDb, request.args);
+    case 'bots.reconcileLanePermission':
+      return botsReconcileLanePermission(readyDb, request.args);
     case 'goal.edit':
       return runGoalEditTransaction(readyDb, request.args, commitGoalEdit, messageInsert);
     case 'message.insert':
@@ -1324,7 +1371,7 @@ function sessionsSetStatus(readyDb, args) {
     'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = readyDb.prepare(
-    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, last_turn_inbox_policy = CASE WHEN ? THEN NULL ELSE last_turn_inbox_policy END, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
   return readyDb.transaction(() => {
     const applied = [];
@@ -1350,7 +1397,8 @@ function sessionsSetStatus(readyDb, args) {
           code: 'PRECONDITION_FAILED',
         });
       }
-      if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+      if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) {
         throw activeRemoteWorkerArchiveError(sessionId);
       }
       // Restoring history never makes it the live receiver again. Detach in
@@ -1363,7 +1411,7 @@ function sessionsSetStatus(readyDb, args) {
         : existing.status === 'archived'
           ? (existing.archivedAt ?? null)
           : now;
-      const updated = updateSession.get(status, nextArchivedAt, now, sessionId);
+      const updated = updateSession.get(status, nextArchivedAt, status === 'active' ? 1 : 0, now, sessionId);
       if (closeSharedTasks && status === 'archived') {
         readyDb.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, sessionId);
       }
@@ -1427,7 +1475,8 @@ function sessionsSetTerminalStatus(readyDb, args) {
     }
     // Routine/channel lanes are listed with ordinary tasks and follow their lifecycle.
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
-    if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
+    if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
+        || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
@@ -2755,6 +2804,9 @@ parentPort.on('message', async (req) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    if (workerData?.corruptionFlag && Atomics.load(workerData.corruptionFlag, 0)) {
+      corruptionError ??= new Error('database corruption reported by another connection');
+    }
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {

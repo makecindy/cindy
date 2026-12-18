@@ -2080,7 +2080,7 @@ describe('new session model', () => {
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
     expect(hookBlock).toContain('deviceConnectionEpoch,');
-    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
+    expect(source).toContain('useDeviceLinkNewSessionState(selectedDeviceId)');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');
@@ -2496,7 +2496,7 @@ describe('new session worktree wiring (source locks)', () => {
 
   it('keeps delete available when back-to-edit cleanup fails', () => {
     const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
+    const actionsStart = sessionSource.indexOf('const deleteAction = <MessageDeleteMenu');
     const editStart = sessionSource.indexOf('if (isReturningOutboxCreationToEdit(failedCreationRecord))', actionsStart);
     expect(editStart).toBeGreaterThan(actionsStart);
     expect(sessionSource.slice(actionsStart, editStart)).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');

@@ -318,7 +318,7 @@ export function selectPluginWindowsForModel(
     options?.includeExpired === false ? rows.filter((row) => isLiveWindow(row, nowMs)) : [...rows];
 
   const modelId = model?.id?.trim() ?? '';
-  const hasExplicitModelScopes = all.some((row) => Array.isArray(row.models));
+  const hasExplicitModelScopes = all.some((row) => Array.isArray(row.models) && row.models.length > 0);
   if (hasExplicitModelScopes) {
     const shared = all.filter((row) => !Array.isArray(row.models));
     const scoped = modelId && modelId !== 'default'
@@ -349,21 +349,37 @@ export function selectPluginWindowsForModel(
     }
   }
 
+  const hasEmptyModelScopes = all.some((row) => Array.isArray(row.models) && row.models.length === 0);
   const byGroup = new Map<string, PluginQuotaWindow[]>();
   const ungrouped: PluginQuotaWindow[] = [];
   for (const row of all) {
+    if (hasEmptyModelScopes && !Array.isArray(row.models)) {
+      ungrouped.push(row);
+      continue;
+    }
     const group = parsePluginQuotaWindowLabel(row.label).groupName;
     if (group) {
       const bucket = byGroup.get(group);
       if (bucket) bucket.push(row);
       else byGroup.set(group, [row]);
-    } else {
+    } else if (!Array.isArray(row.models)) {
       ungrouped.push(row);
     }
   }
 
   const groupNames = [...byGroup.keys()];
-  if (groupNames.length === 0 || (groupNames.length === 1 && !options?.knownMultiPool)) {
+  if (groupNames.length === 0) {
+    if (hasEmptyModelScopes && ungrouped.length === 0) {
+      return { windows: [], matchedModel: false, singleGroup: false, groupName: null };
+    }
+    return {
+      windows: sortByDurationAscending(filterExpired(ungrouped)),
+      matchedModel: false,
+      singleGroup: true,
+      groupName: null,
+    };
+  }
+  if (groupNames.length === 1 && !options?.knownMultiPool && !hasEmptyModelScopes) {
     return {
       windows: sortByDurationAscending(filterExpired(all)),
       matchedModel: false,
@@ -396,8 +412,9 @@ export function selectPluginWindowsForModel(
       (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
       undefined,
     );
-  const live = all.filter((row) => isLiveWindow(row, nowMs));
-  const tightest = pickTightest(live.length > 0 ? live : all);
+  const poolRows = hasEmptyModelScopes ? [...ungrouped, ...[...byGroup.values()].flat()] : all;
+  const live = poolRows.filter((row) => isLiveWindow(row, nowMs));
+  const tightest = pickTightest(live.length > 0 ? live : poolRows);
   const tightestGroup = tightest ? parsePluginQuotaWindowLabel(tightest.label).groupName : null;
   if (tightestGroup && byGroup.has(tightestGroup)) {
     return {
@@ -408,7 +425,7 @@ export function selectPluginWindowsForModel(
     };
   }
   return {
-    windows: sortByDurationAscending(filterExpired(all)),
+    windows: sortByDurationAscending(filterExpired(poolRows)),
     matchedModel: false,
     singleGroup: false,
     groupName: null,

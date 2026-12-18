@@ -7,6 +7,8 @@ import { isManagedWorktreePath } from './safety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import type { WorktreeMeta } from './types';
 import { withWorktreeRecycleSlot } from './recycleQueue';
+import { isReservationReleased } from './checkoutReservationCore';
+import { isPendingReservationRecycle } from './recycleRecordCore';
 import { deferRecycle, recycleFailureReason, isReferenceWaitReason, MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -56,6 +58,7 @@ export interface WorktreeMaintenanceOptions {
   onReady?(): Promise<void>;
   recycleCurrentSession(sessionId: string, status: string): Promise<void>;
   onAttemptComplete?(): Promise<void>;
+  onWorktreeChanged?(sessionId: string): void;
 }
 
 const unsafeResourceReasons = new Set([
@@ -464,7 +467,7 @@ export class WorktreeRecycleMaintenance {
   }
 
   private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
-    let changed = false;
+    const changedSessionIds = new Set<string>();
     for (const candidate of records) {
       if (!candidateForGitLockRelabel(candidate)) continue;
       try {
@@ -484,7 +487,7 @@ export class WorktreeRecycleMaintenance {
             resourceId: record.id,
             lockName,
           });
-          changed = true;
+          changedSessionIds.add(record.meta.sessionId);
         });
       } catch (error) {
         log.warn('worktree git-lock reclassification postponed', {
@@ -493,7 +496,8 @@ export class WorktreeRecycleMaintenance {
         });
       }
     }
-    return changed;
+    for (const sessionId of changedSessionIds) this.options.onWorktreeChanged?.(sessionId);
+    return changedSessionIds.size > 0;
   }
 
   private async releaseObsoleteSnapshots(): Promise<void> {
@@ -583,10 +587,24 @@ export class WorktreeRecycleMaintenance {
           const ownerRows = rowsByOwner.get(record.meta.sessionId) ?? [];
           if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
             || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+          const currentRow = ownerRows.find((row) => row.currentDatabase);
+          if (currentRow?.status === 'archived' && latest.phase === 'pending' && latest.meta.pendingCommit
+            && store.get(latest.meta.sessionId)?.pendingCommit === latest.meta.pendingCommit) {
+            this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
+            continue;
+          }
+          if (currentRow?.status === 'deleted' && latest.phase === 'pending' && latest.meta.pendingCommit
+            && !store.get(latest.meta.sessionId)) {
+            if (ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedReservation(latest, db)) {
+              attempted = true;
+            } else {
+              this.chargeAttempt(record);
+            }
+            continue;
+          }
           this.chargeAttempt(record);
           charged = true;
           attempted = true;
-          const currentRow = ownerRows.find((row) => row.currentDatabase);
           if (currentRow) {
             await this.options.recycleCurrentSession(record.meta.sessionId, currentRow.status!);
           } else {
@@ -609,7 +627,23 @@ export class WorktreeRecycleMaintenance {
       for (const record of records) this.chargeAttempt(record);
       log.warn('worktree references postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
     }
-    if (attempted && !this.stopped) await this.options.onAttemptComplete?.();
+    if (!this.stopped && (attempted || records.some(record => this.isRetrySuspended(record)))) {
+      await this.options.onAttemptComplete?.();
+    }
+  }
+
+  private async finishReleasedReservation(candidate: WorktreeRecycleRecord, db: ReturnType<typeof getDbClient>): Promise<boolean> {
+    const { meta } = candidate;
+    const check = () => {
+      if (this.stopped || !this.options.isReady() || getDbClient() !== db) throw new Error('Worktree maintenance stopped');
+    };
+    return withWorktreeResourceLock(meta.path, async () => {
+      const record = await readRecycleRecord(meta.path);
+      if (!isPendingReservationRecycle(record, meta) || record.id !== candidate.id || !this.eligible(record, true)
+        || store.get(meta.sessionId) || await hasOtherGeneration(meta) || !(await isReservationReleased(meta, check))) return false;
+      await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
+      return true;
+    }, undefined, check);
   }
 }
 
@@ -982,11 +1016,15 @@ export interface ManagedRecycleOptions {
   onRemoved?: () => Promise<void>;
 }
 
-export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, verifyResidualArchive }: {
+export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, verifyResidualArchive, assertWritable, assertDeliveryCurrent }: {
+  assertWritable?: () => void;
+  assertDeliveryCurrent?: () => void;
   fs: typeof import('node:fs/promises');
   withLegacyWorktreeRuntimeGuard<T>(run: (held: () => boolean) => Promise<T>): Promise<T>;
   verifyResidualArchive: ResidualArchiveVerifier;
 }) {
+  const save = (record: WorktreeRecycleRecord) => writeRecycleRecord(record, undefined, assertWritable, assertDeliveryCurrent ?? assertWritable);
+
   async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<void> {
     const current = store.get(meta.sessionId);
     if (!current || current.pendingSessionTransfer || worktreeGeneration(current) !== worktreeGeneration(meta) || await hasOtherGeneration(meta)) throw new Error('pooled generation changed');
@@ -1047,6 +1085,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
     resourcePaths: readonly string[] = [],
     disposition?: true | 'keep',
   ): Promise<void> {
+    assertWritable?.();
     const own = store.get(sessionId);
     if (!own && !resourcePaths.length) return;
     const paths = new Set(await Promise.all(resourcePaths.map(physicalWorktreeKey)));
@@ -1058,6 +1097,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
       if (meta.ephemeral && !keep) continue;
       if (meta.sessionId !== sessionId && !paths.has(await physicalWorktreeKey(meta.path))) continue;
       await withWorktreeResourceLock(meta.path, async () => {
+        assertWritable?.();
         const registered = store.get(meta.sessionId);
         if (keep && (!registered || registered.pendingSessionTransfer || worktreeGeneration(registered) !== worktreeGeneration(meta) || await hasOtherGeneration(meta)))
           throw new Error('Worktree registration changed while preserving files');
@@ -1076,7 +1116,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           record.reason = 'user-kept';
           record.attempts = 0;
           record.nextAttemptAt = 0;
-          await writeRecycleRecord(record);
+          await save(record);
           return;
         }
         if (previous?.generation === worktreeGeneration(meta) && previous.phase !== 'restored') {
@@ -1109,20 +1149,20 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
             previous.reason = undefined;
             previous.attempts = 0;
             previous.nextAttemptAt = 0;
-            await writeRecycleRecord(previous);
+            await save(previous);
             if (superseded) await releaseSnapshotRef(meta.baseRepo, superseded);
           } else if (!discardChanges && own && (previous.discardRecovery || previous.discardUnmerged)) {
             delete previous.discardRecovery;
             delete previous.discardUnmerged;
-            await writeRecycleRecord(previous);
+            await save(previous);
           }
           return;
         }
         if (discardChanges) return;
         const record = await newRecycleRecord(meta);
         record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
-        await writeRecycleRecord(record);
-      });
+        await save(record);
+      }, undefined, assertWritable);
     }
   }
 
@@ -1134,6 +1174,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
 
   async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: ManagedRecycleOptions): Promise<boolean> {
     return withWorktreeResourceLock(meta.path, () => withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
+      assertWritable?.();
       const registered = store.get(meta.sessionId);
       if (registered?.pendingSessionTransfer) return false;
       if (registered && worktreeGeneration(registered) !== worktreeGeneration(meta)) return false;
@@ -1142,7 +1183,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
       if (!record || record.generation !== worktreeGeneration(meta) || record.phase === 'restored') {
         record = await newRecycleRecord(meta);
         record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
-        await writeRecycleRecord(record);
+        await save(record);
       }
       if (record.losslessVerify?.preserveBranch) return false;
       const policy = recyclePolicy(record);
@@ -1150,7 +1191,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
       const startedAt = performance.now();
       const defer = async (reason: string): Promise<false> => {
         deferRecycle(record, reason, performance.now() - startedAt);
-        await writeRecycleRecord(record);
+        await save(record);
         return false;
       };
       const ownerAllowsRemoval = async (): Promise<boolean> => {
@@ -1172,11 +1213,12 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         if (!(await ownerAllowsRemoval())) return defer('referenced-or-runtime-unavailable');
         const identity = await directoryIdentity(meta.path);
         if (identity === null) {
-          await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
-          await finishRemoval(record, record.phase === 'removing');
+          if (!assertWritable) await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
+          await finishRemoval(record, record.phase === 'removing', save);
           await options.onRemoved?.();
-          if (await canRemove()) await unregisterResource(meta);
-          else await store.del(meta.sessionId);
+          if (await canRemove()) await unregisterResource(meta, assertWritable);
+          else if (!assertWritable) await store.del(meta.sessionId, meta);
+          else return false;
           return true;
         }
         if (!(await canRemove())) return defer('referenced-or-runtime-unavailable');
@@ -1204,7 +1246,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
             record.retryPolicy = { ...policy, state: 'kept' };
             record.reason = 'git-metadata-missing';
             record.nextAttemptAt = 0;
-            await writeRecycleRecord(record);
+            await save(record);
             return false;
           }
         }
@@ -1232,7 +1274,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
               record.archive = undefined;
             }
             record.phase = 'snapshotted';
-            await writeRecycleRecord(record);
+            await save(record);
             if (superseded && superseded.ref !== record.snapshot.ref) await releaseSnapshotRef(meta.baseRepo, superseded);
           }
         }
@@ -1272,14 +1314,23 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           await assertManagedResourcePath(meta, store.getAllPaths());
           await assertWorktreeGitIdentity(meta);
           if (!(await verifyLiveContent())) return defer('git-baseline-changed-before-removal');
-          record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+          if (assertWritable) {
+            const ignored = await discardableWorktreePaths(meta.path, 'ignored');
+            if (!ignored) return defer('ignored-path-limit');
+            record.removalIgnored = ignored;
+            record.removalDiscardable = [];
+          } else {
+            delete record.removalIgnored;
+            record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+          }
           record.removingSince = since;
           record.phase = 'removing';
-          await writeRecycleRecord(record);
+          await save(record);
         }
+        if (assertWritable && (!(await canRemove()) || !(await verifyResidualFiles()))) return defer('residual-files-changed');
         try {
           if (useMultiboxForRemove) {
-            await reapAbandonedWorktreeRuntimeLeases(meta.path);
+            await reapAbandonedWorktreeRuntimeLeases(meta.path, assertWritable);
             await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
           } else {
             await gitExec(removeArgs, meta.baseRepo);
@@ -1290,15 +1341,17 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           await assertManagedResourcePath(meta, store.getAllPaths());
           if (!(await verifyResidualFiles())) return defer('residual-files-changed');
           if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
+          if (assertWritable) return defer('remove-unconfirmed');
           await removeDirectoryWithBoundedRetries(fs.rm, meta.path);
         }
         if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
-        await gitExec(['worktree', 'prune'], meta.baseRepo);
-        await finishRemoval(record, true);
+        if (!assertWritable) await gitExec(['worktree', 'prune'], meta.baseRepo);
+        await finishRemoval(record, true, save);
         await options.onRemoved?.();
-        await unregisterResource(meta);
+        await unregisterResource(meta, assertWritable);
         return true;
       } catch (error) {
+        assertWritable?.();
         const reason = await classifyRecycleFailure(meta, record, error);
         const result = await defer(reason);
         const directCode = (error as NodeJS.ErrnoException | null)?.code;
@@ -1319,7 +1372,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         });
         return result;
       }
-    }));
+    }), undefined, assertWritable);
   }
   return { checkpointWorktreeForReuse, requestWorktreeRecycle, recycleManagedWorktree };
 }
@@ -1393,7 +1446,7 @@ async function cleanupCleanManagedBranch(
   }
 }
 
-async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: boolean): Promise<void> {
+async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: boolean, save = writeRecycleRecord): Promise<void> {
   if (removedByCindy && record.discardRecovery && record.snapshot) {
     const { ref, commit } = record.snapshot;
     record.discardedSnapshot = { ref, commit };
@@ -1419,11 +1472,12 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   delete record.discardUnmerged;
   record.phase = 'removed';
   record.reason = undefined;
-  await writeRecycleRecord(record);
+  await save(record);
   if (record.discardedSnapshot) await releaseSnapshotRef(record.meta.baseRepo, record.discardedSnapshot);
 }
 
-async function unregisterResource(meta: WorktreeMeta): Promise<void> {
+async function unregisterResource(meta: WorktreeMeta, assertWritable?: () => void): Promise<void> {
+  if (assertWritable) return store.del(meta.sessionId, meta, undefined, assertWritable);
   const physicalPath = await physicalWorktreeKey(meta.path);
   for (const entry of store.getAll()) {
     if (await physicalWorktreeKey(entry.path) === physicalPath) await store.del(entry.sessionId);

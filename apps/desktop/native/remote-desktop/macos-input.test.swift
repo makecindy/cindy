@@ -1,3 +1,35 @@
+do {
+  let child = AXUIElementCreateApplication(getpid())
+  let parent = AXUIElementCreateApplication(getppid())
+  precondition(handoffSecureResult(nil)["error"] as? String == "unavailable")
+  for failure in [AXError.cannotComplete, .apiDisabled, .invalidUIElement] {
+    let failed = handoffSecureResult(child) { _, _ in (failure, nil) }
+    precondition(failed["error"] as? String == "unavailable")
+    let failedParent = handoffSecureResult(child) { _, key in
+      key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (failure, nil)
+    }
+    precondition(failedParent["error"] as? String == "unavailable")
+  }
+  let ordinary = handoffSecureResult(child) { _, key in
+    key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (.noValue, nil)
+  }
+  precondition(ordinary["secure"] as? Bool == false)
+  let protected = handoffSecureResult(child) { target, key in
+    if key == kAXParentAttribute { return (.success, parent) }
+    return CFEqual(target, parent) ? (.success, "AXSecureTextField" as CFString) : (.noValue, nil)
+  }
+  precondition(protected["secure"] as? Bool == true)
+  precondition(handoffSecureTarget(["pid": Int(getpid()), "point": [1.0]])["error"] as? String == "unavailable")
+}
+
+do {
+  let initialLocation = location
+  let initialClickTime = lastClickAt
+  prewarmMouseEventCreation()
+  precondition(buttons.isEmpty && keys.isEmpty && location == initialLocation)
+  precondition(clickCount == 0 && lastClickButton == -1 && lastClickAt == initialClickTime)
+}
+
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
@@ -150,19 +182,36 @@ do {
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 8))
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 17))
   precondition(!LockKeyGate.isTouchIDTap(rawType: 10, subtype: 16))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(gate.press(now: 10))
+  precondition(gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.pendingCheckInterval)
   precondition(!gate.press(now: 10.3))
   precondition(!gate.press(now: 10.9))
   precondition(!gate.overdue(now: 11.9))
   precondition(gate.overdue(now: 12.1))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 15))
   precondition(gate.press(now: 20))
+  precondition(gate.hasPending)
   gate.acknowledge()
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 30))
   precondition(!gate.takePending())
   precondition(gate.press(now: 31))
   precondition(gate.takePending())
   precondition(!gate.takePending())
+
+  var health = LockKeyHealthSchedule()
+  precondition(health.due(now: 10.0))
+  precondition(!health.due(now: 10.25))
+  precondition(!health.due(now: 11.4))
+  precondition(health.due(now: 11.5))
+  precondition(!health.due(now: 12.9))
+  precondition(health.due(now: 13.0))
 
   var results: [(Bool, Int32)] = []
   let pendingExit = LockKeys { results.append(($0, $1)) }
@@ -256,6 +305,64 @@ do {
   precondition(calls == 1)
   precondition(!matcher.isMatch(pid: 42, now: 7) { _ in calls += 1; return ("/usr/bin/osascript", nil) })
   precondition(calls == 2)
+
+  var privacyGate = PrivacyInputGate()
+  let resolveExternal: (Int32) -> (path: String?, bundleId: String?) = { pid in
+    switch pid {
+    case 77:
+      return ("/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent", "com.apple.screensharing.agent")
+    case 88:
+      return ("/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input", "app.cindy.desktop")
+    default:
+      return (nil, nil)
+    }
+  }
+  let appleExternal = privacyGate.isExternalRemote(physical: false, pid: 77, now: 1, resolve: resolveExternal)
+  let cindySynthetic = privacyGate.isExternalRemote(physical: false, pid: 88, now: 1, resolve: resolveExternal)
+  precondition(appleExternal)
+  precondition(!cindySynthetic)
+  precondition(!PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [.maskCommand], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: PrivacyInputGate.triggersExit(.mouseMoved, flags: [], externalRemote: true),
+    swallowPassive: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: PrivacyInputGate.triggersExit(.leftMouseDown, flags: [], externalRemote: true)
+  ) == (true, true))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: false,
+    trigger: false
+  ) == (true, false))
+  privacyGate.phase = 2
+  precondition(privacyGate.consume(
+    physical: cindySynthetic,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: false,
+    swallowPassive: true
+  ) == (false, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (false, false))
 }
 do {
   let screens: [(CGDirectDisplayID, CGRect)] = [

@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
-import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName, chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import {
-  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
+  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
@@ -39,7 +39,7 @@ import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledValues, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
-import { createGroupAssistantTasks, formatGroupRequest } from './groupAssistantTask.js';
+import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
 import { requestRepository, type GroupProjectFolders } from './groupProjectFolder.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
@@ -203,6 +203,7 @@ export interface ChatExecutionRun {
   inTask?: boolean;
   mentionable?: BotGroupMentionMember[];
   assistant?: true;
+  unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
@@ -298,6 +299,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const { current, request: api, workRequest: workApi, runtime: deps, readSnapshot, subscribe,
     changed, workspaces, projectFolders, media, localBot, translate: t } = ports;
   const { memberName, publicMemberName, agentMemberName, messageView, isAssistant } = ports.projection;
+  const activeRoster = (s: Snapshot) => s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
   const laneContext = (sessionId: string) => {
     try { return deps.readLaneContext?.(sessionId) ?? null; } catch { return null; }
   };
@@ -314,10 +316,25 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const importingMaskReports = new Set<string>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
-  const failureDiagnostics = new Map<string, BotGroupLocalFailureDiagnostic>();
-  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic): void {
-    failureDiagnostics.set(key, diagnostic);
+  const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; unsupportedStartEffort?: Running['unsupportedStartEffort'] }>();
+  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']): void {
+    failureDiagnostics.set(key, { diagnostic, unsupportedStartEffort });
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
+  }
+
+  function presentLocalStartFailures(roomId: string, failures: BotGroupExecutionFailureView[]): BotGroupExecutionFailureView[] {
+    return failures.map(failure => {
+      const entry = failureDiagnostics.get(`${failure.executionId}:${failure.epoch}`);
+      const effort = entry?.unsupportedStartEffort;
+      if (!effort || !failure.localDiagnostic) return failure;
+      if (effort !== 'assistant' && (effort.roomId !== roomId || effort.botId !== failure.botId
+        || effort.sourceMessageId !== failure.sourceMessageId || failure.code !== 'RUNTIME_ERROR')) return failure;
+      return { ...failure, localDiagnostic: {
+        ...failure.localDiagnostic,
+        ...(effort !== 'assistant' ? { errorCode: effort.groupOverride ? 'GROUP_BOT_EFFORT_UNSUPPORTED' : 'BOT_EFFORT_UNSUPPORTED' } : {}),
+        summary: 'The selected reasoning effort is not supported by this model.',
+      } };
+    });
   }
 
   const taskCards = createGroupTaskCards({
@@ -463,10 +480,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }];
       return;
     }
-    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
+    const roster = activeRoster(s);
+    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, roster) : ''; };
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
-        ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
+        ...messageView(source, s.members, roster), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
     const nextEntry: ChatExecutionStartedTask = {
       taskId: task.taskId,
       deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -564,20 +582,26 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const member = members.find(value => value.id === failure.botId);
       const failureKey = `${failure.executionId}:${failure.epoch}`;
       const cachedCode = failureCodes.get(failureKey);
-      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
-      return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
+      const localBotId = localBot(failure.botId)?.id;
+      const local = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
+      const effort = local?.unsupportedStartEffort;
+      const localDiagnostic = effort && effort !== 'assistant' && (member?.ownerActorId !== ports.selfId
+        || member.state !== 'joined' || isAssistant(member) || localBotId !== effort.botId)
+        ? undefined : local?.diagnostic;
+      return [{ ...failure, botId: localBotId ?? failure.botId,
         botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
     });
   }
   function contextLines(s: Snapshot, messages: readonly Message[], limit = TASK_CONTEXT_MESSAGES) {
+    const roster = activeRoster(s);
     const ordered = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
     const shaped = buildChatExecutionContext(ordered.map(message => ({
       message,
       author: (() => {
         const member = s.members.find(candidate => candidate.id === message.authorId);
-        return member ? agentMemberName(member, s.members) : message.author.name;
+        return member ? agentMemberName(member, roster) : message.author.name;
       })(),
       text: bodyText(message),
     })), { maxMessages: limit, maxChars: MAIN_GROUP_CONTEXT_CHARS });
@@ -648,7 +672,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+          speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
           messageId: source.id, threadRootId: rootId } },
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
@@ -695,7 +719,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
     async function titleSubject(message?: Message) {
       if (!message || message.deleted || message.origin === 'system') return '';
-      const strip = (text: string) => stripGroupTitleMentions(text, s.members, publicMemberName);
+      const strip = (text: string) => stripGroupTitleMentions(text, activeRoster(s), publicMemberName);
       const own = strip(titleWords(message));
       if (own) return own;
       const quote = readBotGroupQuote(message.content);
@@ -753,10 +777,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
     if (!ports.supportsTeammateMentions) return undefined;
-    const bots = snapshot.members.filter(member => member.kind === 'bot' && member.state === 'joined');
+    const roster = activeRoster(snapshot);
+    const bots = roster.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
-    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, snapshot.members),
-      displayName: member.displayName, nickname: member.nickname, aliases: [publicMemberName(member, snapshot.members)] }));
+    return bots.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
+      displayName: member.displayName, nickname: member.nickname,
+      aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster)] }));
   }
 
   function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {
@@ -858,7 +884,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       const originalText = quotedMessage && quotedText(quotedMessage);
       const excerpt = quotedMessage
-        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
+        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText, { maxChars: BOT_GROUP_QUOTE_EXCERPT_MAX }) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
         : source.threadRootId ? undefined : quote?.excerpt || quote?.attachmentName;
       const note = quote && excerpt ? t('bots.groupChat.assistant.replyingTo')
         .replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? quote.authorName : excerpt) : undefined;
@@ -875,7 +901,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+            speakerName: speaker ? agentMemberName(speaker, activeRoster(s)) : source.author.name,
             messageId: source.id, ...(threadRootId ? { threadRootId } : {}) } },
         ...(attachments.length ? { attachments } : {}),
         resumeWithStoredPermissionMode: true,
@@ -905,6 +931,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     } catch (error) {
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
+      if (error instanceof GroupAssistantTaskStartError && error.unsupportedEffort) run.unsupportedStartEffort = 'assistant';
       await settleExecution(run, {
         sessionId: run.sessionId,
         activeInputClientId: run.clientId,
@@ -1041,14 +1068,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
         const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
-        const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
+        const member = s.members.find(candidate => candidate.id === execution.bot_id);
+        const participant = member?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
           : execution.mask_kind === 'reply' ? t('bots.groupChat.mask.title') : undefined;
         const planSubject = run.plan
           ? run.plan.steps.find(step => step.position === execution.plan_step && step.botId === execution.bot_id)?.task || run.plan.request_text
           : undefined;
         const subject = planSubject !== undefined
-          ? (stripGroupTitleMentions(planSubject, s.members, publicMemberName) || await quotes.titleSubject(source))
+          ? (stripGroupTitleMentions(planSubject, activeRoster(s), publicMemberName) || await quotes.titleSubject(source))
           : (threadRootId || !purpose) ? await quotes.titleSubject(source) : undefined;
         if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
         const roomTitle = purpose ? `${purpose} · ${s.room.name}` : s.room.name;
@@ -1068,6 +1096,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             : run.plan ? { plan: { planId: run.plan.id, workDir: run.workspace?.workDir ?? '', sessionId: run.workspace?.ownerSessionId ?? undefined } } : {}),
           ...(threadRootId ? { threadRootId } : {}) });
         if (!lane.ok && lane.errorCode === 'READ_ONLY_ENGINE_UNSUPPORTED') throw new ReadOnlyEngineUnsupportedError(threadRootId);
+        if (!lane.ok && lane.errorCode === 'EFFORT_UNSUPPORTED') {
+          if (!execution.mask_owner_id && member?.ownerActorId === ports.selfId && member.state === 'joined' && !isAssistant(member)) {
+            run.unsupportedStartEffort = { roomId, botId: bot.id, sourceMessageId: execution.source_message_id,
+              groupOverride: Boolean(localBotSettings?.modelRoute) };
+          }
+          throw new Error('RUNTIME_ERROR');
+        }
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
@@ -1102,7 +1137,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         try {
           const failures = (await failureSnapshot(
             s.room.id,
-            s.members,
+            activeRoster(s),
             sourceMessageIds,
             undefined,
             () => { coverage = 'recent-executions'; },
@@ -1329,12 +1364,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ...additions.filter(m => !m.threadRootId),
         ].map(m => [m.id, m])).values()]).map(mainMessage),
       } : fullConversation;
+      const roster = activeRoster(s);
       const participants = {
         columns: ['name', 'kind', 'owner', 'description', 'you'],
-        rows: s.members.filter(m => m.state === 'joined').map(m => {
-          const row: Array<string | boolean | null> = [agentMemberName(m, s.members), m.kind];
+        rows: roster.filter(m => m.state === 'joined').map(m => {
+          const row: Array<string | boolean | null> = [agentMemberName(m, roster), m.kind];
           if (m.kind === 'bot') {
-            row.push(chatGroupOwnerName(m, s.members));
+            row.push(chatGroupOwnerName(m, roster));
             const description = localBot(m.id)?.description?.trim().slice(0, 300);
             if (description || m.id === execution.bot_id) row.push(description || null);
             if (m.id === execution.bot_id) row.push(true);
@@ -1825,7 +1861,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
     },
-    failureSnapshot, readMessage, settleLaneTurn,
+    failureSnapshot, presentLocalStartFailures, readMessage, settleLaneTurn,
     ...plans,
     dispose() {
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }

@@ -2,6 +2,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { BotAvatarHue } from './botAvatarHue.js';
 import { isSupportedBotAvatarValue } from './botAvatarValue.js';
+import { sliceByCodePoints } from './codePointSlice.js';
 
 export type AgentIslandSessionPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
@@ -1029,5 +1030,5 @@ function readBoundedString(value: unknown, maxLength: number): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+  return sliceByCodePoints(trimmed, maxLength);
 }

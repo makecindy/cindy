@@ -30,6 +30,7 @@ import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-contin
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
+import { sliceByCodePoints } from '../../shared/codePointSlice.js';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -79,6 +80,7 @@ export const AGENT_ISLAND_HOVER_EXPAND_DELAY_MS = 500;
 export const AGENT_ISLAND_MOUSE_LEAVE_COLLAPSE_DELAY_MS = 150;
 export const AGENT_ISLAND_HOVER_SHORT_COOLDOWN_MS = 300;
 export const AGENT_ISLAND_TOOL_DETAIL_LINGER_MS = 2_000;
+const AGENT_ISLAND_THINKING_PROGRESS_STEP_MS = 1_000;
 export const AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS = 1_600;
 export const AGENT_ISLAND_FOCUS_VERIFY_TIMEOUT_MS = 1_500;
 const AGENT_ISLAND_FOCUS_NAVIGATION_TIMEOUT_MS = 60_000;
@@ -677,9 +679,19 @@ export function applyAgentIslandEvent(
     return true;
   }
   if (event.type === 'thinking') {
-    if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
-    const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
-    if (session.workingPhase === 'thinking' && !recovered) return false;
+    if (!session.running) return false;
+    const hasContent = Boolean(assistantTextFromEvent(event)?.trim());
+    if (session.workingPhase?.startsWith('reviewing-')) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
+    const recovered = session.reconnectStatus !== null && hasContent;
+    if (session.workingPhase === 'thinking' && !recovered) {
+      if (!hasContent || now < session.lastActivityAt + AGENT_ISLAND_THINKING_PROGRESS_STEP_MS) return false;
+      touchSessionActivity(session, now);
+      return true;
+    }
     if (recovered) session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
@@ -2925,7 +2937,7 @@ function latestUserActivityTitle(session: AgentIslandSessionState): string | nul
   if (!latestUserLine) return null;
   const text = latestUserLine.text;
   if (!text) return null;
-  return text.slice(0, 72);
+  return sliceByCodePoints(text, 72);
 }
 
 function getOrCreateSession(

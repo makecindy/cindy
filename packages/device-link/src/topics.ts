@@ -2,6 +2,13 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from './composerDraft.js';
 
+export const DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING = '[NOT_CONNECTED] no current Device Link subscription route';
+
+export function isSessionsSubscriptionAccepted(result: unknown): boolean {
+  return result === null || (typeof result === 'object' && !Array.isArray(result)
+    && 'ok' in result && result.ok === true);
+}
+
 export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
 
 type BotGroupViewTopic = 'bot-groups:view' | `bot-groups:view:${string}`;
@@ -22,6 +29,8 @@ export const FILE_BROWSER_REMOTE_OP_CHANNEL = 'file-browser:remote-op';
 
 export const GIT_REVIEW_REMOTE_OP_CHANNEL = 'git-review:remote-op';
 export const RECENT_WORKDIRS_CHANGED_CHANNEL = 'local-db:recent-workdirs:changed';
+export const PR_STATUS_CHANGED_CHANNEL = 'git-context:pr-status-changed';
+export const PR_REFS_CHANGED_CHANNEL = 'git-context:pr-refs-changed';
 
 const FS_WATCH_TOPIC_PREFIX = 'fs-watch:';
 
@@ -120,6 +129,8 @@ const SESSION_LIST_CHANNELS: ReadonlySet<string> = new Set([
   SESSION_ACTIVITY_CHANNEL,
   'usage:session-spend-changed',
   'usage:session-tokens-changed',
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
 ]);
 
 export const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';

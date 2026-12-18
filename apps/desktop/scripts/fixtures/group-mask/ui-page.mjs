@@ -8,9 +8,38 @@ export default {
   real: 'BotGroupChatView, BotGroupComposer, ChatThreadPanel, BotGroupSettingsDrawer, ChatGroupSettings, GroupMaskControls and GroupMaskSettings',
   notCovered: 'Audio capture, native voice shortcuts, server identity, real agent replies, persistence, private digest delivery and cross-device presence. All events are isolated fixture data.',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
-  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'mention-visibility', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
+  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'mention-visibility', 'mention-tiers', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
   async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'mention-tiers') {
+      const row = page.locator('[data-bot-group-message-id="mention-mixed"]');
+      const mentions = row.locator('[data-bot-group-mention]');
+      await mentions.first().waitFor();
+      assert.deepEqual(await mentions.allTextContents(), ['@所有人', '@Lin', '@林知远 · 星河团队', '@所有伙伴']);
+      const tiers = await mentions.evaluateAll(nodes => nodes.map(node => {
+        const style = getComputedStyle(node);
+        return [node.getAttribute('data-bot-group-mention'), style.display, style.backgroundColor, style.borderRadius];
+      }));
+      assert.equal(tiers[0][0], 'all');
+      assert.equal(tiers[0][1], 'inline-block');
+      assert.equal(tiers[1][0], 'plain');
+      assert.equal(tiers[1][2], 'rgba(0, 0, 0, 0)');
+      assert.deepEqual(tiers[2], ['self', 'inline-block', 'rgb(52, 99, 177)', '4px']);
+      assert.notEqual(tiers[0][2], tiers[1][2]);
+      assert.notEqual(tiers[0][2], tiers[2][2]);
+      assert.equal(tiers[3][0], 'plain');
+      assert.equal(await page.locator('[data-bot-group-message-id="mention-own"] [data-bot-group-mention="self"]').count(), 0);
+      const selfMention = mentions.nth(2);
+      assert.equal(await selfMention.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.toString();
+      }), '@林知远 · 星河团队');
+      await ui.capture('mention-tiers');
+      await selfMention.hover();
+      await page.locator('[data-bot-group-mention-card]').waitFor({ state: 'visible' });
+      return;
+    }
     if (ui.case === 'header-icons') {
       await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
@@ -123,7 +152,20 @@ export default {
     if (ui.case === 'mention-history') {
       await page.locator('[data-bot-group-composer] [contenteditable], [data-bot-group-composer] textarea').last().focus();
       await mentionButton.click();
-      await page.locator('[data-mention-message=older-mention]').waitFor();
+      const longMention = page.locator('[data-mention-message=older-mention]');
+      await longMention.waitFor();
+      const longMetrics = await longMention.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return {
+          height: rect.height,
+          anyRowFocused: Boolean(document.activeElement?.closest('[data-mention-message]')),
+          text: button.textContent ?? '',
+        };
+      });
+      assert.equal(longMetrics.anyRowFocused, false, 'opening the @ popover must not auto-focus any mention row button');
+      assert.ok(longMetrics.height <= 64, `long markdown mention preview must stay clamped to 2 lines (got ${longMetrics.height}px)`);
+      assert.equal(longMetrics.text.includes('**'), false, 'mention preview should strip markdown bold markers');
+      assert.equal(longMetrics.text.includes('file:///'), false, 'mention preview should strip markdown link URLs');
       await ui.capture('unread-mention-list');
       await page.locator('[data-mention-message=older-mention]').click();
       await page.getByRole('dialog').waitFor({ state: 'hidden' });

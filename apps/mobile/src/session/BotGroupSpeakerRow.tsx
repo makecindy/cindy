@@ -48,9 +48,12 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
     if (!lane || !online) return;
     let cancelled = false;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `bot-group-speaker:${lane}`, topic: `session:${lane}`, subscribe, unsubscribe });
-    void invoke<PendingInteraction[]>(deviceId, 'maker:get-pending-interactions', [lane]).then((list) => {
-      if (!cancelled && Array.isArray(list)) remoteSessionStore.setPendingInteractions(lane, list, { deviceId });
-    }).catch(() => undefined);
+    void remoteSessionStore.syncPendingInteractions(
+      lane,
+      deviceId,
+      () => invoke<PendingInteraction[]>(deviceId, 'maker:get-pending-interactions', [lane]),
+      () => !cancelled,
+    ).catch(() => undefined);
     return () => { cancelled = true; offTopic(); };
   }, [deviceId, invoke, lane, online, subscribe, unsubscribe]));
   const pending = useSessionPendingInteractions(lane);

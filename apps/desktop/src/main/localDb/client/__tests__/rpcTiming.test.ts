@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { LogEvent, RpcRequest } from '../DbTransport';
+import { DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN, type LogEvent, type RpcRequest } from '../DbTransport';
 const h = vi.hoisted(() => ({ worker: null as (EventEmitter & { sent: RpcRequest[] }) | null }));
 vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events');
@@ -8,39 +8,124 @@ vi.mock('node:worker_threads', async () => {
     sent: RpcRequest[] = [];
     constructor() { super(); h.worker = this; }
     postMessage(req: RpcRequest) { this.sent.push(req); }
-    async terminate() { return 0; }
+    async terminate() { this.emit('exit', 0); return 0; }
   } };
 });
+import { PluginTaskWriter } from '../../../maker-ipc/pluginTaskWriterCore.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function replyToLatest(result?: unknown) {
+  const worker = h.worker!;
+  worker.emit('message', { id: worker.sent.at(-1)!.id, ok: true, result });
+}
+
+it.each(['reply', 'timeout', 'preSend'])('skips expired queued writes and admits fresh work on %s', async (trigger) => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const first = transport.send('query');
+  const preSend = vi.fn(() => { vi.setSystemTime(105); });
+  const expired = transport.send('exec', {}, undefined, preSend);
+  vi.advanceTimersByTime(20);
+  const fresh = transport.send('queryOne');
+  if (trigger === 'timeout') {
+    vi.advanceTimersByTime(80);
+  } else {
+    vi.setSystemTime(trigger === 'reply' ? 105 : 95);
+    replyToLatest('done');
+  }
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query', 'queryOne']);
+  await expect(expired).rejects.toMatchObject({
+    code: DB_TRANSPORT_NOT_SENT, message: expect.stringContaining('RPC queue timeout'),
+  });
+  if (trigger === 'timeout') await expect(first).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+  else await expect(first).resolves.toBe('done');
+  expect(preSend).toHaveBeenCalledTimes(trigger === 'preSend' ? 1 : 0);
+  replyToLatest('fresh');
+  await expect(fresh).resolves.toBe('fresh');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('renews the queued budget after sleep even when a reply precedes the queue timer', async () => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const first = transport.send('query');
+  const queued = transport.send('exec');
+  vi.setSystemTime(5_101);
+  replyToLatest();
+  await first;
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query', 'exec']);
+  vi.advanceTimersByTime(99);
+  replyToLatest('saved');
+  await expect(queued).resolves.toBe('saved');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('separates transport queue, worker wait, execution and main delivery without logging private arguments', async () => {
   let now = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
   const logs: LogEvent[] = [];
   transport.on('log', (event) => logs.push(event));
-  const first = transport.send('rawAll', { sql: 'SECRET_SQL', params: ['SECRET_PARAMETER'] });
-  const second = transport.send('rawAll', { sql: 'SECRET_SQL' });
+  const sensitiveSql = "SELECT id FROM messages WHERE content = 'SECRET_LITERAL' AND created_at > 1700000000";
+  const first = transport.send('rawAll', { sql: sensitiveSql, params: ['SECRET_PARAMETER'] });
+  const second = transport.send('rawAll', { sql: sensitiveSql });
   const epoch = performance.timeOrigin;
   now = 400;
-  h.worker!.emit('message', { id: 1, ok: true, result: [], timing: { startedAt: epoch + 100, finishedAt: epoch + 300 } });
+  h.worker!.emit('message', { id: h.worker!.sent[0]!.id, ok: true, result: [], timing: { startedAt: epoch + 100, finishedAt: epoch + 300 } });
   await first;
   expect(h.worker!.sent).toHaveLength(2);
   now = 600;
-  h.worker!.emit('message', { id: 2, ok: false, error: { code: 'TEST', message: 'SECRET_ERROR' },
+  h.worker!.emit('message', { id: h.worker!.sent[1]!.id, ok: false, error: { code: 'TEST', message: 'SECRET_ERROR' },
     timing: { startedAt: epoch + 450, finishedAt: epoch + 550 } });
   await expect(second).rejects.toThrow('SECRET_ERROR');
   expect(logs.map((e) => e.payload)).toEqual([
-    expect.objectContaining({ totalMs: 400, queueMs: 0, workerWaitMs: 100, workerExecutionMs: 200, deliveryMs: 100 }),
-    expect.objectContaining({ totalMs: 600, queueMs: 400, workerWaitMs: 50, workerExecutionMs: 100, deliveryMs: 50, ok: false }),
+    expect.objectContaining({ totalMs: 400, queueMs: 0, workerWaitMs: 100, workerExecutionMs: 200, deliveryMs: 100, target: 'SELECT id FROM messages WHERE content = ? AND created_at > ?' }),
+    expect.objectContaining({ totalMs: 600, queueMs: 400, workerWaitMs: 50, workerExecutionMs: 100, deliveryMs: 50, ok: false, target: 'SELECT id FROM messages WHERE content = ? AND created_at > ?' }),
   ]);
   expect(JSON.stringify(logs)).not.toContain('SECRET');
   transport.on('log', () => { throw new Error('broken debug sink'); });
   const third = transport.send('rawAll', {});
   now = 900;
-  expect(() => h.worker!.emit('message', { id: 3, ok: true, result: [] })).not.toThrow();
+  expect(() => replyToLatest([])).not.toThrow();
   await expect(third).resolves.toEqual([]);
   const closing = transport.close();
-  h.worker!.emit('message', { id: 4, ok: true, result: undefined });
+  replyToLatest();
   await closing;
+});
+
+it.each(['retiring', 'expired', 'sent'] as const)('distinguishes %s permission RPCs at the real dispatch boundary', async state => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const writer = new PluginTaskWriter();
+  const leave = writer.enter();
+  const first = transport.send('query');
+  const grant = writer.persistPermission(writer.assertOpen, check =>
+    transport.send('tx', { name: 'bots.persistSessionPermission' }, undefined, check)).finally(leave);
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query']);
+  if (state === 'retiring') void writer.retire();
+  if (state === 'expired') vi.setSystemTime(101);
+  replyToLatest('ready');
+  await first;
+  const code = state === 'retiring' ? 'PERMISSION_DENIED'
+    : state === 'expired' ? DB_TRANSPORT_NOT_SENT : DB_TRANSPORT_OUTCOME_UNKNOWN;
+  const rejected = expect(grant).rejects.toMatchObject({ code });
+  if (state === 'sent') vi.advanceTimersByTime(100);
+  await rejected;
+  expect(h.worker!.sent.map(request => request.op)).toEqual(state === 'sent' ? ['query', 'tx'] : ['query']);
+  if (state === 'sent') await expect(writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+  else await expect(writer.retire()).resolves.toBeUndefined();
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
 });

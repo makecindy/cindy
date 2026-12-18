@@ -44,7 +44,7 @@ async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, s
   }
 }
 
-type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers';
+type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers' | 'reactorsPage';
 type Projections = { [K in Projection]: (input: Input<K>, effects: RoomEffects) => Promise<Reply<K>> };
 export interface ChatRoomPorts {
   projections: Projections;
@@ -211,7 +211,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     async thread(i: Input<'thread'>) {
       const e = effects('thread', i, i.groupId);
       const page = await deliver(e, ports.projections.thread({ ...i, markRead: false }, e));
-      const readBefore = !i.before && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
+      const readBefore = !i.before && !i.cacheOnly && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
       return readBefore === undefined ? page : { ...page, readBefore };
     },
     async listThreads(i: Input<'listThreads'>) {
@@ -239,6 +239,10 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       }
       e.read();
       return { reactors: [...ids].map(project) };
+    },
+    async reactorsPage(i: Input<'reactorsPage'>) {
+      const e = effects('reactors-page', i, i.groupId);
+      return deliver(e, ports.projections.reactorsPage(i, e));
     },
     async react(i: Input<'react'>) {
       const e = effects('react', i, i.groupId);

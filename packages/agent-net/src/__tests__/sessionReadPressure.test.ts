@@ -1,0 +1,279 @@
+import { DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { SessionHandle, SessionResult } from '../session/peer.js';
+import { AgentNetSessionLinks } from '../session/sessionLinks.js';
+
+function setup(path: 'direct' | 'relay' | null = 'relay', rttMs: number | null = 220) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
+  const calls: { channel: string; respond: (value: string) => void; timeout: () => void }[] = [];
+  const session: SessionHandle = {
+    bufferedAmount: 0, closedReason: null, open: async () => ({}),
+    accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
+    push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
+    request: channel => new Promise<SessionResult>(resolve => calls.push({
+      timeout: () => resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'late' } }),
+      channel, respond: result => resolve({ ok: true, result: { ok: true, result } }),
+    })),
+  };
+  const relay = vi.fn(), direct = vi.fn(), wake = vi.fn();
+  let live = session;
+  const links = new AgentNetSessionLinks({
+    session: () => live, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => path, rttMs: () => rttMs, onRelayStall: relay, onDirectStall: direct, onSuspendWakeDetected: wake,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  return { calls, links, relay, direct, wake, session,
+    replace: () => { live = { ...session }; },
+    switchToDirect: () => { path = 'direct'; },
+    switchToRelay: () => { path = 'relay'; },
+  };
+}
+
+afterEach(() => { vi.useRealTimers(); });
+
+const resources = { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', client: { protocolVersion: 1, primitives: [] } }] };
+const catalog = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+
+it.each([DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL])('permits only the same-account sessions topic for %s after outbound close', async channel => {
+  const { links, calls } = setup();
+  try {
+    await links.openLink('peer', {});
+    links.closeLink('peer', 'user', 'outbound');
+    const invoke = (deviceId: string, topics: string[]) => links.invoke(deviceId, { channel, args: [{ topics }] });
+    const listing = invoke('peer', ['sessions']);
+    expect(calls.map(call => call.channel)).toEqual([channel]);
+    calls[0]!.respond('done');
+    await expect(listing).resolves.toEqual({ ok: true, result: 'done' });
+    await expect(invoke('peer', ['sessions', 'session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', ['session:detail'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    await expect(invoke('peer', [])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    for (const scoped of [sharedTaskGuestPeer('task', 'member', 'guest'), providerShareHostPeer('share', 'host')]) {
+      await links.openLink(scoped, {});
+      links.closeLink(scoped, 'user', 'outbound');
+      await expect(invoke(scoped, ['sessions'])).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    }
+    await expect(links.invoke('peer', { channel: 'maker:worker:update', args: [] })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(calls.map(call => call.channel)).toEqual([channel]);
+  } finally { links.stop(); }
+});
+
+it('shares a queued catalog read without shortening a later caller’s admission or wire budget', async () => {
+  const { links, calls } = setup();
+  const pending = Array.from({ length: 4 }, (_, i) => links.invoke('peer', { channel: 'git-context:pr-status', args: [i] }));
+  const short = links.invoke('peer', catalog, 350).catch(error => error);
+  await vi.advanceTimersByTimeAsync(20);
+  const long = links.invoke('peer', catalog, 800);
+  await vi.advanceTimersByTimeAsync(20);
+  const joined = links.invoke('peer', catalog, 800);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(await short).toMatchObject({ code: 'BACKPRESSURE' });
+  for (const call of calls.slice()) call.respond('clear');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(calls.filter(call => call.channel === catalog.channel)).toHaveLength(1);
+  calls[4]!.respond('shared');
+  await expect(Promise.all([long, joined])).resolves.toEqual(Array(2).fill({ ok: true, result: 'shared' }));
+  await Promise.all(pending);
+  links.stop();
+});
+
+it('shares only identical resource reads before invalidation and preserves caller guards', async () => {
+  const { links, calls } = setup();
+  await links.openLink('peer', {});
+  const first = links.invoke('peer', resources);
+  const second = links.invoke('peer', resources);
+  const blocked = links.invoke('peer', resources, 1000, { preSend() { throw new Error('blocked'); } });
+  await expect(blocked).rejects.toThrow('blocked');
+  const other = links.invoke('peer', { ...resources, args: [{ ...resources.args[0], query: 'next' }] });
+  await links.handlers('peer').onPush?.('maker:remote-resources:changed', { collectionId: 'skills' });
+  const latest = links.invoke('peer', resources);
+  expect(calls).toHaveLength(3);
+  calls.forEach((c, i) => c.respond(String(i)));
+  expect((await Promise.all([first, second, other, latest])).map(x => x.ok && x.result)).toEqual(['0', '0', '1', '2']);
+  links.stop();
+});
+
+it('reads resources again after an action settles even when the change push is late', async () => {
+  const { links, calls } = setup();
+  const first = links.invoke('peer', resources);
+  const action = links.invoke('peer', { channel: 'maker:remote-resources:invoke', args: [{}] });
+  calls[1]!.respond('done');
+  await action;
+  const latest = links.invoke('peer', resources);
+  expect(calls).toHaveLength(3);
+  calls[2]!.respond('after');
+  calls[0]!.respond('before');
+  expect((await Promise.all([first, latest])).map(x => x.ok && x.result)).toEqual(['before', 'after']);
+  links.stop();
+});
+
+it('starts the admission window for a fresh follow-up when the previous read finishes', async () => {
+  const { links, calls } = setup();
+  const list = { channel: 'local-db:sessions:list', args: [] };
+  const first = links.invoke('peer', list, 60_000);
+  const fresh = links.invoke('peer', { ...list, args: [null, null, { fresh: true }] }, 60_000);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(calls).toHaveLength(1);
+  calls[0]!.respond('before');
+  await first;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toHaveLength(2);
+  calls[1]!.respond('after');
+  await expect(fresh).resolves.toEqual({ ok: true, result: 'after' });
+  links.stop();
+});
+
+it.each(['direct', 'relay'] as const)('checks stalled %s even with a measured RTT and unrelated pushes, without replaying anything', async path => {
+  const { links, calls, relay, direct, session } = setup(path);
+  const handlers = links.handlers('peer');
+  await links.openLink('peer', {});
+  const requests = [catalog, resources, { channel: 'maker:send', args: ['task'] }].map(p => links.invoke('peer', p));
+  await vi.advanceTimersByTimeAsync(3000);
+  await handlers.onPush?.('maker:event', { other: true });
+  expect(direct).not.toHaveBeenCalled();
+  expect(relay).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(5500);
+  expect(direct.mock.calls).toEqual(path === 'direct' ? [['peer']] : []);
+  expect(relay.mock.calls).toEqual(path === 'relay' ? [['peer'], ['peer']] : []);
+  expect(session.close).not.toHaveBeenCalled();
+  expect(session.cancelRequest).not.toHaveBeenCalled();
+  expect(calls).toHaveLength(3);
+  calls.forEach(c => c.respond('done'));
+  await Promise.all(requests);
+  links.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('ignores a single slow channel, different peers, writes, and reads that finish or lose their link', async () => {
+  const { links, calls, relay } = setup();
+  const requests = [links.invoke('peer', catalog), links.invoke('other', resources),
+    links.invoke('peer', { channel: 'maker:create-session', args: [] }),
+    links.invoke('peer', { channel: 'device-link:file-peer', args: [{ action: 'stream-read' }] })];
+  await vi.advanceTimersByTimeAsync(5000);
+  requests.push(links.invoke('peer', resources));
+  await vi.advanceTimersByTimeAsync(3500);
+  calls.at(-1)!.respond('ok');
+  await vi.advanceTimersByTimeAsync(5000);
+  requests.push(links.invoke('peer', resources));
+  links.closeLink('peer', 'transport-timeout');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(relay).not.toHaveBeenCalled();
+  calls.forEach(c => c.respond('done'));
+  await Promise.all(requests);
+  links.stop();
+});
+
+it('rechecks a changed route with a new observation window and ignores stale session timers', async () => {
+  const { links, calls, relay, direct, replace, switchToDirect } = setup();
+  const first = links.invoke('peer', catalog);
+  const second = links.invoke('peer', resources);
+  await vi.advanceTimersByTimeAsync(3500);
+  switchToDirect();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(relay).not.toHaveBeenCalled();
+  expect(direct).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(direct).toHaveBeenCalledOnce();
+  const third = links.invoke('other', catalog);
+  const fourth = links.invoke('other', resources);
+  replace();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(direct).toHaveBeenCalledOnce();
+  calls.forEach(c => c.respond('done'));
+  await Promise.all([first, second, third, fourth]);
+  links.stop();
+});
+
+it('keeps the original observation window for two slow channels despite other completed reads', async () => {
+  const { links, calls, relay } = setup();
+  const slow = [catalog, resources].map(p => links.invoke('peer', p, 30_000));
+  for (let i = 0; i < 9; i++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    const fast = links.invoke('peer', { channel: 'git-context:pr-status', args: [i] });
+    calls.at(-1)!.respond('fast');
+    await fast;
+  }
+  expect(relay.mock.calls).toEqual([['peer'], ['peer']]);
+  calls.slice(0, 2).forEach(c => c.respond('done'));
+  await Promise.all(slow);
+  links.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([0, 500, 5000])('checks the fallback relay after a %i ms route switch without replaying reads', async delay => {
+  const { links, calls, direct, relay, switchToRelay } = setup('direct');
+  direct.mockImplementation(() => {
+    if (delay) setTimeout(switchToRelay, delay);
+    else switchToRelay();
+  });
+  const slow = [catalog, resources].map(p => links.invoke('peer', p, 30_000));
+  await vi.advanceTimersByTimeAsync(24000);
+  expect(direct).toHaveBeenCalledOnce();
+  expect(relay).toHaveBeenCalledTimes(2);
+  expect(calls).toHaveLength(2);
+  calls.forEach(c => c.respond('done'));
+  await Promise.all(slow);
+  links.stop();
+});
+
+it('retains the overlap of the remaining slow reads as earlier requests finish', async () => {
+  const { links, calls, relay } = setup();
+  const slow = links.invoke('peer', catalog);
+  const quick = links.invoke('peer', { channel: 'git-context:pr-status', args: [] });
+  await vi.advanceTimersByTimeAsync(500);
+  const other = links.invoke('peer', resources);
+  await vi.advanceTimersByTimeAsync(3000);
+  calls[1]!.respond('quick');
+  await quick;
+  await vi.advanceTimersByTimeAsync(999);
+  expect(relay).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(relay).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(relay).toHaveBeenCalledTimes(2);
+  calls.forEach(c => c.respond('done'));
+  await Promise.all([slow, other]);
+  links.stop();
+});
+
+it.each(['relay', null] as const)('observes a late direct route after %s without repeating probes', async path => {
+  const { links, calls, direct, relay, switchToDirect } = setup(path);
+  const slow = [catalog, resources].map(p => links.invoke('peer', p, 30_000));
+  await vi.advanceTimersByTimeAsync(9500);
+  switchToDirect();
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(direct).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(direct).toHaveBeenCalledOnce();
+  expect(relay).toHaveBeenCalledTimes(path ? 2 : 0);
+  expect(calls).toHaveLength(2);
+  calls.forEach(c => c.respond('done'));
+  await Promise.all(slow);
+  links.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['unchanged', 'route', 'session'])('attributes a timeout only to the original session and route (%s)', async change => {
+  const { links, calls, direct, relay, switchToDirect, replace } = setup();
+  const request = links.invoke('peer', catalog, 10000).catch(error => error);
+  await vi.advanceTimersByTimeAsync(9500);
+  if (change === 'route') switchToDirect();
+  if (change === 'session') replace();
+  calls[0]!.timeout();
+  await expect(request).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+  expect(direct).not.toHaveBeenCalled();
+  expect(relay).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0);
+  links.stop();
+});
+
+it.each([true, false])('isolates null-RTT and suspend detectors when the session is replaced (%s)', async replaced => {
+  const { links, calls, direct, replace, wake } = setup('direct', null);
+  const request = links.invoke('peer', catalog, 30000).catch(error => error);
+  await vi.advanceTimersByTimeAsync(1000);
+  if (replaced) replace();
+  await vi.advanceTimersByTimeAsync(60000);
+  calls[0]!.timeout();
+  await expect(request).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+  expect(direct).toHaveBeenCalledTimes(replaced ? 0 : 1);
+  expect(wake).toHaveBeenCalledTimes(replaced ? 0 : 1);
+  links.stop();
+});

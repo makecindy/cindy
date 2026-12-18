@@ -17,13 +17,15 @@ export function createWorkerRolesIdentity(ports: OperationAuthority & Pick<Stage
     const scope = request ? captureWindow(ports, request) : captureDevice(ports, channel);
     const db = getCurrentDbClientSnapshot();
     const orca = ports.getOrca();
-    const check = () => {
-      scope.deliver();
+    const account = () => {
       if (!db || db.userId !== scope.owner.dataOwnerId || db !== getCurrentDbClientSnapshot() ||
           !orca || orca !== ports.getOrca() || orca.workerRolesOwnerId !== db.userId)
         throw new Error('[OWNER_CHANGED] Worker roles account changed');
     };
-    check();
+    const admit = () => { scope.admit(); account(); };
+    const deliver = () => { scope.deliver(); account(); };
+    admit();
+    const check = channel === ORCA_WORKER_ROLES_APPLY ? deliver : admit;
     const identity: WorkerRolesIdentity = {
       kind: request ? 'trusted-window' : 'paired-device',
       owner: scope.owner, connection: scope.connection, sharedTask: false, assertCurrent: check,

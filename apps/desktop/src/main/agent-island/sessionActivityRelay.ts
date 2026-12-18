@@ -250,6 +250,15 @@ export class SessionActivityRelay {
 }
 
 function toSessionActivityPayload(activity: AgentIslandSessionActivity): SessionActivityPayload {
+  const lastActivityAtMs =
+    activity.phase === 'error' && activity.attention && activity.errorOccurredAtMs !== undefined
+      ? activity.errorOccurredAtMs
+      : activity.phase === 'running' &&
+          typeof activity.lastActivityAtMs === 'number' &&
+          Number.isFinite(activity.lastActivityAtMs) &&
+          activity.lastActivityAtMs > 0
+        ? activity.lastActivityAtMs
+        : undefined;
   return {
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
@@ -261,8 +270,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.summaryFormat ? { summaryFormat: activity.summaryFormat } : {}),
     interactionKind: activity.interactionKind,
     attention: activity.attention,
-    ...(activity.phase === 'error' && activity.attention && activity.errorOccurredAtMs !== undefined
-      ? { lastActivityAtMs: activity.errorOccurredAtMs } : {}),
+    ...(lastActivityAtMs !== undefined ? { lastActivityAtMs } : {}),
     ...(typeof activity.startedAtMs === 'number' ? { turnStartedAtMs: activity.startedAtMs } : {}),
   };
 }

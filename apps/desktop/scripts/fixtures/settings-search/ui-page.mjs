@@ -29,6 +29,8 @@ export default {
     'chat-layout': { about: 'Find the chat layout, choose Wide, preview and keep a custom width', data: { tab: 'appearance', chatLayout: true } },
     'chat-layout-narrow': { about: 'Compact chat layout controls stay usable below Wallpaper in a narrow Settings window',
       viewport: { width: 800, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
+    'chat-layout-minimum': { about: 'Saved chat width leaves room for the slider at the minimum window width',
+      viewport: { width: 360, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
     ...Object.fromEntries(['none', 'cindy-window'].flatMap(background => [0.5, 1].map(visibility => [
       `glass-${background}-${visibility * 100}`, { about: 'Background sources share readable translucent cards', data: { tab: 'appearance', glassBackground: background, visibility } },
     ]))),
@@ -138,7 +140,8 @@ export default {
       const defaultPreviewWidth = (await previewColumn.boundingBox()).width;
       await ui.capture('wide-default');
 
-      const track = await slider.locator('xpath=ancestor::*[contains(@class,"cindy-slider")][1]').boundingBox();
+      const sliderRoot = widthRow.locator('.cindy-slider');
+      const track = await sliderRoot.boundingBox();
       const thumb = await slider.boundingBox();
       const widthBounds = await widthRow.boundingBox();
       assert.ok(track.width >= 100 && track.height >= 36 && track.x + track.width <= widthBounds.x + widthBounds.width,
@@ -156,6 +159,10 @@ export default {
       assert.ok((await previewColumn.boundingBox()).width > defaultPreviewWidth);
       await page.mouse.up();
       assert.equal(await savedWidth(), String(preview));
+      assert.ok(await restoreWidth.isVisible());
+      const savedTrack = await sliderRoot.boundingBox();
+      assert.ok(savedTrack.width >= 100, 'The preview and reset action must leave a usable slider after saving');
+      if (ui.viewport.width === 360) assert.equal(savedTrack.width, track.width);
       await slider.press('Home');
       assert.equal(await slider.getAttribute('aria-valuetext'), '50%');
       const minimumPreviewWidth = (await previewColumn.boundingBox()).width;
@@ -180,6 +187,9 @@ export default {
       assert.equal(await savedMode(), 'wide');
       assert.equal(await restoreWidth.count(), 0);
       const findWidth = async target => {
+        if (!await search.isVisible()) {
+          await page.getByRole('button', { name: await ui.t('settings.title'), exact: true }).click();
+        }
         await search.fill(await ui.t('settings.appearance.chatLayout.width'));
         await page.locator('[id="settings-search-result-appearance.chatWidth"]').click();
         await page.waitForFunction(id => document.getElementById(id)?.classList.contains('settings-search-target-highlight'), target);
@@ -384,13 +394,6 @@ export default {
         for (const control of await classical.all()) assert.equal(await control.getAttribute('data-setting-id'), 'general.classicalLanguage');
       }
     }
-    if (ui.data.customAuxiliary) {
-      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
-        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
-        assert.equal(await trigger.count(), 1);
-        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
-      }
-    }
     for (let i = 0; i < 20; i++) {
       const disclosure = panel.locator('button[aria-expanded="false"]:not([aria-haspopup]):not([role="combobox"]):not([data-state])').first();
       if (!await disclosure.count()) break;
@@ -424,5 +427,19 @@ export default {
     assert.equal(await panel.getAttribute('id'), 'settings-panel-' + ui.data.tab);
     assert.ok(await target.isVisible());
     await ui.capture('search-target');
+    if (ui.data.customAuxiliary) {
+      const preferred = 'settings.auxiliaryModels.preferred.label';
+      await search.fill(await ui.t(preferred));
+      await page.locator('[id="settings-search-result-' + preferred + '"]').click();
+      await panel.locator('#settings-panel-model-groups #settings-search-target-personalization-auxiliary-models.settings-search-target-highlight').waitFor();
+      assert.equal(await panel.getAttribute('id'), 'settings-panel-providers');
+      for (const slot of ['preferred', 'fallback1', 'fallback2']) {
+        const trigger = panel.locator('button[data-setting-id="settings.auxiliaryModels.' + slot + '.label"]');
+        await trigger.waitFor();
+        assert.equal(await trigger.count(), 1);
+        assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
+      }
+      await ui.capture('auxiliary-search-target');
+    }
   },
 };

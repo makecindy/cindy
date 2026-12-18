@@ -6,7 +6,10 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -17,6 +20,7 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
@@ -69,20 +73,46 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
+  taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  listActiveSessionIds?: () => Iterable<string>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
 
 export function createHostToolService(options: Options) {
-  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
+  const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
+    getScopeKey: () => activeOwnerScopeKey(),
+  });
+  const createBreakerLogger = createLogger('host-tools:create-breaker');
+  const sendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+    getScopeKey: () => activeOwnerScopeKey(),
+    listActiveSessionIds: options.listActiveSessionIds,
+    readDelegationDepth: (sessionId, maxHops) => {
+      const db = current() ? tryGetDbClient() : null;
+      return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+    onTripped: (event) => {
+      createBreakerLogger.warn('send_to_session create circuit breaker tripped', {
+        reason: event.reason,
+        callerKey: event.callerKey,
+        current: event.current,
+        limit: event.limit,
+        isLocalTarget: event.isLocalTarget,
+        ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+      });
+    },
+  });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -253,8 +283,17 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
+        () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
-      ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
+      ...(options.groupTasks
+        ? {
+            sendToSession: options.groupTasks,
+            sendToSessionCreateDeduplicator,
+            sendToSessionCreateBreaker,
+            ...(options.deviceId ? { isLocalTaskDevice: (device: string) => device === options.deviceId?.() } : {}),
+          }
+        : {}),
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
@@ -288,6 +327,13 @@ export function createHostToolService(options: Options) {
       history: createHistoryToolCallbacks({
         authorizeCall,
         invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        ...(options.companionHistory ? {
+          companionCloud: {
+            ...options.companionHistory,
+            getDb: () => current() ? tryGetDbClient() : null,
+            isScopeCurrent: db => current() && db === tryGetDbClient(),
+          },
+        } : {}),
         taskInbox: {
           createActivityReader: (persisted, rows) => {
             const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
@@ -345,6 +391,12 @@ export function createHostToolService(options: Options) {
       });
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
-    close() { closed = true; services.replace([]); terminal.disposeScoped(); },
+    close() {
+      closed = true;
+      sendToSessionCreateDeduplicator.clear();
+      sendToSessionCreateBreaker.clear();
+      services.replace([]);
+      terminal.disposeScoped();
+    },
   };
 }

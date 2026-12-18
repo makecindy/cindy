@@ -2691,12 +2691,17 @@ this.ensureManualUnreadHydrated();
       this.emitSessionActivityToRenderer();
       this.scheduleNextPublish(now);
       if (!this.hiddenPublished) {
-        if (this.nativeHost.suspend) {
-          this.nativeHost.suspend();
-        } else {
-          this.publishHidden(now);
-        }
         this.hiddenPublished = true;
+        try {
+          if (this.nativeHost.suspend) {
+            this.nativeHost.suspend();
+          } else {
+            this.publishHidden(now);
+          }
+        } catch (error) {
+          this.hiddenPublished = false;
+          throw error;
+        }
       }
       return;
     }

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -10,7 +11,9 @@ import {
 import {
   Archive,
   BellOff,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   Columns2,
@@ -27,6 +30,7 @@ import {
   Link2,
   ListChecks,
   MessageSquare,
+  Monitor,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -65,7 +69,8 @@ import {
   useRemoteProjectSessions,
   requestRemoteSessionStatus,
 } from '@/features/device-link/remoteProjectsStore';
-import { useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { shouldShowMachineSwitcher, useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
+import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
 import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -76,6 +81,7 @@ import { highlightSegments } from '@/features/cc-agent/lib/highlightSegments';
 import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useProjectGroups } from '@/features/cc-agent/hooks/useProjectGroups';
 import { buildPersistentLocalProjects } from '@/features/cc-agent/lib/projectGrouping';
+import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
@@ -107,6 +113,8 @@ interface PaletteEntry {
   icon: LucideIcon;
   shortcutId?: AppShortcutId;
   projectKey?: string;
+  deviceId?: string;
+  deviceName?: string;
   archived?: boolean;
   run: () => void;
 }
@@ -205,6 +213,10 @@ function CommandPaletteContent({
   const [activeIndex, setActiveIndex] = useState(0);
   const [projectScope, setProjectScope] = useState<PaletteProjectScope | null>(null);
   const [statusTab, setStatusTab] = useState<PaletteStatusTab>('active');
+  const [selectedDeviceId, setSelectedDeviceId] = useState(MACHINE_ALL);
+  const [highlightedDeviceId, setHighlightedDeviceId] = useState<string | null>(null);
+  const deviceListId = useId();
+  const deviceFilterRef = useRef<HTMLDivElement>(null);
   const scopeOriginRef = useRef<{ query: string; projectKey: string } | null>(null);
   const restoreProjectKeyRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -219,6 +231,7 @@ function CommandPaletteContent({
     previousModeRef.current = mode;
     setProjectScope(null);
     setStatusTab('active');
+    setHighlightedDeviceId(null);
     scopeOriginRef.current = null;
     setQuery(mode === 'commands' ? '>' : '');
     inputRef.current?.focus();
@@ -230,7 +243,6 @@ function CommandPaletteContent({
       const combo = getAppShortcutCombos(id)[0];
       return combo ? formatAppShortcutCombo(combo, platform) : '';
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [linuxX11, platform, shortcutVersion],
   );
 
@@ -243,6 +255,51 @@ function CommandPaletteContent({
     () => (normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : []),
     [normalizedQuery],
   );
+  const showStatusTabs = !commandsOnly && !projectsOnly;
+  const selectableDevices = useMemo(
+    () => switcherDevices.filter((device) => device.status !== 'rejected'),
+    [switcherDevices],
+  );
+  const showDeviceFilter =
+    !commandsOnly && !projectScope && shouldShowMachineSwitcher(MACHINE_ALL, selectableDevices);
+  const deviceChoices = [
+    { id: MACHINE_ALL, label: t('menubar.ui.scopeAll'), offline: false },
+    { id: MACHINE_LOCAL, label: t('ccAgent.sidebar.machineSwitcher.localMachine'), offline: false },
+    ...selectableDevices.map((device) => ({
+      id: device.deviceId,
+      label: device.name,
+      offline: !device.online,
+    })),
+  ];
+  const selectedDevice = deviceChoices.find((device) => device.id === selectedDeviceId) ?? deviceChoices[0];
+  const deviceFilterId = showDeviceFilter ? selectedDevice.id : MACHINE_ALL;
+  const deviceMenuOpen = showDeviceFilter && highlightedDeviceId !== null;
+  const offlineDeviceLabel = t('ccAgent.sidebar.deviceGroup.offline');
+  const highlightedIndex = Math.max(0, deviceChoices.findIndex(
+    (device) => device.id === highlightedDeviceId,
+  ));
+  const activeDeviceOptionId = deviceMenuOpen ? `${deviceListId}-${highlightedIndex}` : undefined;
+
+  useEffect(() => {
+    if (!showDeviceFilter) setHighlightedDeviceId(null);
+  }, [showDeviceFilter]);
+
+  useEffect(() => {
+    if (!deviceMenuOpen) return;
+    const dismissOnOutsidePress = (event: PointerEvent) => {
+      if (event.target instanceof Node && !deviceFilterRef.current?.contains(event.target)) {
+        setHighlightedDeviceId(null);
+      }
+    };
+    document.addEventListener('pointerdown', dismissOnOutsidePress, true);
+    return () => document.removeEventListener('pointerdown', dismissOnOutsidePress, true);
+  }, [deviceMenuOpen]);
+
+  useEffect(() => {
+    if (activeDeviceOptionId) {
+      document.getElementById(activeDeviceOptionId)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeDeviceOptionId]);
 
   const commandEntries = useMemo<PaletteEntry[]>(() => {
     const hasTask = Boolean(activeSessionId);
@@ -722,6 +779,9 @@ function CommandPaletteContent({
           keywords: project.workingDir,
           icon: Folder,
           projectKey: project.projectKey,
+          deviceId: project.remoteMachineIdentity?.kind === 'device-link'
+            ? project.deviceLinkDeviceId ?? MACHINE_LOCAL
+            : MACHINE_LOCAL,
           run: () => {
             dispatchDesktopShortcutCommand({ type: 'reveal-project', projectKey: project.projectKey });
           },
@@ -756,6 +816,8 @@ function CommandPaletteContent({
           : project?.label || directoryLeaf(session.projectDir ?? session.workingDir) || undefined,
         meta: session.updatedAt ? formatSidebarTime(session.updatedAt, t) : undefined,
         keywords: `${tags} ${session.workingDir ?? ''}`,
+        deviceId: session.deviceLinkDeviceId ?? MACHINE_LOCAL,
+        deviceName: session.deviceLinkDeviceName ?? undefined,
         icon: archived ? (taskListMode === 'inbox' ? CheckCircle2 : Archive) : MessageSquare,
         archived,
         run: () => {
@@ -764,7 +826,7 @@ function CommandPaletteContent({
             if (!project || taskListMode === 'inbox') return;
             if (archived) {
               if (activeProjectKeys.has(project.projectKey)) {
-                requestProjectFocus(project.projectKey);
+                requestProjectFocus(project.projectKey, { onlyIfVisible: true });
               }
             } else {
               requestProjectFocus(project.projectKey, { sessionId: session.id });
@@ -784,41 +846,59 @@ function CommandPaletteContent({
     taskListMode,
   ]);
 
-  const statusCounts = useMemo(() => {
-    let active = 0;
-    let archived = 0;
+  const { statusCounts, deviceCounts, matchedTasks } = useMemo(() => {
+    const statusCounts = { active: 0, archived: 0, all: 0 };
+    const deviceCounts = new Map<string, number>();
+    const matchedTasks: PaletteEntry[] = [];
     for (const entry of sessionEntries) {
       if (!matchesQuery(entry, queryTerms, '')) continue;
-      if (entry.archived) archived += 1;
-      else active += 1;
+      const entryStatus = entry.archived ? 'archived' : 'active';
+      const matchesStatus = statusTab === 'all' || statusTab === entryStatus;
+      const entryDevice = entry.deviceId ?? MACHINE_LOCAL;
+      if (matchesStatus && queryTerms.length > 0) {
+        for (const id of [MACHINE_ALL, entryDevice]) {
+          deviceCounts.set(id, (deviceCounts.get(id) ?? 0) + 1);
+        }
+      }
+      if (deviceFilterId !== MACHINE_ALL && deviceFilterId !== entryDevice) continue;
+      statusCounts[entryStatus] += 1;
+      statusCounts.all += 1;
+      if (matchesStatus) matchedTasks.push(entry);
     }
-    return { active, archived, all: active + archived };
-  }, [queryTerms, sessionEntries]);
+    return { statusCounts, deviceCounts, matchedTasks };
+  }, [deviceFilterId, queryTerms, sessionEntries, statusTab]);
 
-  const visibleTaskEntries = useMemo(() => {
-    if (statusTab === 'archived') return sessionEntries.filter((entry) => entry.archived);
-    if (statusTab === 'all') return sessionEntries;
-    return sessionEntries.filter((entry) => !entry.archived);
-  }, [sessionEntries, statusTab]);
+  const menuDeviceCounts = useMemo(() => {
+    if (!projectsOnly) return deviceCounts;
+    const counts = new Map<string, number>();
+    for (const entry of projectEntries) {
+      if (!matchesQuery(entry, queryTerms, '')) continue;
+      for (const id of [MACHINE_ALL, entry.deviceId ?? MACHINE_LOCAL]) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [deviceCounts, projectEntries, projectsOnly, queryTerms]);
 
   const filteredItems = useMemo(() => {
-    const matchTasks = () =>
-      visibleTaskEntries.filter((entry) => matchesQuery(entry, queryTerms, ''));
     const matchProjects = () =>
       projectEntries
-        .filter((entry) => matchesQuery(entry, queryTerms, ''))
+        .filter((entry) =>
+          (deviceFilterId === MACHINE_ALL || deviceFilterId === entry.deviceId) &&
+          matchesQuery(entry, queryTerms, ''),
+        )
         .map((entry, order) => ({ entry, order, rank: projectMatchRank(entry, queryTerms) }))
         .sort((a, b) => a.rank - b.rank || a.order - b.order)
         .map(({ entry }) => entry);
-    if (projectScope) return matchTasks().slice(0, MAX_LISTED_ENTRIES);
+    if (projectScope) return matchedTasks.slice(0, MAX_LISTED_ENTRIES);
     if (projectsOnly) return matchProjects().slice(0, MAX_LISTED_ENTRIES);
     const matchedProjects =
       commandsOnly || statusTab === 'archived' || queryTerms.length === 0
         ? []
         : matchProjects().slice(0, 3);
-    const matchedTasks = commandsOnly
+    const listedTasks = commandsOnly
       ? []
-      : matchTasks().slice(
+      : matchedTasks.slice(
           0,
           statusTab === 'archived' ? MAX_LISTED_ENTRIES : queryTerms.length > 0 ? 12 : 6,
         );
@@ -828,17 +908,18 @@ function CommandPaletteContent({
         : commandEntries
             .filter((entry) => matchesQuery(entry, queryTerms, formatShortcut(entry.shortcutId)))
             .slice(0, commandsOnly || queryTerms.length > 0 ? 30 : 8);
-    return [...matchedProjects, ...matchedTasks, ...matchedCommands];
+    return [...matchedProjects, ...listedTasks, ...matchedCommands];
   }, [
     commandEntries,
     commandsOnly,
+    deviceFilterId,
     formatShortcut,
+    matchedTasks,
     projectEntries,
     projectScope,
     projectsOnly,
     queryTerms,
     statusTab,
-    visibleTaskEntries,
   ]);
 
   const filteredItemsRef = useRef(filteredItems);
@@ -850,7 +931,7 @@ function CommandPaletteContent({
       ? filteredItemsRef.current.findIndex((item) => item.projectKey === restoreKey)
       : -1;
     setActiveIndex(Math.max(restoredIndex, 0));
-  }, [query, commandsOnly, projectScope, statusTab]);
+  }, [query, commandsOnly, projectScope, statusTab, deviceFilterId]);
 
   const enterProject = useCallback(
     (entry: PaletteEntry) => {
@@ -920,29 +1001,63 @@ function CommandPaletteContent({
       ? t('shortcuts.palette.commandsPlaceholder')
       : t('shortcuts.palette.placeholder');
 
-  const showStatusTabs = !commandsOnly && !projectsOnly;
+  const pickDevice = (id: string) => {
+    setSelectedDeviceId(id);
+    setHighlightedDeviceId(null);
+    inputRef.current?.focus();
+  };
 
-  const switchStatusTab = useCallback((direction: 1 | -1) => {
-    setStatusTab((previous) => {
-      const nextIndex = Math.min(
-        Math.max(PALETTE_STATUS_TABS.indexOf(previous) + direction, 0),
-        PALETTE_STATUS_TABS.length - 1,
-      );
-      return PALETTE_STATUS_TABS[nextIndex] ?? previous;
-    });
-    setActiveIndex(0);
-  }, []);
-
-  const handleStatusSwitchKeyDown = (event: ReactKeyboardEvent<HTMLElement>): boolean => {
-    if (!showStatusTabs || event.nativeEvent.isComposing) return false;
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return false;
-    if (event.altKey || event.shiftKey) return false;
-    const modifierPressed = platform === 'darwin' ? event.metaKey : event.ctrlKey;
-    if (!modifierPressed) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    switchStatusTab(event.key === 'ArrowRight' ? 1 : -1);
-    return true;
+  const handleFilterKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing) {
+      if (event.key.startsWith('Arrow') || event.key === 'Enter') event.stopPropagation();
+      return;
+    }
+    const primaryModifier = platform === 'darwin'
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
+    const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const { key } = event;
+    if (
+      (showDeviceFilter || showStatusTabs) &&
+      primaryModifier && !event.altKey && !event.shiftKey &&
+      (key === 'ArrowLeft' || key === 'ArrowRight')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const stops = [
+        ...(showDeviceFilter ? ['device' as const] : []),
+        ...(showStatusTabs ? PALETTE_STATUS_TABS : []),
+      ];
+      const currentIndex = stops.indexOf(deviceMenuOpen || !showStatusTabs ? 'device' : statusTab);
+      const direction = key === 'ArrowRight' ? 1 : -1;
+      const next = stops[(currentIndex + direction + stops.length) % stops.length];
+      setHighlightedDeviceId(next === 'device' && !(deviceMenuOpen && stops.length === 1)
+        ? selectedDevice.id
+        : null);
+      if (next !== 'device') setStatusTab(next);
+      inputRef.current?.focus();
+      return;
+    }
+    if (!deviceMenuOpen) return;
+    if (key === 'Tab') {
+      setHighlightedDeviceId(null);
+      return;
+    }
+    if (key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (plainKey) pickDevice(deviceChoices[highlightedIndex].id);
+    }
+    if (
+      (key === 'ArrowDown' || key === 'ArrowUp') &&
+      (plainKey || (primaryModifier && !event.altKey && !event.shiftKey))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const direction = key === 'ArrowDown' ? 1 : -1;
+      const nextIndex = Math.max(0, Math.min(highlightedIndex + direction, deviceChoices.length - 1));
+      setHighlightedDeviceId(deviceChoices[nextIndex].id);
+    }
   };
 
   return (
@@ -958,17 +1073,24 @@ function CommandPaletteContent({
           aria-describedby={undefined}
           data-testid="command-palette-dialog"
           style={WINDOW_NO_DRAG_STYLE}
-          className="modal-panel fixed inset-x-4 top-[12vh] z-modal mx-auto flex max-h-[84vh] max-w-[560px] flex-col overflow-hidden"
+          className={cn(
+            'modal-panel fixed inset-x-4 top-[12vh] z-modal mx-auto flex max-h-[84vh] max-w-[560px] flex-col',
+            !deviceMenuOpen && 'overflow-hidden',
+          )}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.isComposing) {
               event.preventDefault();
               return;
             }
+            if (deviceMenuOpen) {
+              event.preventDefault();
+              setHighlightedDeviceId(null);
+            }
             event.stopPropagation();
           }}
+          onKeyDownCapture={handleFilterKeyDown}
           onKeyDown={(event) => {
-            handleStatusSwitchKeyDown(event);
             if (event.key === 'Enter') event.stopPropagation();
           }}
           onOpenAutoFocus={(event) => {
@@ -1014,9 +1136,12 @@ function CommandPaletteContent({
               onChange={setQuery}
               placeholder={placeholder}
               aria-label={t('shortcuts.palette.title')}
+              role={deviceMenuOpen ? 'combobox' : undefined}
+              aria-expanded={deviceMenuOpen ? true : undefined}
+              aria-controls={deviceMenuOpen ? deviceListId : undefined}
+              aria-activedescendant={activeDeviceOptionId}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
-                if (handleStatusSwitchKeyDown(event)) return;
                 const hasModifier = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
                 const input = inputRef.current;
                 const caretAtEnd =
@@ -1075,34 +1200,110 @@ function CommandPaletteContent({
                 }
               }}
             />
-            {showStatusTabs && (
-              <div
-                className="mt-2 flex"
-                onKeyDownCapture={(event) => handleStatusSwitchKeyDown(event)}
-              >
-                <SegmentedControl
-                  role="tablist"
-                  density="sm"
-                  preserveMouseFocus
-                  value={statusTab}
-                  onValueChange={setStatusTab}
-                  aria-label={t('ccAgent.sidebar.filterStatusHeading')}
-                  options={PALETTE_STATUS_TABS.map((tab) => ({
-                    value: tab,
-                    label: (
-                      <>
-                        {tab === 'archived' && taskListMode === 'inbox'
-                          ? t('ccAgent.sidebar.inbox.archived')
-                          : t(PALETTE_STATUS_LABEL_KEYS[tab])}
-                        {queryTerms.length > 0 && (
-                          <span className="tabular-nums text-[var(--text-secondary)]">
-                            {statusCounts[tab]}
-                          </span>
-                        )}
-                      </>
-                    ),
-                  }))}
-                />
+            {(showDeviceFilter || showStatusTabs) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {showDeviceFilter && (
+                  <div ref={deviceFilterRef} className="relative min-w-0 max-w-[40%]">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={deviceMenuOpen}
+                      aria-controls={deviceMenuOpen ? deviceListId : undefined}
+                      className={cn(
+                        'inline-flex h-7 max-w-full items-center gap-1.5 rounded-full px-2.5 text-12',
+                        'hover:bg-[var(--surface-chip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                        selectedDevice.id === MACHINE_ALL
+                          ? 'text-[var(--text-secondary)]'
+                          : 'bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]',
+                        deviceMenuOpen && 'ring-2 ring-[var(--focus-ring)]',
+                      )}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setHighlightedDeviceId(deviceMenuOpen ? null : selectedDevice.id);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <Monitor size={14} className="shrink-0" aria-hidden />
+                      <span className="truncate">{selectedDevice.label}</span>
+                      <ChevronDown size={12} className="shrink-0" aria-hidden />
+                    </button>
+                    {deviceMenuOpen && (
+                      <div
+                        id={deviceListId}
+                        role="listbox"
+                        aria-label={t('newChat.deviceSwitcher.label')}
+                        className="absolute left-0 top-full z-dropdown mt-1 max-h-[min(18rem,calc(88vh_-_8rem))] w-56 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]"
+                        onMouseDown={(event) => event.preventDefault()}
+                      >
+                        {deviceChoices.map((device, index) => (
+                          <div key={device.id} role="presentation">
+                            {index === 1 && (
+                              <div className="mx-0.5 my-1 border-t border-[var(--cmd-palette-border)]" aria-hidden />
+                            )}
+                            <div
+                              id={`${deviceListId}-${index}`}
+                              role="option"
+                              aria-label={[
+                                device.label,
+                                device.offline ? offlineDeviceLabel : undefined,
+                                queryTerms.length > 0 ? menuDeviceCounts.get(device.id) ?? 0 : undefined,
+                              ].filter((part) => part !== undefined).join(' ')}
+                              aria-selected={selectedDevice.id === device.id}
+                              className={cn(
+                                MENU_ITEM_CLASS,
+                                'flex cursor-pointer items-center rounded-lg px-2 text-13',
+                                highlightedIndex === index && 'bg-[var(--cmd-palette-item-hover)]',
+                                device.offline && 'text-[var(--text-tertiary)]',
+                              )}
+                              onMouseMove={() => setHighlightedDeviceId(device.id)}
+                              onClick={() => pickDevice(device.id)}
+                            >
+                              <span className="flex w-4 shrink-0" aria-hidden>
+                                {selectedDevice.id === device.id && <Check size={14} />}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{device.label}</span>
+                              {device.offline && (
+                                <span className="shrink-0 text-12">
+                                  {' '}{offlineDeviceLabel}
+                                </span>
+                              )}
+                              {queryTerms.length > 0 && (
+                                <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                                  {' '}{menuDeviceCounts.get(device.id) ?? 0}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {showStatusTabs && (
+                  <SegmentedControl
+                    role="tablist"
+                    density="sm"
+                    preserveMouseFocus
+                    value={statusTab}
+                    onValueChange={setStatusTab}
+                    aria-label={t('ccAgent.sidebar.filterStatusHeading')}
+                    options={PALETTE_STATUS_TABS.map((tab) => ({
+                      value: tab,
+                      label: (
+                        <>
+                          {tab === 'archived' && taskListMode === 'inbox'
+                            ? t('ccAgent.sidebar.inbox.archived')
+                            : t(PALETTE_STATUS_LABEL_KEYS[tab])}
+                          {queryTerms.length > 0 && (
+                            <span className="tabular-nums text-[var(--text-secondary)]">
+                              {statusCounts[tab]}
+                            </span>
+                          )}
+                        </>
+                      ),
+                    }))}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1117,6 +1318,11 @@ function CommandPaletteContent({
                 const Icon = item.icon;
                 const isSelected = index === activeIndex;
                 const shortcutText = formatShortcut(item.shortcutId);
+                const deviceName = item.section === 'tasks' && item.deviceId !== MACHINE_LOCAL &&
+                  deviceFilterId === MACHINE_ALL
+                  ? selectableDevices.find((device) => device.deviceId === item.deviceId)?.name
+                    ?? item.deviceName
+                  : undefined;
                 const startsSection = index === 0 || filteredItems[index - 1].section !== item.section;
                 return (
                   <div key={item.id}>
@@ -1185,9 +1391,9 @@ function CommandPaletteContent({
                               highlightClassName: MATCH_MARK_CLASS,
                             })}
                           </span>
-                          {(item.subtitle || item.meta) && (
+                          {(item.subtitle || deviceName || item.meta) && (
                             <span className="truncate text-12 text-[var(--cmd-palette-item-meta)]">
-                              {[item.subtitle, item.meta].filter(Boolean).join(' · ')}
+                              {[item.subtitle, deviceName, item.meta].filter(Boolean).join(' · ')}
                             </span>
                           )}
                         </span>
@@ -1254,7 +1460,7 @@ function CommandPaletteContent({
                   {t('shortcuts.palette.footerBack')}
                 </span>
               )}
-              {showStatusTabs && (
+              {(showStatusTabs || showDeviceFilter) && (
                 <span className="inline-flex items-center gap-1">
                   <Kbd>{platform === 'darwin' ? '⌘←' : 'Ctrl+←'}</Kbd>
                   <Kbd>{platform === 'darwin' ? '⌘→' : 'Ctrl+→'}</Kbd>
