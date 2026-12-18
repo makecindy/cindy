@@ -1143,22 +1143,35 @@ const keyLoaded = { success: true, failureReason: null, errorHint: null, stderr:
 
 async function keyAgent(t: TestContext) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'k-')));
-  const address = path.join(root, 'a');
+  const pipe = process.platform === 'win32';
+  const address = pipe ? String.raw`\\.\pipe\cindy-host-key-action-` + randomUUID() : path.join(root, 'a');
   const received: string[] = [];
+  let generation = 0;
   let server!: net.Server;
   const listen = () => new Promise<void>((resolve, reject) => {
-    server = net.createServer(socket => socket.setEncoding('utf8').on('data', text => {
-      received.push(String(text));
-      socket.end('ok');
-    }));
+    server = net.createServer(socket => {
+      let text = '';
+      socket.setEncoding('utf8').on('data', chunk => {
+        text += chunk;
+        if (text.endsWith('\n')) {
+          received.push(text.slice(0, -1));
+          socket.end('ok');
+        }
+      });
+    });
     server.once('error', reject).listen(address, () => resolve());
   });
   const close = () => new Promise<void>(resolve => server.close(() => resolve()));
   await listen();
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    address, received,
-    async replace() { await close(); fs.rmSync(address, { force: true }); await listen(); },
+    address, received, pipeIdentity: () => `agent-${generation}`,
+    async replace() {
+      await close();
+      if (!pipe) fs.rmSync(address, { force: true });
+      generation++;
+      await listen();
+    },
   };
 }
 
@@ -1211,8 +1224,13 @@ async function keyFixture(context: TestContext, omit: readonly string[] = []) {
       dispatch?.();
       state.loads.push(path.basename(input.privateKeyPath));
       await new Promise<void>((resolve, reject) => {
-        const client = net.connect(agent.address, () => client.end(path.basename(input.privateKeyPath)));
-        client.resume().once('error', reject).once('close', () => resolve());
+        let reply = '';
+        const client = net.connect(agent.address, () => client.write(path.basename(input.privateKeyPath) + '\n'));
+        client.setEncoding('utf8').on('data', chunk => { reply += chunk; });
+        client.once('error', reject).once('close', () => {
+          if (reply === 'ok') resolve();
+          else reject(Error('Missing agent acknowledgement'));
+        });
       });
       return { ...state.result };
     },
@@ -1220,7 +1238,7 @@ async function keyFixture(context: TestContext, omit: readonly string[] = []) {
   const invoke = createSshKeyActionWindowCore<typeof event>({
     trusted: e => state.trusted && e.sender === sender,
     owner: () => state.owner, session: () => state.session, connection: () => state.stream,
-    captureAgent: () => captureSshAgentSession(() => agent.address),
+    captureAgent: () => captureSshAgentSession(() => agent.address, process.platform, agent.pipeIdentity),
     createOperations: createSshKeyOperations, keys,
     async invoke(entry, args, original) {
       const phase = (args[1] as { phase: string }).phase;
