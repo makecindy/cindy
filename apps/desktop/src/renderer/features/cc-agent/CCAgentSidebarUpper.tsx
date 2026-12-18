@@ -306,6 +306,7 @@ import {
 import { getSessionListCollapseView } from './lib/sessionListCollapse';
 import { type SessionClickModifiers } from './sidebar/SessionItem';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
+import { handleSidebarBlankContextMenuEvent } from './sidebar/sidebarBlankContextMenu';
 import {
   openTargetInNewWindow,
   resolveRailPanelClickModifiers,
@@ -2377,8 +2378,9 @@ function ExpandedView({
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent) => {
-    event.preventDefault();
-    setOrganizeMenuPos({ x: event.clientX, y: event.clientY });
+    handleSidebarBlankContextMenuEvent(event, () => {
+      setOrganizeMenuPos({ x: event.clientX, y: event.clientY });
+    });
   });
   const [topFade, setTopFade] = useState(false);
   const searchActive = Boolean(search.trimmed);

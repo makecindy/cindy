@@ -200,6 +200,12 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     }
   });
 
+  it('侧栏空白右键在统一入口放行输入框,不接管原生编辑菜单', () => {
+    const helperSource = read('features', 'cc-agent', 'sidebar', 'sidebarBlankContextMenu.ts');
+    expect(sidebarUpperSource).toContain('handleSidebarBlankContextMenuEvent(event, () => {');
+    expect(helperSource).toContain('if (isEditableContextMenuTarget(event.target)) return;');
+  });
+
   it('项目顺序与任务排序拆开,关分组不再改写 sortBy', () => {
     const hookSource = read('features', 'cc-agent', 'hooks', 'useSidebarFilter.ts');
     expect(hookSource).not.toContain('nextSortByAfterGroupByChange');
