@@ -48,6 +48,7 @@ import { rememberComposerEntry } from './composerMorph';
 import type { ComposerMorphOrigin } from './composerGeometry';
 import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { useRetainedInboxClearedDuringSync } from '@/session/useRetainedInboxClearedDuringSync';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
@@ -4493,6 +4494,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const chromeHeight = baseChromeHeight + (embedded ? 0 : floatingVoiceTopInset);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
+  const retainInboxCleared = useRetainedInboxClearedDuringSync({
+    scope: JSON.stringify([accountGeneration, connectionEpoch, selectedDeviceId, [...homeSyncDeviceIds].sort()]),
+    eligible: taskListMode === 'inbox' && active && screenFocused && !homeAppBackgrounded
+      && inboxPendingCount === 0 && !inboxNarrowFiltered && contentFilterCount === 0
+      && indexedSearch.status !== 'searching' && indexedSearch.activeFilterCount === 0
+      && !inboxCollapsed.has('inbox-inbox') && initialHomeSettled
+      && !homeListFilterChanged && status === 'online' && !connectionError
+      && !networkUnavailable && homeSyncDeviceIds.length > 0
+      && homeSyncDeviceIds.every(id => homeListOwnedDeviceIdsRef.current.has(id)
+        && !revokedDevices.has(id) && !unresponsiveDevices.has(id) && !recoveringDeviceIds.has(id)
+        && (rawDeviceConnectionStates[id] === 'idle' || rawDeviceConnectionStates[id] === 'syncing')),
+    syncing: homeListScopePending,
+  });
   const lastInboxPendingCountRef = useRef(inboxPendingCount);
   const entryPlayed = useRef(false);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
@@ -4804,7 +4818,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           );
         }}
         renderSectionFooter={({ section }) => {
-          if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
+          if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0
+            && (!initialHomeLoading || retainInboxCleared)) {
             return inboxNarrowFiltered ? (
               <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
