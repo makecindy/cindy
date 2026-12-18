@@ -813,10 +813,24 @@ test('25b: a normal shared bundle version update keeps the projection fingerprin
   const update = await prepareBuiltInSkills({
     bundledRoot: bundle, userDataDir: profile, appDataDir: appData, homeDir: home,
     bundleVersion: await readBuiltInSkillsBundleVersion(bundle) + 1,
+    replaceDirectoryEntryAtomically: process.platform === 'win32' ? async (replacement, destination) => {
+      assert.equal(destination, path.join(path.dirname(manifestPath), '.active'));
+      const previousTarget = await fs.promises.readlink(destination);
+      await fs.promises.unlink(destination);
+      try {
+        await fs.promises.rename(replacement, destination);
+      } catch (error) {
+        await fs.promises.symlink(previousTarget, destination, 'junction');
+        throw error;
+      }
+    } : undefined,
   });
   assert.equal(update.projectionSafe, true);
+  assert.equal(update.changed, true, update.warnings.join('\n'));
   const after = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(after.bundleVersion, before.bundleVersion + 1);
+  assert.notEqual(after.activeBundle, before.activeBundle);
+  assert.equal(path.basename(fs.realpathSync(path.join(path.dirname(manifestPath), '.active'))), after.activeBundle);
   assert.equal(await sharedProfileFingerprint(profile), prepared);
 });
 
