@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName, chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import {
-  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
+  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
@@ -884,7 +884,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       const originalText = quotedMessage && quotedText(quotedMessage);
       const excerpt = quotedMessage
-        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
+        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText, { maxChars: BOT_GROUP_QUOTE_EXCERPT_MAX }) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
         : source.threadRootId ? undefined : quote?.excerpt || quote?.attachmentName;
       const note = quote && excerpt ? t('bots.groupChat.assistant.replyingTo')
         .replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? quote.authorName : excerpt) : undefined;

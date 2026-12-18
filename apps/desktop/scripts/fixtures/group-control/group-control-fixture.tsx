@@ -60,6 +60,7 @@ interface GroupData {
   bubbles?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
+  reactionHover?: boolean;
   reactionRecents?: boolean;
   replyComposer?: boolean;
   arrangement?: Queue;
@@ -157,6 +158,36 @@ function teammateReadMessages() {
     mine('tr-sent', 2, '再补一条：设计稿也一起看。', false),
     mine('tr-mixed', 3, '评审会的结论我整理好了，大家看一下。', true),
   ];
+}
+
+function reactionHoverMessages() {
+  return [
+    message({ id: 'hover-four', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: 'Android 更新卡的评审已通过，可以准备发布了。', createdAt: T0,
+      reactions: [{ emoji: '🎉', count: 4, me: true }] }),
+    message({ id: 'hover-many', sequence: 2, authorKind: 'bot', authorBotId: 'b', authorName: 'Nova',
+      content: 'Cindy 正式发布，感谢大家这段时间的反馈！', createdAt: T0 + MINUTE,
+      reactions: [{ emoji: '🚀', count: 128, me: true }] }),
+    message({ id: 'hover-stacked', sequence: 3, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: '新版已安装，可以新建会话试试。', createdAt: T0 + 2 * MINUTE,
+      reactions: [{ emoji: '🎉', count: 12, me: true }, { emoji: '👍', count: 3, me: false }] }),
+  ];
+}
+
+const reactionNames = ['Maya', 'Elena Park', 'Toby', 'Noah', '林小满', '陈恩泽', 'Alex Chen',
+  'Mina Zhou', 'Kevin Wu', '王梓涵', '张嘉豪', '周明远'];
+
+function fixtureReactors(data: GroupData, input: { messageId: string; emoji: string }) {
+  const self = { actorId: 'me', isSelf: true, name: 'You', formerMember: false };
+  if (!data.reactionHover) return { ok: true, reactors: [self] };
+  const count = input.messageId === 'hover-many' ? 100 : input.messageId === 'hover-stacked' && input.emoji === '🎉' ? 12 : 4;
+  const mine = input.emoji !== '👍';
+  const reactors = Array.from({ length: count - Number(mine) }, (_, index) => ({
+    actorId: `reactor-${index}`, isSelf: false,
+    name: reactionNames[index] ?? `${reactionNames[index % reactionNames.length]} ${Math.floor(index / reactionNames.length) + 1}`,
+    formerMember: index === 4,
+  }));
+  return { ok: true, reactors: mine ? [self, ...reactors] : reactors.slice(0, 3) };
 }
 
 function bubbleMessages(wrappedReactions = false) {
@@ -306,7 +337,7 @@ function threadSummaries() {
 }
 
 function groupFrom(data: GroupData) {
-  const bubbles = data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
+  const bubbles = data.reactionHover ? reactionHoverMessages() : data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
   const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
@@ -687,6 +718,7 @@ void mountPage({
         } : forbid('maker.stopBotGroupRound'),
         chatServer: {
           reactors: async () => ({ ok: true, reactors: [{ actorId: 'me', isSelf: true, name: 'You', formerMember: false }] }),
+          reactorsPage: async (input: { messageId: string; emoji: string }) => fixtureReactors(data, input),
           readers: async (input: { messageId: string }) => {
             if (input.messageId === 'tr-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 2, listed: true,
               readers: [{ actorId: 'a', name: 'Aster', readAt: null, formerMember: false }, { actorId: 'b', name: 'Nova', readAt: null, formerMember: false }] } };

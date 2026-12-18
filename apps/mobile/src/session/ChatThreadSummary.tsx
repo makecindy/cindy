@@ -5,7 +5,7 @@ import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 
-export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot = false, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false }: {
+export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot = false, leadingIcon, leadingLabel, leadingTestID, topicExcerpt, pill = false, trailing, onPress, onLongPress, testID, accessibilityHint, compact = false, showEmpty = false }: {
   avatars: ReactNode[];
   replyCount: number;
   lastReplyAt?: number | null;
@@ -21,10 +21,11 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
   testID: string;
   accessibilityHint?: string;
   compact?: boolean;
+  showEmpty?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  if (!replyCount) return null;
+  if (!replyCount && !showEmpty) return null;
   let time: string | undefined;
   if (lastReplyAt) {
     if (compact) {
@@ -45,7 +46,8 @@ export function ChatThreadSummary({ avatars, replyCount, lastReplyAt, unreadDot 
       <>
         {avatars.length ? <View style={styles.avatars}>{avatars.slice(0, 3).map((avatar, index) =>
           <View key={index} style={[styles.avatar, index ? styles.overlap : undefined, { zIndex: avatars.length - index }]}>{avatar}</View>)}</View> : null}
-        <Text numberOfLines={1} style={[styles.count, compact && styles.compactCount]}>{t('groupChat.thread.replyCount', { count: replyCount })}</Text>
+        <Text numberOfLines={1} style={[styles.count, compact && styles.compactCount]}>{replyCount
+          ? t('groupChat.thread.replyCount', { count: replyCount }) : t('groupChat.thread.title')}</Text>
       </>
     )}
     {unreadDot ? <View style={styles.unreadDot} testID={`${testID}.unread`} /> : null}

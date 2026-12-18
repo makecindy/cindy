@@ -6,7 +6,7 @@ import {
   type ErrorUtilsLike,
 } from "./jsErrorGuard";
 
-function setup() {
+function setup(recordLaunchCrash = vi.fn()) {
   let clock = 1_000;
   const previous = vi.fn();
   const record = vi.fn();
@@ -17,12 +17,13 @@ function setup() {
       handler = next;
     },
   };
-  const guard = createJsErrorGuard({ now: () => clock, record });
+  const guard = createJsErrorGuard({ now: () => clock, record, recordLaunchCrash });
   guard.install(errorUtils);
   return {
     guard,
     previous,
     record,
+    recordLaunchCrash,
     report: (error: unknown, isFatal?: boolean) => handler(error, isFatal),
     advance: (ms: number) => {
       clock += ms;
@@ -59,13 +60,47 @@ describe("JS error guard launch window", () => {
   });
 
   it("passes non-fatal reports through untouched", () => {
-    const { guard, previous, record, report, advance } = setup();
+    const { guard, previous, record, recordLaunchCrash, report, advance } = setup();
     guard.noteRootCommitted();
     advance(LAUNCH_WINDOW_MS);
     const error = new Error("soft");
     report(error, false);
     expect(previous).toHaveBeenCalledExactlyOnceWith(error, false);
     expect(record).not.toHaveBeenCalled();
+    expect(recordLaunchCrash).not.toHaveBeenCalled();
+  });
+
+  it("persists a launch-window fatal crash before rethrowing to previous handler", () => {
+    const order: string[] = [];
+    const recordLaunchCrash = vi.fn(() => {
+      order.push("persist");
+    });
+    const { previous, record, report } = setup(recordLaunchCrash);
+    previous.mockImplementation(() => {
+      order.push("previous");
+    });
+    const error = new RangeError("startup failure");
+    error.stack = "RangeError: startup failure\n    at boot (index.android.bundle:1:77)";
+    report(error, true);
+    expect(order).toEqual(["persist", "previous"]);
+    expect(recordLaunchCrash).toHaveBeenCalledExactlyOnceWith("uncaught", {
+      name: "RangeError",
+      line1: 1,
+      column1: 77,
+    });
+    expect(previous).toHaveBeenCalledExactlyOnceWith(error, true);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("still propagates a launch-window fatal crash when launch persistence throws", () => {
+    const { previous, report } = setup(
+      vi.fn(() => {
+        throw new Error("disk full");
+      }),
+    );
+    const error = new TypeError("startup crash");
+    report(error, true);
+    expect(previous).toHaveBeenCalledExactlyOnceWith(error, true);
   });
 });
 

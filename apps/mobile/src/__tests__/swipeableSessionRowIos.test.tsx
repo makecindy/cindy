@@ -194,7 +194,11 @@ function render(id: string, status: RemoteSession['status'] = "active") {
     ),
   );
 }
+function beginSwipe() {
+  act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+}
 function drag(value: number) {
+  if (!runtime.reactions.size) beginSwipe();
   runtime.translation.value = value;
   runtime.reactions.forEach((step) => step());
 }
@@ -327,6 +331,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ["readAction", "onMarkRead"],
   ] as const)("tapping %s only executes its own action", (button, action) => {
     render("a");
+    beginSwipe();
     act(() =>
       (
         host.querySelector(
@@ -342,8 +347,22 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ).not.toHaveBeenCalled();
     expect(runtime.close).toHaveBeenCalledOnce();
   });
+  it("defers both panels until dragging and keeps them ready for direction changes", () => {
+    render("a");
+    expect(runtime.reactions.size).toBe(0);
+    expect(host.querySelector("button")).toBeNull();
+    beginSwipe();
+    expect(runtime.reactions.size).toBeGreaterThan(0);
+    expect(host.querySelector('[data-testid="swipe.readAction"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
+    drag(100);
+    drag(-100);
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    expect(controls.onMarkRead).not.toHaveBeenCalled();
+  });
   it("labels both stretched capsules with their action names", () => {
     render("a");
+    beginSwipe();
     const label = (button: string) =>
       host.querySelector(`[data-testid="swipe.${button}"] span`)?.textContent;
     expect(label("readAction")).toBe("session.row.markRead");
@@ -481,6 +500,7 @@ it('uses snooze in the inbox secondary slot, while ordinary rows retain More', (
     <SwipeableSessionRow {...controls} onSnooze={onSnooze} inboxMode={inboxMode} session={session} testID="swipe">row</SwipeableSessionRow>,
   ));
   draw(true);
+  beginSwipe();
   act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
   expect(onSnooze).toHaveBeenCalledWith(session);
   expect(controls.onShowOptions).not.toHaveBeenCalled();
@@ -513,6 +533,7 @@ it('hides right swipe actions and blocks full left swipe on inbox working rows w
       row
     </SwipeableSessionRow>,
   ));
+  beginSwipe();
   expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
   expect(host.querySelector('[data-testid="swipe.optionsAction"]')).not.toBeNull();
 

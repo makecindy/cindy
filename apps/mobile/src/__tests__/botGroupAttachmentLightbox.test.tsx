@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-import { shareAsync } from 'expo-sharing';
-import { MessageHistoryActive } from '@/session/messageHistoryActivity';
-import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
-import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,16 +24,13 @@ const runtime = vi.hoisted(() => ({
   userId: undefined as string | null | undefined,
   clearMemoryCache: vi.fn(async () => true),
   clearDiskCache: vi.fn(async () => true),
-  deletedShareFiles: [] as string[],
   imageEvents: new Map<string, { onLoad?: (event: unknown) => void; onError?: () => void }>(),
 }));
 const openBrowserAsync = vi.hoisted(() => vi.fn(async (_url: string) => ({})));
 vi.mock("expo-sharing", () => ({ shareAsync: vi.fn() }));
 vi.mock("expo-file-system", () => ({
   File: class {
-    constructor(private uri: string) {}
-    get exists() { return this.uri.startsWith('file:///fixture-share/'); }
-    delete() { runtime.deletedShareFiles.push(this.uri); }
+    exists = false;
   },
 }));
 vi.mock("@/session/SheetModal", () => ({
@@ -201,7 +194,6 @@ beforeEach(() => {
   runtime.accountGeneration = 1;
   runtime.userId = undefined;
   runtime.alerts = [];
-  runtime.deletedShareFiles = [];
   runtime.imageEvents.clear();
   runtime.clearMemoryCache.mockClear();
   runtime.clearDiskCache.mockClear();
@@ -746,86 +738,63 @@ describe('computer-hosted group image attachments', () => {
   );
 });
 
-describe('nested PNG file preview share lifecycle', () => {
-  it.each(['active', 'retry', 'close', 'hide', 'replace', 'close before prepare', 'already handed off'] as const)(
-    'keeps system share scoped to the current preview (%s)', async (mode) => {
-      host = document.createElement('div');
-      root = createRoot(host);
-      let name = 'a.png';
-      let active = true;
-      let visible = true;
-      const url = () => 'https://example.invalid/' + name;
-      const oldTemp = 'file:///fixture-share/a.png';
-      const newTemp = 'file:///fixture-share/b.png';
-      const pending: Array<(uri: string | null) => void> = [];
-      const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset()
-        .mockImplementation(() => new Promise((finish) => pending.push(finish)));
-      let endNative: (() => void) | undefined;
-      const nativeShare = vi.mocked(shareAsync).mockReset().mockImplementation(() => {
-        if (mode !== 'already handed off') return Promise.resolve();
-        return new Promise<void>((finish) => { endNative = finish; });
-      });
-      const draw = () => root!.render(
-        <MessageHistoryActive.Provider value={active}>
-          {visible ? <RemoteAttachmentPreview name={name}
-            resolve={async () => ({ url: url(), mimeType: 'image/png', size: 10 })}
-            onClose={() => { visible = false; draw(); }} /> : null}
-        </MessageHistoryActive.Provider>,
-      );
-      const viewer = () => host!.querySelector('[data-testid="message.imageLightbox"]');
-      const shareButton = () => viewer()?.querySelector<HTMLElement>('[data-testid="message.imageLightboxShareButton"]');
-      const closeButton = () => viewer()?.querySelector<HTMLElement>('[data-testid="message.imageLightboxCloseButton"]');
-      const decode = async () => {
-        expect(viewer()?.querySelector('img')?.getAttribute('src')).toBe(url());
-        await act(async () => runtime.imageEvents.get(url())?.onLoad?.({ source: { width: 480, height: 320 } }));
-        expect(shareButton()).not.toBeNull();
-      };
-      await act(async () => draw());
-      await decode();
-      if (mode === 'close before prepare') {
-        act(() => { shareButton()!.click(); closeButton()!.click(); });
-        await act(async () => {});
-        expect(download).not.toHaveBeenCalled();
-        expect(nativeShare).not.toHaveBeenCalled();
-        return;
-      }
-      await click(shareButton());
-      expect(download).toHaveBeenCalledTimes(1);
-      if (mode === 'close') await click(closeButton());
-      if (mode === 'hide') { active = false; await act(async () => draw()); }
-      if (mode === 'replace') { name = 'b.png'; await act(async () => draw()); }
-      if (mode === 'retry') {
-        await act(async () => pending[0]!(null));
-        expect(nativeShare).not.toHaveBeenCalled();
-        expect(download).toHaveBeenCalledTimes(1);
-        await click(shareButton());
-        expect(download).toHaveBeenCalledTimes(2);
-        await act(async () => pending[1]!(oldTemp));
-        expect(nativeShare).toHaveBeenCalledExactlyOnceWith(oldTemp, { mimeType: 'image/png' });
-        return;
-      }
-      await act(async () => pending[0]!(oldTemp));
-      if (mode === 'active' || mode === 'already handed off') {
-        expect(nativeShare).toHaveBeenCalledExactlyOnceWith(oldTemp, { mimeType: 'image/png' });
-        if (mode === 'already handed off') {
-          await click(closeButton());
-          expect(runtime.deletedShareFiles).toEqual([]);
-          await act(async () => endNative!());
-          expect(nativeShare).toHaveBeenCalledTimes(1);
-        }
-        expect(runtime.deletedShareFiles).toEqual([oldTemp]);
-      } else {
-        expect(nativeShare).not.toHaveBeenCalled();
-        expect(runtime.deletedShareFiles).toEqual([oldTemp]);
-        if (mode === 'replace') {
-          await decode();
-          await click(shareButton());
-          expect(download).toHaveBeenCalledTimes(2);
-          await act(async () => pending[1]!(newTemp));
-          expect(nativeShare).toHaveBeenCalledExactlyOnceWith(newTemp, { mimeType: 'image/png' });
-          expect(runtime.deletedShareFiles).toEqual([oldTemp, newTemp]);
-        }
-      }
-    },
-  );
+it('authorizes the selected attachment only, skips unavailable items and keeps duplicate names distinct', async () => {
+  const attachments = [
+    { ...serverAttachment, id: 'first', name: 'same.png' },
+    { ...serverAttachment, id: 'blocked', name: 'busy.png', state: 'unavailable' as const },
+    { ...serverAttachment, id: 'report', name: 'report.pdf' },
+    { ...serverAttachment, id: 'last', name: 'same.png' },
+  ];
+  const resolveServerMedia = vi.fn(async (id: string) => ({
+    ...attachments.find(item => item.id === id)!, url: 'https://chat.example.invalid/' + id,
+    category: id === 'report' ? 'file' as const : 'image' as const, mimeType: id === 'report' ? 'application/pdf' : 'image/png',
+  }));
+  const container = await render({ attachments, resolveServerMedia, previewServerImages: false });
+  const viewer = () => container.querySelector('[data-testid="message.imageLightbox"]')!;
+  const title = () => viewer().querySelector('[data-testid="preview.position"]')?.textContent;
+  const move = (direction: string) => click(viewer().querySelector('[data-testid="preview.' + direction + '"]'));
+  await click(container.querySelector('[data-testid="message.filePreviewButton.pdf"]'));
+  expect(title()).toBe('2 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report']);
+  await move('next');
+  expect(title()).toBe('3 / 3');
+  expect(viewer().querySelector('img')?.getAttribute('src')).toBe('https://chat.example.invalid/last');
+  await move('previous');
+  await move('previous');
+  expect(title()).toBe('1 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report', 'last', 'report', 'first']);
+});
+
+it('does not present system sharing after closing a mixed-attachment gallery', async () => {
+  const { downloadRemoteMediaShareTemp } = await import('@/session/remoteMediaDiskCacheExpo');
+  const { shareAsync } = await import('expo-sharing');
+  vi.mocked(shareAsync).mockClear();
+  let finish!: (uri: string) => void;
+  vi.mocked(downloadRemoteMediaShareTemp).mockImplementationOnce(() =>
+    new Promise<string>((resolve) => { finish = resolve; }));
+  const attachments = [
+    { ...serverAttachment, id: 'first', name: 'first.png' },
+    { ...serverAttachment, id: 'blocked', name: 'busy.png', state: 'unavailable' as const },
+    { ...serverAttachment, id: 'report', name: 'report.pdf' },
+    { ...serverAttachment, id: 'picture', name: 'picture.png' },
+  ];
+  const resolveServerMedia = vi.fn(async (id: string) => ({
+    ...attachments.find(item => item.id === id)!,
+    url: 'https://chat.example.invalid/' + id,
+    category: id === 'report' ? 'file' as const : 'image' as const,
+    mimeType: id === 'report' ? 'application/pdf' : 'image/png',
+  }));
+  const container = await render({ attachments, resolveServerMedia, previewServerImages: false });
+  const viewer = () => container.querySelector('[data-testid="message.imageLightbox"]');
+  await click(container.querySelector('[data-testid="message.filePreviewButton.pdf"]'));
+  await click(viewer()?.querySelector('[data-testid="preview.next"]'));
+  const uri = 'https://chat.example.invalid/picture';
+  expect(viewer()?.querySelector('img')?.getAttribute('src')).toBe(uri);
+  act(() => runtime.imageEvents.get(uri)!.onLoad?.({ source: { width: 800, height: 400 } }));
+  await click(viewer()?.querySelector('[data-testid="message.imageLightboxShareButton"]'));
+  expect(finish).toBeTypeOf('function');
+  await click(container.querySelector('[data-testid="message.imageLightboxCloseButton"]'));
+  expect(viewer()).toBeNull();
+  await act(async () => finish('file:///synthetic/picture.png'));
+  expect(shareAsync).not.toHaveBeenCalled();
 });

@@ -12,6 +12,8 @@ vi.mock('../plugins/PluginModelPicker', () => ({ PluginModelPicker: ({ request, 
   createElement('button', { onClick: () => onAnswer({ ...request.initial, model: 'new-model' }) }, 'Select new model'),
 }));
 
+const previewModule = vi.hoisted(() => ({ retainsPreviewOnBackground: false }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: previewModule }));
 vi.mock('../plugins/PluginNativeIntent', () => ({ PluginNativeIntent: (props: any) => {
   h.preview = props;
   return createElement('button', { 'data-testid': 'plugin-preview', onClick: props.onClose }, props.intent.url);
@@ -151,6 +153,7 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
+  previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
 });
 it('shows desktop card text as plain text without its Markdown escapes', () => {
@@ -1439,7 +1442,7 @@ it('hides superseded mail entirely instead of showing another draft-updated card
 });
 
 
-it('opens and acknowledges the computer preview requested by a card action', async () => {
+it('keeps a card preview through notification center and acknowledges it after reconnecting', async () => {
   vi.useFakeTimers();
   const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
   h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
@@ -1447,13 +1450,38 @@ it('opens and acknowledges the computer preview requested by a card action', asy
     request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, {
+  const render = () => root.render(createElement(PluginCardActions, {
     deviceId: 'device', sessionId: 's', callId: 'c',
     data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
-  })));
+  }));
+  await act(async () => render());
   await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
   const preview = container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]');
   expect(preview?.textContent).toBe(intent.url);
+  const calls = h.invoke.mock.calls.length;
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  await act(async () => { h.status = 'stopped'; render(); });
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(h.invoke.mock.calls).toHaveLength(calls);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const early = h.preview.readPreview(intent.url, 0);
+  const settled = vi.fn();
+  void early.then(settled, settled);
+  await act(async () => { await Promise.resolve(); });
+  expect(settled).not.toHaveBeenCalled();
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => { h.status = 'online'; render(); });
+  expect(h.preview.reconnecting).toBe(true);
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  await early;
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
   await h.preview.readPreview(intent.url, 49152, 'revision');
   expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
     actionId: 'preview:fetch', resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'design' },
@@ -1466,6 +1494,100 @@ it('opens and acknowledges the computer preview requested by a card action', asy
   })]);
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBeNull();
+});
+
+it('keeps a card preview when its resume confirmation poll fails before the timeout', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  let failPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && failPoll) { failPoll = false; throw new Error('Disconnected'); }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  failPoll = true;
+  await act(async () => h.appStateChange('active'));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(h.preview.reconnecting).toBe(true);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+async function openCardPreview(root: ReturnType<typeof createRoot>, container: HTMLElement) {
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+}
+
+it('keeps a card preview when an in-flight poll fails as the app goes to the background', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  const stale = Promise.withResolvers<unknown>();
+  let holdPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && holdPoll) { holdPoll = false; return stale.promise; }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  holdPoll = true;
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => {
+    h.appStateChange('background');
+    stale.reject(new Error('Disconnected'));
+    await stale.promise.catch(() => undefined);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+it('does not fetch a preview resource that was cancelled while waiting for the resume receipt', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
+    request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+    request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const controller = new AbortController();
+  const cancelled = h.preview.readPreview(intent.url, 0, undefined, undefined, controller.signal);
+  const outcome = vi.fn();
+  void cancelled.then(outcome, outcome);
+  controller.abort();
+  await act(async () => { await Promise.resolve(); });
+  expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'PLUGIN_PAGE_CLOSED' }));
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })]);
 });
 
 it.each(['background', 'blur', 'offline'])('waits for a fresh preview receipt after %s', async (reason) => {

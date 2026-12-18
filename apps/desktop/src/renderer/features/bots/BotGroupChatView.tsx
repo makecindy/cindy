@@ -174,6 +174,7 @@ import {
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
   noteBotGroupTimeline, projectBotGroupOutbox, useBotGroupOutbox,
 } from './botGroupOutbox';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 type GroupViewState =
   | { kind: 'loading' }
@@ -1295,7 +1296,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const openThreadList = useCallback((filter?: BotGroupThreadFilter) => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId) {
-      void openGroupThreadListTab({ groupId: nativeGroupId, filter });
+      void settleUserSidebarOpen(openGroupThreadListTab({ groupId: nativeGroupId, filter }));
       return;
     }
     if (threadCloseAnimationRef.current) {
@@ -1315,7 +1316,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const toggleThreadList = useCallback(() => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId && rightSidebarHost) {
-      void toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed());
+      void settleUserSidebarOpen(toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed()));
       return;
     }
     if (threadListOpen && !threadRootIdRef.current) closeThread();
@@ -1411,13 +1412,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         members: currentGroup.members,
         t,
       });
-      void openGroupThreadTab({
+      void settleUserSidebarOpen(openGroupThreadTab({
         groupId: currentGroup.id,
         rootId: messageId,
         focusMessageId,
         ...(personalMention ? { focusPersonalMention: true } : {}),
         title,
-      });
+      }));
       return;
     }
     threadOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2360,6 +2361,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   stepNumber={stepNumbers.get(message.id)}
                   members={members}
                   mentionLabels={mentionLabels}
+                  selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
                   sharing={sharing}

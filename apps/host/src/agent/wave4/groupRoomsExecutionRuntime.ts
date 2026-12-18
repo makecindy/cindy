@@ -22,7 +22,7 @@ interface GroupRoomsPorts {
   profileHeld(): boolean;
   holdGeneration(): number;
   assertWritable(): void;
-  groupEntry(): Pick<ReturnType<typeof createHostGroupEntry>, 'nativeGroupCommands' | 'captureConnectionLifetime'> | null;
+  groupEntry(): Pick<ReturnType<typeof createHostGroupEntry>, 'nativeGroupCommands' | 'captureConnectionLifetime' | 'readGroupDetail'> | null;
   capture(ctx: HostIpcHandlerContext, room: string | undefined): Grant;
   local(check: () => void): LocalRoomRuntime;
 }

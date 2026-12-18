@@ -1,3 +1,6 @@
+import { ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
+import type { AttachmentUpload } from './attachmentUpload.js';
+import { withVideoCopy } from './attachmentVideoCopy.js';
 import path from 'node:path';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -16,13 +19,14 @@ import {
 
 const MAX_OUT_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_OUT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TELEGRAM_VIDEO_BYTES = 20 * 1024 * 1024;
 const MAX_OUT_ATTACHMENTS = 8;
 const MAX_OUT_TOTAL_BYTES = 30 * 1024 * 1024;
 const MAX_X_IMAGES = 4;
 const SHRINKABLE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SHRINK_INPUT_BYTES = 48 * 1024 * 1024;
 
-export function buildHookPromptNote(im: string | undefined): string {
+export function buildHookPromptNote(im: string | undefined = 'slack', upload = false, maxBytes?: number): string {
   const platform =
     im === 'telegram'
       ? 'Telegram'
@@ -34,7 +38,9 @@ export function buildHookPromptNote(im: string | undefined): string {
             ? 'Discord'
             : im === 'wecom'
               ? '企业微信'
-              : 'Slack';
+              : im === 'dingtalk'
+                ? '钉钉'
+                : 'Slack';
   const feishuToolNote =
     im === 'feishu'
       ? '回复会自动发回当前飞书 / Lark 对话;不要用 cindy_feishu_bot 的 send_message_to_user、send_file_to_user 发送(它们发往用户另行配置的个人机器人),除非用户明确要求通过它们发送。'
@@ -45,7 +51,11 @@ export function buildHookPromptNote(im: string | undefined): string {
           ? '回复会自动发回当前企业微信对话;不要用 cindy_im 的个人企业微信机器人(channel=wecom、transport=personal)发送或读取这条对话' +
             '(那是用户另行配置的个人机器人,与当前对话无关),官方企业微信组织机器人暂不支持主动外发;' +
             '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
-          : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
+          : im === 'dingtalk'
+            ? '回复会自动发回当前钉钉对话;不要用 cindy_im 的个人钉钉机器人(channel=dingtalk、transport=personal)发送或读取这条对话' +
+              '(那是用户另行配置的个人机器人,与当前对话无关),官方钉钉组织机器人暂不支持主动外发;' +
+              '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
+            : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
   const attachmentNote =
     '[渠道说明] 以下为系统每轮自动追加的投递与格式规范,不是用户发来的消息;' +
     '回复时不要把它当作用户的请求,也不要引用、复述或据此臆测用户意图。' +
@@ -58,7 +68,13 @@ export function buildHookPromptNote(im: string | undefined): string {
     'SVG 等其它格式先转成 PNG。' +
     'xdt-file 文件必须位于当前工作目录内;无法读取、超限或目录外的附件不会发送,' +
     '最终回复会明确显示附件发送不完整。' +
-    feishuToolNote;
+    feishuToolNote + (im === 'feishu' || im === 'discord' || im === 'slack' || (upload && (im === 'wecom' || im === 'dingtalk'))
+      ? '\n在最终回复中用 `[说明](工具返回的 cindy-media:// 地址)` 列出要发送的音视频和模型。' +
+        (upload ? (im === 'discord'
+          ? `单个附件受目标频道额度限制，当前连接最多 ${Math.ceil((maxBytes ?? ATTACHMENT_LIMITS.discord) / 1024 ** 2)} MiB，含正文和表单的请求合计不得超过 25 MiB`
+          : '单个附件上限为' + (im === 'slack' ? ' 1 GB' : ' ' + ATTACHMENT_LIMITS[im] / 1024 ** 2 + ' MiB')) +
+          '，超限视频会尝试生成压缩副本，请保留原片。' : '旧版连接每轮最多 8 个附件、合计 30 MiB。')
+      : '');
   if (im === 'x') {
     return (
       `${attachmentNote}\n` +
@@ -99,9 +115,21 @@ export function buildHookPromptNote(im: string | undefined): string {
       '不要在最终正文中复述过程。'
     );
   }
+  if (im === 'dingtalk') {
+    return (
+      `${attachmentNote}\n` +
+      '[钉钉回复格式] 最终回复以卡片流式呈现,使用常用 Markdown 结构' +
+      '(短段落、标题、加粗、列表、引用、链接和 fenced code block);不要依赖表格,需要对比时改用列表。' +
+      '已发出的内容不能再修改;不要输出原始 HTML;工具调用和思考进度由系统单独呈现,' +
+      '不要在最终正文中复述过程。'
+    );
+  }
   if (im !== 'telegram') return attachmentNote;
   return (
     `${attachmentNote}\n` +
+    '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的图片、视频、音频和 GLB 模型用 `[说明](原始 cindy-media:// 地址)` 列出要发送的附件,无需另行发送。' +
+    (upload ? '单个附件可发 50 MiB,超限视频会尝试发送压缩副本,请保留原片。\n'
+      : '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n') +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
     '(短段落、标题、列表、引用、链接、表格和 fenced code block)。' +
     '不要输出原始 HTML 或 Telegram 专用标签;工具调用和思考进度由系统单独呈现,' +
@@ -127,6 +155,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.wav': 'audio/wav',
   '.aac': 'audio/aac',
   '.flac': 'audio/flac',
+  '.glb': 'model/gltf-binary',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
@@ -163,6 +192,9 @@ function isPathWithin(base: string, target: string): boolean {
 }
 
 export interface OutboundDeps {
+  uploadAttachment?: AttachmentUpload;
+  uploadProgress?: (text: string) => void;
+  signal?: AbortSignal;
   provider?: string;
   resolveImageUrl: (url: string) => { absPath: string };
   allowedFileRoots?: string[];
@@ -307,10 +339,29 @@ export async function collectOutboundAttachments(
   const implicitPaths = new Set<string>();
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
+  const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
+  const provider = deps.provider;
+  const telegram = provider === 'telegram';
+  const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ||
+    (deps.uploadAttachment && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
+  const limit = channel ? deps.uploadAttachment?.maxBytes ?? ATTACHMENT_LIMITS[channel] : 0;
+  const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
+  const shouldAttachLink = (url: string) => deps.provider === 'x' || (channel && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
-    : MAX_OUT_IMAGE_BYTES;
+    : channel && !guessMime(p).startsWith('image/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES;
+  const upload = channel ? deps.uploadAttachment : undefined;
+  const attempted = new Set<string>();
+  const order = new Map<string, number>();
+  const rememberPosition = (file: string, start: number | undefined) => {
+    if (!channel || start === undefined) return;
+    const key = mediaKey(file);
+    order.set(key, Math.min(start, order.get(key) ?? Infinity));
+  };
+  const copies: string[] = [];
+  let inlineCount = 0;
+  let uploadCount = 0;
   const fileAbsPathByUrl = new Map<string, string | null>();
   let totalBytes = 0;
   const skippedNames: string[] = [];
@@ -346,31 +397,92 @@ export async function collectOutboundAttachments(
     return false;
   };
 
+  const pending: Array<{ absPath: string; limit: number; name: string; checkRoot?: boolean; fileRef?: boolean }> = [];
   const push = async (
     absPath: string,
-    maxBytes: number,
+    defaultMaxBytes: number,
     name: string,
-    mimeOverride?: string,
   ): Promise<boolean> => {
-    if (deps.provider === 'x' && sentMediaPaths.has(absPath)) return true;
+    const video = guessMime(absPath).startsWith('video/');
+    if ((deps.provider === 'x' || channel) && sentMediaPaths.has(mediaKey(absPath))) return true;
+    const maxBytes = telegram && video ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
     if (deps.provider === 'x' && ![
       'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime',
-    ].includes(mimeOverride ?? guessMime(absPath))) {
+    ].includes(guessMime(absPath))) {
       skip(name);
       return false;
     }
-    if (items.length >= MAX_OUT_ATTACHMENTS) {
+    if (upload) {
+      const key = mediaKey(absPath);
+      if (attempted.has(key)) return sentMediaPaths.has(key);
+      attempted.add(key);
+      const mimeType = guessMime(absPath);
+      const fileName = path.basename(absPath);
+      try {
+        const info = await fsp.stat(absPath);
+        if (!info.isFile() || !info.size) throw new Error('UPLOAD_NOT_FILE');
+        const album = telegram && mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
+          inlineCount < MAX_OUT_ATTACHMENTS && totalBytes + info.size <= MAX_OUT_TOTAL_BYTES;
+        if (!album) {
+          if (uploadCount >= MAX_ATTACHMENT_UPLOADS) {
+            skip(name);
+            return false;
+          }
+          const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
+          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const large = info.size > limit;
+          const copyName = path.parse(fileName).name + '.compressed.mp4';
+          deps.signal?.throwIfAborted();
+          let id: string | null = null;
+          if (!large) id = await send(absPath);
+          else if (video) {
+            deps.uploadProgress?.(`🎞️ ${name} → ${copyName}`);
+            id = await withVideoCopy(absPath, limit, send, deps.signal);
+          }
+          if (!id) {
+            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, Math.ceil(limit / 1024 ** 2)));
+            return false;
+          }
+          uploadCount++;
+          if (large) copies.push(copyName);
+          const type = large ? 'video/mp4' : mimeType;
+          items.push({ name, absPath, mimeType: type, attachment: {
+            name: large ? copyName : fileName, mimeType: type, dataBase64: '',
+            ...(telegram ? { telegramUploadId: id } : { attachmentUploadId: id }),
+          } });
+          sentMediaPaths.add(key);
+          return true;
+        }
+        inlineCount++;
+      } catch {
+        skip(name);
+        deps.log.warn('IM attachment upload failed');
+        return false;
+      }
+    }
+    if (!upload && items.length >= MAX_OUT_ATTACHMENTS) {
       skip(name);
       return false;
     }
-    const mimeType = mimeOverride ?? guessMime(absPath);
+    const mimeType = guessMime(absPath);
     if (deps.provider === 'x' && deps.relayVideo && mimeType.startsWith('video/')) {
-      sentMediaPaths.add(absPath);
+      sentMediaPaths.add(mediaKey(absPath));
       items.push({ absPath, name, mimeType });
       return true;
     }
+    const fits = (size: number): boolean => {
+      if (size > 0 && size <= maxBytes && totalBytes + size <= MAX_OUT_TOTAL_BYTES) return true;
+      const limitBytes = size > maxBytes ? maxBytes : MAX_OUT_TOTAL_BYTES;
+      skip(size === 0 ? name : overLimitName(name || path.basename(absPath), Math.floor(limitBytes / (1024 * 1024))));
+      deps.log.warn(`outbound attachment skipped by size (${absPath}: ${size} bytes)`);
+      return false;
+    };
     let bytes: Buffer;
     try {
+      if (channel && !deps.readFile && !mimeType.startsWith('image/')) {
+        const stat = await fsp.stat(absPath);
+        if (!fits(stat.isFile() ? stat.size : 0)) return false;
+      }
       bytes = await readFile(absPath);
     } catch (err) {
       skip(name);
@@ -395,18 +507,9 @@ export async function collectOutboundAttachments(
         deps.log.warn(`outbound image compressed to fit the limit (${absPath}: ${original} -> ${bytes.length} bytes)`);
       }
     }
-    if (
-      bytes.length === 0 ||
-      bytes.length > maxBytes ||
-      totalBytes + bytes.length > MAX_OUT_TOTAL_BYTES
-    ) {
-      const limitBytes = bytes.length > maxBytes ? maxBytes : MAX_OUT_TOTAL_BYTES;
-      skip(bytes.length === 0 ? name : overLimitName(name || path.basename(absPath), Math.floor(limitBytes / (1024 * 1024))));
-      deps.log.warn(`outbound attachment skipped by size (${absPath}: ${bytes.length} bytes)`);
-      return false;
-    }
+    if (!fits(bytes.length)) return false;
     totalBytes += bytes.length;
-    sentMediaPaths.add(absPath);
+    sentMediaPaths.add(mediaKey(absPath));
     items.push({
       absPath,
       name,
@@ -423,19 +526,34 @@ export async function collectOutboundAttachments(
   const imageNameByPath = new Map<string, string>();
   const imageRefs = taskImageReferences(refScanText).filter((ref) => isLocalImage(ref.url)
     || ref.url.startsWith('xdt-image://') || ref.url.startsWith('cindy-media://'));
+  const finalImages = new Map<string, number>();
+  if (channel) {
+    for (const ref of refScanText === finalText ? imageRefs : taskImageReferences(finalText)) {
+      if (!finalImages.has(ref.url)) finalImages.set(ref.url, ref.start);
+    }
+  }
   const visitedImageUrls = new Set<string>();
   for (const ref of imageRefs) {
     if (visitedImageUrls.has(ref.url)) continue;
     visitedImageUrls.add(ref.url);
+    const position = finalImages.get(ref.url);
+    if (channel && position === undefined && ref.url.startsWith('cindy-media://')
+      && !guessMime(ref.url).startsWith('image/')) continue;
     if (isLocalImage(ref.url)) {
       const localPath = localTaskImagePath(ref.url);
       const name = attachmentDisplayName(ref.alt, localPath ?? ref.url);
       const limitMiB = localPath ? deps.localImageOverLimitMiB?.(localPath) : undefined;
+      if (upload && localPath && limitMiB !== undefined) {
+        rememberPosition(localPath, position);
+        pending.push({ absPath: localPath, limit: MAX_OUT_IMAGE_BYTES, name, checkRoot: true });
+        continue;
+      }
       skip(limitMiB === undefined ? name : overLimitName(name, limitMiB));
       continue;
     }
     try {
       const { absPath } = deps.resolveImageUrl(ref.url);
+      rememberPosition(absPath, position);
       if (!seenImage.has(absPath)) {
         seenImage.add(absPath);
         imageAbsPaths.push(absPath);
@@ -449,6 +567,7 @@ export async function collectOutboundAttachments(
     }
   }
   for (const absPath of extraImageAbsPaths) {
+    if (channel && !guessMime(absPath).startsWith('image/')) continue;
     if (!seenImage.has(absPath)) {
       seenImage.add(absPath);
       imageAbsPaths.push(absPath);
@@ -456,18 +575,26 @@ export async function collectOutboundAttachments(
     }
   }
   for (const absPath of imageAbsPaths) {
-    await push(absPath, mediaLimit(absPath), imageNameByPath.get(absPath) ?? attachmentDisplayName('', absPath));
+    pending.push({ absPath, limit: mediaLimit(absPath), name: imageNameByPath.get(absPath) ?? attachmentDisplayName('', absPath) });
   }
 
-  if (deps.provider === 'x') {
+  const collectManagedLinks = deps.provider === 'x' || !!channel;
+  const finalLinks = collectManagedLinks ? managedMediaLinks(finalText).filter(ref => shouldAttachLink(ref.url)) : [];
+  if (collectManagedLinks) {
     const seenLinks = new Set<string>();
-    for (const ref of managedMediaLinks(refScanText)) {
+    const links = deps.provider === 'x' && refScanText !== finalText ? managedMediaLinks(refScanText) : finalLinks;
+    for (const ref of links) {
       if (seenLinks.has(ref.url)) continue;
       seenLinks.add(ref.url);
       try {
         const { absPath } = deps.resolveImageUrl(ref.url);
+        if (channel && !isMedia(absPath)) {
+          skip(attachmentDisplayName(ref.label));
+          continue;
+        }
+        rememberPosition(absPath, ref.start);
         implicitPaths.delete(absPath);
-        await push(absPath, mediaLimit(absPath), attachmentDisplayName(ref.label, absPath));
+        pending.push({ absPath, limit: mediaLimit(absPath), name: attachmentDisplayName(ref.label, absPath) });
       } catch {
         skip(attachmentDisplayName(ref.label));
         deps.log.warn('outbound managed media link could not be read');
@@ -476,7 +603,7 @@ export async function collectOutboundAttachments(
   }
 
   const seenFile = new Set<string>();
-  for (const ref of collectXdtFileRefs(refScanText)) {
+  for (const ref of collectXdtFileRefs(channel ? finalText : refScanText)) {
     const url = ref.url;
     if (fileAbsPathByUrl.has(url)) continue;
     let absPath: string;
@@ -492,14 +619,20 @@ export async function collectOutboundAttachments(
     if (seenFile.has(absPath)) continue;
     seenFile.add(absPath);
     const name = attachmentDisplayName(ref.alt, absPath);
-    if (!(await isAllowedFilePath(absPath))) {
+    rememberPosition(absPath, ref.start);
+    pending.push({ absPath, limit: deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name, checkRoot: true, fileRef: true });
+  }
+
+  if (channel) pending.sort((a, b) => (order.get(mediaKey(a.absPath)) ?? Infinity) - (order.get(mediaKey(b.absPath)) ?? Infinity));
+  for (const entry of pending) {
+    const { absPath, name } = entry;
+    if (entry.checkRoot && !(await isAllowedFilePath(absPath))) {
       skip(name);
       continue;
     }
-    implicitPaths.delete(absPath);
-    if (await push(absPath, deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name)) sentFileAbsPaths.add(absPath);
+    if (entry.fileRef) implicitPaths.delete(absPath);
+    if (await push(absPath, entry.limit, name) && entry.fileRef) sentFileAbsPaths.add(absPath);
   }
-
   const selected = deps.provider === 'x' ? selectXMedia(items, implicitPaths) : items;
   for (const item of items) {
     if (selected.includes(item)) continue;
@@ -521,18 +654,16 @@ export async function collectOutboundAttachments(
 
   const imageUrls = new Map([...visitedImageUrls].map((url) => [url, url]));
   let deliveryText = finalText;
-  if (deps.provider === 'x') {
-    for (const ref of managedMediaLinks(finalText).reverse()) {
-      deliveryText = deliveryText.slice(0, ref.start) + ref.label + deliveryText.slice(ref.end);
-    }
+  for (const ref of finalLinks.reverse()) {
+    deliveryText = deliveryText.slice(0, ref.start) + ref.label + deliveryText.slice(ref.end);
   }
   let captionText = rewriteTaskImageReferences(deliveryText, imageUrls, (ref) =>
     ref.alt ? `🖼️ _${ref.alt.replace(/[*_\[\]\\]/g, '\\$&')}_` : '',
   );
-  if (deps.provider === 'x') {
+  if (collectManagedLinks && captionText.includes('cindy-media://')) {
     const definitions: Definition[] = [];
     visit(mediaLinkParser.parse(captionText), 'definition', (node) => {
-      if (node.url.startsWith('cindy-media://')) definitions.push(node);
+      if (node.url.startsWith('cindy-media://') && shouldAttachLink(node.url)) definitions.push(node);
     });
     for (const node of definitions.reverse()) {
       const start = node.position?.start.offset;
@@ -553,5 +684,6 @@ export async function collectOutboundAttachments(
     : transformed;
 
   const attachments = selected.flatMap((item) => (item.attachment ? [item.attachment] : []));
-  return { text, attachments, xMediaIds, skipped };
+  const copyNotice = copies.map(file => '🎞️ → ' + file).join('\n');
+  return { text: copyNotice ? [text.trimEnd(), copyNotice].filter(Boolean).join('\n\n') : text, attachments, xMediaIds, skipped };
 }
