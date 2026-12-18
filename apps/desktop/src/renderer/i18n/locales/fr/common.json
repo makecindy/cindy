@@ -7812,7 +7812,7 @@
           "defaultWorkspaceChip": "Par défaut : {{name}}",
           "defaultWorkspaceAria": "Choisir le projet par défaut des tâches transmises",
           "defaultWorkspaceRadioAria": "Définir « {{name}} » comme projet par défaut",
-          "defaultWorkspaceRowHint": "Le projet sélectionné est le projet par défaut : les conversations Telegram, Feishu / Lark, X, Discord et WeCom qui n'ont pas choisi de projet y exécutent leurs tâches.",
+          "defaultWorkspaceRowHint": "Le projet sélectionné est le projet par défaut : les conversations Telegram, Feishu / Lark, X, Discord, WeCom et DingTalk qui n'ont pas choisi de projet y exécutent leurs tâches.",
           "defaultProjectTag": "Par défaut",
           "defaultProjectFullAccessWarning": "Le projet par défaut « {{name}} » est en Accès complet : une @mention depuis n'importe quel groupe s'y exécute avec un accès complet.",
           "sharedSettingsPointer": "Les projets, modèles et autorisations sont partagés par tous les bots officiels.",
@@ -8126,6 +8126,41 @@
             "copy": "Copier le code",
             "copied": "Code d'association copié",
             "hint": "Envoyez ce code au bot {{appName}} de votre organisation en message privé dans WeCom, ou envoyez /bind suivi du code."
+          }
+        },
+        "dingtalk": {
+          "description": "Associez votre compte DingTalk et transmettez des tâches à {{appName}} via le bot DingTalk de votre organisation, en message privé ou dans un groupe.",
+          "disabledHint": "Activez l'interrupteur pour obtenir un code d'association, puis envoyez-le au bot {{appName}} de votre organisation dans DingTalk.",
+          "toggleAria": "Activer/désactiver la connexion DingTalk (organisation)",
+          "connect": "Associer DingTalk",
+          "cancel": "Annuler l'association",
+          "retry": "Réessayer l'association",
+          "unlink": "Dissocier DingTalk",
+          "unlinkConfirmTitle": "Dissocier DingTalk (organisation) ?",
+          "unlinkConfirmDescription": "DingTalk ne transmettra plus de messages à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "pluginLabel": "Mes documents et agenda · plugin DingTalk",
+          "pluginOpen": "Ouvrir",
+          "status": {
+            "checking": "Vérification de la prise en charge par le serveur…",
+            "unavailable": "Indisponible sur ce serveur",
+            "disabled": "Désactivé",
+            "none": "Non associé",
+            "pending": "Envoyez le code au bot {{appName}}",
+            "awaiting_confirmation": "Confirmez l'association dans DingTalk",
+            "confirmed": "Associé en tant que {{user}}",
+            "denied": "Association refusée",
+            "expired": "Code d'association expiré",
+            "failed": "Échec de l'association",
+            "revoked": "Association supprimée",
+            "superseded": "Associé à un autre appareil",
+            "botNotConfigured": "Votre organisation n'a pas encore configuré de bot DingTalk. Contactez l'administration de votre organisation.",
+            "personalAccount": "Réservé aux comptes d'organisation. Connectez-vous avec un compte d'organisation pour l'utiliser."
+          },
+          "bindCode": {
+            "label": "Code d'association",
+            "copy": "Copier le code",
+            "copied": "Code d'association copié",
+            "hint": "Envoyez ce code au bot {{appName}} de votre organisation en message privé dans DingTalk, ou envoyez /bind suivi du code."
           }
         }
       },
@@ -8613,6 +8648,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organisation)",
+        "providerDingtalk": "DingTalk (organisation)",
         "requireConnected": "Modifiable une fois {{provider}} connecté (activez son interrupteur ci-dessus et attendez la connexion).",
         "offlineLocal": "{{provider}} est hors ligne. Les modifications sont enregistrées sur cet ordinateur et seront synchronisées avec la fiche du modèle dans la conversation à la reconnexion.",
         "requireBinding": "Terminez d'abord l'association du compte {{provider}}.",
@@ -16569,6 +16605,10 @@
           "filePreparing": "[📎 {{name}} · Préparation de l'envoi…]"
         },
         "dingtalk": {
+          "choiceHint": "Répondez avec le numéro ou le texte de l'option pour choisir.",
+          "formDone": "Traité",
+          "formSubmit": "Envoyer la réponse",
+          "thinking": "Réflexion…",
           "uploadedImageAlt": "Image"
         },
         "common": {

@@ -48,6 +48,7 @@ import type {
   SessionsSetTerminalStatusResult,
 } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
+import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
@@ -216,6 +217,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     }
     case 'message.delete':
       return messageDelete(db, txArgs);
+    case 'messages.pruneCompanionHotWindow':
+      return runPruneCompanionHotWindow(db, txArgs);
     case 'im.deleteBindings':
       return imDeleteBindings(db, txArgs);
     case 'im.replaceBinding':
