@@ -1,6 +1,6 @@
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
-import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
+import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
@@ -1255,6 +1255,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
+  firstServiceConnection: process.argv.includes(FIRST_SERVICE_CONNECTION_ARGUMENT),
+  ...(process.argv.includes(SERVICE_SETUP_ARGUMENT) || process.argv.includes(SERVICE_ACTIVE_ARGUMENT) ? {
+    unattendedService: {
+      active: process.argv.includes(SERVICE_ACTIVE_ARGUMENT),
+      openAssistant: (): Promise<'opened' | 'unavailable'> => ipcRenderer.invoke('window:open-unattended-assistant'),
+    },
+  } : {}),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {

@@ -37,12 +37,18 @@ test('room logs keep invite previews separate from local execution and drain war
 
 test('cloud queries and thread writes retain their native contracts alongside the plan and group writes', () => {
   assert.deepEqual(entries.filter(e => e.channel.startsWith(prefix)).map(e => e.channel), chat.map(name => prefix + name));
+  assert.deepEqual(entries.filter(e => e.channel.startsWith('maker:bot-group:')).map(e => e.channel), [
+    'maker:bot-group:continue', 'maker:bot-group:create', 'maker:bot-group:delete', 'maker:bot-group:get',
+    'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
+    'maker:bot-group:plan-retry', 'maker:bot-group:plan-start',
+    'maker:bot-group:set-members', 'maker:bot-group:stop', 'maker:bot-group:update',
+  ]);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
     assert.equal(entry.sender, 'trusted-app-renderer');
     assert.deepEqual(entry.audience, ['local']);
-    const writes = entry.channel.startsWith('maker:bot-group:')
+    const writes = (entry.channel.startsWith('maker:bot-group:') && entry.channel !== 'maker:bot-group:get')
       || ['followThread', 'reply', 'shareToMain', 'thread'].includes(entry.channel.slice(prefix.length));
     assert.equal(entry.access, writes ? 'write' : 'read');
     assert.equal(entry.awaitsAcceptedWork === true, writes);
@@ -64,6 +70,63 @@ test('cloud queries and thread writes retain their native contracts alongside th
   const updateParams = findHostIpcEntry('maker:bot-group:update')!.params![0];
   assert.equal(checkHostIpcValue(updateParams, { groupId: randomUUID(), slowmodeSeconds: 30, topicPostSlowmodeSeconds: 60 }), null);
   assert.notEqual(checkHostIpcValue(updateParams, { groupId: randomUUID(), slowmodeSeconds: 1.5 }), null);
+});
+
+test('cloud group detail reads through the host path with pagination and option validation', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  const ticket = await a.start();
+  const get = (groupId: string, options?: Record<string, unknown>) => a.post('maker:bot-group:get', {
+    args: options === undefined ? [groupId] : [groupId, options], documentTicket: ticket,
+  });
+  const latest = await get(f.groupId);
+  assert.equal(latest.status, 200, JSON.stringify(latest.body));
+  assert.equal(latest.body.result.ok, true);
+  assert.equal(latest.body.result.group.id, f.groupId);
+  assert.deepEqual(latest.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  assert.equal(latest.body.result.group.hasMoreBefore, false);
+  assert.equal(latest.body.result.group.supportsGroupThreadIndex, true);
+  assert.equal(latest.body.result.group.forwardCursor, undefined);
+  const older = await get(f.groupId, { beforeSequence: 8, limit: 2 });
+  assert.equal(older.body.result.ok, true, JSON.stringify(older.body));
+  assert.deepEqual(older.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5]);
+  assert.equal(older.body.result.group.hasMoreBefore, true);
+  const forward = await get(f.groupId, { afterSequence: '2', limit: 2 });
+  assert.equal(forward.body.result.ok, true, JSON.stringify(forward.body));
+  assert.deepEqual(forward.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [5, 8]);
+  assert.equal(forward.body.result.group.forwardCursor, '8');
+  const tail = await get(f.groupId, { afterSequence: '5', limit: 2 });
+  assert.deepEqual(tail.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [8]);
+  assert.equal(tail.body.result.group.forwardCursor, null);
+  const extras = await get(f.groupId, {
+    sourceMessageIds: [randomUUID()], shownShares: [], includeHistoricalThreads: true,
+  });
+  assert.equal(extras.body.result.ok, true, JSON.stringify(extras.body));
+  assert.deepEqual(extras.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  const cached = await get(f.groupId, { cacheOnly: true });
+  assert.equal(cached.status, 200, JSON.stringify(cached.body));
+  assert.equal(cached.body.result.ok, false);
+  assert.equal(cached.body.result.errorCode, 'NOT_FOUND');
+  for (const options of [{ beforeSequence: -1 }, { limit: 0 }, { afterSequence: 'latest' }]) {
+    const invalid = await get(f.groupId, options);
+    assert.equal(invalid.status, 200, JSON.stringify(invalid.body));
+    assert.equal(invalid.body.result.ok, false);
+    assert.equal(invalid.body.result.errorCode, 'INVALID_PARAMS');
+  }
+  assert.deepEqual(f.writes, []);
+});
+
+test('cloud group detail refuses foreign tickets, devices and retired windows', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  const ticket = await a.start();
+  await b.start();
+  const body = { args: [f.groupId], documentTicket: ticket };
+  assert.equal((await b.post('maker:bot-group:get', body, a.doc.id)).status, 403);
+  assert.equal((await f.device('maker:bot-group:get', a.headers, body)).status, 403);
+  assert.equal((await a.retire()).status, 200);
+  assert.notEqual((await a.post('maker:bot-group:get', { args: [f.groupId] })).status, 200);
+  assert.deepEqual(f.writes, []);
 });
 
 test('window capability assembly binds each registration to an isolated room grant source', async () => {

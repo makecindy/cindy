@@ -2,6 +2,7 @@
   "maker:bot-group:continue": "2f1a85ed6e6ca83c",
   "maker:bot-group:create": "ddd76cd13bca6eed",
   "maker:bot-group:delete": "dfbd66273fe29bbe",
+  "maker:bot-group:get": "9836083a616608f8",
   "maker:bot-group:plan-continue": "1a48041e289e4de6",
   "maker:bot-group:plan-dismiss": "618fef7e07d2d267",
   "maker:bot-group:plan-edit": "ff8e16c1a9bf23c1",

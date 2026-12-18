@@ -36,6 +36,16 @@ const topic = { groupId: id, rootId: id };
 const message = { groupId: id, messageId: id };
 
 const plan = { groupId: id, planId: id };
+const getOptions = object({
+  cacheOnly: optional(flag),
+  conversationKind: optional({ ...text, enum: ['direct'] }),
+  beforeSequence: optional(integer),
+  afterSequence: optional({ ...text, maxLength: 30 }),
+  limit: optional(integer),
+  sourceMessageIds: optional(array(id)),
+  shownShares: optional(array(object({ id, messageId: id, threadRootId: id, sharerId: optional({ ...text, maxLength: 200 }) }))),
+  includeHistoricalThreads: optional(flag),
+});
 const planStep = { ...plan, position: integer };
 const planWrite = {
   ...write,
@@ -65,6 +75,11 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     params: [object({ name: text, botIds: array(id) })], result: groupResult({ groupId: id }),
   },
   { ...write, channel: 'maker:bot-group:delete', params: [id], result: mutation },
+  {
+    ...read, channel: 'maker:bot-group:get',
+    params: [id, optional(getOptions)],
+    result: result({ group: view }),
+  },
   { ...planWrite, channel: 'maker:bot-group:plan-continue' },
   { ...planWrite, channel: 'maker:bot-group:plan-dismiss' },
   {

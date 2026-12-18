@@ -29,6 +29,9 @@ const fields = {
     'result|1': groupFailure,
   },
   'maker:bot-group:delete': groupMutation,
+  'maker:bot-group:get': {
+    'result|0': { ok: 'required', group: 'required' }, 'result|1': failure,
+  },
   'maker:bot-group:plan-continue': planResult,
   'maker:bot-group:plan-dismiss': planResult,
   'maker:bot-group:plan-edit': planResult,
@@ -95,7 +98,10 @@ export const wave4GroupRoomsFamily = {
     const bind = (channel: Channel): HostIpcBinding => async (args, request) => {
       const operation = ctx.captureGroupRoom(request, channel);
       if (!operation) throwIpcError('PERMISSION_DENIED', 'Original group document required');
-      try { return await operation(channel === 'maker:bot-group:stop' && args.length > 1 ? args : args[0]); }
+      const input = channel === 'maker:bot-group:get'
+        ? { groupId: args[0], ...(args[1] === undefined ? {} : { options: args[1] }) }
+        : channel === 'maker:bot-group:stop' && args.length > 1 ? args : args[0];
+      try { return await operation(input); }
       catch (error) {
         if (error instanceof ChatReadDeferred) return { ok: false, errorCode: 'RATE_LIMITED', retryAt: error.retryAt };
         throw error;
