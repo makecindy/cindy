@@ -233,6 +233,7 @@ export interface PluginEngineRailTab {
   iconDataUrl?: string;
   key?: string;
   reportsUsage?: boolean;
+  accountPool?: boolean;
 }
 
 export function railItemDeviceId(item: UnifiedRailItem): string | null {

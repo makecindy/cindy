@@ -33,6 +33,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
   ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
+  ...await import('../../../../packages/maker-shared/src/botDmThread'),
 }));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
@@ -856,6 +857,25 @@ it('updates retained companion cells when topic replies change without new messa
   } finally {
     h.unmount();
     viewportHarness.memoizedCells = false;
+  }
+});
+
+it('opens an agent-created private topic before its first reply', () => {
+  const rootClientId = 'bot-topic-anchor:fixture';
+  const open = vi.fn();
+  const h = mount([{ ...msg(rootClientId, 'Review the build', { turnCompleted: true }), role: 'assistant' }], {
+    companion: true, companionThreads: {
+      avatar: null, busy: false, open,
+      threads: new Map([[rootClientId, { rootClientId, replyCount: 0 }]]),
+    },
+  });
+  try {
+    const summary = h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    expect(summary).not.toBeNull();
+    act(() => summary!.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) }));
+  } finally {
+    h.unmount();
   }
 });
 

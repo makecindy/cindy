@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
   buildJsErrorDiagnostic,
+  buildLaunchJsCrashDiagnostic,
+  buildNativeCrashDiagnostic,
   buildRemoteDesktopMediaFallbackDiagnostic,
   buildJsStallDiagnostic,
   buildMediaUploadFailureDiagnostic,
@@ -241,4 +243,74 @@ it('does not suppress the first accepted signal after an unavailable queue or ac
   resetMobileHealthThrottle();
   recordMobileHealth(signal, 4);
   expect(sink).toHaveBeenCalledTimes(3);
+});
+
+it('builds schema-valid structured diagnostics for Android native crashes without leaking detailTrace', () => {
+  const event = sanitized(
+    buildNativeCrashDiagnostic(
+      {
+        id: 'exit:1000:42',
+        source: 'exit_info',
+        timestampMs: 1_750_000_000_000,
+        pid: 42,
+        reason: 'native_crash',
+        status: 11,
+        foreground: true,
+        pssBucket: '512m-1g',
+        exceptionClass: 'java.lang.IllegalStateException',
+        detailTrace: 'PRIVATE_STACK_SHOULD_NOT_ENTER_AUTO_SLS',
+        autoReported: false,
+      },
+      1_750_000_010_000,
+    ),
+  );
+  expect(event).toMatchObject({
+    ts: 1_750_000_000_000,
+    level: 'error',
+    category: 'runtime-error',
+    code: 'NATIVE_PROCESS_CRASH',
+    message: 'android process exit',
+    meta: {
+      source: 'exit_info',
+      reason: 'native_crash',
+      status: 11,
+      foreground: true,
+      sizeBucket: '512m-1g',
+      errorName: 'java.lang.IllegalStateException',
+      fatal: true,
+      handled: false,
+      elapsedMs: 10_000,
+    },
+  });
+  expect(JSON.stringify(event)).not.toContain('PRIVATE_STACK_SHOULD_NOT_ENTER_AUTO_SLS');
+});
+
+it('builds schema-valid structured diagnostics for launch-window JS crashes', () => {
+  const uncaught = sanitized(
+    buildLaunchJsCrashDiagnostic(
+      {
+        id: 'launch-js:1:uncaught:TypeError:1:42',
+        timestampMs: 1_750_000_000_000,
+        kind: 'uncaught',
+        name: 'TypeError',
+        line1: 1,
+        column1: 42,
+        autoReported: false,
+      },
+      1_750_000_005_000,
+    ),
+  );
+  expect(uncaught).toMatchObject({
+    category: 'runtime-error',
+    code: 'JS_LAUNCH_UNCAUGHT_ERROR',
+    meta: {
+      errorName: 'TypeError',
+      line: 1,
+      column: 42,
+      stage: 'launch',
+      fatal: true,
+      handled: false,
+      elapsedMs: 5_000,
+    },
+  });
 });

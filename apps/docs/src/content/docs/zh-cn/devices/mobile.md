@@ -24,6 +24,9 @@ sources:
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/PreviewChrome.tsx"
   - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
   - "apps/mobile/src/device-link/videoRangeCache.ts"
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
@@ -33,7 +36,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-18
-verifiedRevision: 466a885dd2420332acae20bfdfa37cb9f46916b9
+verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -66,6 +69,8 @@ verifiedRevision: 466a885dd2420332acae20bfdfa37cb9f46916b9
 点开消息或输入框中的附件。视频在消息里播放时，点下方的**打开预览**。如果顶部显示页码，向左滑看下一项，向右滑回上一项，也可以点文件名两侧的箭头。轻点画面可以重新显示隐藏的操作栏。
 
 放大图片后，拖动会平移图片。先缩回整张图片或退出标注，再滑动翻页。查看 PDF 或 3D 模型时，可以在顶部文件名上左右滑动，保留文档和模型本身的拖动操作。
+
+用 iPhone 在消息里播放 Mac 上的视频时，如果网络较慢，部分 MP4 会先用较小的文件播放。要看原画，点视频下方的**当前为流畅预览，播放原画**。切换后会从头加载，可能需要多等一会儿。要保存原片，直接点**下载视频**，无需先切换画质。
 
 在预览里看视频时，横竖屏切换会保留播放位置。再打开电脑上的同一段视频时，手机会尽量复用已缓存的内容。电脑仍需在线，以便核对文件版本和读取缺少的片段。
 

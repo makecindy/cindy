@@ -4,7 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tx } from '../tx.js';
 import type { ChatCacheTransaction } from '../chatCacheTx.js';
 import type { DbClient } from '../../../client/DbClient.js';
-import { createSqliteChatHistoryStore } from '../../../../maker-ipc/chatHistoryStore.js';
+import {
+  createSqliteChatHistoryStore,
+  pruneSqliteChatHistoryCache,
+} from '../../../../maker-ipc/chatHistoryStore.js';
 import {
   createChatHistory,
   type ChatHistoryMessage,
@@ -201,6 +204,129 @@ it('rolls back writeDelta atomically on SQLite failure and detects concurrent CA
     removedIds: [],
   })).rejects.toThrow('CHAT_CACHE_CONFLICT');
   expect(await store().read('room')).toEqual(state('11', true));
+});
+
+it('prunes stale namespaces, LRU overflow rooms, and huge legacy rooms in bounded chunks while respecting protected rooms and owner fencing', async () => {
+  const endpoint = 'https://chat.example';
+  const makeRoomState = (roomId: string, count: number): ChatHistoryState => {
+    const messages: Record<string, ChatHistoryMessage> = {};
+    const ids: string[] = [];
+    for (let i = 1; i <= count; i += 1) {
+      const id = `${roomId}-m-${i}`;
+      messages[id] = { id, seq: String(i), revision: 1 };
+      ids.push(id);
+    }
+    return {
+      generation: `g-${roomId}`,
+      cursor: String(count),
+      metadataDirty: false,
+      snapshot: { room: { id: roomId }, cursor: String(count), messages: [] },
+      pages: { 'limit=100': ids },
+      messages,
+    };
+  };
+
+  let clock = 1_000;
+  const staleStore = store('https://old.example', 'human', 'human', () => true, () => clock);
+  await staleStore.read('orphan-room');
+  await staleStore.write('orphan-room', makeRoomState('orphan-room', 5));
+
+  clock = 25_000;
+  const freshOtherStore = store('https://recent-other.example', 'human', 'human', () => true, () => clock);
+  await freshOtherStore.read('fresh-other');
+  await freshOtherStore.write('fresh-other', makeRoomState('fresh-other', 3));
+
+  clock = 10_000;
+  const activeStore = store(endpoint, 'human', 'human', () => true, () => clock);
+  await activeStore.read('protected-oldest');
+  await activeStore.write('protected-oldest', makeRoomState('protected-oldest', 4));
+
+  clock = 20_000;
+  await activeStore.read('huge-legacy');
+  await activeStore.write('huge-legacy', makeRoomState('huge-legacy', 2_600));
+
+  clock = 30_000;
+  await activeStore.read('newest-active');
+  await activeStore.write('newest-active', makeRoomState('newest-active', 10));
+
+  const outcome = await pruneSqliteChatHistoryCache(client, {
+    endpoint,
+    humanActorId: 'human',
+    activeReaderIds: ['human'],
+    protectedRooms: [{ readerActorId: 'human', roomId: 'protected-oldest' }],
+    current: () => true,
+    now: () => 100_000,
+    staleNamespaceTtlMs: 98_500,
+    maxRooms: 3,
+    maxMessages: 100,
+    maxDeleteRowsPerBatch: 500,
+  });
+
+  expect(outcome.completed).toBe(true);
+  expect(outcome.evictedRooms).toBe(2);
+  expect(outcome.deletedMessages).toBe(2_605);
+  expect(outcome.batches).toBeGreaterThanOrEqual(6);
+
+  expect(await staleStore.read('orphan-room')).toBeUndefined();
+  expect(await activeStore.read('huge-legacy')).toBeUndefined();
+  expect(await freshOtherStore.read('fresh-other')).toBeDefined();
+  expect(await activeStore.read('protected-oldest')).toBeDefined();
+  expect(await activeStore.read('newest-active')).toBeDefined();
+  expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages').get()).toEqual({ n: 17 });
+
+  let stillCurrent = true;
+  await activeStore.read('abort-target');
+  await activeStore.write('abort-target', makeRoomState('abort-target', 1_200));
+  const abortedClient = {
+    tx: async (name: string, args: unknown) => {
+      const res = tx(db, { name, args });
+      stillCurrent = false;
+      return res;
+    },
+  } as DbClient;
+  const partial = await pruneSqliteChatHistoryCache(abortedClient, {
+    endpoint,
+    humanActorId: 'human',
+    activeReaderIds: ['human'],
+    protectedRooms: [
+      { readerActorId: 'human', roomId: 'protected-oldest' },
+      { readerActorId: 'human', roomId: 'newest-active' },
+    ],
+    current: () => stillCurrent,
+    maxRooms: 2,
+    maxMessages: 100,
+    maxDeleteRowsPerBatch: 500,
+  });
+  expect(partial.completed).toBe(false);
+  expect(partial.batches).toBe(1);
+  expect(await store(endpoint, 'human', 'human').read('abort-target')).toBeUndefined();
+
+  const reopened = store(endpoint, 'human', 'human');
+  await reopened.read('abort-target');
+  await reopened.write('abort-target', makeRoomState('abort-target', 2));
+  const restored = await store(endpoint, 'human', 'human').read('abort-target');
+  expect(Object.keys(restored?.messages ?? {})).toHaveLength(2);
+
+  const plan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT r.namespace,
+           r.room_id,
+           (SELECT COUNT(*) FROM chat_cache_messages m WHERE m.namespace = r.namespace AND m.room_id = r.room_id) AS n
+      FROM chat_cache_rooms r
+  `).all() as Array<{ detail: string }>;
+  expect(plan.some(row => /COVERING INDEX.*chat_cache_messages/i.test(row.detail))).toBe(true);
+
+  const orphanPlan = db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT m.rowid
+      FROM chat_cache_messages m
+      LEFT JOIN chat_cache_rooms r
+        ON r.namespace = m.namespace AND r.room_id = m.room_id
+     WHERE r.room_id IS NULL
+     LIMIT 500
+  `).all() as Array<{ detail: string }>;
+  expect(orphanPlan.some(row => /COVERING INDEX.*chat_cache_messages/i.test(row.detail))).toBe(true);
+  expect(orphanPlan.some(row => /COVERING INDEX.*chat_cache_rooms/i.test(row.detail))).toBe(true);
 });
 
 it('keeps writeDelta O(delta) latency under budget on a 5,000-message room', async () => {
