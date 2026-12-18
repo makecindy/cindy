@@ -1082,7 +1082,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                   option?.provider?.subscriptionAccountKeys?.length ?? 0,
                 );
                 const remoteLabel = option?.remoteGroup
-                  ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(option.remoteGroup.members) })
+                  ? t('modelGroups.auto.computers', { count: providerGroupDeviceCount(option.remoteGroup.members) })
                   : accounts >= 2 && isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option?.provider)
                     ? t('modelGroups.auto.accounts', { count: accounts }) : undefined;
                 const poolUsesCredits = sourceUsesPoolCredits(options, source);

@@ -30,7 +30,9 @@ export default {
       const member = rows.filter({ hasText: '演示电脑 B' });
       const group = rows.filter({ hasText: '演示电脑 A' });
       await member.getByText(await ui.t('modelGroups.auto.accounts', { count: 2 }), { exact: false }).waitFor();
-      await group.getByText(await ui.t('settings.providers.remote.groupBadge', { count: 2 }), { exact: false }).waitFor();
+      const computerCount = await ui.t('modelGroups.auto.computers', { count: 2 });
+      await group.getByText(`演示电脑 A · ${computerCount}`, { exact: false }).waitFor();
+      assert.equal(await group.getByText(await ui.t('settings.providers.remote.groupBadge', { count: 2 }), { exact: false }).count(), 0);
       assert.equal(await member.locator('[data-source-quota-percent]').textContent(), '60%');
       assert.equal(await group.locator('[data-source-quota-percent]').textContent(), '63%');
       assert.equal(await rows.getByRole('checkbox').count(), 0);
