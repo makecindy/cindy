@@ -439,7 +439,7 @@ function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: (
   return {
     assertWriterCurrent: check,
     source: { mode: 'host', temp: tmpdir(), guardedFetch: hostOutbound.guardedOutboundFetch,
-      cdn: () => readAuthEndpoints(realm(), s.layout.configDir).cdnBaseUrl,
+      cdn: () => readAuthEndpoints(realm(), process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || s.layout.configDir).cdnBaseUrl,
       appearance: {
         read, referencedWallpapers() {
           const value = read();
@@ -553,7 +553,7 @@ export function batchOneSources(s: BatchSource, source: {
       discovery: { anthropic: discovery('anthropic'), xai: discovery('xai'), openaiMedia: discovery('openaiMedia'), xaiMedia: discovery('xaiMedia') },
       async catalog(scope) {
         const result = await loadCatalogWithSource({
-          baseUrl: readAuthEndpoints(realm(), s.layout.configDir).modelAccessApiBaseUrl,
+          baseUrl: readAuthEndpoints(realm(), process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || s.layout.configDir).modelAccessApiBaseUrl,
           url: process.env.XDT_MODELS_URL, localPath: process.env.XDT_MODELS_PATH,
           disableFetch: process.env.XDT_DISABLE_MODELS_FETCH === '1',
         }, {
@@ -748,7 +748,7 @@ export function batchThreeSources(s: BatchSource, source: {
   codexAuthInjection: BatchThreePorts['imports']['codexAuthInjection'];
 }): BatchThreePorts {
   const realm = () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion();
-  const endpoints = () => readAuthEndpoints(realm(), source.layout.configDir);
+  const endpoints = () => readAuthEndpoints(realm(), process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || source.layout.configDir);
   const endpoint = () => endpoints().chatApiBaseUrl;
   const send = createHostGroupChatRequest({ endpoint, serverApi: s.serverApi });
   const request: BatchThreePorts['reads']['request'] = (route, signal, ...args) =>
