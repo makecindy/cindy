@@ -1301,6 +1301,74 @@ describe('buildHandoffText', () => {
     }
   });
 
+  it('omits audio data when persistence cuts after data closes before mimeType is fully read', () => {
+    const recovery = { ...opts, fromAgentKind: 'acp', reason: 'native-session-recovery' } as const;
+    const cut = TOOL_RESULT_PERSIST_CONTENT_LIMIT - TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length;
+    const fixture = (dataExtra: number) => {
+      const audioData = 'UklGRgAAAABXQVZF' + 'A'.repeat(7954 + dataExtra);
+      return {
+        audioData,
+        raw: JSON.stringify({
+          content: [
+            { type: 'text', text: 'receipt 42' },
+            { type: 'audio', transcript: 'spoken receipt', data: audioData, mimeType: 'audio/wav' },
+            { type: 'text', text: 'after '.repeat(20).trim() },
+          ],
+        }, null, 2),
+      };
+    };
+    const base = fixture(0);
+    expect(base.raw.length).toBeGreaterThan(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
+    expect(base.raw.slice(0, cut).endsWith('"data": "' + base.audioData + '",\n      "mimeType')).toBe(true);
+    expect(base.raw.slice(cut).startsWith('": "audio/wa')).toBe(true);
+    const baseStored = capToolResultTextForPersist(base.raw);
+    expect(baseStored).toBe(base.raw.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+    const baseText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })], recovery);
+    expect(baseText).not.toContain('UklGRgAAAABXQVZF');
+    expect(baseText).not.toContain(base.audioData.slice(0, 64));
+    expect(baseText).toContain('[audio omitted]');
+    expect(baseText).toContain('spoken receipt');
+    expect(baseText).toContain('receipt 42');
+    expect(baseText).toContain(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.trim());
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })],
+      { ...recovery, reason: 'agent-switch' })).toContain(base.audioData.slice(0, 64));
+    expect(buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: baseStored })],
+      { ...recovery, fromAgentKind: 'codex' })).toContain(base.audioData.slice(0, 64));
+
+    for (const dataExtra of [-14, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 3, 5, 7]) {
+      const { audioData, raw } = fixture(dataExtra);
+      const stored = capToolResultTextForPersist(raw);
+      expect(stored).toBe(raw.slice(0, cut) + TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })], recovery);
+      expect(text, `dataExtra=${dataExtra}`).not.toContain(audioData.slice(0, 64));
+      expect(text, `dataExtra=${dataExtra}`).toContain('[audio omitted]');
+      expect(text, `dataExtra=${dataExtra}`).toContain('spoken receipt');
+    }
+
+    for (const dataExtra of [8, 10, 15, 17]) {
+      const { audioData, raw } = fixture(dataExtra);
+      const stored = capToolResultTextForPersist(raw);
+      const text = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: stored })], recovery);
+      expect(text, `dataExtra=${dataExtra}`).toContain(audioData.slice(0, 64));
+      expect(text, `dataExtra=${dataExtra}`).not.toContain('[audio omitted]');
+    }
+
+    const reorderedRaw = JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 42' },
+        { type: 'audio', data: base.audioData, transcript: 'spoken receipt', mimeType: 'audio/wav' },
+        { type: 'text', text: 'after '.repeat(20).trim() },
+      ],
+    }, null, 2);
+    expect(reorderedRaw.slice(0, cut).endsWith('"mimeType')).toBe(true);
+    const reorderedStored = capToolResultTextForPersist(reorderedRaw);
+    const reorderedText = buildHandoffText(
+      [msg('user', 'Continue'), msg('tool_result', { fullText: reorderedStored })], recovery);
+    expect(reorderedText).not.toContain(base.audioData.slice(0, 64));
+    expect(reorderedText).toContain('[audio omitted]');
+    expect(reorderedText).toContain('spoken receipt');
+  });
+
   it.each([
     '{"ok":true,"receiptId":"42"}',
     { ok: true, receiptId: '42' },
