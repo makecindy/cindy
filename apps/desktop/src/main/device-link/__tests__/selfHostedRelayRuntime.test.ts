@@ -103,7 +103,10 @@ vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => `${h.owner}:${h.generation}`,
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: h.owner, generation: h.generation }),
   isAppSessionBoundaryPending: () => h.boundaryPending,
-  onAppSessionInvalidated: (cb: () => void) => { h.invalidated = cb; },
+  onAppSessionInvalidated: (cb: () => void) => {
+    h.invalidated = cb;
+    return () => { if (h.invalidated === cb) h.invalidated = () => {}; };
+  },
   onAppSessionStable: (cb: () => void) => {
     h.stable.add(cb);
     return () => { h.stable.delete(cb); };
@@ -115,7 +118,10 @@ vi.mock('../../authManager.js', () => ({
   getCurrentMembershipDisplayName: () => (h.owner === 'account-a' ? 'Alice' : 'Bob'),
   getDeviceId: () => 'test-device',
   getActiveAuthRealm: () => 'global',
-  onAuthStateChange: (cb: () => void) => { h.authChanged = cb; },
+  onAuthStateChange: (cb: () => void) => {
+    h.authChanged = cb;
+    return () => { if (h.authChanged === cb) h.authChanged = () => {}; };
+  },
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
@@ -1594,9 +1600,12 @@ it.each(['handover', 'stop'])('rechecks relay ownership when %s follows startup 
   expect(h.relayLock.held).toBe(false);
   const stale = getState().host.running;
   expect(await resumeSelfHostedRelayHost(resumeId)).toBe('resumed');
+  await vi.runAllTimersAsync();
   const afterResume = { running: getState().host.running, held: h.relayLock.held, calls: h.startServer.mock.calls.length };
   await disposeRelay();
-  expect({ stale, ...afterResume }).toEqual({ stale: false, running: true, held: true, calls: 2 });
+  expect({ stale, ...afterResume }).toEqual(action === 'handover'
+    ? { stale: false, running: true, held: true, calls: 2 }
+    : { stale: false, running: false, held: false, calls: 1 });
 });
 
 it('resumes once when Host returns and unlocks as the restarted Desktop installs its watcher', async () => {
@@ -1968,4 +1977,40 @@ it.each(takenReturnOrders.flatMap(order => takenReturnOutcomes
     expect(h.startServer).toHaveBeenCalledTimes(calls + 2);
     expect({ phase: handoverPhase(), locked: h.relayLock.held }).toEqual({ phase: 'none', locked: true });
     await command({ type: 'disable-host' });
+  });
+
+it('a Desktop that exits while a resume sits between its own stop and the relay start never starts the relay or consumes the return', async () => {
+  const { calls } = await releasedToHost();
+  let exiting: Promise<void> | null = null;
+  h.beforeHostStart = () => { exiting = disposeRelay(); };
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await exiting;
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, locked: h.relayLock.held,
+    watching: h.watchers.size, phase: handoverPhase() }).toEqual({ starts: 0, running: false, locked: false, watching: 0, phase: 'returned' });
+});
+
+it.each(['account change', 'session reset', 'pending start retry'] as const)(
+  'after the Desktop exits, a later %s never starts the local relay', async trigger => {
+    h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+    h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+    const authChanged = h.authChanged;
+    const invalidated = h.invalidated;
+    if (trigger === 'pending start retry') {
+      h.boundaryPending = true;
+      invalidated();
+      await vi.advanceTimersByTimeAsync(0);
+      h.generation += 1;
+      authChanged();
+      h.boundaryPending = false;
+    }
+    await disposeRelay();
+    const calls = h.startServer.mock.calls.length;
+    h.generation += 1;
+    if (trigger === 'account change') authChanged();
+    if (trigger === 'session reset') invalidated();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect({ starts: h.startServer.mock.calls.length - calls, locked: h.relayLock.held }).toEqual({ starts: 0, locked: false });
   });

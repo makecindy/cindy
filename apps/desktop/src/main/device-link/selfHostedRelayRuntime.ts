@@ -193,6 +193,7 @@ let hostRunnerEpoch = 0;
 let hostHandoverOwner: string | null = null;
 let stopReturnWatch: (() => void) | null = null;
 let pendingReturn: string | null = null;
+let relayClosed = false;
 const hostRunner = createRelayHostRunner<RelayServerHandle>({
   lock() {
     const file = relayDataPath(RELAY_HOST_LOCK_FILE);
@@ -393,10 +394,12 @@ async function startHost(config: RelayConfig): Promise<void> {
   if (host && hostKey === key) return;
   await stopHost(false);
   assertOwner();
+  if (relayClosed) return;
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
     const result = await hostRunner.start(key, async (check, _signal, adopt) => {
+      if (relayClosed) throw new RelayOperationExpired();
       const consumeHandover = relayHandover.admitStart();
       await prepareHostData(dataDir, config);
       assertOwner();
@@ -582,7 +585,7 @@ export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'re
 }
 
 function ensureHost(): Promise<void> {
-  if (requireReady()) return Promise.resolve();
+  if (relayClosed || requireReady()) return Promise.resolve();
   const config = readRelayConfig();
   if (!config.host.enabled) return Promise.resolve();
   if (!hostStarting) {
@@ -2168,6 +2171,7 @@ function relayOperations(): RelayOperations {
 const relayActions = createRelayActions(relayOperations());
 
 export function registerSelfHostedRelayIpc(): () => Promise<void> {
+  relayClosed = false;
   installSelfHostedRelayRouting();
   installAgentNetRemoteSwitch();
   onAgentNetRemoved(() => {
@@ -2219,6 +2223,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
   const sync = () => {
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
+    if (relayClosed) return;
     const authenticated = authManager.getAuthState().isAuthenticated;
     const ownerId = getActiveAppSession().dataOwnerId;
     if (authenticated && !ownerId && retries++ < 30) {
@@ -2265,8 +2270,9 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     }).then(() => { assertOwner(); if (!deferred) rearmReturn(); emitChanged(); }).catch(reportFailure);
   };
   sync();
-  authManager.onAuthStateChange(sync);
-  onAppSessionInvalidated(() => {
+  const stopAuthWatch = authManager.onAuthStateChange(sync);
+  const stopInvalidationWatch = onAppSessionInvalidated(() => {
+    if (relayClosed) return;
     ownerEpoch += 1;
     cancelJoin();
     stopPairing();
@@ -2282,6 +2288,11 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     }).catch(reportFailure);
   });
   return () => {
+    relayClosed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    stopAuthWatch();
+    stopInvalidationWatch();
     stopStableWatch();
     stopWatchingReturn();
     hostHandoverOwner = null;
