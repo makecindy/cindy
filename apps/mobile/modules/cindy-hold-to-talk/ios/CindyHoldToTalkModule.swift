@@ -258,10 +258,9 @@ final class CindyHoldToTalkTarget: ExpoView {
   @objc private func handle(_ gesture: HoldToTalkGesture) {
     guard #available(iOS 18.0, *) else { return }
     let point = gesture.location(in: nil)
-    // 输入框已离开窗口、正等待下一轮确认是否真正移除时，抬手不能再提交或编辑这次录音。
-    if window == nil, gesture.state == .changed || gesture.state == .ended {
-      HoldToTalkDriver.shared.interrupt(owner: self)
-      return
+    if window == nil {
+      if gesture.state == .ended { HoldToTalkDriver.shared.interrupt(owner: self) }
+      if gesture.state == .changed || gesture.state == .ended { return }
     }
     switch gesture.state {
     case .began:
