@@ -312,6 +312,7 @@ interface HarnessProcEntry {
   proc: NodeWorkerProcess;
   hardKillTimer: NodeJS.Timeout | null;
   stopping: boolean;
+  ready?: boolean;
 }
 
 const HARNESS_STDERR_LOG_CAP = 64 * 1024;
@@ -588,16 +589,21 @@ export class GhostNodeRuntimeBroker {
     for (const children of this.startingChildren.values()) {
       count += children.size;
     }
-    const idleWorkerProcs = new Set<NodeWorkerProcess>();
+    const idleProcs = new Set<NodeWorkerProcess>();
     for (const entry of this.workers.values()) {
       const busy = entry.pending.size + entry.hostToolRequests + entry.networkRequests
         + (entry.startupPhase ? 1 : 0) + (entry.stopping || entry.stoppingStartedAt !== undefined ? 1 : 0);
       count += busy;
-      if (busy === 0) idleWorkerProcs.add(entry.child);
+      if (busy === 0) idleProcs.add(entry.child);
+    }
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        if (entry.ready && !entry.stopping) idleProcs.add(entry.proc);
+      }
     }
     for (const processes of this.liveProcesses.values()) {
       for (const proc of processes) {
-        if (!idleWorkerProcs.has(proc)) count += 1;
+        if (!idleProcs.has(proc)) count += 1;
       }
     }
     return count;
@@ -1734,6 +1740,7 @@ export class GhostNodeRuntimeBroker {
         },
       });
     }
+    entry.ready = true;
     this.deps.log?.info('ghost harness spawned', { ghostId, harnessId, pid: proc.pid });
     return proc;
   }

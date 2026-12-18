@@ -34,8 +34,12 @@ export class HostNetworkConnections {
     return [...this.entries.values()].filter(entry => entry.owner === owner).length;
   }
 
-  totalCount(): number {
-    return this.entries.size + this.pending.size;
+  activeExchangeCount(): number {
+    let count = this.pending.size;
+    for (const entry of this.entries.values()) {
+      if (!entry.socket || entry.socket.readyState === WebSocket.CONNECTING || entry.socket.bufferedAmount > 0) count += 1;
+    }
+    return count;
   }
 
   private create(owner: string, assertCurrent: () => void, signal?: AbortSignal): Connection {

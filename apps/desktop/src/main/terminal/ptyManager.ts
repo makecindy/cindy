@@ -377,6 +377,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         });
       }
     }
+    if (!session.exit && this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
     if (session.exit) {
       this.disposedExiting.delete(session);
       this.uncertainDisposedExits.delete(session);

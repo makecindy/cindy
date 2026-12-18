@@ -24,6 +24,8 @@ import { resolveHostRegion } from '../profile-path.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { startClassicDeviceLinkRelay } from '../test-support/classic-device-link-relay.mjs';
 import { assembleHostMaintenanceDrain } from './maintenance-drain.js';
+import { HostTerminalService } from '../../../desktop/src/main/terminal/hostTerminalService.js';
+import { createHostWindowTerminal } from '../window-terminal.js';
 
 const silentLog = {
   trace() {},
@@ -588,4 +590,100 @@ test('real Host device link proves remote idle, fences inbound/outbound during d
     assert.ok(slow && slow.first.length > 0 && slow.first.some(ms => ms > 0));
     t.diagnostic(`slow-fs remote seed=${slow.seed} sampleOps=${slow.first.length} sampleSumMs=${slow.first.reduce((a, b) => a + b, 0)}`);
   }
+});
+
+test('real PTYs keep terminal busy until the shell exits, drain once idle, and a late retirement cannot clear the successor', { timeout: 30_000 }, async t => {
+  const cleanup = lifoCleanup(t);
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'maint-real-pty-')));
+  cleanup.after(() => fs.rm(root, { recursive: true, force: true }));
+  const stamp = { dataOwnerId: 'owner-real-pty', ownerGeneration: 4 };
+  let held = false;
+  let boundaryPending = false;
+  const { maintenance, lifecycle } = assembleHostMaintenanceDrain({
+    readScope: () => ({
+      ownerStamp: stamp,
+      sessionMode: 'local',
+      boundaryPending,
+      profileHeld: held,
+      runtimeReady: true,
+      startupSettled: true,
+      shuttingDown: false,
+    }),
+    baseSources: idleBaseSources(),
+    confirmations: zeroConfirmations(),
+    wakeQueues: () => {},
+  });
+  const windowTerm = createHostWindowTerminal({
+    currentOwner: () => stamp.dataOwnerId,
+    currentRevision: () => '1',
+    held: () => held,
+    assertNewWork: maintenance.assertAccepting,
+    defaultCwd: () => root,
+    prefsFile: path.join(root, 'terminal-prefs.json'),
+    publish() {},
+  });
+  cleanup.after(() => windowTerm.service.disposeScoped());
+  lifecycle.setWindowTerminal(windowTerm.service);
+  const idlePlugins = { maintenanceActivity: () => ({ ownerStamp: stamp, ghost: 0, slot: 0, settled: false }) };
+  lifecycle.registerPluginRuntime(idlePlugins, stamp);
+  lifecycle.registerPluginGateway({ maintenanceActiveCount: () => 0 }, stamp);
+
+  const hostTerm = new HostTerminalService({ assertNewWork: maintenance.assertAccepting, trackDisposedExits: true });
+  cleanup.after(() => hostTerm.disposeScoped());
+  const releaseOriginal = lifecycle.registerHostTerminal(hostTerm, stamp);
+  const scope = {
+    key: 'agent-real', revision: '1', pluginId: 'plug-real', defaultCwd: root,
+    environment: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, assertCurrent() {},
+  };
+  const waitForLine = { command: '/bin/sh', args: ['-c', 'read line; exit 0'] };
+
+  const idle = maintenance.prepare(new AbortController().signal);
+  assert.equal(await idle.result, 'drained');
+  idle.cancel();
+  assert.equal(maintenance.closed, false);
+
+  const job = await hostTerm.start(scope, { id: 'job-wait', program: waitForLine });
+  assert.ok(job.pid > 0);
+  assert.equal(hostTerm.maintenanceActiveCount(), 1);
+  const busy = maintenance.prepare(new AbortController().signal);
+  assert.deepEqual(busy.blockers, [{ category: 'terminal', count: 1 }]);
+  await assert.rejects(hostTerm.start({ ...scope, key: 'agent-late' }, { id: 'job-late', program: waitForLine }), /MAINTENANCE_RETRY/);
+  hostTerm.write(scope, job.id, 'done\n');
+  assert.equal(await busy.result, 'drained');
+  assert.equal(hostTerm.maintenanceActiveCount(), 0);
+  busy.cancel();
+
+  const disposed = await hostTerm.start(scope, { id: 'job-disposed', program: waitForLine });
+  assert.ok(disposed.pid > 0);
+  hostTerm.disposePlugin('plug-real');
+  const exiting = hostTerm.maintenanceActiveCount();
+  assert.ok(exiting === 1 || exiting === 0);
+  await until(() => hostTerm.maintenanceActiveCount() === 0);
+
+  held = true;
+  lifecycle.onBoundary();
+  const heldAttempt = maintenance.prepare(new AbortController().signal);
+  assert.equal(await heldAttempt.result, 'deferred');
+  assert.deepEqual(heldAttempt.blockers.filter(blocker => blocker.count === null).map(blocker => blocker.category).sort(),
+    ['ghost', 'remote', 'slot', 'terminal']);
+  held = false;
+  boundaryPending = true;
+  const boundaryAttempt = maintenance.prepare(new AbortController().signal);
+  assert.equal(await boundaryAttempt.result, 'deferred');
+  boundaryPending = false;
+
+  const successor = new HostTerminalService({ assertNewWork: maintenance.assertAccepting, trackDisposedExits: true });
+  cleanup.after(() => successor.disposeScoped());
+  lifecycle.registerHostTerminal(successor, stamp);
+  const successorJob = await successor.start({ ...scope, key: 'agent-successor' }, { id: 'job-successor', program: waitForLine });
+  releaseOriginal();
+  const afterLateRelease = maintenance.prepare(new AbortController().signal);
+  assert.deepEqual(afterLateRelease.blockers, [{ category: 'terminal', count: 1 }]);
+  afterLateRelease.cancel();
+  successor.write({ ...scope, key: 'agent-successor' }, successorJob.id, 'done\n');
+  await until(() => successor.maintenanceActiveCount() === 0);
+  const finalAttempt = maintenance.prepare(new AbortController().signal);
+  assert.equal(await finalAttempt.result, 'drained');
+  assert.equal(finalAttempt.commitIfDrained(() => true), true);
+  t.diagnostic(`real-pty pids=${[job.pid, disposed.pid, successorJob.pid].join(',')}`);
 });

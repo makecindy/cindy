@@ -199,10 +199,10 @@ export function createHeadlessPluginSandbox(ports: HeadlessPluginSandboxPorts) {
           retired = true;
           await context.close().catch(() => undefined);
           throw error;
-        } finally {
-          pendingPartitions -= 1;
         }
       })();
+      const settled = () => { pendingPartitions -= 1; };
+      void pending.then(settled, settled);
       partitions.set(key, pending);
       void pending.catch(() => { if (partitions.get(key) === pending) partitions.delete(key); });
     }

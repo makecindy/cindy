@@ -708,7 +708,7 @@ export class GhostNetworkSlot {
   }
 
   inFlightCount(): number {
-    let count = this.connections.totalCount() + this.mediaReadsInflight + this.exchangeInflight.size;
+    let count = this.connections.activeExchangeCount() + this.mediaReadsInflight + this.exchangeInflight.size;
     for (const active of this.inflight.values()) count += active;
     return count;
   }
