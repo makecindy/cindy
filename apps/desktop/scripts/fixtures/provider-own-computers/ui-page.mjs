@@ -12,7 +12,7 @@ export default {
     'src/renderer/hooks/useModelRouteDevices': 'export const useModelRouteDevices = () => ({ devices: window.providerSourcesFixture.devices, leadAgentDeviceId: null });',
   },
   cases: {
-    'remote-source-quota': { about: 'Routing source quota from a remote group and its hidden multi-account member, with navigation back to routing' },
+    'remote-source-quota': { about: 'Routing source quota from a remote group and its hidden multi-account member, with navigation back to routing', viewport: { width: 1100, height: 840 } },
     default: { about: '允许被远程调用 is off (the default): no status' },
     'own-provider': { about: '允许被远程调用 is on: the header reads 我的其他电脑可用' },
     'own-remote-off': { about: '允许被远程调用 is on, but this computer does not allow connections: no status' },
@@ -34,6 +34,7 @@ export default {
       assert.equal(await member.locator('[data-source-quota-percent]').textContent(), '60%');
       assert.equal(await group.locator('[data-source-quota-percent]').textContent(), '63%');
       assert.equal(await rows.getByRole('checkbox').count(), 0);
+      await group.evaluate(node => node.scrollIntoView({ block: 'center' }));
       await ui.capture('available-sources');
       await member.locator('[data-provider-link="openai"]').click();
       await page.getByTestId('provider-detail-scroll').waitFor();

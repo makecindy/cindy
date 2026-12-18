@@ -91,7 +91,10 @@ mountPage({
     if (ctx.case === 'remote-source-quota') {
       const remoteGroup = {
         strategy: 'expiring', autoSwitch: true,
-        members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: quotaMember, providerId: 'openai' }],
+        members: [
+          { kind: 'local', label: '演示电脑 A', providerName: 'OpenAI' },
+          { kind: 'device', agentDeviceId: quotaMember, providerId: 'openai', label: '演示电脑 B', providerName: 'OpenAI' },
+        ],
       };
       fixture.devices.push(
         { deviceId: quotaHost, name: '演示电脑 A', platform: 'darwin', online: true },
