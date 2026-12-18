@@ -1,4 +1,7 @@
+import { captureSetupExecution, type SetupExecution, type SetupCheck } from './setupExecutionCore.js';
 import type { SetupActionScope } from './setupMigrationActionsCore.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { LockedPublication } from '../maker-host/override-settings-file.js';
 import { randomUUID } from 'node:crypto';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -102,10 +105,12 @@ export interface SetupMigrationServiceDeps {
   connectedBuiltinOAuthIds?(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
   hostClient?: boolean;
+  executionRoot?(): string;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
-  updateState?(edit: (current: PersistedSetupMigrationState) => PersistedSetupMigrationState | null, check: () => void): Promise<unknown>;
+  updateState?(edit: (current: PersistedSetupMigrationState) => PersistedSetupMigrationState | null,
+    check: () => void, publishLocked?: LockedPublication): Promise<unknown>;
   writeState(next: PersistedSetupMigrationState): Promise<void>;
   checklistItemDone(item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null>;
   createChecklistDoneChecker?(): (item: SetupMigrationChecklistItem) => boolean | null | Promise<boolean | null>;
@@ -121,7 +126,8 @@ interface StoredPlan {
   senderId: number;
   expiresAt: number;
   applying: boolean;
-  authorize?: (planId: string) => Promise<void>;
+  authorize?: (planId: string) => Promise<SetupCheck>;
+  execute?: Awaited<ReturnType<typeof captureSetupExecution>>;
   scope?: SetupActionScope;
 }
 
@@ -475,6 +481,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
+    const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check) : undefined;
+    check();
+    if (deps.hostClient && deps.executionRoot && !authorize) setupError('SETUP_PLAN_EXPIRED', 'Original window required');
+    if (authorize && !execute) setupError('PRECONDITION_FAILED', 'Migration storage unavailable');
     const { deviceId } = device;
     const installable = snapshot.plugins.filter((plugin) => plugin.pluginId !== null);
     const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
@@ -536,7 +546,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     prune();
     check();
     plans.set(planId, {
-      scope, authorize,
+      scope, authorize, execute,
       plan,
       snapshot,
       owner,
@@ -572,30 +582,30 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       stored.plan.plugins.filter((item) => item.consent && keys.has(item.key)).map((item) => item.key),
     );
     const approvedPluginKeys = new Set(request.approvedPluginKeys.filter((key) => consentKeys.has(key)));
-    stored.applying = true;
-    try {
-      if (stored.authorize) {
-        await stored.authorize(request.planId);
-        requireCurrent(owner, stored.scope?.assertCurrent);
-        if (stored.expiresAt <= deps.now()) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
-      }
+    const check = () => {
+      requireCurrent(owner, stored.scope?.assertCurrent);
+      if (stored.expiresAt <= deps.now()) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+    };
+    const perform = async (execution?: SetupExecution) => {
+      check();
       const result = await applySetupPlan(
         { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit: progress => {
           if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
           emit(progress);
         } },
         {
-          ...deps.apply,
+          ...deps.apply, execution,
           transfer: deps.transfer(stored.plan.source.deviceId),
           windowPrompt,
           settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
             ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
-          assertCurrent: () => {
-            stored.scope?.assertCurrent();
-            if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
-          },
+          assertCurrent: check,
         },
       );
+      if (execution) {
+        await execution.check();
+        check();
+      }
       const current = deps.ownerKey() === owner ? deps.readState() : null;
       const priorChecklist =
         current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
@@ -619,6 +629,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         seenIds.add(prior.id);
       }
       const checklist = await evaluateChecklist(mergedInput);
+      if (execution) {
+        await execution.check();
+        check();
+      }
       if (deps.ownerKey() === owner && current) {
         const save = (prior: PersistedSetupMigrationState) => ({
           ...prior,
@@ -630,11 +644,32 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
             checklist,
           },
         });
-        if (stored.authorize) await updateState(save, () => requireCurrent(owner, stored.scope?.assertCurrent));
-        else await deps.writeState(save(current));
+        if (execution) {
+          if (!deps.updateState) setupError('SETUP_PLAN_EXPIRED', 'Migration writer unavailable');
+          await execution.finishSummary(publish => deps.updateState!(prior => {
+            if (!isDeepStrictEqual(prior.lastRun, current.lastRun)) {
+              setupError('SETUP_PLAN_EXPIRED', 'Migration summary changed');
+            }
+            return save(prior);
+          }, check, publish));
+        } else await deps.writeState(save(current));
       }
       if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
       return { ...result, checklist };
+    };
+    stored.applying = true;
+    try {
+      if (!stored.execute) return await perform();
+      return await stored.execute(stored.plan.source.deviceId, async () => {
+        check();
+        const verify = await stored.authorize?.(request.planId);
+        return async (finish, phase) => {
+          check();
+          if (verify) await verify(finish, phase);
+          else finish?.();
+          check();
+        };
+      }, perform);
     } finally {
       stored.applying = false;
       plans.delete(request.planId);
