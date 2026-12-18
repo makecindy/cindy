@@ -10,6 +10,9 @@ const chat = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     listeners,
+    ensureInitialMessages: vi.fn(),
+    historyLoaded: false,
+    fetching: false,
     retryList: vi.fn(),
     status: 'ready',
     getTurnChangeSets: vi.fn(),
@@ -26,7 +29,9 @@ vi.mock('@/lib/gitReviewTransport', () => ({
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
-    getSnapshot: () => chat.snapshot,
+    getSnapshot: () => ({ ...chat.snapshot, historyLoaded: chat.historyLoaded }),
+    ensureInitialMessages: chat.ensureInitialMessages,
+    isInitialHistoryLoading: () => chat.fetching,
     subscribe: (_sessionId: string, listener: () => void) => {
       chat.listeners.add(listener);
       return () => chat.listeners.delete(listener);
@@ -101,6 +106,12 @@ function publish(messages: ChatMessage[]): void {
 
 beforeEach(() => {
   chat.listeners.clear();
+  chat.historyLoaded = false;
+  chat.fetching = false;
+  chat.ensureInitialMessages.mockReset().mockImplementation(() => {
+    chat.fetching = true;
+    for (const listener of chat.listeners) listener();
+  });
   chat.retryList.mockReset();
   chat.status = 'ready';
   chat.getTurnChangeSets.mockReset();
@@ -200,6 +211,59 @@ describe('useLastTurnFilter path collection', () => {
     );
 
     expect([...paths]).toEqual(['new.ts']);
+  });
+});
+
+describe('detached last-turn history', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it.each(['sidebarWindow', 'sidebarTabWindow'])('loads the latest anchor for %s', (mode) => {
+    window.history.replaceState(null, '', '/?' + mode + '=1');
+    const file = { id: '1', path: 'current.ts', oldPath: null, status: 'modified' as const, additions: 1, deletions: 0 };
+    chat.changeSets = [
+      mkChangeSet('old', 'old-user', '/repo', [{ ...file, path: 'old.ts' }]),
+      mkChangeSet('current', 'user', '/repo', [file]),
+    ];
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([msg({ role: 'user', clientId: 'old-user' }), msg({ role: 'user', clientId: 'user' })]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect([...result.current.paths]).toEqual(['current.ts']);
+    publish([msg({ role: 'user', clientId: 'no-edits' })]);
+    expect(result.current.paths.size).toBe(0);
+    expect(result.current.partial).toBe(false);
+  });
+
+  it('distinguishes a failed history read from an empty turn and retries on refresh', () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    chat.fetching = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect(result.current.paths.size).toBe(0);
+  });
+
+  it('leaves main, inactive, remote and already loaded sessions alone', () => {
+    renderHook(() => useLastTurnFilter('main', '/repo'));
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    renderHook(() => useLastTurnFilter('inactive', '/repo', null, false));
+    renderHook(() => useLastTurnFilter('ssh', '/repo', 'host'));
+    renderHook(() => useLastTurnFilter('remote', '/repo', null, true, 'device'));
+    chat.historyLoaded = true;
+    renderHook(() => useLastTurnFilter('loaded', '/repo'));
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
   });
 });
 
