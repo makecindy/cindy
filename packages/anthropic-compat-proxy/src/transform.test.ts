@@ -12,6 +12,7 @@ import {
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
@@ -1090,6 +1091,48 @@ describe('Responses tool audio recovery', () => {
       buf({ input: [{ type: 'custom_tool_call_output', output: 'input_audio' }] })]) {
       expect(rule.strip(body)).toBeNull();
     }
+  });
+});
+
+describe('Responses cumulative audio recovery', () => {
+  const rule = createResponsesCumulativeAudioRecoveryRule();
+  const audio = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+  const file = { type: 'input_file', file_data: 'fixture-file' };
+  const oldOutput = { type: 'function_call_output', call_id: 'call-old', output: [audio, file] };
+  const user = { role: 'user', content: [audio, { type: 'input_text', text: 'Continue' }] };
+  const currentOutput = { type: 'custom_tool_call_output', call_id: 'call-new', output: [audio, file] };
+  const input = [{ role: 'user', content: [audio] }, oldOutput, user, currentOutput];
+
+  it('only replaces historical tool audio on the outbound copy', () => {
+    const body = buf({ input, metadata: { audio } });
+    const original = Buffer.from(body);
+    const rewritten = rule.strip(body)!;
+    expect(JSON.parse(rewritten.toString())).toEqual({
+      input: [input[0], { ...oldOutput, output: [
+        { type: 'input_text', text: '[Historical tool audio omitted after the upstream rejected the combined audio input size. Re-read the recording if needed.]' }, file,
+      ] }, user, currentOutput],
+      metadata: { audio },
+    });
+    expect(body).toEqual(original);
+    expect(rule.strip(rewritten)).toBeNull();
+  });
+
+  it('requires an explicit size rejection and a reliable user boundary', () => {
+    expect(rule.matches('The combined audio input is too large. Please shorten the recordings or send fewer recordings together.')).toBe(true);
+    expect(rule.matches('Audio input is not available.')).toBe(false);
+    expect(rule.matches('Invalid audio format.')).toBe(false);
+    expect(rule.matches('Request body too large.')).toBe(false);
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
+    for (const body of [
+      Buffer.from('invalid'), buf(null), buf({ input: 'text' }),
+      buf({ input: [oldOutput, currentOutput] }),
+      buf({ input: [user, currentOutput] }),
+      buf({ input: [...input, { role: 'user', content: [] }] }),
+      buf({ input: [...input, { type: 'reasoning', role: 'user', content: 'invalid' }] }),
+      buf({ input, previous_response_id: 'resp_previous' }),
+      buf({ input, conversation: 'conv_previous' }),
+    ]) expect(rule.strip(body)).toBeNull();
   });
 });
 
