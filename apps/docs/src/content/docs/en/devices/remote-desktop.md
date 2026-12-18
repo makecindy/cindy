@@ -42,7 +42,7 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
-If the permissions guide on your Mac names **Cindy Remote Daemon**, grant access to that background app. You may need to do this after an update even if you already granted access to Cindy. If the app is missing from System Settings, select **Show CindyRemoteDaemon.app in Finder** and add the selected app to the relevant permission list. If macOS asks you to reopen the app, do so. Then return to Cindy and select **Check again**.
+On a Mac, **Cindy Remote Desktop** needs its own permissions. Open each missing permission from Cindy and turn on **Cindy Remote Desktop** in System Settings. If it is missing, drag the app from the floating guide or use **Show Cindy Remote Desktop in Finder** and drag it from Finder. For screen access, use the **Screen & System Audio Recording** list, above **System Audio Recording Only**. Cindy checks access automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 

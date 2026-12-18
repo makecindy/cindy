@@ -1,9 +1,13 @@
 use std::{collections::{BTreeMap, VecDeque}, io::{Read, Write}, net::{Shutdown, SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender}}, thread, time::{Duration, Instant}};
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender}}, thread, time::{Duration, Instant}};
 use serde_json::{Value, json};
 use crate::{bytes, crypto::NativeCrypto, encoded, text};
 
 const BLOCK: u64 = 1024 * 1024;
+const CLIENT_LIMIT: usize = 4;
+const DISCONNECT_POLL: Duration = Duration::from_millis(250);
+const SEEK_RECHECK: Duration = Duration::from_millis(25);
+const CLIENT_WAIT: Duration = Duration::from_millis(500);
 const INACTIVITY: Duration = Duration::from_secs(60);
 struct Ticket {
     length: usize, sender: SyncSender<Result<Vec<u8>, ()>>,
@@ -31,7 +35,7 @@ impl Ticket {
 struct Request { id: u64, start: u64, end: u64 }
 struct Shared {
     stopped: AtomicBool, sequence: AtomicU64, last_poll: Mutex<Instant>,
-    clients: Mutex<BTreeMap<u64, TcpStream>>,
+    clients: Mutex<BTreeMap<u64, TcpStream>>, client_released: Condvar, waiting_for_slot: AtomicBool,
     requests: Mutex<VecDeque<Request>>, tickets: Mutex<BTreeMap<u64, Ticket>>,
 }
 impl Shared {
@@ -46,6 +50,7 @@ impl Drop for MediaHttp {
         self.shared.stopped.store(true, Ordering::Release);
         self.shared.tickets.lock().unwrap().clear();
         for stream in self.shared.clients.lock().unwrap().values() { let _ = stream.shutdown(Shutdown::Both); }
+        self.shared.client_released.notify_all();
         let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(50));
     }
 }
@@ -65,15 +70,27 @@ impl MediaHttp {
         let path = format!("/{token}");
         let url = format!("http://127.0.0.1:{port}{path}");
         let shared = Arc::new(Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1), last_poll: Mutex::new(Instant::now()),
-            clients: Mutex::new(BTreeMap::new()), requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()) });
+            clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
+            requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()) });
         let worker = shared.clone(); let content_type = content_type.to_owned();
         thread::spawn(move || {
             while !worker.stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, source)) => {
                         if worker.stopped.load(Ordering::Acquire) { break; }
+                        if !source.ip().is_loopback() { continue; }
                         let mut clients = worker.clients.lock().unwrap();
-                        if !source.ip().is_loopback() || clients.len() >= 4 {
+                        if clients.len() >= CLIENT_LIMIT {
+                            worker.waiting_for_slot.store(true, Ordering::Release);
+                            (clients, _) = worker.client_released.wait_timeout_while(
+                                clients, CLIENT_WAIT,
+                                |open| open.len() >= CLIENT_LIMIT && !worker.stopped.load(Ordering::Acquire),
+                            ).unwrap();
+                            worker.waiting_for_slot.store(false, Ordering::Release);
+                        }
+                        if worker.stopped.load(Ordering::Acquire) { break; }
+                        if clients.len() >= CLIENT_LIMIT {
+                            drop(clients);
                             let _ = stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); continue;
                         }
                         let client_id = worker.sequence.fetch_add(1, Ordering::Relaxed);
@@ -84,6 +101,7 @@ impl MediaHttp {
                             let _ = serve(&mut stream, &state, size, &kind, &path, prefix, block);
                             let _ = stream.shutdown(Shutdown::Both);
                             state.clients.lock().unwrap().remove(&client_id);
+                            state.client_released.notify_one();
                         });
                     }
                     Err(_) => break,
@@ -103,7 +121,7 @@ impl MediaHttp {
                     ticket.queued = false; ticket.last_progress = now;
                 } }
                 if let Some(updates) = command.get("updates") {
-                    let updates = updates.as_array().filter(|u| u.len() <= 4).ok_or("INVALID_MEDIA_PROGRESS")?;
+                    let updates = updates.as_array().filter(|u| u.len() <= CLIENT_LIMIT).ok_or("INVALID_MEDIA_PROGRESS")?;
                     for update in updates {
                         let id = update["id"].as_u64().ok_or("INVALID_MEDIA_REQUEST")?;
                         let loaded = update["loaded"].as_u64().ok_or("INVALID_MEDIA_PROGRESS")?;
@@ -115,7 +133,7 @@ impl MediaHttp {
                 let requests: Vec<_> = requests.into_iter().filter(|r| tickets.contains_key(&r.id)).map(|r|
                     json!({"id":r.id,"start":r.start,"end":r.end})).collect();
                 if command["progress"].as_bool() == Some(true) {
-                    let jobs = command["jobs"].as_array().filter(|v| v.len() <= 4).ok_or("INVALID_MEDIA_REQUEST")?;
+                    let jobs = command["jobs"].as_array().filter(|v| v.len() <= CLIENT_LIMIT).ok_or("INVALID_MEDIA_REQUEST")?;
                     let active: Vec<_> = jobs.iter().filter_map(|id| id.as_u64()).filter(|id| tickets.contains_key(id)).collect();
                     Ok(json!({"requests":requests,"active":active}))
                 } else { Ok(json!(requests)) }
@@ -183,7 +201,8 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
         state.tickets.lock().unwrap().insert(id, Ticket { length: (to - start + 1) as usize, sender, queued: true, loaded: 0, last_progress: Instant::now() });
         state.requests.lock().unwrap().push_back(Request { id, start, end: to });
         let result = loop {
-            match receiver.recv_timeout(Duration::from_millis(250)) {
+            let poll = if state.waiting_for_slot.load(Ordering::Acquire) { SEEK_RECHECK } else { DISCONNECT_POLL };
+            match receiver.recv_timeout(poll) {
                 Ok(result) => break Some(result),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -211,6 +230,51 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn open_range(server: &MediaHttp, path: &str, offset: usize) -> TcpStream {
+        let mut socket = TcpStream::connect(server.address).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write!(socket, "GET /{path} HTTP/1.1\r\nRange: bytes={offset}-\r\n\r\n").unwrap();
+        socket
+    }
+
+    fn status(socket: &mut TcpStream) -> u16 {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        std::str::from_utf8(&bytes[9..12]).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn seek_can_reuse_a_disconnecting_client_without_exceeding_the_read_limit() {
+        check_seek_replaces_client(3, Duration::from_millis(20));
+    }
+
+    #[test]
+    fn seek_rechecks_when_the_oldest_client_disconnects_after_the_first_poll() {
+        check_seek_replaces_client(0, DISCONNECT_POLL + Duration::from_millis(15));
+    }
+
+    fn check_seek_replaces_client(index: usize, delay: Duration) {
+        let (server, info) = MediaHttp::start(&json!({"size":1048576,"contentType":"video/mp4"})).unwrap();
+        let path = info["url"].as_str().unwrap().rsplit('/').next().unwrap();
+        let mut open: Vec<_> = (0..4).map(|i| {
+            let mut socket = open_range(&server, path, i * 1024);
+            assert_eq!(status(&mut socket), 206);
+            socket
+        }).collect();
+        let mut next = open_range(&server, path, 8192);
+        thread::sleep(delay);
+        drop(open.remove(index));
+        assert_eq!(status(&mut next), 206);
+        assert!(server.shared.clients.lock().unwrap().len() <= 4);
+        let mut busy = open_range(&server, path, 16384);
+        assert_eq!(status(&mut busy), 503);
+        assert!(server.shared.tickets.lock().unwrap().len() <= 4);
+    }
+
     #[test]
     fn delivers_verified_prefix_first_and_realigns_seek_reads() {
         let prefix = 128 * 1024;
@@ -245,7 +309,8 @@ mod tests {
     fn reply_handoff_is_not_mistaken_for_ticket_expiry() {
         let now = Instant::now(); let (sender, receiver) = mpsc::sync_channel(1);
         let state = Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1),
-            last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), requests: Mutex::new(VecDeque::new()),
+            last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
+            requests: Mutex::new(VecDeque::new()),
             tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])) };
         assert!(state.expired(1, now + INACTIVITY));
         let reply = state.tickets.lock().unwrap().remove(&1).unwrap();

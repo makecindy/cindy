@@ -26,6 +26,13 @@ function link(deviceId: string, path: Link['path'], rttMs: number | null, sent: 
 }
 
 function scenario(name: string): { devices: Device[]; links: Link[]; relayRttMs: number | null } {
+  if (name.startsWith('unattended')) {
+    return {
+      devices: [SELF, device({ deviceId: 'phone', name: 'iPhone', platform: 'ios' })],
+      links: [link('phone', 'direct', 4)],
+      relayRttMs: 15,
+    };
+  }
   if (name === 'rename-self') {
     return { devices: [
       device({ deviceId: 'self', isSelf: true, name: 'self', selfName: 'Office desktop', platform: 'win32' }),
@@ -271,6 +278,12 @@ if (cloudComputer) (globalThis as { __uiPageAuthUser?: unknown }).__uiPageAuthUs
 void mountPage({
   route: '/settings?tab=remote-control',
   host: {
+    ...(ctx.case.startsWith('unattended') ? {
+      unattendedService: {
+        active: ctx.case !== 'unattended',
+        openAssistant: async () => 'unavailable' as const,
+      },
+    } : {}),
     deviceLink: {
       cloudComputerEntry: async () => (cloudComputer ? {
         enabled: true, membershipId: 'member-1', organizationId: 'org-1',
@@ -278,7 +291,7 @@ void mountPage({
       } : null),
       listDevices: async () => ({ devices: removed ? data.devices.filter((d) => !d.isSelf) : data.devices }),
       getState: async () => ({
-        remoteControlEnabled: ctx.case !== 'empty',
+        remoteControlEnabled: ctx.case !== 'empty' && ctx.case !== 'unattended-off',
         keepAwake: false,
         linkStatus: removed ? 'stopped' : 'online',
         connectionIssue: removed ? { kind: 'device-removed', closeCode: 4410, at: Date.now(), rejoinable: true } : null,
@@ -307,6 +320,10 @@ void mountPage({
       onOwnershipChanged: subscription('ownership'),
       onControlledState: subscription('controlled'),
       onControlTargetChanged: subscription('controlTarget'),
+      ...(ctx.case.startsWith('unattended') ? {
+        setRemoteTerminalEnabled: forbid('deviceLink.setRemoteTerminalEnabled'),
+        setRemotePowerControlEnabled: forbid('deviceLink.setRemotePowerControlEnabled'),
+      } : {}),
       setEnabled: forbid('deviceLink.setEnabled'),
       renameDevice: ctx.case === 'rename-self' ? async (deviceId: string, name: string) => {
         data.devices = data.devices.map((d) => d.deviceId === deviceId ? { ...d, name } : d);

@@ -44,6 +44,7 @@ import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { captureDirIdentity } from './fsDomainKey.ts';
 import {
   RECEIVED_CATALOG_SHARE_CHANNEL,
@@ -678,10 +679,16 @@ test('outbound catalog invoker and PeerCatalog adapter confine reads strictly to
   assert.equal(current, true);
 });
 
-test('real loopback positive path wires controller -> Host Device Link -> invokeReceivedCatalogs -> outbound guarded share catalog read and preserves #21426/#21593 ports', { timeout: 12_000 }, async t => {
+test('real loopback positive path wires controller -> Host Device Link -> invokeReceivedCatalogs -> outbound guarded share catalog read and preserves #21426/#21593 ports', { timeout: 12_000 }, async context => {
+  const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-received-catalog-loopback-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   commitVolatileAppSession('cloud', OWNER, true);
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+  });
   const desktopSettings = createDeviceLinkSettingsStore({
     getUserDataDir: () => profile,
     ...createAvailabilityPolicy(async () => {}),
@@ -771,12 +778,7 @@ test('real loopback positive path wires controller -> Host Device Link -> invoke
     isSessionClaimed: async () => false,
   });
   hostRef.current = host;
-  t.after(async () => {
-    await host.stop();
-    commitVolatileAppSession('signed-out', null, true);
-    configureHostOwner({ userDataDir: profile, ownerId: null });
-    fs.rmSync(profile, { recursive: true, force: true });
-  });
+  t.after(() => host.stop());
 
   await until(() => host.state().status === 'online');
   const trusted = captureDirIdentity(profile, { followSymlink: true }).kind === 'directory';
@@ -878,15 +880,15 @@ test('real loopback positive path wires controller -> Host Device Link -> invoke
 
   const repliesBeforeClose = relay.fromHost('invoke-result').length;
   callbackGate = gate();
-  const linkCloseCall = controller.invoke('host', {
+  const linkCloseRejected = assert.rejects(controller.invoke('host', {
     channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
     args: [{ includeCatalog: false }],
-  }, 250);
+  }, 250));
   await callbackGate.entered;
   relay.inject('desk', 'link-close', { reason: 'peer-closed' });
   await until(() => capturedSignal!.aborted);
   callbackGate.release();
-  await assert.rejects(linkCloseCall);
+  await linkCloseRejected;
   assert.equal(capturedSignal!.aborted, true);
   assert.equal(
     relay.fromHost('invoke-result').slice(repliesBeforeClose).some(frame => (frame.payload as InvokeResultPayload | undefined)?.ok === true),
@@ -900,12 +902,12 @@ test('real loopback positive path wires controller -> Host Device Link -> invoke
   const boundaryCall = controller2.invoke('host', {
     channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
     args: [{ includeCatalog: false }],
-  }, 250);
+  }, 250).catch(() => ({ ok: false as const }));
   await callbackGate.entered;
   const endBoundary = beginAppSessionBoundary();
   try {
     callbackGate.release();
-    const boundaryOutcome = await boundaryCall.catch(() => ({ ok: false as const }));
+    const boundaryOutcome = await boundaryCall;
     assert.equal(boundaryOutcome.ok, false);
     await until(() => capturedSignal!.aborted);
     assert.equal(
@@ -922,10 +924,16 @@ test('real loopback positive path wires controller -> Host Device Link -> invoke
   assert.equal(fingerprint(profile), before);
 });
 
-test('real loopback standalone Host enforces receivedCatalogTimeoutMs, blocks late outbound sends after timeout, and enforces host-owned disabledControlDeviceIds revocation', { timeout: 12_000 }, async t => {
+test('real loopback standalone Host enforces receivedCatalogTimeoutMs, blocks late outbound sends after timeout, and enforces host-owned disabledControlDeviceIds revocation', { timeout: 12_000 }, async context => {
+  const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-received-catalog-standalone-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   commitVolatileAppSession('cloud', OWNER, true);
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+  });
   const relay = await startRelay(t);
   const sharePeer = await startSharePeer(t, relay.url, 'share-a');
   const receivedHosts = new Map<string, string>([['share-a', 'peer-desk']]);
@@ -980,12 +988,7 @@ test('real loopback standalone Host enforces receivedCatalogTimeoutMs, blocks la
     isSessionClaimed: async () => false,
   });
   hostRef.current = host;
-  t.after(async () => {
-    await host.stop();
-    commitVolatileAppSession('signed-out', null, true);
-    configureHostOwner({ userDataDir: profile, ownerId: null });
-    fs.rmSync(profile, { recursive: true, force: true });
-  });
+  t.after(() => host.stop());
   await host.setEnabled(true);
   await until(() => host.state().status === 'online');
 
@@ -1025,10 +1028,16 @@ test('real loopback standalone Host enforces receivedCatalogTimeoutMs, blocks la
   await until(() => host.state().controllers.length === 0);
 });
 
-test('real loopback standalone Host revokes mid-flight inbound controller signal on host.revoke and leaves received-catalogs unregistered when callback is omitted', { timeout: 12_000 }, async t => {
+test('real loopback standalone Host revokes mid-flight inbound controller signal on host.revoke and leaves received-catalogs unregistered when callback is omitted', { timeout: 12_000 }, async context => {
+  const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-received-catalog-revoke-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   commitVolatileAppSession('cloud', OWNER, true);
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+  });
   const relay = await startRelay(t);
   const cbGate = gate();
   let capturedSignal: AbortSignal | null = null;
@@ -1067,12 +1076,7 @@ test('real loopback standalone Host revokes mid-flight inbound controller signal
     hasPendingInteraction: () => false,
     isSessionClaimed: async () => false,
   });
-  t.after(async () => {
-    await host.stop();
-    commitVolatileAppSession('signed-out', null, true);
-    configureHostOwner({ userDataDir: profile, ownerId: null });
-    fs.rmSync(profile, { recursive: true, force: true });
-  });
+  t.after(() => host.stop());
   await host.setEnabled(true);
   await until(() => host.state().status === 'online');
 
@@ -1081,12 +1085,12 @@ test('real loopback standalone Host revokes mid-flight inbound controller signal
   const call = controller.invoke('host', {
     channel: PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
     args: [{ includeCatalog: false }],
-  }, 250);
+  }, 250).catch(() => ({ ok: false as const }));
   await cbGate.entered;
   await host.revoke('desk');
   await until(() => capturedSignal!.aborted);
   cbGate.release();
-  const outcome = await call.catch(() => ({ ok: false as const }));
+  const outcome = await call;
   assert.equal(outcome.ok, false);
   assert.equal(
     relay.fromHost('invoke-result').slice(repliesBefore).some(frame => (frame.payload as InvokeResultPayload | undefined)?.ok === true),
@@ -1095,6 +1099,7 @@ test('real loopback standalone Host revokes mid-flight inbound controller signal
   await host.stop();
 
   const profileUnwired = fs.mkdtempSync(path.join(os.tmpdir(), 'host-received-catalog-unwired-'));
+  t.after(() => fs.rmSync(profileUnwired, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profileUnwired, ownerId: OWNER });
   commitVolatileAppSession('cloud', OWNER, true);
   const relay2 = await startRelay(t);
@@ -1125,10 +1130,7 @@ test('real loopback standalone Host revokes mid-flight inbound controller signal
     hasPendingInteraction: () => false,
     isSessionClaimed: async () => false,
   });
-  t.after(async () => {
-    await unwired.stop();
-    fs.rmSync(profileUnwired, { recursive: true, force: true });
-  });
+  t.after(() => unwired.stop());
   await unwired.setEnabled(true);
   await until(() => unwired.state().status === 'online');
   const controllerUnwired = await startController(t, relay2.url, 'desk');

@@ -30,6 +30,7 @@ import { TextLightbox } from './lazyPreviewLightboxes';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { isHtmlFilePath } from './messageLinkActions';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const MAX_VISIBLE_FILES = 3;
 
@@ -144,10 +145,10 @@ export const TurnChangesCard = memo(function TurnChangesCard({
 
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
-    void openTurnReview(sessionId, [changeSet.id], {
+    void settleUserSidebarOpen(openTurnReview(sessionId, [changeSet.id], {
       selectedDiffId: selectedDiffId ?? null,
       hostSessionId,
-    });
+    }));
   };
 
   const applyTurnChange = async (): Promise<void> => {

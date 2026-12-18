@@ -5857,6 +5857,37 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(150));
     expect(panel()).toBeNull();
   });
+  it("prepares the portrait camera before focusing and keeps dismissal gestures off the picture", async () => {
+    await connect();
+    act(() => button("keyboard").click());
+    const open = sent().findIndex(m => m.type === "mouseButtons" && m.keyboardActive);
+    const focus = sent().findIndex(m => m.type === "keyboard" && m.enabled);
+    expect(open).toBeGreaterThanOrEqual(0);
+    expect(open).toBeLessThan(focus);
+    const gesture = host.querySelector('[data-testid="remoteDesktop.keyboardGesture"]');
+    expect(gesture?.contains(host.querySelector('[data-testid="remoteDesktop.media"]'))).toBe(false);
+    expect(gesture?.contains(host.querySelector('[data-testid="remoteDesktop.keyboardSurface"]'))).toBe(true);
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    expect(sent().filter(m => m.type === "mouseButtons").at(-1)?.keyboardActive).toBe(true);
+    act(() => button("close").click());
+    expect(sent().filter(m => m.type === "mouseButtons").at(-1)?.keyboardActive).toBe(false);
+  });
+
+  it.each([false, true])("passes iOS frame timing to the camera with reduced motion %s", async reduced => {
+    motionPreference.value = reduced;
+    fixture.size = { width: 844, height: 390 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardPanel"].onLayout({ nativeEvent: { layout: { height: 48 } } }));
+    for (const [screenY, duration] of [[210, 250], [175, 120]]) {
+      act(() => fixture.keyboardListeners.keyboardWillChangeFrame({ endCoordinates: { screenY }, duration }));
+      expect(sent().filter(m => m.type === "mouseButtons").at(-1)).toMatchObject({
+        keyboardActive: true, keyboardMotionMs: reduced ? 0 : duration, bottomInset: 438 - screenY,
+      });
+    }
+  });
+
   it("dismisses the computer keyboard after a downward swipe and releases held keys", async () => {
     await connect();
     liveKeyboard.value = 324;
@@ -5888,6 +5919,18 @@ describe("remote desktop controls", () => {
     expect(withTiming).toHaveBeenLastCalledWith(expect.any(Number), expect.objectContaining({ duration }), expect.any(Function));
     expect(host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]')).toBeNull();
     expect(sent()).toContainEqual(expect.objectContaining({ type: "events", events: [{ kind: "release" }] }));
+  });
+  it("sends the dragged fraction and cancellation of the landscape keyboard", async () => {
+    fixture.size = { width: 844, height: 390 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    act(() => fixture.views["remoteDesktop.keyboardPanel"].onLayout({ nativeEvent: { layout: { height: 280 } } }));
+    act(() => deckPan.onUpdate.mock.calls.at(-1)![0]({ translationY: 140 }));
+    expect(sent().at(-1)).toMatchObject({ type: "keyboardSlide", fraction: 0.5, settle: false });
+    act(() => deckPan.onFinalize.mock.calls.at(-1)![0]({}, false));
+    expect(sent().at(-1)).toMatchObject({ type: "keyboardSlide", fraction: 0, settle: true });
   });
   it("overlays landscape keyboards and includes their measured occlusion", async () => {
     liveKeyboard.value = 210;
@@ -6251,7 +6294,7 @@ describe("remote desktop controls", () => {
       sent()
         .filter((m) => m.type === "mouseButtons")
         .at(-1),
-    ).toMatchObject({ bottomInset: 0, keyboardOpen: false });
+    ).toMatchObject({ bottomInset: 0, keyboardOpen: false, keyboardActive: true });
     act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
     act(() => panel().onLayout({ nativeEvent: { layout: { height: 280 } } }));
     expect(panel().style.flat(Infinity)).toContainEqual({ bottom: 0 });

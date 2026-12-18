@@ -48,7 +48,7 @@ export async function forgetReservationRef(meta: WorktreeMeta, guard: () => void
 export async function isReservationReleased(meta: WorktreeMeta, guard: () => void): Promise<boolean> {
   await checkPath(meta);
   try {
-    await fs.lstat(meta.path);
+    await fs.lstat(meta.path, { bigint: true });
     return false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -85,23 +85,49 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
 export async function checkReservation(meta: WorktreeMeta): Promise<void> {
   await checkPath(meta);
   const file = path.join(meta.path, '.git');
-  const stat = await fs.lstat(file);
-  if (!(await fs.lstat(meta.path)).isDirectory() || !stat.isFile() || stat.size > 100 ||
+  const stat = await fs.lstat(file, { bigint: true });
+  if (!(await fs.lstat(meta.path, { bigint: true })).isDirectory() || !stat.isFile() || stat.size > 100n ||
       await fs.readFile(file, 'utf8') !== marker(meta) || !(await reservationRef(meta)).present) {
     throw new Error('The project snapshot reservation changed');
   }
 }
 
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
+  const reserved = await fs.lstat(meta.path, { bigint: true });
+  const checkDirectory = async () => {
+    await checkPath(meta);
+    const current = await fs.lstat(meta.path, { bigint: true });
+    if (!current.isDirectory() || current.dev !== reserved.dev || current.ino !== reserved.ino) {
+      throw new Error('The reserved project directory changed');
+    }
+  };
   await checkReservation(meta);
+  await checkDirectory();
   if ((await fs.readdir(meta.path)).length !== 1) throw new Error('The reserved directory contains files');
   guard();
   const file = path.join(meta.path, '.git');
   await fs.unlink(file);
   try {
-    await fs.rmdir(meta.path);
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0 && !(await reservationRef(meta, guard)).present) {
+        throw new Error('The project snapshot reservation changed');
+      }
+      await checkDirectory();
+      if ((await fs.readdir(meta.path)).length !== 0) throw new Error('The reserved directory contains files');
+      guard();
+      try {
+        await fs.rmdir(meta.path);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
   } catch (error) {
-    await fs.writeFile(file, marker(meta), { flag: 'wx' }).catch(() => undefined);
+    await checkDirectory()
+      .then(() => fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 }))
+      .catch(() => undefined);
     throw error;
   }
 }

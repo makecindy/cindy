@@ -1669,6 +1669,9 @@ it.each([
   });
   const accountIds = new Set(routeGraph.accounts.map((node) => node.id));
   expect(accountIds.size).toBe(12);
+  const summary = routeGraph.groups.flatMap((group) => group.routes)[0]!;
+  expect(summary.poolSummary?.members).toHaveLength(14);
+  expect(summary.left).toBe(Math.round(remaining / 14));
   const parentEdge = routeGraph.edges.find((edge) => !accountIds.has(edge.to))!;
   expect(parentEdge).toBeDefined();
   expect(parentEdge.unavailable).toBe(remaining > 0 || partial ? undefined : quotaResetText(early, t, routeGraph.nowMs, 'en'));
