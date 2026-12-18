@@ -61,33 +61,91 @@ import './plugin-publish-list.css';
 
 const copy = 'settings.ghosts.contribution';
 const REUSE_SIGNED_ICON_MAX_AGE_MS = 4 * 60_000;
+const SIGNED_ICON_SEEN_LIMIT = 512;
+const signedContributionIconSeenAt = new Map<string, number>();
+
+function isContributionIconFresh(url: string, queriedAt?: string): boolean {
+  const now = Date.now();
+  const parsedQueriedAt = queriedAt ? Date.parse(queriedAt) : Number.NaN;
+  const knownSeenAt = signedContributionIconSeenAt.get(url);
+  let firstSeenAt = knownSeenAt ?? (Number.isFinite(parsedQueriedAt) ? parsedQueriedAt : now);
+  if (Number.isFinite(parsedQueriedAt) && parsedQueriedAt < firstSeenAt) {
+    firstSeenAt = parsedQueriedAt;
+  }
+  if (knownSeenAt === undefined || firstSeenAt < knownSeenAt) {
+    signedContributionIconSeenAt.delete(url);
+    signedContributionIconSeenAt.set(url, firstSeenAt);
+    if (signedContributionIconSeenAt.size > SIGNED_ICON_SEEN_LIMIT) {
+      signedContributionIconSeenAt.delete(signedContributionIconSeenAt.keys().next().value!);
+    }
+  }
+  return now - firstSeenAt < REUSE_SIGNED_ICON_MAX_AGE_MS;
+}
+
+function isSameContributionRevision(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+): boolean {
+  if (!previous) return false;
+  return (
+    previous.updatedAt === next.updatedAt &&
+    previous.market.releaseId === next.market.releaseId &&
+    previous.latestSubmission?.releaseId === next.latestSubmission?.releaseId
+  );
+}
 
 function reuseContributionIconUrl(
   previous: MyPluginView | null | undefined,
   next: MyPluginView,
   previousQueriedAt?: string,
 ): MyPluginView {
-  if (!previous?.iconUrl || !next.iconUrl || previous.iconUrl === next.iconUrl) return next;
-  const queriedAtMs = previousQueriedAt ? Date.parse(previousQueriedAt) : Number.NaN;
-  if (Number.isFinite(queriedAtMs) && Date.now() - queriedAtMs >= REUSE_SIGNED_ICON_MAX_AGE_MS) {
-    return next;
-  }
-  const sameRevision =
-    previous.updatedAt === next.updatedAt &&
-    previous.market.releaseId === next.market.releaseId &&
-    previous.latestSubmission?.releaseId === next.latestSubmission?.releaseId;
-  return sameRevision ? { ...next, iconUrl: previous.iconUrl } : next;
+  if (!previous || !isSameContributionRevision(previous, next)) return next;
+  const reusableTopIcon =
+    previous.iconUrl && next.iconUrl && isContributionIconFresh(previous.iconUrl, previousQueriedAt)
+      ? previous.iconUrl
+      : next.iconUrl;
+  const nextSubContent = next.latestSubmission?.content;
+  const candidateSubIcon =
+    previous.latestSubmission?.content?.iconUrl ??
+    (nextSubContent?.iconUrl && nextSubContent.iconUrl === next.iconUrl ? previous.iconUrl : null);
+  const reusableSubIcon =
+    nextSubContent?.iconUrl &&
+    candidateSubIcon &&
+    isContributionIconFresh(candidateSubIcon, previousQueriedAt)
+      ? candidateSubIcon
+      : nextSubContent?.iconUrl;
+  const iconChanged = reusableTopIcon !== next.iconUrl;
+  const subIconChanged = Boolean(nextSubContent && reusableSubIcon !== nextSubContent.iconUrl);
+  if (!iconChanged && !subIconChanged) return next;
+  return {
+    ...next,
+    iconUrl: reusableTopIcon,
+    ...(subIconChanged && next.latestSubmission && nextSubContent
+      ? {
+          latestSubmission: {
+            ...next.latestSubmission,
+            content: { ...nextSubContent, iconUrl: reusableSubIcon ?? null },
+          },
+        }
+      : {}),
+  };
 }
 
 function mergeMyPluginPage(
   previous: MyPluginPageView | null,
   next: MyPluginPageView,
+  previousDetail?: MyPluginDetailView | null,
 ): MyPluginPageView {
-  if (!previous?.plugins.length) return next;
-  const byId = new Map(previous.plugins.map((item) => [item.pluginId, item]));
+  const byId = new Map((previous?.plugins ?? []).map((item) => [item.pluginId, item]));
+  if (!byId.size && !previousDetail?.plugin) return next;
   let reused = false;
   const plugins = next.plugins.map((item) => {
-    const merged = reuseContributionIconUrl(byId.get(item.pluginId), item, previous.queriedAt);
+    const previousItem = byId.get(item.pluginId);
+    const merged = isSameContributionRevision(previousItem, item)
+      ? reuseContributionIconUrl(previousItem, item, previous?.queriedAt)
+      : previousDetail?.plugin.pluginId === item.pluginId
+        ? reuseContributionIconUrl(previousDetail.plugin, item, previousDetail.queriedAt)
+        : item;
     if (merged !== item) reused = true;
     return merged;
   });
@@ -229,6 +287,8 @@ export function MyPluginsPage({
   const loading = ownerMatches && storedLoading;
   const publicListPage = useRef(page);
   publicListPage.current = page;
+  const latestDetail = useRef(detail);
+  latestDetail.current = detail;
   const publicListLoading = useRef(loading);
   publicListLoading.current = loading;
   const request = useRef(0);
@@ -401,7 +461,7 @@ export function MyPluginsPage({
                       all.findIndex((entry) => entry.pluginId === item.pluginId) === index,
                   ),
                 }
-              : mergeMyPluginPage(previous, result),
+              : mergeMyPluginPage(previous, result, latestDetail.current),
           );
         }
         lastRefresh.current = Date.now();

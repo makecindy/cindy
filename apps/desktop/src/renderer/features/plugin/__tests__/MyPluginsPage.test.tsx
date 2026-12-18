@@ -1810,7 +1810,14 @@ describe('installation state and published content', () => {
     });
     vi.mocked(api.detail).mockResolvedValue({
       ...detail,
-      plugin: { ...detail.plugin, iconUrl: detailIconUrl },
+      plugin: {
+        ...detail.plugin,
+        iconUrl: detailIconUrl,
+        latestSubmission: {
+          ...detail.plugin.latestSubmission!,
+          content: { ...detail.plugin.latestSubmission!.content!, iconUrl: detailIconUrl },
+        },
+      },
       queriedAt: freshAt,
     });
     const { container } = render(
@@ -1835,6 +1842,9 @@ describe('installation state and published content', () => {
     await waitForManagement();
     const detailImg = container.querySelector('.plugin-detail-identity-icon img');
     expect(detailImg?.getAttribute('src')).toBe(initialIconUrl);
+    const introSection = openVersionRecord(screen.getByRole('article', { name: '2.0.0' }), 'settings.ghosts.detail.readmeTitle');
+    const introImg = introSection.querySelector('img');
+    expect(introImg?.getAttribute('src')).toBe(initialIconUrl);
 
     fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
     await waitFor(() => expect(listCall).toBeGreaterThanOrEqual(2));
@@ -1842,5 +1852,109 @@ describe('installation state and published content', () => {
     const returnedImg = returnedRow.querySelector('img');
     expect(returnedImg?.getAttribute('src')).toBe(initialIconUrl);
     expect(returnedImg?.className).not.toContain('opacity-0');
+  });
+
+  it('reuses the newly loaded detail icon URL when returning to the list after a revision update', async () => {
+    const api = reader();
+    const v1IconUrl = 'https://oss.example.test/my-plugin-v1.png?sig=list-1';
+    const v2DetailIconUrl = 'https://oss.example.test/my-plugin-v2.png?sig=detail-2';
+    const v2ListIconUrl = 'https://oss.example.test/my-plugin-v2.png?sig=list-2';
+    const freshAt = new Date().toISOString();
+    const nextUpdatedAt = '2026-10-16T00:00:00.000Z';
+    let listCall = 0;
+    const v2Plugin = {
+      ...detail.plugin,
+      updatedAt: nextUpdatedAt,
+      latestSubmission: {
+        ...detail.plugin.latestSubmission!,
+        releaseId: 'newer-release',
+        version: '2.1.0',
+      },
+    };
+    vi.mocked(api.list).mockImplementation(async () => {
+      listCall += 1;
+      return {
+        plugins: [
+          listCall === 1
+            ? { ...detail.plugin, iconUrl: v1IconUrl }
+            : { ...v2Plugin, iconUrl: v2ListIconUrl },
+        ],
+        nextCursor: null,
+        queriedAt: freshAt,
+      };
+    });
+    vi.mocked(api.detail).mockResolvedValue({
+      ...detail,
+      plugin: { ...v2Plugin, iconUrl: v2DetailIconUrl },
+      queriedAt: freshAt,
+    });
+    render(
+      <MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+        <MyPluginsPage
+          reader={api}
+          localPlugins={[]}
+          installedPluginCount={0}
+          cache={{}}
+          onSubmitUpdate={vi.fn()}
+          onViewLocal={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const rowButton = await screen.findByRole('button', { name: /My Plugin/ });
+    fireEvent.load(rowButton.querySelector('img')!);
+    fireEvent.click(rowButton);
+    await waitForManagement();
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    await waitFor(() => expect(listCall).toBeGreaterThanOrEqual(2));
+    const returnedRow = await screen.findByRole('button', { name: /My Plugin/ });
+    expect(returnedRow.querySelector('img')?.getAttribute('src')).toBe(v2DetailIconUrl);
+  });
+
+  it('does not resurrect an expired list icon URL via a fresher detail queriedAt', async () => {
+    const api = reader();
+    const expiredIconUrl = 'https://oss.example.test/my-plugin-expired.png?sig=old';
+    const freshListIconUrl = 'https://oss.example.test/my-plugin-expired.png?sig=fresh';
+    const expiredAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    const recentAt = new Date(Date.now() - 60_000).toISOString();
+    let listCall = 0;
+    vi.mocked(api.list).mockImplementation(async () => {
+      listCall += 1;
+      return {
+        plugins: [
+          { ...detail.plugin, iconUrl: listCall === 1 ? expiredIconUrl : freshListIconUrl },
+        ],
+        nextCursor: null,
+        queriedAt: listCall === 1 ? expiredAt : new Date().toISOString(),
+      };
+    });
+    vi.mocked(api.detail).mockResolvedValue({
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl: expiredIconUrl },
+      queriedAt: recentAt,
+    });
+    render(
+      <MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+        <MyPluginsPage
+          reader={api}
+          localPlugins={[]}
+          installedPluginCount={0}
+          cache={{}}
+          onSubmitUpdate={vi.fn()}
+          onViewLocal={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const rowButton = await screen.findByRole('button', { name: /My Plugin/ });
+    fireEvent.load(rowButton.querySelector('img')!);
+    fireEvent.click(rowButton);
+    await waitForManagement();
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    await waitFor(() => expect(listCall).toBeGreaterThanOrEqual(2));
+    const returnedRow = await screen.findByRole('button', { name: /My Plugin/ });
+    expect(returnedRow.querySelector('img')?.getAttribute('src')).toBe(freshListIconUrl);
   });
 });
