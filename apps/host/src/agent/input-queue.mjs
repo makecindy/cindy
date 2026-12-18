@@ -283,6 +283,170 @@ export function createInputQueue(deps) {
         attachmentLog.warn('attachment settlement deferred', { sessionId: id, error: errorText(error) });
       }); });
     }
+    function isSnapshotEditRetryable(state) {
+      if (state.deleted || !isCurrent()) return false;
+      if (state.invalidatedEdit) return false;
+      if (writerAdmission && state.snapshotWriter) {
+        if (state.snapshotLease !== writerAdmission.current()) return false;
+        try { state.snapshotWriter(); } catch { return false; }
+      }
+      return true;
+    }
+    function collectProtectedRefs(state, remainingPending = state.pendingAttachmentEdits) {
+      const byClient = new Map();
+      const add = (clientId, refs) => {
+        if (!refs?.size) return;
+        let protectedRefs = byClient.get(clientId);
+        if (!protectedRefs) {
+          protectedRefs = new Set();
+          byClient.set(clientId, protectedRefs);
+        }
+        for (const ref of refs) protectedRefs.add(ref);
+      };
+      for (const entry of remainingPending) add(entry.clientId, entry.refs);
+      for (const entry of state.inFlightAttachmentEdits) add(entry.clientId, entry.refs);
+      return byClient;
+    }
+    async function reconcileProtectedSuperseded(id, state, clientIds) {
+      if (state.deleted) return;
+      const protectedByClient = collectProtectedRefs(state);
+      for (const clientId of clientIds) {
+        if (!state.protectedSupersededClients.has(clientId)) continue;
+        const protectedRefs = protectedByClient.get(clientId);
+        if (!protectedRefs?.size) state.protectedSupersededClients.delete(clientId);
+        try {
+          await attachmentOwnership.discardSuperseded(
+            id,
+            clientId,
+            protectedRefs?.size ? ref => protectedRefs.has(ref) : undefined,
+          );
+        } catch (error) {
+          attachmentLog.warn('attachment cleanup failed', { sessionId: id, clientId, error: errorText(error) });
+        }
+      }
+    }
+    function getQueueAttachmentReceipts(id, clientId) {
+      const state = states.get(id);
+      let pending = state?.activeEditReceiptLookup?.clientId === clientId
+        ? state.activeEditReceiptLookup
+        : null;
+      if (!pending && state?.pendingAttachmentEdits.length) {
+        for (let i = state.pendingAttachmentEdits.length - 1; i >= 0; i -= 1) {
+          if (state.pendingAttachmentEdits[i].clientId === clientId) {
+            pending = state.pendingAttachmentEdits[i];
+            break;
+          }
+        }
+      }
+      if (pending) {
+        return attachmentOwnership.getReceiptsForRefs(id, clientId, pending.refs, pending.ownerId);
+      }
+      return attachmentOwnership.getCurrentReceipts(id, clientId);
+    }
+    async function discardAttachmentEdits(id, state, edits) {
+      const affectedClients = new Set();
+      for (const entry of edits) {
+        affectedClients.add(entry.clientId);
+        if (!entry.ownerId) continue;
+        try { await attachmentOwnership.discardSpecific(id, entry.clientId, entry.ownerId); }
+        catch (error) {
+          attachmentLog.warn('attachment cleanup failed', { sessionId: id, clientId: entry.clientId, error: errorText(error) });
+        }
+      }
+      if (affectedClients.size) await reconcileProtectedSuperseded(id, state, affectedClients);
+    }
+    function discardPendingAttachmentEdits(id, state) {
+      if (!state.pendingAttachmentEdits.length) return Promise.resolve();
+      return discardAttachmentEdits(id, state, state.pendingAttachmentEdits.splice(0));
+    }
+    function pruneSupersededPendingEdits(id, state) {
+      if (state.pendingSnapshotWrites || !state.persistenceError || state.pendingAttachmentEdits.length < 2) {
+        return Promise.resolve();
+      }
+      const referencedByLater = collectProtectedRefs(state, []);
+      const seenClients = new Set();
+      const kept = [];
+      const superseded = [];
+      for (let i = state.pendingAttachmentEdits.length - 1; i >= 0; i -= 1) {
+        const entry = state.pendingAttachmentEdits[i];
+        let laterRefs = referencedByLater.get(entry.clientId);
+        if (!seenClients.has(entry.clientId)) {
+          seenClients.add(entry.clientId);
+          kept.push(entry);
+          if (!laterRefs) {
+            laterRefs = new Set();
+            referencedByLater.set(entry.clientId, laterRefs);
+          }
+          for (const ref of entry.refs) laterRefs.add(ref);
+          continue;
+        }
+        const stillReferenced = entry.ownerId && laterRefs?.size
+          ? attachmentOwnership.hasReferencedPart(id, entry.clientId, entry.ownerId, ref => laterRefs.has(ref))
+          : false;
+        if (stillReferenced) {
+          kept.push(entry);
+          for (const ref of entry.refs) laterRefs.add(ref);
+        } else {
+          superseded.push(entry);
+        }
+      }
+      if (!superseded.length) return Promise.resolve();
+      kept.reverse();
+      state.pendingAttachmentEdits = kept;
+      return discardAttachmentEdits(id, state, superseded);
+    }
+    async function settlePendingAttachmentEdits(id, state, upToSeq, committedSnapshot) {
+      const ready = [];
+      const remaining = [];
+      for (const entry of state.pendingAttachmentEdits) {
+        if (entry.seq <= upToSeq) ready.push(entry);
+        else remaining.push(entry);
+      }
+      if (!ready.length) return;
+      state.pendingAttachmentEdits = remaining;
+      const rows = Array.isArray(committedSnapshot) ? committedSnapshot : [];
+      const committedClientIds = new Set(rows.map(row => row?.clientId).filter(Boolean));
+      const protectedRefsByClient = collectProtectedRefs(state, remaining);
+      const clients = new Set();
+      const committedSurvivorByClient = new Map();
+      const obsolete = [];
+      for (const entry of ready) {
+        const present = entry.snapshotExcluded
+          ? coordinator.hasQueuedItemWhere(id, row => row.clientId === entry.clientId)
+          : committedClientIds.has(entry.clientId);
+        if (!present) {
+          if (entry.ownerId) obsolete.push(entry);
+          continue;
+        }
+        const survivor = attachmentOwnership.retainReferencedOwners(
+          id,
+          entry.clientId,
+          entry.ownerId,
+          ref => entry.refs.has(ref),
+        );
+        if (survivor) attachmentOwnership.activateCurrentOwner(id, entry.clientId, survivor);
+        else attachmentOwnership.restoreCurrentOwner(id, entry.clientId, null);
+        committedSurvivorByClient.set(entry.clientId, survivor);
+        clients.add(entry.clientId);
+      }
+      await discardAttachmentEdits(id, state, obsolete);
+      for (const clientId of clients) {
+        const protectedRefs = protectedRefsByClient.get(clientId);
+        if (protectedRefs?.size) state.protectedSupersededClients.add(clientId);
+        else state.protectedSupersededClients.delete(clientId);
+        try {
+          await attachmentOwnership.discardSuperseded(
+            id,
+            clientId,
+            protectedRefs?.size ? ref => protectedRefs.has(ref) : undefined,
+          );
+          const committedOwnerId = committedSurvivorByClient.get(clientId);
+          if (committedOwnerId) await attachmentOwnership.markDurable(id, clientId, committedOwnerId);
+        } catch (error) {
+          attachmentLog.warn('attachment settlement failed', { sessionId: id, clientId, error: errorText(error) });
+        }
+      }
+    }
     async function prepareAttachments(id, item, admission, sshEdit, assertWrite = undefined) {
       const check = () => {
         assertWrite?.();
@@ -371,7 +535,9 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null,
+        writeSeq: 0, committedWriteSeq: 0, pendingAttachmentEdits: [], inFlightAttachmentEdits: new Set(),
+        protectedSupersededClients: new Set(), activeEditReceiptLookup: null });
       return states.get(id);
     }
     function assertTaskNotBeingRemoved(id) {
@@ -425,6 +591,7 @@ export function createInputQueue(deps) {
       } : snapshotWriter;
       if (requestWriter) state.pendingRequestWrites = (state.pendingRequestWrites ?? 0) + 1;
       state.pendingSnapshotWrites = (state.pendingSnapshotWrites ?? 0) + 1;
+      const seq = ++state.writeSeq;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
@@ -449,6 +616,12 @@ export function createInputQueue(deps) {
         catch (error) {
           if (!verifyEditCommit || !await verifyEditCommit()) throw error;
           await write();
+        }
+        if (!state.deleted) {
+          state.committedWriteSeq = Math.max(state.committedWriteSeq, seq);
+          if (state.pendingAttachmentEdits.length > 0) {
+            await settlePendingAttachmentEdits(id, state, seq, snapshot);
+          }
         }
       });
       if (requestWriter) void writing.then(() => state.pendingRequestWrites--, () => state.pendingRequestWrites--);
@@ -663,6 +836,8 @@ export function createInputQueue(deps) {
       mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      getQueueAttachmentReceipts,
+      onAttachmentSettledOrFailed: (id, clientId) => { states.get(id)?.protectedSupersededClients.delete(clientId); },
       restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
@@ -1983,6 +2158,7 @@ export function createInputQueue(deps) {
                 throw new Error('Queue recovery superseded');
               }
             };
+            let discardedEdits = [];
             await coordinator.reloadCommittedQueue(id, check, snapshot => {
               forgetDocumentLocks(id);
               state.snapshot = Array.isArray(snapshot) ? snapshot : snapshot.items;
@@ -1991,8 +2167,11 @@ export function createInputQueue(deps) {
               state.invalidatedEdit = false;
               state.snapshotWriter = checkWriter;
               state.snapshotLease = lease;
+              state.committedWriteSeq = state.writeSeq;
+              discardedEdits = state.pendingAttachmentEdits.splice(0);
               state.writing = Promise.resolve();
             });
+            await discardAttachmentEdits(id, state, discardedEdits);
           } else if (state.persistenceError) {
             checkWriter?.();
             await persist(id, state.snapshot, state.orcaReportsStopped, state.queuePausedByUser);
@@ -2221,84 +2400,142 @@ export function createInputQueue(deps) {
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
-        return command(id, async (state, admission) => {
-          const assertBoundary = () => {
-            checkWriter?.();
-            coordinator.assertQueueEditHost(expectedHost);
-            assertEditBoundary(id, boundary);
-            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
-          };
-          const assertEditAdmitted = request
-            ? () => assertLocalQueueEditAdmitted(id, assertBoundary)
-            : assertBoundary;
-          await awaitPreviousWriterSnapshot(id, state, admission);
-          assertEditAdmitted();
-          let stored;
-          if (request) {
-            stored = await prepareLocalQueueEdit(id, deps.readSession, assertBoundary);
-          }
-          const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
-          if (!old) return api.projection(id);
-          if (!request) {
-            stored = await deps.readSession(id);
-            assertEditAdmitted();
-          }
-          const edited = { ...old, ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
-          const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
-          if (remoteHostId) assertSshInputFields(edited);
-          const composed = composeInput(edited, stored);
-          const prepared = await prepareAttachments(
-            id,
-            composed,
-            admission,
-            remoteHostId ? { old, remoteHostId } : undefined,
-            request ? assertEditAdmitted : checkWriter,
-          );
-          let accepted = false;
-          let pausedBeforeWrite;
+        const inFlightEdit = { clientId, refs: new Set(attachments?.collectRefs(item) ?? []) };
+        let inFlightState = null;
+        if (inFlightEdit.refs.size) {
+          inFlightState = stateFor(id);
+          inFlightState.inFlightAttachmentEdits.add(inFlightEdit);
+        }
+        return (async () => {
           try {
-            await awaitPreviousWriterSnapshot(id, state, admission, request ? assertEditAdmitted : undefined);
-            assertEditAdmitted();
-            pausedBeforeWrite = pauseForWrite(id);
-            const edit = () => coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
-              const stamped = remote
-                ? stampTrustedDeviceLinkQueuedOrigin(
-                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
-                    true,
-                    source,
-                  )
-                : updated;
-              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
-              if (rebind) {
-                const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
-                  if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
-                    throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
-                  }
-                  await rebind();
-                }, rebind));
+            return await command(id, async (state, admission) => {
+              if (inFlightState && inFlightState !== state) {
+                inFlightState.inFlightAttachmentEdits.delete(inFlightEdit);
+                inFlightState = state;
+                state.inFlightAttachmentEdits.add(inFlightEdit);
               }
-              return stamped;
-            }, item.attachmentEditApproval);
-            const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
-            await flushed(id);
-            accepted = result.updated;
-            if (accepted) {
-              const refs = attachments?.collectRefs(prepared.item) ?? new Set();
-              const survivor = attachmentOwnership.retainReferencedOwners(id, clientId, prepared.ownerId, ref => refs.has(ref));
-              if (survivor) attachmentOwnership.activateCurrentOwner(id, clientId, survivor);
-              else attachmentOwnership.restoreCurrentOwner(id, clientId, null);
-              afterSnapshot(id, () => attachmentOwnership.discardSuperseded(id, clientId));
-            }
-            await attachmentOwnership.markDurable(id, clientId);
-            return api.projection(id);
+              const assertBoundary = () => {
+                checkWriter?.();
+                coordinator.assertQueueEditHost(expectedHost);
+                assertEditBoundary(id, boundary);
+                if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+              };
+              const assertEditAdmitted = request
+                ? () => assertLocalQueueEditAdmitted(id, assertBoundary)
+                : assertBoundary;
+              await awaitPreviousWriterSnapshot(id, state, admission);
+              assertEditAdmitted();
+              let stored;
+              if (request) {
+                stored = await prepareLocalQueueEdit(id, deps.readSession, assertBoundary);
+              }
+              const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
+              if (!old) return api.projection(id);
+              if (!request) {
+                stored = await deps.readSession(id);
+                assertEditAdmitted();
+              }
+              const edited = { ...old, ...item, clientId,
+                persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+              const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
+              if (remoteHostId) assertSshInputFields(edited);
+              const composed = composeInput(edited, stored);
+              for (const ref of attachments?.collectRefs(composed) ?? []) inFlightEdit.refs.add(ref);
+              if (!inFlightState && inFlightEdit.refs.size) {
+                inFlightState = state;
+                state.inFlightAttachmentEdits.add(inFlightEdit);
+              }
+              const prepared = await prepareAttachments(
+                id,
+                composed,
+                admission,
+                remoteHostId ? { old, remoteHostId } : undefined,
+                request ? assertEditAdmitted : checkWriter,
+              );
+              let accepted = false;
+              let deferredToSnapshot = false;
+              let pausedBeforeWrite;
+              try {
+                await awaitPreviousWriterSnapshot(id, state, admission, request ? assertEditAdmitted : undefined);
+                assertEditAdmitted();
+                pausedBeforeWrite = pauseForWrite(id);
+                const edit = () => coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
+                  const stamped = remote
+                    ? stampTrustedDeviceLinkQueuedOrigin(
+                        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                        true,
+                        source,
+                      )
+                    : updated;
+                  const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
+                  if (rebind) {
+                    const generation = coordinator.getGeneration(id);
+                    bindTaskActionInput(id, stamped, preserveLocalTaskActionDeliveryGuard(async () => {
+                      if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
+                        throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+                      }
+                      await rebind();
+                    }, rebind));
+                  }
+                  return stamped;
+                }, item.attachmentEditApproval);
+                const editRefs = attachments?.collectRefs(prepared.item) ?? new Set();
+                state.activeEditReceiptLookup = { clientId, ownerId: prepared.ownerId, refs: editRefs };
+                let result;
+                try {
+                  result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+                } finally {
+                  state.activeEditReceiptLookup = null;
+                }
+                accepted = result.updated;
+                let targetSeq = 0;
+                if (accepted) {
+                  const snapshotExcluded = !Array.isArray(state.snapshot) || !state.snapshot.some(row => row?.clientId === clientId);
+                  targetSeq = state.writeSeq;
+                  state.pendingAttachmentEdits.push({ seq: targetSeq, clientId, ownerId: prepared.ownerId, refs: editRefs, snapshotExcluded });
+                  deferredToSnapshot = true;
+                  if (inFlightState) {
+                    inFlightState.inFlightAttachmentEdits.delete(inFlightEdit);
+                    inFlightState = null;
+                  }
+                } else if (prepared.ownerId) {
+                  const ownerId = prepared.ownerId;
+                  prepared.ownerId = null;
+                  await attachmentOwnership.discardSpecific(id, clientId, ownerId);
+                }
+                await flushed(id);
+                if (deferredToSnapshot) {
+                  if (state.deleted) {
+                    await discardPendingAttachmentEdits(id, state);
+                  } else if (!state.persistenceError && state.pendingAttachmentEdits.length > 0 && state.committedWriteSeq >= targetSeq) {
+                    await settlePendingAttachmentEdits(id, state, state.committedWriteSeq, state.snapshot);
+                  }
+                }
+                return api.projection(id);
+              } finally {
+                if (deferredToSnapshot && isSnapshotEditRetryable(state)) {
+                  await pruneSupersededPendingEdits(id, state);
+                }
+                if (pausedBeforeWrite !== undefined)
+                  releaseWritePause(id, pausedBeforeWrite, { resume: !stateFor(id).persistenceError });
+                if (deferredToSnapshot) {
+                  if (!isSnapshotEditRetryable(state)) await discardPendingAttachmentEdits(id, state);
+                } else if (!accepted && prepared.ownerId) {
+                  await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
+                }
+              }
+            });
           } finally {
-            if (pausedBeforeWrite !== undefined)
-              releaseWritePause(id, pausedBeforeWrite, { resume: !stateFor(id).persistenceError });
-            if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
+            if (inFlightState) {
+              const releasedState = inFlightState;
+              inFlightState = null;
+              releasedState.inFlightAttachmentEdits.delete(inFlightEdit);
+              if (states.get(id) === releasedState) {
+                await reconcileProtectedSuperseded(id, releasedState, [clientId]);
+              }
+            }
           }
-        });
+        })();
       },
       acquirePendingEdit(id, clientId, holder, expected) {
         if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
@@ -2536,7 +2773,9 @@ export function createInputQueue(deps) {
           state.persistenceError = null;
           coordinator.clearSession(id);
           coordinator.onSessionClosed(id);
-          const close = executor.close(id, undefined, { deleted: true }).then(() => attachments?.closeSession(id));
+          const close = executor.close(id, undefined, { deleted: true })
+            .then(() => discardPendingAttachmentEdits(id, state))
+            .then(() => attachments?.closeSession(id));
           await Promise.all([close, state.commands.catch(() => {}), flushed(id)]);
           return;
         }
@@ -2544,8 +2783,12 @@ export function createInputQueue(deps) {
         coordinator.clearSession(id);
         coordinator.onSessionClosed(id);
         await executor.close(id);
-        await attachments?.closeSession(id);
-        await flushed(id);
+        try {
+          await flushed(id);
+        } finally {
+          await discardPendingAttachmentEdits(id, state);
+          await attachments?.closeSession(id);
+        }
       },
       startIdleRelease: () => { if (!closing) idleRelease?.start(); },
       holdKnownTasks() {
@@ -2642,6 +2885,7 @@ export function createInputQueue(deps) {
         const settled = await Promise.allSettled([...states].map(async ([id, state]) => {
           if (state.deleted) {
             await executor.close(id, undefined, { deleted: true });
+            await discardPendingAttachmentEdits(id, state);
             await attachments?.closeSession(id);
             return;
           }
@@ -2651,10 +2895,14 @@ export function createInputQueue(deps) {
             coordinator.onSessionClosed(id);
             try {
               await executor.close(id, retry, { canRetryUndispatchedMarker: canRetryPersistence });
-              await attachments?.closeSession(id);
             }
             finally {
-              await flushed(id);
+              try {
+                await flushed(id);
+              } finally {
+                await discardPendingAttachmentEdits(id, state);
+                await attachments?.closeSession(id);
+              }
               assertCurrent();
             }
           }

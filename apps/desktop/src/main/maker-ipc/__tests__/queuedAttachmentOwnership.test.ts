@@ -329,4 +329,77 @@ describe('QueuedAttachmentOwnershipRegistry', () => {
     await registry.discardClient('session-1', 'client-1');
     expect(acceptedCleanup).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps protected superseded parts until protection is released without merging them into current owner', async () => {
+    const keepA = vi.fn(async () => {});
+    const dropX = vi.fn(async () => {});
+    const keepB = vi.fn(async () => {});
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const ownerA = registry.register('session-1', 'client-1', undefined, {
+      parts: [
+        { refs: ['cindy-media://blobs/a.png'], cleanup: keepA },
+        { refs: ['cindy-media://blobs/x.png'], cleanup: dropX },
+      ],
+    });
+    registry.activateCurrentOwner('session-1', 'client-1', ownerA!);
+    const ownerB = registry.register('session-1', 'client-1', undefined, {
+      parts: [{ refs: ['cindy-media://blobs/b.png'], cleanup: keepB }],
+    });
+    const survivor = registry.retainReferencedOwners('session-1', 'client-1', ownerB, (ref) =>
+      ref === 'cindy-media://blobs/b.png',
+    );
+    registry.activateCurrentOwner('session-1', 'client-1', survivor!);
+
+    await registry.discardSuperseded('session-1', 'client-1', (ref) =>
+      ref === 'cindy-media://blobs/a.png',
+    );
+    expect(dropX).toHaveBeenCalledTimes(1);
+    expect(keepA).not.toHaveBeenCalled();
+    expect(keepB).not.toHaveBeenCalled();
+
+    await registry.discardSuperseded('session-1', 'client-1');
+    expect(keepA).toHaveBeenCalledTimes(1);
+    expect(keepB).not.toHaveBeenCalled();
+
+    await registry.settleDurable('session-1', 'client-1');
+    expect(keepB).not.toHaveBeenCalled();
+  });
+
+  it('resolves receipts for pending replacement and reused refs without switching current owner', () => {
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const ownerA = registry.register('session-1', 'client-1', undefined, {
+      parts: [{
+        refs: ['cindy-media://blobs/a.png'],
+        cleanup: vi.fn(),
+        receipt: { kind: 'media', url: 'cindy-media://blobs/a.png', refId: 'ref-a' },
+      }],
+    });
+    registry.activateCurrentOwner('session-1', 'client-1', ownerA!);
+    const ownerB = registry.register('session-1', 'client-1', undefined, {
+      parts: [{
+        refs: ['cindy-media://blobs/b.png'],
+        cleanup: vi.fn(),
+        receipt: { kind: 'cache', url: 'cindy-media://blobs/b.png' },
+      }],
+    });
+
+    expect(registry.getReceiptsForRefs(
+      'session-1',
+      'client-1',
+      new Set(['cindy-media://blobs/b.png']),
+      ownerB,
+    )).toEqual([{ kind: 'cache', url: 'cindy-media://blobs/b.png' }]);
+
+    expect(registry.getReceiptsForRefs(
+      'session-1',
+      'client-1',
+      new Set(['cindy-media://blobs/a.png', 'cindy-media://blobs/b.png']),
+      ownerB,
+    )).toEqual([
+      { kind: 'cache', url: 'cindy-media://blobs/b.png' },
+      { kind: 'media', url: 'cindy-media://blobs/a.png', refId: 'ref-a' },
+    ]);
+
+    expect(registry.getCurrentOwnerId('session-1', 'client-1')).toBe(ownerA);
+  });
 });
