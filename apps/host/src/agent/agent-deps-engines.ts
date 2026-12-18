@@ -18,6 +18,7 @@ export const PORTS_ONLY_CODEX_READS = {
   getOutboundPathFact: undefined,
   getRemoteCodexTransport: undefined,
   isCodexAccountProvider: undefined,
+  isCurrentCodexImport: undefined,
   isolateCodexAccountSessions: undefined,
   needsCodexFastCatalog: undefined,
   onCodexLocalModelsListed: undefined,

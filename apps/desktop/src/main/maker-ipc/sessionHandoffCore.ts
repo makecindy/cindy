@@ -119,6 +119,7 @@ export async function attemptHandoffSteer(params: {
 }
 
 export interface SessionHandoffSendParams {
+  handoffFirstInput?: true;
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
