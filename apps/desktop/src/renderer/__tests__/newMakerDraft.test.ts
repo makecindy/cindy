@@ -2484,6 +2484,7 @@ describe('Bot default model write-through', () => {
       expectedRoute: expectedLocalCodex,
       route: remoteClaude,
       deviceName: 'Studio Mac',
+      expiresAt: Date.now() + 5000,
     })).toBe(true);
     expect(store.getDraft().vendor).toBe('cc');
     expect(store.getDraft().localBuiltinVendor).toBe('codex');
