@@ -56,7 +56,9 @@ import {
 } from '../im/telegram/groupWindow.js';
 import {
   encodeImTargetId,
+  DINGTALK_OFFICIAL_FORMATTING,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   type ImOutboundAdapter,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
@@ -177,6 +179,27 @@ function assertPersonalWecomTarget(target: ParsedImTargetId): void {
   if (target.kind === 'dm' && wecomIm.getOwnerUserId().trim() !== target.chatId) {
     throw new Error('PERMISSION_DENIED');
   }
+}
+
+function assertPersonalDingtalkTarget(target: ParsedImTargetId): void {
+  if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+    throw new Error('BOT_NOT_CONNECTED');
+  }
+  if (target.kind === 'dm' && dingtalkIm.getOwnerUserId().trim() !== target.chatId) {
+    throw new Error('PERMISSION_DENIED');
+  }
+}
+
+function personalDingtalkLane(target: ParsedImTargetId): { ok: true; lane: string } | { ok: false; errorCode: 'BOT_NOT_CONNECTED' | 'PERMISSION_DENIED'; error: string } {
+  if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+    return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal DingTalk bot is not connected or identity changed.' };
+  }
+  if (target.kind !== 'dm') return { ok: true, lane: encodeDingTalkLaneUserId(target.chatId) };
+  const ownerId = dingtalkIm.getOwnerUserId().trim();
+  if (!ownerId || target.chatId !== ownerId) {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal DingTalk bot can only DM its configured owner.' };
+  }
+  return { ok: true, lane: ownerId };
 }
 
 function matchesQuery(entry: ImOutboundTargetEntry, query: string | undefined): boolean {
@@ -370,7 +393,7 @@ function personalWecomCapabilities(kind: 'dm' | 'group'): ImOutboundTargetCapabi
 function personalDingtalkCapabilities(kind: 'dm' | 'group'): ImOutboundTargetCapabilities {
   return {
     sendText: true,
-    sendFile: false,
+    sendFile: true,
     editMessage: false,
     deleteMessage: false,
     replyMessage: false,
@@ -884,7 +907,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       transport: 'personal',
       available: true,
       formatting: IM_CHANNEL_FORMATTING.dingtalk,
-      note: 'Personal DingTalk currently supports plain text messages only (and local group cache reads).',
+      note: 'Personal DingTalk sends Markdown messages and files (images, videos and other attachments up to 20 MB); sent messages cannot be edited, and group history comes from the local cache.',
     });
   }
 
@@ -926,25 +949,27 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     explicitFilter: boolean,
   ): Promise<void> {
     const bridge = getImOutboundBridge();
-    if (!bridge) {
+    const avail = bridge?.availability()[provider];
+    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload);
+    if (!bridge || !avail) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting });
       }
       return;
     }
-    const avail = bridge.availability()[provider];
+
     if (!avail.enabled) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting });
       }
       return;
     }
     if (!avail.connected) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting });
       return;
     }
     if (!avail.bound) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting });
       return;
     }
     if (!avail.serverSupportsOutbound) {
@@ -953,7 +978,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         transport: 'official',
         available: false,
         reason: 'server_too_old',
-        formatting: IM_CHANNEL_FORMATTING[provider],
+        formatting,
         note: `Official ${provider} server does not yet advertise im-outbound-v1.`,
       });
       return;
@@ -986,7 +1011,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     const note = [...notes].join(' ');
     if (!succeeded) {
       channels.push({ channel: provider, transport: 'official', available: false, reason: unavailableReason,
-        formatting: IM_CHANNEL_FORMATTING[provider], ...(note ? { note } : {}) });
+        formatting, ...(note ? { note } : {}) });
       return;
     }
 
@@ -1059,7 +1084,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       channel: provider,
       transport: 'official',
       available: true,
-      formatting: IM_CHANNEL_FORMATTING[provider],
+      formatting,
       ...(incomplete ? { incomplete: true } : {}),
       ...(note
         ? { note }
@@ -1079,6 +1104,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       reason: 'unsupported',
       formatting: IM_CHANNEL_FORMATTING.wecom,
       note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
+    });
+  }
+
+  function listOfficialDingtalk(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = getImOutboundBridge()?.availability().dingtalk;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'dingtalk',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: DINGTALK_OFFICIAL_FORMATTING,
+      note: 'The official DingTalk organization bot does not support proactive outbound messages yet; replies to the current DingTalk conversation are delivered automatically as a streaming card, and files from the reply are sent as attachments. Ordinary messages cannot be edited, and group chats only reach the bot when it is @-mentioned.',
     });
   }
 
@@ -1303,29 +1341,17 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           case 'dingtalk': {
-            if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
-              return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal DingTalk bot is not connected or identity changed.' };
-            }
-            const ownerId = dingtalkIm.getOwnerUserId().trim();
-            let lane: string;
-            if (target.kind === 'dm') {
-              if (!ownerId || target.chatId !== ownerId) {
-                return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal DingTalk bot can only DM its configured owner.' };
-              }
-              lane = ownerId;
-            } else {
-              lane = encodeDingTalkLaneUserId(target.chatId);
-            }
+            const resolvedLane = personalDingtalkLane(target);
+            if (!resolvedLane.ok) return resolvedLane;
+            const { lane } = resolvedLane;
             const assertDelivery = () => {
               assertCurrent();
-              if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
-                throw new Error('BOT_NOT_CONNECTED');
-              }
-              if (target.kind === 'dm' && dingtalkIm.getOwnerUserId().trim() !== target.chatId) {
-                throw new Error('PERMISSION_DENIED');
-              }
+              assertPersonalDingtalkTarget(target);
             };
-            const sent = await dingtalkIm.sendText(lane, params.text, { assertCurrent: assertDelivery });
+            const sent =
+              params.format === 'plain'
+                ? await dingtalkIm.sendText(lane, params.text, { assertCurrent: assertDelivery })
+                : await dingtalkIm.sendMarkdownText(lane, params.text, { assertCurrent: assertDelivery });
             assertCurrent();
             return {
               ok: true,
@@ -1334,7 +1360,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               target_id: targetId,
               channel: 'dingtalk',
               transport: 'personal',
-              renderedMode: 'plain_text',
+              renderedMode: params.format === 'plain' ? 'plain_text' : 'markdown',
             };
           }
           case 'wechat': {
@@ -1407,25 +1433,21 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
+            const kind = params.asDocument ? 'document'
+              : params.mimeType === 'video/mp4' ? 'video'
+              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               resolved.assertTargetCurrent,
-              async (tempPath) => {
-                if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
-                  return telegramIm.sendMedia(resolved.lane, {
-                    kind: usePhoto ? 'photo' : 'document',
-                    absPath: tempPath,
-                    ...(params.caption ? { caption: params.caption } : {}),
-                    ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
-                    ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
-                  });
-                }
-                const res = await telegramIm.sendFile(resolved.lane, tempPath, params.fileName);
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
-                return { messageId: res.messageId ?? 'sent' };
-              },
+              (tempPath) => telegramIm.sendMedia(resolved.lane, {
+                assertCurrent: resolved.assertTargetCurrent,
+                kind,
+                absPath: tempPath,
+                ...(params.caption ? { caption: params.caption } : {}),
+                ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
+                ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
+              }),
             );
             assertCurrent();
             return {
@@ -1574,12 +1596,55 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               ...(warning ? { warning } : {}),
             };
           }
-          case 'dingtalk':
-            return {
-              ok: false,
-              errorCode: 'UNSUPPORTED',
-              error: 'Personal DingTalk bot currently supports text messages only.',
+          case 'dingtalk': {
+            const resolvedLane = personalDingtalkLane(target);
+            if (!resolvedLane.ok) return resolvedLane;
+            const { lane } = resolvedLane;
+            const assertDelivery = () => {
+              assertCurrent();
+              assertPersonalDingtalkTarget(target);
             };
+            const sent = await withTempFile(
+              params.bytes,
+              params.fileName,
+              assertDelivery,
+              async (tempPath) => {
+                const res = await dingtalkIm.sendFile(lane, tempPath, params.fileName, {
+                  deliveryCurrent: () => {
+                    assertDelivery();
+                    return true;
+                  },
+                });
+                if (!res.ok) {
+                  assertDelivery();
+                  throw new Error(res.reason ?? 'SEND_FAIL');
+                }
+                return res;
+              },
+            );
+            let captionDelivered: boolean | undefined;
+            let warning: string | undefined;
+            if (params.caption) {
+              try {
+                await dingtalkIm.sendMarkdownText(lane, params.caption, { assertCurrent: assertDelivery });
+                captionDelivered = true;
+              } catch {
+                captionDelivered = false;
+                warning = 'File was delivered, but the follow-up caption failed to send.';
+              }
+            }
+            assertCurrent();
+            return {
+              ok: true,
+              deliveryState: 'sent',
+              messageId: sent.messageId ?? 'sent',
+              target_id: targetId,
+              channel: 'dingtalk',
+              transport: 'personal',
+              ...(captionDelivered !== undefined ? { captionDelivered } : {}),
+              ...(warning ? { warning } : {}),
+            };
+          }
           case 'wechat': {
             const assertDelivery = () => {
               assertCurrent();
@@ -2339,6 +2404,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         jobs.push(listOfficialProvider(provider, targets, channels, filter, explicitFilter));
       }
       if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
+      if (shouldInclude('dingtalk', 'official', filter)) listOfficialDingtalk(channels, explicitFilter);
       if (shouldInclude('slack', 'official', filter)) {
         jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
       }
@@ -2392,7 +2458,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (target.channel === 'slack') {
           const targetId = encodeImTargetId(target);
           const cacheKey = `official:slack:${target.scopeId}:send_file:${params.idempotencyKey}`;
-          const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+          const bytesHash = params.slackStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
           const fingerprint = hashPayload({
             targetId,
             fileName: params.fileName,
@@ -2420,7 +2486,9 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
             fileName: params.fileName,
             mimeType: params.mimeType,
-            dataBase64: params.bytes.toString('base64'),
+            ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
+              ? { attachmentBytes: params.bytes, checkUpload: assertCurrent }
+              : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
           },

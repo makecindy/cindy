@@ -1442,12 +1442,25 @@ const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
   'maker:auxiliary-model-settings:test': [{ models: [first] }],
   'maker:claude-oauth:status': [],
 });
+const signedProviderCalls = [
+  'maker:provider:import:file', 'maker:provider:import:confirm',
+  'maker:provider:oauth:login', 'maker:provider:oauth:cancel', 'maker:provider:oauth:logout',
+];
+
+test('the two families partition into seven regular calls and five signed window calls', () => {
+  const status = 'maker:claude-oauth:status';
+  const channels = (name: 'maker-auxiliary-models' | 'maker-provider-auth') =>
+    HOST_IPC_FAMILIES[name].map(entry => entry.channel).sort();
+  assert.deepEqual(channels('maker-auxiliary-models'), Object.keys(sevenCalls(null)).filter(key => key !== status).sort());
+  assert.deepEqual(channels('maker-provider-auth'), [status, ...signedProviderCalls].sort());
+});
+
 for (const boundary of ['owner generation', 'owner switch'] as const) {
   test(`all seven contracts refuse a reply overtaken by an ${boundary} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const h = await createHarness(t);
     const [first] = await h.pins();
     const calls = sevenCalls(first);
-    assert.deepEqual(Object.keys(calls).sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
+    assert.deepEqual([...Object.keys(calls), ...signedProviderCalls].sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
     let owner = OWNER;
     for (const [channel, args] of Object.entries(calls)) {
       await h.invoke(channel, ...args);

@@ -42,7 +42,7 @@ async function fixture(context: TestContext) {
     t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
     return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   }
-  const state = { hidden: true, revision: 3, supports: true, status: 200, pages: 0, refresh: 0, notifications: 0,
+  const state = { hidden: true, revision: 3, staleRoom: false, supports: true, status: 200, pages: 0, refresh: 0, notifications: 0,
     browserOrigin: false, lostUpstream: false, missingRevision: false, windowEpoch: 0, holdEpoch: 0, held: false, oldHost: false, badPage: false };
   const posts: { expectedRevision: number; operationId: string; hidden: boolean }[] = [];
   const hooks = { page: async () => {}, beforePost: async () => {}, afterCommit: () => {},
@@ -64,7 +64,8 @@ async function fixture(context: TestContext) {
       if (!url.searchParams.has('after')) return send(Array.from({ length: 100 }, (_, n) => ({
         ...room, id: id(n + 1), ...(n % 3 === 0 ? { kind: 'direct' } : n % 3 === 1 ? { archived: true } : { state: 'left' }),
       })));
-      return send([{ ...room, id: state.badPage ? id(100) : target, list_hidden: state.hidden, list_revision: state.revision }]);
+      return send([{ ...room, id: state.badPage ? id(100) : target,
+        list_hidden: state.staleRoom ? false : state.hidden, list_revision: state.staleRoom ? 2 : state.revision }]);
     }
     if (url.pathname === '/v1/conversations/' + target + '/list-state' && req.method === 'POST') {
       const bytes = [];
@@ -126,6 +127,16 @@ async function fixture(context: TestContext) {
     restore: (revision = 3, signal?: AbortSignal) => client.invoke(channel, [{ type: 'restore', id: target, revision }],
       signal ? { signal } : undefined) };
 }
+
+test('a cold hidden-group list honors a more recent personal hide than the joined room page', async t => {
+  const h = await fixture(t);
+  h.state.staleRoom = true;
+  assert.deepEqual(await h.list(), { ok: true, groups: [{ id: target, name: 'Room', revision: 3 }] });
+  assert.equal(h.posts.length, 0);
+  assert.deepEqual(await h.restore(), { ok: true, groups: [] });
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts[0].expectedRevision, 3);
+});
 
 test('local hidden groups use raw account capabilities and restore the displayed revision once', async t => {
   const h = await fixture(t);

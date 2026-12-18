@@ -545,6 +545,39 @@ describe('setDetached', () => {
     expect(h.sendTargets[handoffIndex]).toBe(win.webContents.id);
   });
 
+  it('hands a mixed plugin’s two entries across detach and merge once each without moving the task', () => {
+    const h = makeHarness();
+    h.controller.setContext(ctx);
+    const instanceId = 'acme-ui-showcase';
+    const handoff = {
+      snapshots: [{
+        sessionId: ctx.sessionId,
+        tabs: [
+          { id: 'legacy', kind: 'plugin-view', state: { instanceId, view: 'panel' } },
+          { id: 'resource', kind: 'plugin-task', state: { instanceId, resourceViewId: 'board', resourceInput: { draft: 's1' } } },
+        ],
+        activeTabId: 'resource',
+        persistable: false,
+      }],
+    };
+    h.controller.setDetached(true, handoff);
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    win.emitWindowEvent('minimize');
+    h.controller.open();
+    const handoffs = () => h.sends.flatMap((entry, index) => entry.channel === 'handoff-channel'
+      ? [{ recipient: h.sendTargets[index], payload: entry.payload }]
+      : []);
+    expect(handoffs()).toEqual([{ recipient: win.webContents.id, payload: handoff }]);
+
+    h.controller.setDetached(false, handoff);
+    expect(handoffs()).toEqual([
+      { recipient: win.webContents.id, payload: handoff },
+      { recipient: h.mainWin.webContents.id, payload: handoff },
+    ]);
+    expect(win.destroy).toHaveBeenCalledOnce();
+  });
+
   it('true: drops a queued snapshot if the main context changes before renderer ready', () => {
     const h = makeHarness();
     h.controller.setContext(ctx);
@@ -1081,6 +1114,31 @@ describe('setContext / routeCommand', () => {
   function terminalRequest(sessionId = 's1', allowOpen = true) {
     return { command: { type: 'open-terminal' as const, sessionId }, allowOpen };
   }
+
+  it.each([true, false])('routes a remote preview only while its task is current (task stays: %s)', async (taskStays) => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    const command = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: {
+        instanceId: 'preview', remoteCard: 'relay' as const, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      },
+    };
+    const pending = h.controller.routeCommand({ command, allowOpen: true, userInitiated: false });
+    if (!taskStays) h.controller.setContext({ ...ctx, sessionId: 's2' });
+    markReady(h.controller, h.windows[0]);
+    await expect(pending).resolves.toBe(taskStays ? 'routed' : 'stale-context');
+
+    if (!taskStays) h.controller.setContext(ctx);
+    const payloads = h.sends.filter((entry) => entry.channel === 'cmd-channel').map((entry) => entry.payload);
+    expect(payloads).toEqual(taskStays ? [command] : []);
+    if (taskStays) {
+      expect(h.sends.slice(-2)).toEqual([
+        { channel: 'ctx-channel', payload: ctx },
+        { channel: 'cmd-channel', payload: command },
+      ]);
+    }
+  });
 
   it('keeps live context out of a hidden prewarm and exposes it after opening', () => {
     const h = makeHarness();

@@ -142,7 +142,7 @@ const bundle = await build({
       export { AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES, LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent, truncateTextToVisualLines } from './apps/mobile/src/session/userMessageCollapse.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
       export { projectWorkActivities } from './packages/maker-shared/src/workActivityProjection.ts';
-      export { buildMessageToolResultPairing, parseMessageToolUse } from './packages/maker-shared/src/messageNormalize.ts';
+      export { buildMessageToolResultPairing, isAgentTaskToolCall, parseMessageToolUse } from './packages/maker-shared/src/messageNormalize.ts';
       export { formatPayloadToolUseSummary } from './packages/maker-shared/src/payloadSummary.ts';
       export { describeToolUse } from './packages/maker-shared/src/toolUseDescriptor.ts';
       export { isToolResultFailureLike } from './packages/maker-shared/src/messagePresentation.ts';
