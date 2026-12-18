@@ -24556,6 +24556,7 @@
         "readOnly": "읽기 전용",
         "readOnlyHint": "멤버의 컴퓨터를 확인할 수 없거나 해당 컴퓨터의 Cindy 버전에서 편집을 지원하지 않습니다.",
         "companionHint": "변경 사항은 팀 기록에만 적용됩니다. 동반자의 프로필 이름과 기본 대화는 그대로 유지됩니다.",
+        "unsavedMember": "‘{{name}}’에 대한 변경 사항이 아직 저장되지 않았습니다.",
         "finishBeforeAdding": "새 멤버를 추가하기 전에 {{name}}의 변경 사항을 저장하거나 취소하세요.",
         "leaveHint": "{{name}}의 저장되지 않은 변경 사항을 어떻게 할까요?",
         "continue": "편집 계속",
@@ -24567,7 +24568,7 @@
         "editAction": "멤버 편집"
       },
       "returnToCanvas": "캔버스로 돌아가기",
-      "appendTitle": "팀 구성원 추가",
+      "appendTitle": "팀 구성원",
       "alreadyOnTeam": "팀에 참여 중",
       "existingCount_other": "기존 {{count}}명",
       "appendCount_other": "추가 예정 {{count}}명",

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { mountPage } from '../../ui-page/harness';
 import { WorkerTeamView } from '../../../src/renderer/features/cc-agent/WorkerTeamView';
 import { EditWorkerPopover } from '../../../src/renderer/features/cc-agent/EditWorkerPopover';
@@ -19,12 +20,13 @@ const remote: WorkerTeamExistingMember = {
 };
 
 function Canvas({ readOnly }: { readOnly: boolean }) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState<WorkerTeamDraft>({
-    members: [{ id: 'pending', values: { ...createWorkerDraft(false), selectedRole: 'tester', initialTask: '核对新版首页' } }],
+    members: readOnly ? [] : [{ id: 'pending', values: { ...createWorkerDraft(false), selectedRole: 'tester', initialTask: '核对新版首页' } }],
     pinnedDevices: [], customRoles: [],
   });
   return <WorkerTeamView
-    open title="添加团队成员" onClose={() => {}} existingTeamId="fixture"
+    open title={t('orca.teamView.appendTitle')} onClose={() => {}} existingTeamId="fixture"
     lead={{ name: '新版官网改版', computer: { name: '我的 MacBook Pro', isCurrent: true } }}
     draft={draft} onDraftChange={setDraft} existingMembers={readOnly ? [remote] : [member, remote]}
     onArchiveExistingMember={() => {}} onSaveExistingMember={readOnly ? undefined : async () => true}

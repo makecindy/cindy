@@ -24556,6 +24556,7 @@
         "readOnly": "可阅",
         "readOnlyHint": "未得成员所在之机，或其机 Cindy 尚不能修。",
         "companionHint": "此仅修团队之录，同伴档名与主谈仍旧。",
+        "unsavedMember": "「{{name}}」之改尚未存。",
         "finishBeforeAdding": "请先存或弃「{{name}}」之更改，再添新员。",
         "leaveHint": "「{{name}}」之更改未存，何以处之？",
         "continue": "续修",
@@ -24567,7 +24568,7 @@
         "editAction": "修成员"
       },
       "returnToCanvas": "返回画布",
-      "appendTitle": "为团队增员",
+      "appendTitle": "团队之员",
       "alreadyOnTeam": "已在团队",
       "existingCount_other": "已有 {{count}} 人",
       "appendCount_other": "待增 {{count}} 人",

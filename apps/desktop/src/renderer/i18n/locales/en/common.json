@@ -24696,6 +24696,7 @@
         "readOnly": "Read only",
         "readOnlyHint": "The member’s computer could not be identified, or its Cindy version does not support editing.",
         "companionHint": "These changes apply to the team record. The Buddy’s profile name and main conversation stay the same.",
+        "unsavedMember": "Your changes to “{{name}}” haven’t been saved.",
         "finishBeforeAdding": "Save or discard changes to {{name}} before adding new members.",
         "leaveHint": "What would you like to do with unsaved changes to {{name}}?",
         "continue": "Keep editing",
@@ -24707,7 +24708,7 @@
         "editAction": "Edit member"
       },
       "returnToCanvas": "Back to canvas",
-      "appendTitle": "Add team members",
+      "appendTitle": "Team members",
       "existingCount_one": "{{count}} on team",
       "existingCount_other": "{{count}} on team",
       "alreadyOnTeam": "Already on team",

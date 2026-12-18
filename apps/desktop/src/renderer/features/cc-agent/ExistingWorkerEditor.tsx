@@ -105,7 +105,7 @@ export function ExistingWorkerEditor({
         {saved && !dirty && <p role="status" className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.existingEdit.effective')}</p>}
         {error && <p role="alert" className="text-12 text-[var(--error-fg)]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={!dirty || blocked} onClick={onDiscard}>{t('orca.teamView.existingEdit.discard')}</Button>
+          {dirty && <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={blocked} onClick={onDiscard}>{t('orca.teamView.existingEdit.discard')}</Button>}
           <Button type="button" size="sm" variant="secondary" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.save')}</Button>
         </div>
       </>}

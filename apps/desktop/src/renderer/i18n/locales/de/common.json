@@ -24698,6 +24698,7 @@
         "readOnly": "Schreibgeschützt",
         "readOnlyHint": "Der Computer des Mitglieds ist unbekannt oder seine Cindy-Version unterstützt keine Bearbeitung.",
         "companionHint": "Die Änderungen gelten für den Teameintrag. Profilname und Hauptunterhaltung des Freundes bleiben unverändert.",
+        "unsavedMember": "Die Änderungen an „{{name}}“ sind noch nicht gespeichert.",
         "finishBeforeAdding": "Speichere oder verwirf die Änderungen an {{name}}, bevor du Mitglieder hinzufügst.",
         "leaveHint": "Was soll mit den ungespeicherten Änderungen an {{name}} geschehen?",
         "continue": "Weiter bearbeiten",
@@ -24709,7 +24710,7 @@
         "editAction": "Mitglied bearbeiten"
       },
       "returnToCanvas": "Zurück zur Teamübersicht",
-      "appendTitle": "Mitglieder hinzufügen",
+      "appendTitle": "Mitglieder des Teams",
       "alreadyOnTeam": "Bereits im Team",
       "existingCount_one": "{{count}} im Team",
       "appendCount_one": "{{count}} hinzuzufügen",
