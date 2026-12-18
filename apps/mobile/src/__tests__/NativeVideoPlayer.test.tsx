@@ -218,38 +218,57 @@ describe('NativeVideoPlayer', () => {
     expect(player.play).toHaveBeenCalledOnce();
   });
 
-  it('starts after returning to the foreground when it became eligible while inactive', () => {
+  it('starts after returning to the foreground when the frame arrived while inactive', () => {
     const url = 'http://127.0.0.1:5678/' + 'f'.repeat(43);
     const player = render({ url, visible: true, autoPlay: true });
     player.duration = 10;
     player.currentTime = 0;
     act(() => player.emit('statusChange', { status: 'loading' }));
-    h.frame();
-    h.appState = 'inactive';
     reportPeerPlaybackRange(url, 0, 99, 1000, 100);
     act(() => vi.advanceTimersByTime(500));
     reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    h.frame();
     expect(player.play).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(60000));
     h.appState = 'active';
     h.lifecycle.forEach(listener => listener('active'));
     expect(player.play).toHaveBeenCalledOnce();
   });
 
-  it.each(['inactiveAfterData', 'inactiveBeforeData'])('does not count inactive time against the startup throughput gate (%s)', mode => {
+  it('counts neither inactive time nor inactive bytes toward the startup throughput gate', () => {
     const url = 'http://127.0.0.1:5678/' + 'g'.repeat(43);
-    if (mode === 'inactiveBeforeData') h.appState = 'inactive';
     const player = render({ url, visible: true, autoPlay: true });
     player.duration = 10;
     player.currentTime = 0;
     act(() => player.emit('statusChange', { status: 'loading' }));
     h.frame();
     reportPeerPlaybackRange(url, 0, 99, 1000, 100);
-    act(() => vi.advanceTimersByTime(500));
-    if (mode === 'inactiveAfterData') {
-      h.appState = 'inactive';
-      h.lifecycle.forEach(listener => listener('inactive'));
-    }
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    act(() => vi.advanceTimersByTime(60000));
     reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
+    expect(player.play).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 300, 599, 1000, 100);
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('does not count a long inactive period against data that already arrived in the foreground', () => {
+    const url = 'http://127.0.0.1:5678/' + 'h'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    h.appState = 'inactive';
+    h.lifecycle.forEach(listener => listener('inactive'));
+    h.frame();
     act(() => vi.advanceTimersByTime(60000));
     expect(player.play).not.toHaveBeenCalled();
     h.appState = 'active';
