@@ -1,0 +1,680 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { and, asc, desc, eq, getTableColumns, gt, isNull, ne, or, sql } from 'drizzle-orm';
+import type { Session } from '@cindy/maker-core';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type { GhostPipeCompanionsChanged, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { isSingleBotAvatarGrapheme } from '../../../desktop/src/shared/botAvatarValue.js';
+import { BOT_FAILURE_REASONS, isBotFailureAttentionWorthy, type BotFailureReason } from '../../../desktop/src/shared/botFailureReason.js';
+import type { PluginTargetCandidate, PluginTargetKind, PluginTargetRef } from '../../../desktop/src/shared/pluginTargets.js';
+import {
+  PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS,
+  type PluginTaskRoute,
+  type PluginTaskRun,
+  type PluginTaskView,
+} from '../../../desktop/src/shared/pluginTasks.js';
+import { projectKeyComparisonKey } from '../../../desktop/src/shared/projectKeys.js';
+import { readRegisteredOrgImLane } from '../../../desktop/src/main/cindy-brain/orgImHostRequestCore.js';
+import { companionHomes } from '../../../desktop/src/main/companion-cloud/homes.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { getMessagesForHistory } from '../../../desktop/src/main/localDb/chatHistoryReader.js';
+import { mergeBotReadPositions, readBotDirectoryChatPreview } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
+import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
+import { listProjectAliases } from '../../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
+import { listRecentWorkdirs } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import type { SetSessionHiddenInput } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
+import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
+import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
+import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
+import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
+import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
+import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
+import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+
+export interface HostPluginPipeQueryAssemblyDeps {
+  ownerId: string;
+  ownerRoot(): string;
+  getGhost(id: string): InstalledGhost | null;
+  availableGhosts(): readonly InstalledGhost[];
+  getSession(sessionId: string): Pick<Session, 'isTurnRunning'> | undefined;
+  setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
+  sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
+  readOrgImLane?: typeof readRegisteredOrgImLane;
+}
+
+type StoredPluginTaskRun = PluginTaskRun & {
+  acceptedModelGroup?: string;
+  imAdmission?: unknown;
+  imLaneRevision?: number;
+};
+
+function publicRun(run: StoredPluginTaskRun): PluginTaskRun {
+  if (run.acceptedModelGroup === undefined && run.imAdmission === undefined && run.imLaneRevision === undefined) {
+    return run;
+  }
+  const { acceptedModelGroup: _modelGroup, imAdmission: _imAdmission, imLaneRevision: _imLaneRevision, ...rest } = run;
+  return rest;
+}
+
+function ownsTaskReceipt(receipt: PluginTaskReceipt | undefined, pluginId: string): boolean {
+  if (!receipt || receipt.pluginId !== pluginId || receipt.operation !== 'create') return false;
+  try {
+    const parsed = JSON.parse(receipt.payload) as Record<string, unknown> | null;
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.ownershipRevoked !== true);
+  } catch {
+    return false;
+  }
+}
+
+function coded(code: string): Error & { code: string } {
+  return Object.assign(new Error(code), { code });
+}
+
+export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDeps): HostPluginPipeQueries {
+  const readStateLedger = createBotReadStateLedger(() => deps.ownerRoot());
+  let writeTail: Promise<unknown> = Promise.resolve();
+
+  const serializeWrite = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = writeTail.then(run);
+    writeTail = next.catch(() => undefined);
+    return next;
+  };
+
+  function captureDb(assertAuthorized: () => void): { client: DbClient; check: () => void } {
+    assertAuthorized();
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot || snapshot.userId !== deps.ownerId) {
+      throw coded('HOST_NOT_READY');
+    }
+    const check = () => {
+      assertAuthorized();
+      if (getCurrentDbClientSnapshot() !== snapshot) {
+        throw coded('PERMISSION_DENIED');
+      }
+    };
+    check();
+    return { client: snapshot.client, check };
+  }
+
+  function captureTaskDb(assertAuthorized: () => void): { client: DbClient; check: () => void } {
+    assertAuthorized();
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!snapshot || snapshot.userId !== deps.ownerId) {
+      throw new PluginTaskError('HOST_NOT_READY', 'Task storage is unavailable', true);
+    }
+    const check = () => {
+      assertAuthorized();
+      if (getCurrentDbClientSnapshot() !== snapshot) {
+        throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+      }
+    };
+    check();
+    return { client: snapshot.client, check };
+  }
+
+  async function readLocalBotSources(assertAuthorized: () => void): Promise<BotRemoteResourceSource[]> {
+    const { client, check } = captureDb(assertAuthorized);
+    const db = client.drizzle;
+    const profiles = await db
+      .select()
+      .from(botProfiles)
+      .where(isNull(botProfiles.hiddenAt))
+      .orderBy(desc(botProfiles.updatedAt));
+    check();
+    const hostReadAt = mergeBotReadPositions(
+      new Map<string, number>(),
+      readStateLedger.load(),
+      readStateLedger.loadAcknowledged(),
+    );
+    const results: BotRemoteResourceSource[] = [];
+    for (const profile of profiles) {
+      if (profile.status === 'deleting') continue;
+      const canonical = await resolveBotCanonicalSession(profile.id, client);
+      check();
+      const canonicalSessionId = canonical.status === 'resolved' ? canonical.sessionId : null;
+      const [sessionRow] = canonicalSessionId
+        ? await db
+            .select({ clearedAt: sessions.clearedAt, updatedAt: sessions.updatedAt })
+            .from(sessions)
+            .where(eq(sessions.id, canonicalSessionId))
+            .limit(1)
+        : [];
+      check();
+      const running = canonicalSessionId !== null && deps.getSession(canonicalSessionId)?.isTurnRunning() === true;
+      const latest = await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running);
+      check();
+      const reply = latest.role === 'assistant'
+        ? latest
+        : await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running, true);
+      check();
+      const needsAttention = profile.attentionAt !== null
+        && BOT_FAILURE_REASONS.includes(profile.attentionReason as BotFailureReason)
+        && isBotFailureAttentionWorthy(profile.attentionReason as BotFailureReason);
+      results.push({
+        id: profile.id,
+        name: profile.displayName,
+        description: profile.description,
+        avatar: profile.avatar,
+        avatarColor: profile.avatarColor,
+        status: profile.status,
+        canonicalSessionId: canonicalSessionId ?? undefined,
+        hasPendingChoice: false,
+        lastMessagePreview: latest.preview,
+        lastMessageAt: latest.createdAt,
+        lastMessageRole: latest.role,
+        lastReplyAt: reply.createdAt ?? 0,
+        lastReadAt: hostReadAt.get(profile.id) ?? 0,
+        needsAttention,
+        hiddenAt: profile.hiddenAt,
+        pinnedAt: profile.pinnedAt,
+        activityAt: Math.max(profile.createdAt, latest.createdAt ?? 0, sessionRow?.updatedAt ?? 0),
+        currentVersion: profile.currentVersion,
+        updatedAt: profile.updatedAt,
+      });
+    }
+    return results;
+  }
+
+  async function readCompanionActivities(
+    sources: readonly BotRemoteResourceSource[],
+  ): Promise<ReadonlyMap<string, ReadonlyArray<SessionActivitySnapshot | undefined>>> {
+    const map = new Map<string, ReadonlyArray<SessionActivitySnapshot | undefined>>();
+    for (const source of sources) {
+      const sessionId = source.canonicalSessionId;
+      if (sessionId && deps.getSession(sessionId)?.isTurnRunning() === true) {
+        map.set(source.id, [{
+          sessionId,
+          phase: 'running',
+          currentActionSummary: null,
+          startedAtMs: null,
+          lastActivityAtMs: source.activityAt,
+          attention: false,
+          workflow: null,
+          turnGeneration: null,
+          gracefulStopState: 'none',
+          source: 'live',
+        }]);
+      } else {
+        map.set(source.id, []);
+      }
+    }
+    return map;
+  }
+
+  async function listTargetCandidates(
+    kind: PluginTargetKind,
+    assertAuthorized: () => void,
+  ): Promise<PluginTargetCandidate[]> {
+    const { client, check } = captureDb(assertAuthorized);
+    const db = client.drizzle;
+    let result: PluginTargetCandidate[];
+    if (kind === 'project') {
+      const [workdirs, aliasRows] = await Promise.all([
+        listRecentWorkdirs(client),
+        listProjectAliases(client).catch(() => []),
+      ]);
+      check();
+      const aliases = new Map<string | null, string>();
+      for (const row of aliasRows) {
+        const key = projectKeyComparisonKey(row.projectKey, process.platform);
+        if (key && !aliases.has(key)) aliases.set(key, row.alias);
+      }
+      result = workdirs
+        .filter(row => row.exists && !isTeammateProjectPath(row.path))
+        .map(row => {
+          const key = projectKeyComparisonKey(`local:${row.path}`, process.platform);
+          const alias = aliases.get(key);
+          return {
+            id: row.path,
+            label: alias || path.basename(row.path) || row.path,
+            detail: row.path,
+            ...(alias ? { alias } : {}),
+          };
+        });
+    } else if (kind === 'bot') {
+      const rows = await db
+        .select({
+          id: botProfiles.id,
+          label: botProfiles.displayName,
+          detail: botProfiles.description,
+        })
+        .from(botProfiles)
+        .innerJoin(
+          botSessionLinks,
+          and(
+            eq(botSessionLinks.botId, botProfiles.id),
+            eq(botSessionLinks.role, 'canonical'),
+            isNull(botSessionLinks.archivedAt),
+          ),
+        )
+        .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+        .where(
+          and(
+            eq(botProfiles.status, 'active'),
+            isNull(botProfiles.hiddenAt),
+            eq(sessions.status, 'active'),
+            isNull(sessions.remoteHostId),
+          ),
+        )
+        .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
+      check();
+      const counts = new Map<string, number>();
+      for (const row of rows) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+      result = rows.filter(row => counts.get(row.id) === 1 && !companionHomes.isShadowed(row.id));
+    } else {
+      const rows = await db
+        .select({ id: sessions.id, label: sessions.title, detail: sessions.workingDir })
+        .from(sessions)
+        .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+        .where(
+          and(
+            eq(sessions.status, 'active'),
+            isNull(sessions.remoteHostId),
+            isNull(sessions.hiddenAt),
+            isNull(botSessionLinks.id),
+            ne(sessions.source, 'bot'),
+            ne(sessions.source, 'review'),
+            or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+          ),
+        )
+        .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
+      check();
+      result = rows.map(row => ({ ...row, detail: row.detail || '' }));
+    }
+    check();
+    return result;
+  }
+
+  async function getTaskReceipt(client: DbClient, receiptId: string): Promise<PluginTaskReceipt | undefined> {
+    const table = pluginTaskRequests;
+    const [row] = await client.drizzle
+      .select({
+        ...getTableColumns(table),
+        payload: sql<string>`CASE WHEN length(${table.payload}) <= ${PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS} THEN ${table.payload} ELSE NULL END`,
+      })
+      .from(table)
+      .where(eq(table.id, receiptId))
+      .limit(1);
+    if (row && (typeof row.payload !== 'string' || row.payload.length > PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS)) {
+      throw new PluginTaskError('INVALID_REQUEST', 'Task receipt exceeds the supported size');
+    }
+    return row as PluginTaskReceipt | undefined;
+  }
+
+  async function listTaskReceipts(
+    client: DbClient,
+    pluginId: string,
+    operation: 'create' | 'send',
+    targetId: string | null,
+    after: string,
+    limit: number,
+  ): Promise<PluginTaskReceipt[]> {
+    const table = pluginTaskRequests;
+    const scope = and(
+      eq(table.pluginId, pluginId),
+      eq(table.operation, operation),
+      targetId === null ? undefined : eq(table.targetId, targetId),
+    );
+    const [cursor] = after
+      ? await client.drizzle.select({ createdAt: table.createdAt }).from(table).where(and(scope, eq(table.id, after))).limit(1)
+      : [];
+    if (after && !cursor) throw new PluginTaskError('INVALID_REQUEST', 'Invalid task cursor');
+    const rows = await client.drizzle
+      .select({
+        ...getTableColumns(table),
+        payload: operation === 'create'
+          ? sql<string>`CASE WHEN json_valid(${table.payload}) THEN CASE WHEN json_type(${table.payload}) = 'object' AND coalesce(json_type(${table.payload}, '$.ownershipRevoked'), 'null') != 'true' THEN '' ELSE '{"ownershipRevoked":true}' END ELSE '{"ownershipRevoked":true}' END`
+          : table.payload,
+      })
+      .from(table)
+      .where(
+        and(
+          scope,
+          cursor
+            ? or(
+                gt(table.createdAt, cursor.createdAt),
+                and(eq(table.createdAt, cursor.createdAt), gt(table.id, after)),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(asc(table.createdAt), asc(table.id))
+      .limit(limit);
+    return rows as PluginTaskReceipt[];
+  }
+
+  async function readPluginTaskSession(
+    client: DbClient,
+    taskId: string,
+    check: () => void,
+  ): Promise<(PluginTaskView & { hidden: boolean }) | null> {
+    check();
+    const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, taskId)).limit(1);
+    check();
+    if (
+      !row
+      || row.source !== 'plugin'
+      || row.remoteHostId
+      || (row.orcaRole && row.orcaRole !== 'lead')
+      || !['cc', 'codex', 'pi', 'acp'].includes(row.agentKind)
+    ) {
+      return null;
+    }
+    const resolvedConfig: PluginTaskRoute = {
+      agentKind: row.agentKind as PluginTaskRoute['agentKind'],
+      providerId: row.providerId ?? '',
+      model: row.model,
+      effort: row.effort,
+      fastMode: row.fastMode,
+      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
+    };
+    const revisionConfig = {
+      agentKind: resolvedConfig.agentKind,
+      providerId: resolvedConfig.providerId,
+      model: resolvedConfig.model,
+      effort: resolvedConfig.effort,
+      fastMode: resolvedConfig.fastMode,
+      ...(resolvedConfig.agentDeviceId ? { agentDeviceId: resolvedConfig.agentDeviceId } : {}),
+    };
+    const revision = Number.parseInt(
+      createHash('sha256')
+        .update(JSON.stringify([revisionConfig, row.permissionMode, row.planModeEnabled, row.workingDir, row.status, row.orcaRole]))
+        .digest('hex')
+        .slice(0, 12),
+      16,
+    );
+    return {
+      taskId,
+      title: row.title,
+      status: row.status,
+      revision,
+      resolvedConfig,
+      workingDir: row.workingDir ?? undefined,
+      workspaceKind: row.workspaceKind === 'dialogue' ? 'dialogue' : 'project',
+      permissionMode: row.permissionMode,
+      planModeEnabled: Boolean(row.planModeEnabled),
+      hidden: row.hiddenAt != null,
+    };
+  }
+
+  async function readOwnedTask(
+    client: DbClient,
+    pluginId: string,
+    taskId: string,
+    check: () => void,
+  ): Promise<PluginTaskView & { hidden: boolean }> {
+    const receipt = await getTaskReceipt(client, taskId);
+    check();
+    if (!ownsTaskReceipt(receipt, pluginId)) {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
+    }
+    const view = await readPluginTaskSession(client, taskId, check);
+    if (!view || view.status === 'deleted') {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
+    }
+    const confirmed = await getTaskReceipt(client, taskId);
+    check();
+    if (!ownsTaskReceipt(confirmed, pluginId)) {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
+    }
+    return view;
+  }
+
+  async function readOwnedRun(
+    client: DbClient,
+    pluginId: string,
+    runId: string,
+    check: () => void,
+  ): Promise<PluginTaskRun> {
+    const row = await getTaskReceipt(client, runId);
+    check();
+    if (!row || row.pluginId !== pluginId || row.operation !== 'send') {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
+    }
+    const parsed = JSON.parse(row.payload) as StoredPluginTaskRun;
+    if (parsed.imAdmission !== undefined) {
+      throw new PluginTaskError('TASK_NOT_FOUND', 'Run not found');
+    }
+    await readOwnedTask(client, pluginId, row.targetId, check);
+    return publicRun(parsed);
+  }
+
+  function makeCompanionCore(check: () => void) {
+    return createCompanionLiveLocalCore({
+      listSources: () => readLocalBotSources(check),
+      candidates: sources => readCompanionActivities(sources),
+      pending: () => [],
+      flushMessages: async () => {},
+    });
+  }
+
+  return createHostPluginPipeQueryCore({
+    getGhost: deps.getGhost,
+    availableGhosts: deps.availableGhosts,
+    readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
+    sendToPlugin: deps.sendToPlugin,
+    observe: {
+      async projectTasks(project, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const tasks = await listPluginObserveTasks(project);
+        check();
+        return tasks;
+      },
+      async sessionStatus(ids, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const statuses = await listPluginSessionStatuses(ids, 'local', requestedIds => {
+          const liveFlags = new Map<string, Pick<SessionActivitySnapshot, 'phase' | 'attention'>>();
+          for (const sessionId of requestedIds) {
+            if (deps.getSession(sessionId)?.isTurnRunning() === true) {
+              liveFlags.set(sessionId, { phase: 'running', attention: false });
+            }
+          }
+          return liveFlags;
+        });
+        check();
+        return statuses;
+      },
+    },
+    companions: {
+      async list(assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const local = await makeCompanionCore(check).localView(check);
+        check();
+        const hostReadAt = mergeBotReadPositions(
+          new Map<string, number>(),
+          readStateLedger.load(),
+          readStateLedger.loadAcknowledged(),
+        );
+        return local.companions.map(companion => {
+          const readAt = hostReadAt.get(companion.id);
+          return {
+            ...companion,
+            unread: readAt !== undefined && (companion.lastReplyAt ?? 0) > readAt,
+          };
+        });
+      },
+      async avatar(companionId, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const sources = await readLocalBotSources(check);
+        const local = sources.find(source => source.id === companionId && companionHomes.isHomeHere(source.id));
+        if (!local) throw coded('TARGET_UNAVAILABLE');
+        const avatar = local.avatar.trim();
+        const fallback = isSingleBotAvatarGrapheme(avatar) ? avatar : Array.from(local.name.trim())[0] ?? '?';
+        check();
+        return { src: null, fallback };
+      },
+      async reply(companionId, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const reply = await makeCompanionCore(check).localReply(companionId, check);
+        check();
+        return reply;
+      },
+      async history(companionId, limit, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const history = await makeCompanionCore(check).localHistory(companionId, limit, check);
+        check();
+        return history;
+      },
+      async interaction(companionId, ref, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        const view = await makeCompanionCore(check).localView(check);
+        const owner = view.companions.find(item => item.id === companionId);
+        if (!owner || !view.sessions[ref]) throw coded('TARGET_UNAVAILABLE');
+        throw coded('TARGET_UNAVAILABLE');
+      },
+    },
+    targets: {
+      store(assertAuthorized) {
+        const { client, check } = captureDb(assertAuthorized);
+        return createPluginTargetStore(client, check);
+      },
+      candidates: listTargetCandidates,
+      async targetForSession(sessionId, assertAuthorized): Promise<PluginTargetRef> {
+        const { client, check } = captureDb(assertAuthorized);
+        const links = await client.drizzle
+          .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt })
+          .from(botSessionLinks)
+          .where(eq(botSessionLinks.sessionId, sessionId))
+          .limit(2);
+        check();
+        if (links.length === 0) return { kind: 'task', id: sessionId };
+        const link = links[0]!;
+        if (links.length !== 1 || link.role !== 'canonical' || link.archivedAt !== null || companionHomes.isShadowed(link.botId)) {
+          throw coded('TARGET_UNAVAILABLE');
+        }
+        const canonical = await resolveBotCanonicalSession(link.botId, client);
+        check();
+        if (canonical.status !== 'resolved' || canonical.sessionId !== sessionId) {
+          throw coded('TARGET_UNAVAILABLE');
+        }
+        return { kind: 'bot', id: link.botId };
+      },
+      async session(kind, targetId, assertAuthorized) {
+        const candidates = await listTargetCandidates(kind, assertAuthorized);
+        if (!candidates.some(row => row.id === targetId)) throw coded('TARGET_UNAVAILABLE');
+        if (kind === 'task') return targetId;
+        const { client, check } = captureDb(assertAuthorized);
+        const canonical = await resolveBotCanonicalSession(targetId, client);
+        check();
+        if (canonical.status !== 'resolved') throw coded('TARGET_UNAVAILABLE');
+        return canonical.sessionId;
+      },
+      async deliverySettled(taskId, _clientId, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        check();
+        return deps.getSession(taskId)?.isTurnRunning() !== true;
+      },
+    },
+    tasks: {
+      async list(pluginId, after = '', limit = 50, assertAuthorized) {
+        const { client, check } = captureTaskDb(assertAuthorized);
+        const rows = await listTaskReceipts(client, pluginId, 'create', null, after, limit);
+        check();
+        const items: PluginTaskView[] = [];
+        for (const row of rows) {
+          if (row.payload !== '' && !ownsTaskReceipt(row, pluginId)) continue;
+          const view = await readPluginTaskSession(client, row.id, check);
+          if (view && view.status !== 'deleted') {
+            items.push({ ...view, hidden: view.hidden === true });
+          }
+        }
+        check();
+        return { items, nextCursor: rows.length === limit ? rows.at(-1)!.id : null };
+      },
+      async get(pluginId, taskId, assertAuthorized) {
+        const { client, check } = captureTaskDb(assertAuthorized);
+        return await readOwnedTask(client, pluginId, taskId, check);
+      },
+      async getRun(pluginId, runId, assertAuthorized) {
+        const { client, check } = captureTaskDb(assertAuthorized);
+        return await readOwnedRun(client, pluginId, runId, check);
+      },
+      async listRuns(pluginId, taskId, after = '', limit = 50, assertAuthorized) {
+        const { client, check } = captureTaskDb(assertAuthorized);
+        await readOwnedTask(client, pluginId, taskId, check);
+        const rows = await listTaskReceipts(client, pluginId, 'send', taskId, after, limit);
+        check();
+        const items = rows
+          .map(row => JSON.parse(row.payload) as StoredPluginTaskRun)
+          .filter(run => run.imAdmission === undefined)
+          .map(publicRun);
+        await readOwnedTask(client, pluginId, taskId, check);
+        return { items, nextCursor: rows.length === limit ? rows.at(-1)!.id : null };
+      },
+      async readMessages(pluginId, request, assertAuthorized) {
+        const { client, check } = captureTaskDb(assertAuthorized);
+        await readOwnedTask(client, pluginId, request.taskId, check);
+        check();
+        let cursor: { createdAt: number; id: string; rowid?: number } | null = null;
+        if (request.after) {
+          try {
+            cursor = JSON.parse(request.after);
+            if (
+              !cursor
+              || typeof cursor.id !== 'string'
+              || !Number.isSafeInteger(cursor.createdAt)
+              || (cursor.rowid !== undefined && !Number.isSafeInteger(cursor.rowid))
+            ) {
+              throw new Error('Invalid cursor');
+            }
+          } catch {
+            throw new PluginTaskError('INVALID_REQUEST', 'Invalid message cursor');
+          }
+        }
+        const progressRun = request.progressForRun
+          ? await readOwnedRun(client, pluginId, request.progressForRun, check)
+          : undefined;
+        if (progressRun && progressRun.taskId !== request.taskId) {
+          throw new PluginTaskError('TASK_NOT_FOUND', 'Run does not belong to this task');
+        }
+        check();
+        const page = await getMessagesForHistory({
+          sessionIds: [request.taskId],
+          workdir: null,
+          fromMs: progressRun?.acceptedAt ?? null,
+          toMs: null,
+          pluginProgressInputId: progressRun?.inputMessageId,
+          agentKind: null,
+          roles: null,
+          includeRewound: false,
+          limit: request.limit ?? 50,
+          cursor,
+          order: 'asc',
+        });
+        await readOwnedTask(client, pluginId, request.taskId, check);
+        check();
+        return {
+          ...(progressRun ? { progressForRun: progressRun.runId } : {}),
+          items: page.items.map(({ id, clientId, role, content, createdAt }) => ({
+            id: clientId ?? id,
+            role,
+            content,
+            createdAt,
+          })),
+          nextCursor: page.nextCursor ? JSON.stringify(page.nextCursor) : null,
+        };
+      },
+      setHidden(pluginId, taskId, hidden, assertWritable) {
+        const { client, check } = captureTaskDb(assertWritable);
+        return serializeWrite(async () => {
+          check();
+          const task = await readOwnedTask(client, pluginId, taskId, check);
+          if (task.hidden !== hidden) {
+            await deps.setSessionHidden({
+              sessionId: taskId,
+              hidden,
+              db: client,
+              assertCurrent: check,
+            });
+          }
+          check();
+          return await readOwnedTask(client, pluginId, taskId, check);
+        });
+      },
+    },
+  });
+}
