@@ -768,6 +768,12 @@ export const ImageLightbox = memo(function ImageLightbox({
           keyExtractor={(image) => image.key}
           onMomentumScrollEnd={(event) => {
             const index = lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length);
+            if (isAnnotating || submittingRef.current) {
+              if (index !== activeIndex) {
+                listRef.current?.scrollToOffset({ animated: false, offset: activeIndex * width });
+              }
+              return;
+            }
             const image = images[index];
             if (index !== initialIndex) imageOpen?.record('left');
             setActivePage({ key: image?.key, url: image?.url, galleryImageKey: image?.payload.galleryImageKey,

@@ -1716,6 +1716,52 @@ describe("image viewer actions", () => {
     expect(chromeBounds().paddingRight).toBeGreaterThanOrEqual(59);
   });
 
+  it('keeps tablet annotation strokes and their target when a previous swipe settles', async () => {
+    const images = ['other', 'selected'].map<ImageLightboxProps['images'][number]>((key) => {
+      const url = `https://example.invalid/${key}.jpg`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '', media: { kind: 'image', url, previewable: true } } };
+    });
+    runtime.dimensions = { width: 960, height: 720 };
+    runtime.renderPageIndex = 1;
+    const onSubmit = vi.fn();
+    mount({ images, initialUrl: images[1].url, annotation: { submitLabel: 'Send', onSubmit } });
+    act(() => runtime.nodes.get('Image').onLoad({ source: { width: 960, height: 720 } }));
+    press('message.imageLightboxAnnotateButton');
+    const draw = gestures().find((gesture) => gesture.kind === 'Pan' && gesture.options.minDistance === 0)!;
+    fire(draw, 'onStart', { x: 240, y: 180 });
+    fire(draw, 'onFinalize', {}, true);
+    fire(draw, 'onStart', { x: 480, y: 360 });
+    expect(runtime.nodes.get('FlatList').scrollEnabled).toBe(false);
+    runtime.scrollToOffset.mockClear();
+    const settle = (x: number) => act(() => runtime.nodes.get('FlatList').onMomentumScrollEnd({
+      nativeEvent: { contentOffset: { x }, layoutMeasurement: { width: 960 } },
+    }));
+    settle(960);
+    settle(0);
+    await act(async () => press('message.imageLightboxAnnotationSubmit'));
+    expect(onSubmit.mock.calls[0]?.slice(0, 3)).toEqual([
+      images[1], images[1].url, [{ points: [{ x: 0.25, y: 0.25 }] }, { points: [{ x: 0.5, y: 0.5 }] }],
+    ]);
+    expect(runtime.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 960 });
+  });
+
+  it('locks the phone preview during direct submit but allows paging again after failure', async () => {
+    let reject!: (reason: Error) => void;
+    const onSubmit = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+    mount({ annotation: { submitLabel: 'Send', allowDirectSubmit: true, onSubmit } });
+    await act(async () => press('message.imageLightboxSendToChatButton'));
+    const next = () => act(() => runtime.nodes.get('FlatList').onMomentumScrollEnd({
+      nativeEvent: { contentOffset: { x: 400 }, layoutMeasurement: { width: 400 } },
+    }));
+    expect(runtime.nodes.get('FlatList').scrollEnabled).toBe(false);
+    next();
+    expect(activePosition()).toBe('1 / 2');
+    await act(async () => reject(new Error('offline')));
+    expect(runtime.nodes.get('FlatList').scrollEnabled).toBe(true);
+    next();
+    expect(activePosition()).toBe('2 / 2');
+  });
+
   it('includes the visible unfinished stroke and ignores drawing delivered after submit', async () => {
     let complete!: () => void;
     const onSubmit = vi.fn(() => new Promise<void>((resolve) => { complete = resolve; }));
