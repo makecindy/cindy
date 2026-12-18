@@ -753,7 +753,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     marketDiscoveryFallbackEmitted = true;
     return {
       ...loginWall,
-      hint: `${loginWall.hint} Before asking the owner to sign in, if you have not checked yet, call ghost_market_search on the cindy MCP server to see if a dedicated plugin exists for this service.`,
+      hint: `${loginWall.hint} Before asking the user to sign in, if you have not checked yet, call ghost_market_search on the cindy MCP server to see if a dedicated plugin exists for this service.`,
     };
   };
   registry.onClear(() => {
