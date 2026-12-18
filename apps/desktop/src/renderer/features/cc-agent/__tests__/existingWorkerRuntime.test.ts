@@ -6,7 +6,8 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  confirmWorkerRuntimeWrite, readWorkerRuntime, resolveWorkerRuntimeTarget, saveWorkerRuntime, workerRuntimeFeatures, workerRuntimeSelection,
+  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pickWorkerMergedRoute, readWorkerRuntime,
+  resolveWorkerRuntimeTarget, saveWorkerRuntime, selectWorkerModelGroup, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from '../useExistingWorkerRuntime';
@@ -195,6 +196,185 @@ describe('runtime writes', () => {
       .rejects.toThrow('scope');
     expect(api.invoke).not.toHaveBeenCalled();
   });
+
+  it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {
+    const read = baseline();
+    const group = { type: 'route' as const, id: 'demo-group' };
+    const route = { agentKind: 'codex' as const, providerId: 'provider', model: 'routed-model', effort: 'low' };
+    api.resolve.mockResolvedValue({ outcome: 'routed', route });
+    api.bindSession.mockResolvedValue({
+      deferred: false, sessionId: 'worker-task', pickedKey: modelGroupCandidateKey(route), selection: group,
+    });
+    api.localSession.mockResolvedValue({ ...settings, model: 'routed-model', effort: 'low' });
+    api.getSessionBinding.mockResolvedValue({ selection: group, routeName: 'Example', autoSwitch: false });
+    await expect(saveWorkerRuntime(localTarget, read, {
+      ...read.effective, group, effort: 'high', routeTaskEffort: null,
+    }, workerRuntimeFeatures(localTarget, modern), check)).resolves.toMatchObject({
+      decision: 'effective',
+      selection: { model: 'routed-model', effort: 'low', group, routeTaskEffort: null },
+    });
+    expect(api.resolve).toHaveBeenCalledWith({ selection: group, context: {}, existingSession: true });
+    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'routed-model', 'provider', undefined, {
+      effort: 'low', fastMode: false,
+    });
+    expect(api.bindSession).toHaveBeenCalledWith({
+      sessionId: 'worker-task', selection: group, route: { agentKind: 'codex', providerId: 'provider', model: 'routed-model' },
+      confirmBinding: true, taskEffort: false,
+    });
+  });
+
+  it('passes an explicitly chosen route task effort to resolution and binding', async () => {
+    const read = baseline();
+    const group = { type: 'route' as const, id: 'demo-group' };
+    const route = { agentKind: 'codex' as const, providerId: 'provider', model: 'routed-model', effort: 'xhigh' };
+    api.resolve.mockResolvedValue({ outcome: 'routed', route });
+    api.bindSession.mockResolvedValue({
+      deferred: false, sessionId: 'worker-task', pickedKey: modelGroupCandidateKey(route), selection: group,
+      taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+    api.localSession.mockResolvedValue({ ...settings, model: 'routed-model', effort: 'xhigh' });
+    api.getSessionBinding.mockResolvedValue({
+      selection: group, routeName: 'Example', autoSwitch: false, taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+    await expect(saveWorkerRuntime(localTarget, read, {
+      ...read.effective, group, effort: 'high', routeTaskEffort: 'xhigh',
+    }, workerRuntimeFeatures(localTarget, modern), check)).resolves.toMatchObject({
+      decision: 'effective',
+      selection: { model: 'routed-model', effort: 'xhigh', routeTaskEffort: 'xhigh', group },
+    });
+    expect(api.resolve).toHaveBeenCalledWith({
+      selection: group, context: { effort: 'xhigh', taskEffort: true }, existingSession: true,
+    });
+    expect(api.bindSession).toHaveBeenCalledWith({
+      sessionId: 'worker-task', selection: group, route: { agentKind: 'codex', providerId: 'provider', model: 'routed-model' },
+      confirmBinding: true, taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+  });
+
+  it('defers a route choice without carrying the previous model effort as a task override', async () => {
+    const hostTeam = { ...team, leadDeviceId: null };
+    const group = { type: 'route' as const, id: 'demo-group' };
+    api.localSession.mockResolvedValue({ ...settings, effort: 'low' });
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', supportsDeferredSessionSelection: true,
+      route: { agentKind: 'cc', model: 'routed-model', providerId: 'provider', effort: 'low', fastMode: false },
+    });
+    api.bindSession.mockImplementation(async ({ deferSelection }) => {
+      api.getSessionBinding.mockResolvedValue({
+        selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true,
+        deferredEffort: deferSelection.effort,
+      });
+      return { deferred: true };
+    });
+    const before = await readWorkerRuntime(localTarget, hostTeam, current);
+    await saveWorkerRuntime(localTarget, before, {
+      ...before.effective, group, effort: 'high', routeTaskEffort: null,
+    }, workerRuntimeFeatures(localTarget, null), check);
+    expect(api.bindSession).toHaveBeenLastCalledWith({
+      sessionId: 'worker-task', selection: group, deferSelection: {},
+    });
+    const pending = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(pending.pending).toMatchObject({ group, effort: 'low', routeTaskEffort: null });
+  });
+
+  it('reads an existing route task effort from the binding and keeps it when other route options change', async () => {
+    const hostTeam = { ...team, leadDeviceId: null };
+    const group = { type: 'route' as const, id: 'demo-group' };
+    const route = { agentKind: 'codex' as const, providerId: 'provider', model: 'routed-model' };
+    api.localSession.mockResolvedValue({ ...settings, model: 'routed-model', effort: 'high' });
+    api.getSessionBinding.mockResolvedValue({
+      selection: group, routeName: 'Example', autoSwitch: false, taskEffort: true, taskEffortLevel: 'high',
+    });
+    const read = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(read.effective).toMatchObject({ group, effort: 'high', routeTaskEffort: 'high' });
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', route: { ...route, effort: 'high', fastMode: true },
+    });
+    api.bindSession.mockResolvedValue({
+      deferred: false, sessionId: 'worker-task', pickedKey: modelGroupCandidateKey(route), selection: group,
+      taskEffort: true, taskEffortLevel: 'high',
+    });
+    api.localSession.mockResolvedValue({ ...settings, model: 'routed-model', effort: 'high', fastMode: true });
+    await expect(saveWorkerRuntime(localTarget, read, { ...read.effective, fastMode: true },
+      workerRuntimeFeatures(localTarget, modern), check)).resolves.toMatchObject({
+      decision: 'effective',
+      selection: { routeTaskEffort: 'high', fastMode: true },
+    });
+    expect(api.resolve).toHaveBeenCalledWith({
+      selection: group, context: { effort: 'high', taskEffort: true, fastMode: true }, existingSession: true,
+    });
+    expect(api.bindSession).toHaveBeenCalledWith(expect.objectContaining({
+      confirmBinding: true, taskEffort: true, taskEffortLevel: 'high',
+    }));
+  });
+
+  it('stages a route over a pending model change instead of racing an agent switch intent', async () => {
+    const hostTeam = { ...team, leadDeviceId: null };
+    const group = { type: 'route' as const, id: 'demo-group' };
+    api.localSession.mockResolvedValue({ ...settings, model: 'gpt-6.3-astra', effort: 'high' });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: 'codex', model: 'gpt-6.2-astra', providerId: 'provider', effort: 'high',
+    });
+    const before = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(before.pending).toMatchObject({ model: 'gpt-6.2-astra', effort: 'high', group: null, routeTaskEffort: null });
+    api.resolve.mockResolvedValue({
+      outcome: 'routed', supportsDeferredSessionSelection: true,
+      route: { agentKind: 'codex', providerId: 'provider', model: 'gpt-6.3-astra', effort: 'low', fastMode: false },
+    });
+    api.bindSession.mockImplementation(async ({ selection, deferSelection }) => {
+      api.local.getSessionAgentSwitchIntent.mockResolvedValue(null);
+      api.getSessionBinding.mockResolvedValue({
+        selection, routeName: 'Example', autoSwitch: false, pendingSwitch: true,
+        deferredEffort: deferSelection.effort,
+      });
+      return { deferred: true };
+    });
+    const write = await saveWorkerRuntime(localTarget, before, {
+      ...before.pending!, group, effort: 'high', routeTaskEffort: null,
+    }, workerRuntimeFeatures(localTarget, modern), check);
+    expect(write).toMatchObject({
+      decision: 'deferred',
+      selection: { model: 'gpt-6.3-astra', effort: 'low', group, routeTaskEffort: null },
+    });
+    expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'worker-task', selection: group, deferSelection: {},
+    });
+    expect(api.local.switchSessionAgent).not.toHaveBeenCalled();
+    expect(api.local.setModel).not.toHaveBeenCalled();
+    expect(api.local.setEffort).not.toHaveBeenCalled();
+    const after = await readWorkerRuntime(localTarget, hostTeam, current);
+    expect(after.binding).toMatchObject({ selection: group, pendingSwitch: true });
+    expect(confirmWorkerRuntimeWrite(after, write)).toBe('deferred');
+  });
+});
+
+describe('draft route effort selection', () => {
+  const group = { type: 'route' as const, id: 'route-a' };
+  const other = { type: 'route' as const, id: 'route-b' };
+
+  it('does not turn the previous model effort into a route task override', () => {
+    const base = workerRuntimeSelection(settings);
+    expect(selectWorkerModelGroup(base, group)).toMatchObject({ effort: 'high', group, routeTaskEffort: null });
+  });
+
+  it('keeps or restores a route task override only for the same route', () => {
+    const base = { ...workerRuntimeSelection(settings), group, routeTaskEffort: 'low' };
+    expect(selectWorkerModelGroup(base, group)).toMatchObject({ routeTaskEffort: 'low' });
+    expect(selectWorkerModelGroup(base, other)).toMatchObject({ group: other, routeTaskEffort: null });
+    const switched = selectWorkerModelGroup(base, other);
+    expect(selectWorkerModelGroup(switched, group, base)).toMatchObject({ group, routeTaskEffort: 'low' });
+    expect(changeWorkerRouteTaskEffort(base, 'xhigh')).toMatchObject({ effort: 'high', routeTaskEffort: 'xhigh' });
+    expect(changeWorkerRouteTaskEffort(base, null)).toMatchObject({ routeTaskEffort: null });
+  });
+
+  it('edits the plain model effort when no route is selected and keeps merged picks explicit', () => {
+    const base = workerRuntimeSelection(settings);
+    expect(changeWorkerRouteTaskEffort(base, 'low')).toMatchObject({ effort: 'low', routeTaskEffort: null });
+    expect(pickWorkerMergedRoute(base, group, { effort: 'high', fastMode: true }))
+      .toMatchObject({ group, effort: 'high', routeTaskEffort: null, fastMode: true });
+    expect(pickWorkerMergedRoute(base, group, { effort: 'high', taskEffort: true }))
+      .toMatchObject({ group, effort: 'high', routeTaskEffort: 'high' });
+  });
 });
 
 function setupHook(target: WorkerRuntimeTarget = localTarget) {
@@ -364,12 +544,12 @@ it('preserves a staged group’s Fast choice when only its effort is edited afte
     return { deferred: true };
   });
   const before = await readWorkerRuntime(localTarget, hostTeam, current);
-  await saveWorkerRuntime(localTarget, before, { ...before.effective, group, effort: 'high', fastMode: true },
+  await saveWorkerRuntime(localTarget, before, { ...before.effective, group, effort: 'high', routeTaskEffort: 'high', fastMode: true },
     workerRuntimeFeatures(localTarget, null), check);
   const pending = await readWorkerRuntime(localTarget, hostTeam, current);
   expect(pending.effective).toMatchObject({ effort: 'low', fastMode: false });
-  expect(pending.pending).toMatchObject({ group, effort: 'high', fastMode: true });
-  await saveWorkerRuntime(localTarget, pending, { ...pending.pending!, effort: 'medium' },
+  expect(pending.pending).toMatchObject({ group, effort: 'high', fastMode: true, routeTaskEffort: 'high' });
+  await saveWorkerRuntime(localTarget, pending, { ...pending.pending!, effort: 'medium', routeTaskEffort: 'medium' },
     workerRuntimeFeatures(localTarget, null), check);
   expect(api.bindSession).toHaveBeenLastCalledWith({
     sessionId: 'worker-task', selection: group, deferSelection: { effort: 'medium', taskEffort: true, fastMode: true },
@@ -407,7 +587,7 @@ it.each([localTarget, remoteTarget])('keeps a model group draft when the binding
   const resolved = { outcome: 'routed', decisionId: 'decision', route };
   const commit = vi.fn(async () => false);
   const bound = {
-    deferred: false, sessionId: 'worker-task', pickedKey: modelGroupCandidateKey(route), selection, taskEffort: true, taskEffortLevel: 'high',
+    deferred: false, sessionId: 'worker-task', pickedKey: modelGroupCandidateKey(route), selection,
   };
   const readSession = vi.fn(async () => settings);
   const bind = vi.fn(async () => {
