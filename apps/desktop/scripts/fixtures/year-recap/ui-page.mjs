@@ -6,6 +6,7 @@ export default {
   real: 'Desktop recap dialog, theme rendering, chapter controls and translated labels',
   notCovered: 'Production analytics, peer refresh, native clipboard and video download',
   cases: {
+    entry: { about: 'A one-day invitation and the permanent shortcut in a narrow window' },
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
     'first-day': { about: 'One active day, one long model name, no timeline or empty slots' },
     'three-days': { about: 'Three dates months apart, two models and no empty days' },
@@ -13,11 +14,31 @@ export default {
     summary: { about: 'Partial history without daily model breakdown and a landscape poster' },
   },
   async ready(page) {
+    if (await page.locator('[data-recap-entries]').count()) return;
     await page.locator('button[data-settings-search-action]').click();
     await page.getByRole('dialog').waitFor();
   },
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
+    if (ui.case === 'entry') {
+      const triggers = page.locator('button[aria-haspopup="dialog"]');
+      assert.equal(await triggers.count(), 2);
+      await ui.capture('tickets');
+      for (const trigger of await triggers.all()) {
+        assert.ok(
+          await trigger.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            return el.scrollWidth <= el.clientWidth + 1 && rect.left >= 0 && rect.right <= window.innerWidth;
+          }),
+        );
+        await trigger.focus();
+        await page.keyboard.press('Enter');
+        await dialog.waitFor();
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+      }
+      return;
+    }
     const key = async (name) =>
       dialog.getByRole('button', { name: await ui.t('usageHistory.recap.' + name), exact: true });
     const ready = async () => {

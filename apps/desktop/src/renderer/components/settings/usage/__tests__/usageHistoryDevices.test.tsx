@@ -116,6 +116,24 @@ describe('usage device options', () => {
 });
 
 describe('Usage history device scope', () => {
+  it('reopens the festive year from history in early January, falling back to the newest available year', async () => {
+    state.history = {
+      ...history(),
+      todayKey: '2027-01-03',
+      days: [...history().days, { day: '2027-01-03', money, tokens: 555 }],
+    };
+    const view = render(<UsageHistorySection />);
+    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+    fireEvent.click(view.getByRole('button', { name: 'titleBar.close' }));
+    state.history = { ...state.history, days: [{ day: '2027-01-03', money, tokens: 555 }] };
+    view.rerender(<UsageHistorySection />);
+    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
+    expect(view.getByRole('dialog').textContent).toContain('555 tokens');
+  });
+
   it('requests the merged all-devices scope by default and hides the picker without other computers', () => {
     state.history = history([device({ deviceId: 'self', isSelf: true })]);
     const view = render(<UsageHistorySection />);

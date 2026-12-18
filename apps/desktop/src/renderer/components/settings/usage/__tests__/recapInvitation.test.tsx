@@ -23,7 +23,7 @@ vi.mock('@/hooks/useWindowVisible', () => ({
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, params?: { year?: number }) => key + (params?.year ?? ''),
+    t: (key: string, params?: { year?: number; days?: number }) => key + (params?.year ?? params?.days ?? ''),
     i18n: { language: 'en' },
   }),
 }));
@@ -121,6 +121,7 @@ it('picks the prior year in early January and respects the local season boundari
 it('opens the invited year even after a January session, and remembers opening for that owner', async () => {
   state.now = new Date(2027, 0, 2).getTime();
   const view = render(<YearRecapGift owner="alpha" />);
+  expect(await screen.findByText('usageHistory.recap.oneDay')).toBeTruthy();
   fireEvent.click(await screen.findByText(invitation));
   expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
   await waitForPreview();
@@ -136,12 +137,26 @@ it('allows dismissal without opening and keeps a separate choice per account', a
   state.now = new Date(2026, 11, 19).getTime();
   const view = render(<YearRecapGift owner="beta" />);
   await screen.findByText(invitation);
+  expect(screen.getByTitle('usageHistory.recap.dismissHint')).toBe(
+    screen.getByRole('button', { name: 'titleBar.close' }),
+  );
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
   expect(screen.queryByText(invitation)).toBeNull();
   view.rerender(<YearRecapGift owner="gamma" />);
   expect(await screen.findByText(invitation)).toBeTruthy();
   view.rerender(<YearRecapGift owner="beta" />);
   expect(screen.queryByText(invitation)).toBeNull();
+});
+it('counts only active dates in the invited year and withholds counts for partial histories', async () => {
+  state.now = new Date(2027, 0, 3).getTime();
+  state.detailed = true;
+  const view = render(<YearRecapGift owner="new-year" />);
+  expect(await screen.findByText('usageHistory.recap.daysTogether10')).toBeTruthy();
+  state.offline = true;
+  view.rerender(<YearRecapGift owner="new-year" />);
+  expect(screen.queryByText(/usageHistory.recap.daysTogether/)).toBeNull();
+  expect(screen.getByText('usageHistory.recap.title')).toBeTruthy();
+  expect(view.container.textContent).not.toContain('Private laptop');
 });
 it('skips missing years and empty histories', async () => {
   state.now = new Date(2025, 11, 29).getTime();

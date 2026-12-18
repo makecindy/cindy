@@ -1,13 +1,15 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Gift, Sparkles, X } from 'lucide-react';
+import { Play, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { RecapCat } from '@/assets/RecapCat';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, type YearRecap } from './yearRecap';
+import { recapSeason } from './recapThemes';
 import { analyzeYear, currentConnections } from './recapStory';
 
 const RecapStudio = lazy(() => import('./RecapStudio'));
@@ -31,7 +33,9 @@ export function YearRecapButton({
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [focused, setFocused] = useState(false);
-  const initialIndex = gift ? years.findIndex((item) => item.year === gift.year) : 0;
+  const season = gift?.year ?? recapSeason(new Date(history.todayKey + 'T12:00:00'));
+  const seasonIndex = years.findIndex((item) => item.year === season);
+  const initialIndex = gift ? seasonIndex : Math.max(0, seasonIndex);
   const current = snapshot?.years[index] ?? years[initialIndex];
   const syncing = refreshing || !!history.devicesSyncing;
   if (!current || (gift && !snapshot && syncing)) return null;
@@ -47,6 +51,14 @@ export function YearRecapButton({
     (deviceKind === 'all'
       ? !!devices?.some((item) => item.status !== 'ok')
       : !!selected && selected.status !== 'ok');
+  const entry = years[initialIndex] ?? current;
+  const caption = !gift
+    ? null
+    : partial
+      ? t('usageHistory.recap.title')
+      : entry.days.length === 1
+        ? t('usageHistory.recap.oneDay')
+        : t('usageHistory.recap.daysTogether', { days: entry.days.length });
   return (
     <Dialog.Root
       open={!!snapshot}
@@ -74,18 +86,49 @@ export function YearRecapButton({
         }
       }}
     >
-      {gift ? (
-        <div className="mt-3 flex max-w-full items-center gap-1 self-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] p-1">
-          <Dialog.Trigger asChild>
-            <Button tone="quiet" size="md">
-              <Gift size={16} />
-              <span className="truncate">{t('usageHistory.recap.invite', { year: gift.year })}</span>
-            </Button>
-          </Dialog.Trigger>
+      <div
+        className={`flex max-w-full items-center rounded-2xl border border-[var(--border-default)] bg-[var(--surface-elevated)] ${gift ? 'mt-3 self-center pr-1' : ''}`}
+      >
+        <Dialog.Trigger asChild>
+          <Button
+            tone="quiet"
+            data-settings-search-action={gift ? undefined : 'Play a year in review for the selected devices'}
+            className="group h-auto min-w-0 shrink gap-2 whitespace-normal rounded-2xl pl-1 pr-3 text-left text-[var(--text-primary)]"
+          >
+            <RecapCat compact={!gift} />
+            <span
+              className={`min-w-0 text-balance py-2 [overflow-wrap:anywhere] ${gift ? 'pr-4 max-sm:pr-1' : 'pr-1'}`}
+            >
+              <span className={gift ? 'block text-15 font-semibold' : 'block text-13 font-medium'}>
+                {gift
+                  ? t('usageHistory.recap.invite', { year: entry.year })
+                  : t('usageHistory.recap.watch', { year: entry.year })}
+              </span>
+              {caption && (
+                <span className="mt-0.5 block text-12 font-normal text-[var(--text-secondary)]">
+                  {caption}
+                </span>
+              )}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`flex shrink-0 items-center border-l border-dashed border-[var(--border-default)] ${gift ? 'h-12 pl-4 max-sm:pl-2' : 'h-6 pl-3'}`}
+            >
+              <span
+                className={`grid place-items-center rounded-full bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)] ${gift ? 'size-8' : 'size-5'}`}
+              >
+                <Play className="ml-0.5" size={gift ? 15 : 10} fill="currentColor" />
+              </span>
+            </span>
+          </Button>
+        </Dialog.Trigger>
+        {gift && (
           <Button
             size="sm"
             tone="quiet"
+            className="w-7 px-0"
             aria-label={t('titleBar.close')}
+            title={t('usageHistory.recap.dismissHint', { page: t('settings.tabs.usage') })}
             onClick={() => {
               gift.remember();
               gift.hide();
@@ -93,15 +136,8 @@ export function YearRecapButton({
           >
             <X size={14} />
           </Button>
-        </div>
-      ) : (
-        <Dialog.Trigger asChild>
-          <Button data-settings-search-action="Play a year in review for the selected devices" size="md">
-            <Sparkles size={15} />
-            {t('usageHistory.recap.watch', { year: years[0]?.year ?? current.year })}
-          </Button>
-        </Dialog.Trigger>
-      )}
+        )}
+      </div>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal grid place-items-center p-3">
           <Dialog.Content
