@@ -298,7 +298,7 @@ describe('side chat picker', () => {
       await render(true);
       const entry = host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.archived"]');
       expect(entry).not.toBeNull();
-      expect(entry?.textContent).toContain('session.menu.chipArchived');
+      expect(entry?.textContent).toContain(' \u00b7 session.menu.chipArchived');
       expect(host.querySelector('[data-testid="session.sideChat.open.deleted"]')).toBeNull();
       expect(host.querySelector('[data-testid="session.sideChat.open.other-parent"]')).toBeNull();
       act(() => entry!.click());
@@ -438,6 +438,8 @@ describe('side chat picker', () => {
       await act(async () => root.render(
         <Picker visible session={child} maker={maker} onClose={onClose} onSelect={() => {}} onCreate={async () => null} onCloseSideChat={onCloseSideChat} />,
       ));
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')?.textContent)
+        .toContain(' \u00b7 session.sideChat.current');
       await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.close.child"]')!.click());
       expect(onClose).toHaveBeenCalledOnce();
       expect(commitRemoval).not.toHaveBeenCalled();

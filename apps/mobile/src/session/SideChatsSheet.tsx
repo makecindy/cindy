@@ -237,7 +237,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       const itemTitle = t('session.sideChat.item', { index: index + 1 });
       const canCloseRow = !!onCloseSideChat && (row.pendingLocalCreation || remoteAvailable);
       return {
-        label: `${itemTitle}${row.status === 'archived' ? ` 路 ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` 路 ${t('session.sideChat.current')}` : ''}`,
+        label: `${itemTitle}${row.status === 'archived' ? ` · ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` · ${t('session.sideChat.current')}` : ''}`,
         testID: `session.sideChat.open.${row.id}`,
         disabled: row.id === session.id || busy,
         onPress: () => choose(row),
