@@ -1292,3 +1292,30 @@ it('keeps a handover to its own account and lets another account start its local
   expect(getState().host.running).toBe(true);
   await command({ type: 'disable-host' });
 });
+
+it.each(['handover', 'stop'])('rechecks relay ownership when %s follows startup before the result is consumed', async action => {
+  const close = vi.fn(async () => {});
+  const gate = deferred<{ port: number; close: typeof close }>();
+  h.startServer.mockReturnValueOnce(gate.promise);
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  const opening = resumeSelfHostedRelayHost();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(1);
+  gate.resolve({ port: 47820, close });
+  await Promise.resolve();
+  await Promise.resolve();
+  if (action === 'handover') {
+    const [proof] = await Promise.all([handOverSelfHostedRelayHost(), opening]);
+    expect(proof.status).toBe('released');
+  } else {
+    await Promise.all([disposeRelay(), opening]);
+  }
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(h.relayLock.held).toBe(false);
+  const stale = getState().host.running;
+  await resumeSelfHostedRelayHost();
+  const afterResume = { running: getState().host.running, held: h.relayLock.held, calls: h.startServer.mock.calls.length };
+  await disposeRelay();
+  expect({ stale, ...afterResume }).toEqual({ stale: false, running: true, held: true, calls: 2 });
+});

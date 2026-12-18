@@ -361,6 +361,12 @@ async function prepareHostData(dataDir: string, config: RelayConfig): Promise<st
   return relayId;
 }
 
+function runnerStillOwns(generation: number, server: RelayServerHandle): boolean {
+  const current = hostRunner.state();
+  return current.status === 'running' && current.generation === generation && hostRunner.server() === server &&
+    hostRunner.holdsLock();
+}
+
 async function startHost(config: RelayConfig): Promise<void> {
   const assertOwner = captureOwner();
   const useAgentNet = readDeviceLinkSettings().agentNetEnabled === true || !!(config.host.relayId && readRelaySecrets(config.host.relayId)?.agentNet);
@@ -416,12 +422,15 @@ async function startHost(config: RelayConfig): Promise<void> {
     if (result.status !== 'running') {
       throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
+    if (!runnerStillOwns(result.generation, result.server)) return;
     host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
   } catch (error) {
     assertOwner();
     if (error instanceof RelayOperationExpired) throw error;
+    const successor = hostRunner.state();
+    if (host && successor.status === 'running' && runnerStillOwns(successor.generation, host)) return;
     host = null;
     hostKey = null;
     hostError = (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE' ? 'PORT_IN_USE' : 'START_FAILED';

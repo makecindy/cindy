@@ -510,3 +510,42 @@ test('a partial start whose cleanup fails keeps the lock while a fully failed or
   assert.equal(lockAvailable(lockFile), false);
   assert.deepEqual(await assembleHostRelayHost({ profileDir, owner }).start({ port: 0 }), { status: 'busy' });
 });
+
+test('a takeover that a stop overtakes after the launch returned never hands out a lease for the closed relay', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-overtaken';
+  const relayId = await setUpRelay(profileDir, owner);
+  const outcomes: string[] = [];
+  for (let yields = 0; yields <= 12; yields++) {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let started: RelayServerHandle | null = null;
+    const host = createHostRelayHost<RelayServerHandle>({
+      profileDir,
+      owner,
+      lock: file => createSqliteExclusiveFileLock(file, name => new Database(name, { timeout: 0 })),
+      isInitialized: () => true,
+      async startServer(options) {
+        started = await startRelayServer(options);
+        entered.resolve();
+        await gate.promise;
+        return started;
+      },
+    });
+    const taking = host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 });
+    await entered.promise;
+    assert.equal((await relayInfo(started!.port)).relayId, relayId);
+    gate.resolve();
+    for (let i = 0; i < yields; i++) await Promise.resolve();
+    const stopping = host.stop();
+    const [taken, stopped] = await Promise.all([taking, stopping]);
+    const servingAfterStop = await fetch(`http://127.0.0.1:${started!.port}/api/device-link/relay/info`).then(() => true, () => false);
+    const liveLease = taken.status === 'running' && !taken.lease.signal.aborted;
+    outcomes.push(`${yields}:${taken.status}:${stopped}:${liveLease}:${host.holdsLock()}:${servingAfterStop}`);
+    assert.equal(servingAfterStop, false);
+    assert.equal(host.holdsLock(), false);
+    assert.equal(lockAvailable(host.lockFile), true);
+    assert.equal(liveLease && host.server() === null, false, `a live lease survived a stop: ${outcomes.at(-1)}`);
+  }
+  assert.ok(outcomes.length === 13, outcomes.join(' '));
+});

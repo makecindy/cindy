@@ -71,6 +71,11 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
     runner.resume();
     const result = await start(options);
     if (result.status !== 'running') return result;
+    const current = runner.state();
+    if (current.status !== 'running' || current.generation !== result.generation || runner.server() !== result.server ||
+        !runner.holdsLock()) {
+      return { status: 'superseded' };
+    }
     if (lease?.generation !== result.generation) {
       retireLease();
       lease = { generation: result.generation, controller: new AbortController() };
