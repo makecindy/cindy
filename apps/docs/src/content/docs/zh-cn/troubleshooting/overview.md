@@ -4,6 +4,7 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
   - "packages/lizi-mcps/src/xdt-helper/groups.ts"
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
@@ -18,12 +19,13 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-16
-verifiedRevision: 14294af6463b80e5b581a0145b87f8cedef0bd8d
+verified: 2026-12-18
+verifiedRevision: 515234180328d2c1f2530dbd4775964a9aa9f117
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
 
+- **Claude Code 提示回复被安全策略拦截**。展开错误详情。如果其中提到自动重试和 `model_not_found`，说明原模型的回复被拦截，Claude Code 随后尝试的备用模型在当前供应商处不可用。可以调整请求，或选择供应商支持的其他模型再试。
 - **桌面端读不到远程或共享模型**：打开任务输入框旁的模型选择器，选中原来的共享来源。连接恢复后，Cindy 会重新读取未加载成功的模型。暂时无法确认共享授权时，之前的模型名称可能仍然显示。你可以点 **重新读取模型**。如果提示对方电脑离线，请等它上线。如果分享已移除，请换一个可用来源或请对方重新分享。
 - **插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以缩短请求或选择预算更充足的模型后重试。

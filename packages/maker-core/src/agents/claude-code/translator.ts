@@ -77,6 +77,7 @@ export interface TurnState {
     retryAttempt?: number;
     maxRetries?: number;
   } | null;
+  refusalFallbackGeneration?: number;
   pendingRefusal?: {
     category?: string;
     originalModel?: string;
@@ -441,6 +442,7 @@ function resetTurnState(turn: TurnState): void {
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
   turn.pendingRefusal = null;
+  turn.refusalFallbackGeneration = undefined;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -1035,6 +1037,10 @@ function handleSystem(
     retry_delay_ms?: number;
     error_status?: number | null;
     error?: string;
+    trigger?: string;
+    direction?: string;
+    scope?: string;
+    parent_tool_use_id?: string | null;
     original_model?: string;
     request_id?: string | null;
     api_refusal_category?: string | null;
@@ -1044,7 +1050,16 @@ function handleSystem(
   queue: EventQueue,
   ctx: TranslateContext,
 ): void {
+  if (msg.subtype === 'model_refusal_fallback') {
+    if (msg.trigger === 'refusal' && msg.direction === 'retry' && !msg.parent_tool_use_id &&
+        (msg.scope === undefined || msg.scope === 'session')) {
+      ctx.turn.pendingRefusal = null;
+      ctx.turn.refusalFallbackGeneration = ctx.turn.generation;
+    }
+    return;
+  }
   if (msg.subtype === 'model_refusal_no_fallback') {
+    ctx.turn.refusalFallbackGeneration = undefined;
     const category =
       typeof msg.api_refusal_category === 'string' && msg.api_refusal_category.trim().length > 0
         ? msg.api_refusal_category.trim().toLowerCase()
@@ -1480,6 +1495,7 @@ function handleAssistant(
     ? msg.parent_tool_use_id
     : undefined;
   if (!parentToolUseId) {
+    ctx.turn.refusalFallbackGeneration = undefined;
     if (messageStopIsRefusal) {
       ctx.turn.pendingRefusal = {
         ...ctx.turn.pendingRefusal,
@@ -2461,8 +2477,15 @@ function handleResult(
     const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
     const resultSignals = extractNonSecretErrorSignals(rawResult);
     const errDetail = redactSensitiveText(rawResult);
-    const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
+    const retryingRefusal = ctx.turn.refusalFallbackGeneration === ctx.turn.generation &&
+      !pendingApiError?.agentMeta?.parentUuid;
+    const fallbackResult = retryingRefusal &&
+      /^API Error:\s*404\b.*\bmodel_not_found\b/i.test(rawResult);
+    const errorStatus = fallbackResult ? 404 : resultSignals.errorStatus ?? pendingApiError?.errorStatus;
+    const fallbackUnavailable = retryingRefusal &&
+      (pendingApiError?.sdkError === 'model_not_found' || fallbackResult);
     const isSafetyRefusal =
+      fallbackUnavailable ||
       isRefusalStop ||
       pendingApiError?.safetyRefusal === true ||
       [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
@@ -2496,7 +2519,9 @@ function handleResult(
       errorStatus: 403,
       message: 'The upstream account cannot access this model. Select another model or check its access with the provider.',
     } : {};
-    modelAccessMessage = modelAccessError.message;
+    modelAccessMessage = fallbackUnavailable
+      ? 'The safety policy blocked the original response. Claude Code automatically retried with a fallback model that is unavailable from this provider (model_not_found).'
+      : modelAccessError.message;
     const classifiedReason = isSafetyRefusal
       ? {
           reason: PROVIDER_SAFETY_REFUSAL_REASON,
@@ -2514,7 +2539,7 @@ function handleResult(
       type: 'error',
       data: pendingApiError
         ? {
-            message: errorMessage,
+            message: modelAccessMessage ?? errorMessage,
             sdkError: pendingApiError.sdkError,
             isTerminal: true,
             ...classifiedReason,
@@ -2531,7 +2556,7 @@ function handleResult(
           }
         : errDetail
         ? {
-            message: errDetail,
+            message: modelAccessMessage ?? errDetail,
             isTerminal: true,
             ...classifiedReason,
             ...(errorStatus !== undefined ? { errorStatus } : {}),

@@ -1270,3 +1270,81 @@ describe('Claude Code translator is_error result guard', () => {
     });
   });
 });
+
+describe('Claude refusal fallback attribution', () => {
+  const fallback = {
+    type: 'system', subtype: 'model_refusal_fallback', trigger: 'refusal', direction: 'retry',
+    original_model: 'claude-sonnet-5-5', fallback_model: 'claude-sonnet-5',
+    api_refusal_explanation: 'private explanation',
+  };
+  const unavailable = "There's an issue with the selected model (claude-sonnet-5). It may not exist or you may not have access to it.";
+  const missing = {
+    type: 'assistant', error: 'model_not_found',
+    message: { content: [{ type: 'text', text: unavailable }] },
+  };
+  const failure = { type: 'result', is_error: true, result: 'API Error: 404 model_not_found' };
+  const refusal = { type: 'assistant', message: { stop_reason: 'refusal', content: [] } };
+
+  function replay() {
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    const turn = async (...messages: unknown[]) => {
+      const queue = createAsyncQueue<AgentEvent>();
+      for (const message of messages) translateSdkMessage(message, queue, ctx);
+      return drain(queue);
+    };
+    return { ctx, turn };
+  }
+
+  function expectOrdinaryError(events: AgentEvent[]) {
+    const error = events.find(event => event.type === 'error')?.data;
+    expect(error).toMatchObject({ isTerminal: true, sdkError: 'model_not_found', message: unavailable });
+    expect(error).not.toHaveProperty('reason', 'provider-safety-refusal');
+  }
+
+  it('attributes a missing retry model to the refusal and keeps both causes in the safe details', async () => {
+    const { turn } = replay();
+    const events = await turn(refusal, fallback, missing, failure);
+    const message = 'The safety policy blocked the original response. Claude Code automatically retried with a fallback model that is unavailable from this provider (model_not_found).';
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      message, reason: 'provider-safety-refusal', sdkError: 'model_not_found', errorStatus: 404, isTerminal: true,
+    });
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({ result: message });
+    expect(JSON.stringify(events)).not.toContain('private explanation');
+    expectOrdinaryError(await turn(missing, failure));
+  });
+
+  it('recognizes the SDK code without a status and the 404 result without an assistant envelope', async () => {
+    const { turn } = replay();
+    const notice = { ...fallback, scope: 'session' };
+    const sdk = await turn(notice, missing, { ...failure, result: unavailable });
+    const result = await turn(notice, failure);
+    for (const events of [sdk, result]) {
+      expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+        reason: 'provider-safety-refusal', message: expect.stringContaining('fallback model'),
+      });
+    }
+    const unrelated = await turn(notice, { ...failure, result: 'API Error: 404 route not found' });
+    expect(unrelated.find(event => event.type === 'error')?.data).toMatchObject({ message: 'API Error: 404 route not found' });
+  });
+
+  it('delivers the recovered result and forgets the retry', async () => {
+    const { turn } = replay();
+    const events = await turn(refusal, fallback, { type: 'result', is_error: false, result: 'Recovered.' });
+    expect(events.find(event => event.type === 'text')?.data).toMatchObject({ text: 'Recovered.' });
+    expect(events.some(event => event.type === 'error')).toBe(false);
+    expectOrdinaryError(await turn(missing, failure));
+  });
+
+  it('isolates ordinary lookups, local retries and cancelled or superseded turns', async () => {
+    const { turn, ctx } = replay();
+    expectOrdinaryError(await turn(missing, failure));
+    expectOrdinaryError(await turn({ ...fallback, scope: 'local' }, missing, failure));
+    await turn(fallback);
+    ctx.turn.interruptRequested = true;
+    await turn(failure);
+    expectOrdinaryError(await turn(missing, failure));
+    await turn(fallback);
+    ctx.turn.generation += 1;
+    expectOrdinaryError(await turn(missing, failure));
+  });
+});

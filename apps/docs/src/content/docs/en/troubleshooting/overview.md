@@ -4,6 +4,7 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
   - "packages/lizi-mcps/src/xdt-helper/groups.ts"
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
@@ -18,12 +19,13 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-16
-verifiedRevision: 14294af6463b80e5b581a0145b87f8cedef0bd8d
+verified: 2026-12-18
+verifiedRevision: 515234180328d2c1f2530dbd4775964a9aa9f117
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
 
+- **Claude Code reports that a safety policy blocked the reply.** Expand the error details. If they mention an automatic retry and `model_not_found`, the policy blocked the original reply and the provider could not serve the fallback model. Rephrase your request or retry with another model your provider supports.
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
 - **A plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, shorten the request or choose a model with a larger available budget before retrying.
