@@ -19049,6 +19049,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑據已失效。請點「再試」。若仍未成，請辭出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑據已失效。若此後仍未成，請辭出後重新登入",
       "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
+      "claudeRefusalFallbackUnavailable": "原模型之答為安全之策所阻。Claude Code 自動復試，供方無備用模型可用。",
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所請，或易他模型復試",
       "switchModelAndRetry": "易模型復試",
       "switchModelAndRetryTitle": "擇他模型復試此輪",

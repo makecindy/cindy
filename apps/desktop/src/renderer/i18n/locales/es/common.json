@@ -19314,6 +19314,7 @@
       "gatewayProxyTokenInvalid": "Las credenciales de Cindy AI ya no son válidas. Haz clic en Reintentar. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "gatewayProxyTokenInvalidNoRetry": "Las credenciales de Cindy AI ya no son válidas. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "modelAccessDenied": "Tu cuenta actual del proveedor de modelos no tiene acceso a este modelo. Cambia de modelo o verifica los permisos con el proveedor.",
+      "claudeRefusalFallbackUnavailable": "Una política de seguridad bloqueó la respuesta del modelo original. Claude Code volvió a intentarlo, pero el proveedor no tenía disponible el modelo alternativo.",
       "providerSafetyRefusal": "La política de seguridad del proveedor de modelos bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "switchModelAndRetry": "Cambiar de modelo y reintentar",
       "switchModelAndRetryTitle": "Elegir otro modelo y reintentar este turno",

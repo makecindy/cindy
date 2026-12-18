@@ -19142,6 +19142,7 @@
       "gatewayProxyTokenInvalid": "Kredensial Cindy AI sudah tidak berlaku. Klik “Coba lagi”. Jika masih gagal, keluar lalu masuk lagi",
       "gatewayProxyTokenInvalidNoRetry": "Kredensial Cindy AI sudah tidak berlaku. Jika nanti masih gagal, keluar lalu masuk lagi",
       "modelAccessDenied": "Akun upstream saat ini tidak punya akses ke model ini. Ganti model, atau konfirmasi akses model ke penyedia",
+      "claudeRefusalFallbackUnavailable": "Kebijakan keamanan memblokir balasan model awal. Claude Code mencoba lagi, tetapi model cadangan tidak tersedia dari penyedia ini.",
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",
