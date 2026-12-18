@@ -78,8 +78,6 @@ function isAcpQueuedSnapshotItem(value: unknown): boolean {
   return isQueuedMessageShape(value) && value.createOpts.agentKind === 'acp';
 }
 
-// ACP queue items are not restorable after a restart, but while the running process
-// still holds them they are a real pending delivery and must not read as unknown.
 function readDeliveryReceiptPendingItem(value: unknown): AgentInputQueueSnapshotItem | undefined {
   const item = readSnapshotItem(value);
   if (item) return item;
