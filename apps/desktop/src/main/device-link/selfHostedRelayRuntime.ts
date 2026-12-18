@@ -91,6 +91,7 @@ import { projectSelfHostedRelayState } from './selfHostedRelayStateCore.js';
 import { createRelayHostRunner, RELAY_HOST_LOCK_FILE } from './selfHostedRelayHostRunnerCore.js';
 import {
   createDesktopRelayHandover,
+  watchRelayHandoverReturn,
   RELAY_HANDOVER_FILE,
   RelayHandoverError,
   type DesktopRelayHandoverStatus,
@@ -188,6 +189,7 @@ let hostError: SelfHostedRelayErrorCode | null = null;
 let hostStarting: Promise<void> | null = null;
 let hostRunnerEpoch = 0;
 let hostHandoverOwner: string | null = null;
+let stopReturnWatch: (() => void) | null = null;
 const hostRunner = createRelayHostRunner<RelayServerHandle>({
   lock() {
     const file = relayDataPath(RELAY_HOST_LOCK_FILE);
@@ -478,7 +480,10 @@ export async function handOverSelfHostedRelayHost(window: { owner: string }): Pr
   assertOwner();
   emitChanged();
   const proof = handover.proof();
-  if (result.status === 'released' && proof) return proof;
+  if (result.status === 'released' && proof) {
+    watchReturn(proof.handoverId);
+    return proof;
+  }
   if (result.status === 'unconfirmed' || handover.written()) {
     log.warn('relay host handover is unconfirmed; keeping the relay stopped');
     return { status: 'unconfirmed', handoverId: handover.handoverId };
@@ -493,9 +498,40 @@ export function selfHostedRelayHandoverStatus(): DesktopRelayHandoverStatus {
   return relayHandover.status();
 }
 
+function stopWatchingReturn(): void {
+  stopReturnWatch?.();
+  stopReturnWatch = null;
+}
+
+function relayLockFree(lockFile: string): boolean {
+  const lock = createSqliteExclusiveFileLock(lockFile);
+  try {
+    if (!lock.tryAcquire()) return false;
+    lock.release();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function watchReturn(handoverId: string): void {
+  stopWatchingReturn();
+  const lockFile = relayDataPath(RELAY_HOST_LOCK_FILE);
+  const stop = watchRelayHandoverReturn(relayDataPath(RELAY_HANDOVER_FILE), handoverId, () => {
+    if (stopReturnWatch === stop) stopReturnWatch = null;
+    void resumeSelfHostedRelayHost(handoverId).then(result => {
+      if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
+    }, (error: unknown) => {
+      if (!(error instanceof RelayOperationExpired)) log.warn('relay returned by Host could not be resumed');
+    });
+  }, { lockFree: () => relayLockFree(lockFile) });
+  stopReturnWatch = stop;
+}
+
 export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
   const resumed = relayHandover.resume(handoverId);
   if (resumed !== 'resumed') return resumed;
+  stopWatchingReturn();
   hostRunnerEpoch += 1;
   hostHandoverOwner = null;
   hostRunner.resume();
@@ -2166,6 +2202,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     lastKey = key;
     ownerEpoch += 1;
     if (hostHandoverOwner !== null && hostHandoverOwner !== (getActiveAppSession().dataOwnerId ?? null)) {
+      stopWatchingReturn();
       hostHandoverOwner = null;
       hostRunner.resume();
     }
@@ -2195,5 +2232,8 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     deployJob = null;
     setTimeout(sync, 0);
   });
-  return () => stopHost(false);
+  return () => {
+    stopWatchingReturn();
+    return stopHost(false);
+  };
 }

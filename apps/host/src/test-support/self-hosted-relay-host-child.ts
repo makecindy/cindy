@@ -5,7 +5,11 @@ import readline from 'node:readline';
 import Database from 'better-sqlite3';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
 import { startRelayServer } from '../../../../packages/device-link-relay/src/index.ts';
-import { createDesktopRelayHandover, RelayHandoverError } from '../../../desktop/src/main/device-link/selfHostedRelayHandoverCore.js';
+import {
+  createDesktopRelayHandover,
+  RelayHandoverError,
+  watchRelayHandoverReturn,
+} from '../../../desktop/src/main/device-link/selfHostedRelayHandoverCore.js';
 import {
   createRelayHostRunner,
   type RelayHostAdopt,
@@ -71,6 +75,15 @@ if (mode === 'late-close-fails') {
   await start();
 }
 
+function resume(handoverId: string) {
+  const resumed = handover.resume(handoverId);
+  send({ event: 'resumed', result: resumed });
+  if (resumed === 'resumed') {
+    runner.resume();
+    void start();
+  }
+}
+
 readline.createInterface({ input: process.stdin }).on('line', line => {
   if (line === 'stop') {
     send({ event: 'stopping' });
@@ -81,17 +94,20 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     void runner.handOver(begun.steps).then(result => {
       send({ event: 'handed-over', result: result.status, proof: begun.proof(), handoverId: begun.handoverId,
         holdsLock: runner.holdsLock() });
+      if (mode === 'auto-resume' && result.status === 'released') {
+        watchRelayHandoverReturn(relayHandoverFile(profileDir, owner), begun.handoverId, () => resume(begun.handoverId), {
+          lockFree() {
+            const lock = createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 }));
+            if (!lock.tryAcquire()) return false;
+            lock.release();
+            return true;
+          },
+        });
+      }
     });
   }
   if (line === 'status') send({ event: 'status', ...handover.status() });
   if (line === 'start') void start();
-  if (line.startsWith('resume ')) {
-    const resumed = handover.resume(line.slice('resume '.length));
-    send({ event: 'resumed', result: resumed });
-    if (resumed === 'resumed') {
-      runner.resume();
-      void start();
-    }
-  }
+  if (line.startsWith('resume ')) resume(line.slice('resume '.length));
   if (line === 'exit') process.exit(0);
 });

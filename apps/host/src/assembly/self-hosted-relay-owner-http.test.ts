@@ -88,8 +88,8 @@ function competingProcess(file: string) {
   return result.acquired;
 }
 
-function desktopProcess(t: TestContext, profileDir: string, owner: string) {
-  const child = spawn(process.execPath, ['--import', 'tsx', DESKTOP_CHILD, profileDir, owner],
+function desktopProcess(t: TestContext, profileDir: string, owner: string, mode = 'normal') {
+  const child = spawn(process.execPath, ['--import', 'tsx', DESKTOP_CHILD, profileDir, owner, mode],
     { cwd: HOST_ROOT, windowsHide: true }) as ChildProcessWithoutNullStreams;
   const unread: Array<Record<string, unknown>> = [];
   const waiters: Array<{ event: string; resolve(value: Record<string, unknown>): void; reject(error: Error): void }> = [];
@@ -112,6 +112,7 @@ function desktopProcess(t: TestContext, profileDir: string, owner: string) {
   });
   return {
     send(line: string) { child.stdin.write(line + '\n'); },
+    seen(event: string) { return unread.some(item => item.event === event); },
     next(event: string) {
       const at = unread.findIndex(item => item.event === event);
       if (at >= 0) return Promise.resolve(unread.splice(at, 1)[0]!);
@@ -471,3 +472,30 @@ test('Desktop restarting while Host serves cannot start the relay until the orig
   await handedBack(f, owner, second.handoverId, secondLease);
   await resumed(f, desktop, second.handoverId);
 });
+
+for (const giveBack of ['disconnect', 'generation', 'exit'] as const) {
+  test(`Desktop resumes the relay by itself after Host gives it back on ${giveBack}, and never while Host still serves it`, async t => {
+    const owner = `synthetic-http-auto-${giveBack}`;
+    const f = await fixture(t, owner);
+    const desktop = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+    await desktop.next('running');
+    const a = await f.window();
+    const b = await f.window();
+    const handed = await release(desktop);
+    const taken = await running(f, owner, handed.handoverId, await a.takeOver('relay-a', handed.proof));
+    assert.deepEqual(await b.handBack('relay-b', handed.handoverId), { status: 'not-found' });
+    await running(f, owner, handed.handoverId, taken);
+    assert.equal(desktop.seen('resumed'), false, 'Desktop resumed while Host still served the relay');
+
+    if (giveBack === 'disconnect') a.stop();
+    else if (giveBack === 'generation') commitVolatileAppSession('cloud', owner, true);
+    else await f.relay.dispose();
+    assert.deepEqual(await desktop.next('resumed'), { event: 'resumed', result: 'resumed' });
+    const { port } = await desktop.next('running') as { port: number };
+    assert.equal(taken.lease.signal.aborted, true);
+    assert.equal(await serving(taken.server.port), null);
+    assert.equal(await serving(port), f.relayId);
+    assert.equal(competingProcess(f.lockFile), false, 'Desktop did not take the relay data back');
+    assert.equal(phase(f.profileDir, owner), 'none');
+  });
+}

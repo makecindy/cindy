@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   startServer: vi.fn(),
   relayLock: { held: false, acquired: 0 },
   files: new Map<string, string>(),
+  watchers: new Set<{ directory: string; listener: (event: string, name: string | null) => void }>(),
   onlyEncrypted: false,
   agentNetEnabled: false,
   invoke: vi.fn(),
@@ -72,6 +73,12 @@ vi.mock('node:fs', () => ({ default: {
   renameSync: (from: string, to: string) => {
     h.files.set(to, h.files.get(from)!);
     h.files.delete(from);
+  },
+  watch: (directory: string, listener: (event: string, name: string | null) => void) => {
+    const entry = { directory, listener };
+    h.watchers.add(entry);
+    const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
+    return watcher;
   },
 } }));
 vi.mock('../ownership.js', () => ({
@@ -234,6 +241,18 @@ const handoverPhase = (owner = h.owner) => {
   const read = readRelayHandover(handoverFile(owner));
   return read.status === 'record' ? read.record.phase : read.status;
 };
+function handoverChanged(owner = h.owner) {
+  for (const watcher of [...h.watchers]) {
+    if (watcher.directory === `relay-data/${owner}`) watcher.listener('rename', 'host-handover.json');
+  }
+}
+
+function hostRecord(owner: string, record: Partial<RelayHandoverRecord>) {
+  const read = readRelayHandover(handoverFile(owner));
+  if (read.status !== 'record') throw new Error('no handover to change');
+  writeRelayHandover(handoverFile(owner), { ...read.record, hostInstance: 'synthetic-host', updatedAt: Date.now(), ...record });
+}
+
 function hostReturns(owner = h.owner) {
   const read = readRelayHandover(handoverFile(owner));
   if (read.status !== 'record') throw new Error('no handover to return');
@@ -270,6 +289,7 @@ beforeEach(async () => {
   resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS);
   h.relayLock = { held: false, acquired: 0 };
   h.files = new Map();
+  h.watchers = new Set();
   h.onlyEncrypted = false;
   h.agentNetEnabled = false;
   h.switchSettings = {};
@@ -1297,6 +1317,44 @@ it('hands the local relay over only after a confirmed stop, retires the original
   expect(h.relayLock.held).toBe(true);
   expect(handoverPhase()).toBe('none');
   await command({ type: 'disable-host' });
+});
+
+it('resumes the local relay by itself only when Host marks the same handover returned, and stops watching once resumed or the account changes', async () => {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  for (const owner of ['account-a', 'account-b']) h.config.get(owner)!.host = { ...emptyConfig().host, enabled: true, relayId: `${owner}-relay` };
+  expect(await resumeSelfHostedRelayHost('no-handover')).toBe('resumed');
+  const proof = await handOverSelfHostedRelayHost({ owner: 'account-a' });
+  if (proof.status !== 'released' || !('handoverId' in proof)) throw new Error('expected a released handover');
+  const calls = h.startServer.mock.calls.length;
+  expect(h.watchers.size).toBe(1);
+
+  hostRecord('account-a', { phase: 'host-running' });
+  handoverChanged();
+  hostRecord('account-a', { handoverId: 'another-handover', phase: 'returned' });
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(getState().host.running).toBe(false);
+
+  h.relayLock.held = true;
+  hostRecord('account-a', { handoverId: proof.handoverId, phase: 'returned' });
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(h.watchers.size).toBe(1);
+  h.relayLock.held = false;
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  expect(getState().host.running).toBe(true);
+  expect(h.relayLock.held).toBe(true);
+  expect(handoverPhase()).toBe('none');
+  expect(h.watchers.size).toBe(0);
+
+  expect((await handOverSelfHostedRelayHost({ owner: 'account-a' })).status).toBe('released');
+  expect(h.watchers.size).toBe(1);
+  await switchOwner('account-b');
+  expect(h.watchers.size).toBe(0);
+  expect(handoverPhase('account-a')).toBe('released');
 });
 
 it('refuses to hand the local relay over while its stop is unconfirmed', async () => {
