@@ -95,7 +95,7 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, afterSendToSessionUnlock, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
+import { acquireSendToSessionLock, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -13339,8 +13339,7 @@ describe('AgentInputCoordinator steer transaction', () => {
         };
         const adapter = createQueueReorderAdapter({
           getLiveSession: () => live,
-          hasSendToSessionLock,
-          afterSendToSessionUnlock,
+          hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
           getCoordinator: () => h.coordinator,
         });
         const control = createSessionQueueControlService({
@@ -13501,7 +13500,7 @@ describe('AgentInputCoordinator steer transaction', () => {
         const sid = `stored-steer-${boundary}`;
         const adapter = createQueueReorderAdapter({
           getLiveSession: () => null,
-          hasSendToSessionLock: () => boundary === 'send-locked',
+          hasSendToSessionLock: () => boundary === 'send-locked' ? deferred<void>().promise : false,
           getCoordinator: () => h.coordinator,
         });
         h.coordinator.enqueue(sid, makeItem('active', 'active'));

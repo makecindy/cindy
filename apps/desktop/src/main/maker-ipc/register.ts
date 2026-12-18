@@ -6018,7 +6018,6 @@ const pendingFailedTurnAssistantPersistId = new Map<string, string>();
 
 import {
   acquireSendToSessionLock,
-  afterSendToSessionUnlock,
   hasSendToSessionLock,
   sendToSessionLocks,
   withSendToSessionLock,
@@ -20547,8 +20546,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const { steerStoredControlMessage, moveStoredControlMessage } = createQueueReorderAdapter({
     getLiveSession: (sessionId) => maker.getSession(sessionId),
-    afterSendToSessionUnlock,
-    hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
+    hasSendToSessionLock: (sessionId) => sendToSessionLocks.get(sessionId) ?? false,
     getCoordinator: () => inputCoordinator,
   });
 

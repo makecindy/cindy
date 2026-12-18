@@ -85,18 +85,6 @@ export function hasSendToSessionLock(sessionId: string): boolean {
   return sendToSessionLocks.has(sessionId);
 }
 
-export function afterSendToSessionUnlock(sessionId: string, resume: () => void): void {
-  const check = () => {
-    const current = sendToSessionLocks.get(sessionId);
-    if (current) {
-      void current.then(check).catch(() => log.warn('queue wake after send lock failed', { sessionId }));
-      return;
-    }
-    resume();
-  };
-  check();
-}
-
 function installSendToSessionLockEntry(
   sessionId: string,
   run: Promise<unknown>,
