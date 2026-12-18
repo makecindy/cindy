@@ -182,7 +182,7 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   assert.equal(Object.hasOwn(byId.get('archived-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get('private-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
-  assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);
+  assert.equal(byId.has('topic-without-root'), false);
   h.assertShape();
 });
 
