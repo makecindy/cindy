@@ -5,6 +5,8 @@ export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE =
+  'The safety policy blocked the original response. Claude Code tried a fallback model, but the provider could not serve it (model_not_found).';
 
 const SAFETY_REFUSAL_CODES = new Set([
   'content_policy_violation',
@@ -216,7 +218,7 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
 const SAFE_REFUSAL_CATEGORY_RE = /^[a-z0-9_.-]{1,64}$/i;
 const DETAILS_BRACKET_CATEGORY_RE = /\bDetails:\s*`?\[([a-z0-9_.-]{1,64})\]`?/i;
 
-function normalizeRefusalCategory(raw: unknown): string | undefined {
+export function normalizeRefusalCategory(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toLowerCase();
   return SAFE_REFUSAL_CATEGORY_RE.test(trimmed) ? trimmed : undefined;
@@ -297,6 +299,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
+
+export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
+  return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
+}
+
 export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
@@ -351,7 +359,7 @@ export function isAcpSignInRequiredStartupError(message: string): boolean {
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
   if (reason === ACP_ACTION_REQUIRED_REASON) return false;
-  if (reason === PROVIDER_SAFETY_REFUSAL_REASON) return true;
+  if (reason === PROVIDER_SAFETY_REFUSAL_REASON || message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
   return isParsedSafetyEnvelope(sample, 0);

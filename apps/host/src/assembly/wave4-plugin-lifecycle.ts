@@ -3,9 +3,13 @@ import type { GhostPanelSlotAcquireResult } from '../../../desktop/src/main/cind
 import type { releaseDocumentPanelSlot } from '../../../desktop/src/main/cindy-brain/pluginWindowRepliesCore.js';
 import type { GhostPanelMediaResolved } from '../../../desktop/src/main/cindy-brain/previewGate.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { GhostHandoffFile, GhostTrustInfo } from '../../../desktop/src/shared/ghost.js';
+import type { GhostHandoffFile, GhostTrustInfo, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { GhostAccountReuseResult } from '../../../desktop/src/shared/pluginAccountReuse.js';
 import type { PluginHandoffListing } from '../agent/wave4/plugin43/handoff.js';
+import {
+  WAVE4_PLUGIN_LOCAL_PACKAGE_CHANNELS,
+  type Wave4PluginLocalPackageChannel,
+} from '../agent/wave4/pluginLocalPackagesCore.js';
 import {
   WAVE4_PLUGIN_PANEL_CHANNELS,
   type GhostPackageInspectResult,
@@ -19,13 +23,19 @@ declare module './family-ports.js' {
   interface HostFamilySources {
     readonly capturePluginLifecycle?: ReturnType<typeof wireWave4PluginLifecycle>['capturePluginLifecycle'];
     readonly capturePluginPanel?: ReturnType<typeof wireWave4PluginLifecycle>['capturePluginPanel'];
+    readonly capturePluginLocalPackage?: ReturnType<typeof wireWave4PluginLifecycle>['capturePluginLocalPackage'];
   }
 }
 
 const PANEL_CHANNEL_SET = new Set<string>(WAVE4_PLUGIN_PANEL_CHANNELS);
+const LOCAL_PACKAGE_CHANNEL_SET = new Set<string>(WAVE4_PLUGIN_LOCAL_PACKAGE_CHANNELS);
 
 function isPanelChannel(channel: string): channel is Wave4PluginPanelChannel {
   return PANEL_CHANNEL_SET.has(channel);
+}
+
+function isLocalPackageChannel(channel: string): channel is Wave4PluginLocalPackageChannel {
+  return LOCAL_PACKAGE_CHANNEL_SET.has(channel);
 }
 
 function shape(required: string, optional = '') {
@@ -71,7 +81,7 @@ const handoffFileFields = {
 
 export const wave4PluginLifecycle = {
   family: 'wave4-plugin-lifecycle',
-  ports: { capturePluginLifecycle: 'lazy', capturePluginPanel: 'lazy' },
+  ports: { capturePluginLifecycle: 'lazy', capturePluginPanel: 'lazy', capturePluginLocalPackage: 'lazy' },
   resultFields: {
     'ghosts:acquire-panel-slot': {
       result: {
@@ -106,6 +116,9 @@ export const wave4PluginLifecycle = {
         unknownReviewer: 'optional',
       } satisfies ResultFields<GhostTrustInfo>,
     },
+    'ghosts:install': {
+      result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
+    },
     'ghosts:open-retirement': {
       result: {
         ok: 'required',
@@ -135,6 +148,9 @@ export const wave4PluginLifecycle = {
       'result|0': { ok: 'required' } satisfies ResultFields<Extract<GhostAccountReuseResult, { ok: true }>>,
       'result|1': { ok: 'required', error: 'required' } satisfies ResultFields<Extract<GhostAccountReuseResult, { ok: false }>>,
     },
+    'ghosts:update': {
+      result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
+    },
     'plugin-contributions:cancel-review': release('result'),
     'plugin-contributions:review-updates': { 'result[]': shape('pluginId key releaseId version sha256 revision status decidedAt unread') },
     'plugin-contributions:list': { result: shape('plugins nextCursor queriedAt'), ...plugin('result.plugins[]') },
@@ -149,6 +165,10 @@ export const wave4PluginLifecycle = {
       if (isPanelChannel(channel)) {
         if (!ctx.capturePluginPanel) throwIpcError('PRECONDITION_FAILED', 'Original plugin operation unavailable');
         return ctx.capturePluginPanel(request, channel, args);
+      }
+      if (isLocalPackageChannel(channel)) {
+        if (!ctx.capturePluginLocalPackage) throwIpcError('PRECONDITION_FAILED', 'Original plugin operation unavailable');
+        return ctx.capturePluginLocalPackage(ctx, request, channel, args);
       }
       const invoke = ctx.capturePluginLifecycle?.(request, channel);
       if (!invoke) throwIpcError('PRECONDITION_FAILED', 'Original plugin operation unavailable');

@@ -480,6 +480,56 @@ describe('AppServerClient close completion', () => {
   });
 });
 
+describe('AppServerClient turn encoding', () => {
+  it('checks nested parameters without printing dynamic names or values', async () => {
+    const transport = new FakeTransport();
+    const client = new AppServerClient({ createTransport: () => transport, logger });
+    client.start();
+    try {
+      for (const metadata of [{ 'private\ud83d': 'value' }, { private: 'value\uddfa' }]) {
+        const failure = client.request(Method.TurnStart, { metadata }).catch(error => String(error));
+        expect(transport.lines).toEqual([]);
+        const message = await failure;
+        expect(message).toMatch(/invalid Unicode/);
+        expect(message).not.toMatch(/private|value/);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    [Method.TurnStart, '\ud83d'],
+    [Method.TurnSteer, '\uddfa'],
+  ])('rejects malformed %s before transport or timeout and still accepts the next turn', async (method, broken) => {
+    const transport = new FakeTransport();
+    const client = new AppServerClient({ createTransport: () => transport, logger });
+    client.start();
+    vi.useFakeTimers();
+    try {
+      const params = { input: [{ type: 'text', text: 'private' + broken + 'suffix' }] };
+      const result = client.request(method, params, { timeoutMs: 60_000 }).catch(error => String(error));
+      expect(transport.lines).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      const error = await result;
+      expect(error).toContain(method);
+      expect(error).toMatch(/Unicode.*text.*7/);
+      expect(error).not.toMatch(/private|suffix/);
+
+      const good = { input: [{ type: 'text', text: '地图 🗺️ C:\\ud83d' }] };
+      const next = client.request(method, good);
+      expect(transport.lines).toHaveLength(1);
+      const { id } = JSON.parse(transport.lines[0]!);
+      expect(transport.lines[0]).toBe(JSON.stringify({ id, method, params: good }));
+      transport.emitLine({ id, result: { accepted: true } });
+      await expect(next).resolves.toEqual({ accepted: true });
+    } finally {
+      vi.useRealTimers();
+      await client.close();
+    }
+  });
+});
+
 describe('AppServerClient request timeout', () => {
   it.each([false, true])('settles stalled quota RPCs and permits a fresh read (renewed=%s)', async renewed => {
     vi.useFakeTimers();

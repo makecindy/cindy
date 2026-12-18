@@ -92,7 +92,8 @@ export function createHostSessionControl(ports: {
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
-    releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
+    releaseQueueHold: (sessionId, gate, clientId) =>
+      ports.input.setHold(sessionId, null, clientId === undefined ? gate : { ...gate, releaseClientId: clientId }),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,

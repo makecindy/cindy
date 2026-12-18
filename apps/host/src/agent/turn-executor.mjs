@@ -842,6 +842,7 @@ export function createTurnExecutor(deps) {
           return;
         }
         silentStop?.supersede(sessionId);
+        deps.recordTurnInboxPolicy?.(sessionId, event.agentMeta?.turnInboxPolicy);
         turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId };
         if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);
@@ -857,17 +858,21 @@ export function createTurnExecutor(deps) {
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
-          if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            const quietArchive = settled.quietArchive;
-            const turnToken = settled.turnToken;
+          const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
-              if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
+              if (deps.isCurrent()) {
+                deps.onQuietSilentTurnArchive(sessionId, quietArchive, turnToken, excludeRunId, quietArchiveAttempt);
+              } else {
+                quietArchiveAttempt?.finish();
+              }
             }, () => {
+              quietArchiveAttempt?.finish();
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
           } else {
+            quietArchiveAttempt?.finish();
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(sessionId);
             }

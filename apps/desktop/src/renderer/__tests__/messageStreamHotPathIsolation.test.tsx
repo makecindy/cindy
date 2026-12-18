@@ -256,6 +256,22 @@ describe('MessageStream hot-path isolation', () => {
     expect(stats.ghostSpawnIndexCalls).toBe(1);
   });
 
+  it('keeps an unchanged long reply memoized when a tool result refreshes message objects', () => {
+    installStreamTestEnv();
+    const reply: ChatMessage = {
+      clientId: 'long-reply', role: 'assistant', content: '**unchanged** '.repeat(100), turnCompleted: true,
+    };
+    const tool: ChatMessage = { clientId: 'call', role: 'tool_use', toolUseId: 'tool', toolName: 'Bash', content: '' };
+    const view = render(renderStream([reply, tool]));
+    expect(view.getByTestId('asst-long-reply').textContent).toBe(reply.content);
+    stats.assistantContextRenders.clear();
+    view.rerender(renderStream([
+      { ...reply }, tool, { clientId: 'out', role: 'tool_result', toolUseId: 'tool', content: 'done' },
+    ]));
+    expect(stats.assistantContextRenders.get(reply.clientId) ?? 0).toBe(0);
+    expect(view.getByTestId('asst-long-reply').textContent).toBe(reply.content);
+  });
+
   it('avoids ask-user reparsing, nav-rail scanning, and gallery churn on deltas and non-image appends', () => {
     installStreamTestEnv();
 

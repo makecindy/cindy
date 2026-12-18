@@ -13,6 +13,7 @@ import type {
   ImOutboundTargetEntry,
   ImOutboundTargetKind,
   ParsedImTargetId,
+  SlackFileStream,
 } from './imOutboundMcpServer.js';
 import { encodeImTargetId } from './imOutboundMcpServer.js';
 
@@ -315,6 +316,7 @@ export interface SlackImOutboundHelper {
     target: ParsedImTargetId,
     params: {
       bytes: Buffer;
+      slackStream?: SlackFileStream;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -607,7 +609,7 @@ export function createSlackImOutboundHelper(deps: {
         fields.reserve.name,
         {
           [fields.filename]: params.fileName,
-          [fields.length]: params.bytes.byteLength,
+          [fields.length]: params.slackStream?.length ?? params.bytes.byteLength,
         },
         assertCurrent,
       );
@@ -620,16 +622,19 @@ export function createSlackImOutboundHelper(deps: {
       assertCurrent();
       const postRes = await deps.outboundFetch(uploadUrl, {
         method: 'POST',
-        headers: { 'Content-Type': params.mimeType || 'application/octet-stream' },
-        body: new Uint8Array(params.bytes),
+        headers: { 'Content-Type': params.mimeType || 'application/octet-stream',
+          'Content-Length': String(params.slackStream?.length ?? params.bytes.length) },
+        body: params.slackStream?.open() ?? new Uint8Array(params.bytes),
+        ...(params.slackStream ? { duplex: 'half' } : {}),
         redirect: 'error',
         credentials: 'omit',
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(15 * 60_000),
       });
       assertCurrent();
       if (!postRes.ok) {
         return { ok: false, errorCode: 'SEND_FAILED', error: `Slack file binary upload failed with HTTP ${postRes.status}.` };
       }
+      params.slackStream?.verify();
       const completeArgs: Record<string, unknown> = {
         [fields.file]: fields.file === 'file_id' ? fileId : [{ id: fileId, title: params.fileName }],
         [fields.channel]: target.chatId,

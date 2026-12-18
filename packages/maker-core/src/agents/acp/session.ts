@@ -22,6 +22,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_SOURCE_UNAVAILABLE_MESSAGE,
   ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
@@ -1977,20 +1978,19 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          requestedModel !== 'default' &&
+          (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        }
         if (this.requireSelectedModel) {
           if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
             throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
           }
           throw error;
-        }
-        const modelOption = findModelOption(this.configOptions);
-        if (
-          this.resumeOutcome === 'new' &&
-          requestedModel !== 'default' &&
-          !this.model &&
-          (!modelOption || modelOption.options.length === 0)
-        ) {
-          throw new AcpModelCatalogUnavailableError(requestedModel, error);
         }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
@@ -2452,7 +2452,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt();
+    this.translator.beginPrompt(this.providerId);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2496,6 +2496,10 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.takeServiceUnavailableNotice()) {
+          this.finishTurn(turn.token, { error: ACP_SOURCE_UNAVAILABLE_MESSAGE, reason: 'provider_auth_or_access' });
           return;
         }
         if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {

@@ -456,6 +456,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferredCodexRestartHolder: null,
     refreshRemoteCodexMcpOnTurnSettledHolder: null,
     markTurnEndedAfterPersistDrain: effects.fn('turn-drain'),
+    recordTurnInboxPolicy: vi.fn(),
     noteTurnEndHeldForAutoResume: effects.fn('hold-turn-end'),
     clearHeldTurnEndForAutoResume: effects.fn('clear-turn-end-hold'),
     noteSessionListActivity: effects.fn('list-activity'),
@@ -856,12 +857,14 @@ describe('production Session event pipeline', () => {
     const onQuietSilentTurnArchive = vi.fn();
     const onPresetSilentTurnNotified = vi.fn();
     const onSilentTurnSettled = vi.fn();
+    const recordTurnInboxPolicy = vi.fn();
     const current = harness();
     Object.assign(current.deps, {
       turnNotificationRegistry,
       onQuietSilentTurnArchive,
       onPresetSilentTurnNotified,
       onSilentTurnSettled,
+      recordTurnInboxPolicy,
     });
     current.deps.redactEventForRenderer.mockImplementation(value => value);
     try {
@@ -892,9 +895,12 @@ describe('production Session event pipeline', () => {
         { startedAtMs: 5_000, createdForSilentDispatch: true },
         'silent-tok',
         'quiet-run',
+        undefined,
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', 'silent');
 
+      recordTurnInboxPolicy.mockClear();
       onQuietSilentTurnArchive.mockClear();
       current.deps.broadcastToAllWindows.mockClear();
       turnNotificationRegistry.beginTurn('task', {
@@ -911,7 +917,9 @@ describe('production Session event pipeline', () => {
       expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
       expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
       expect(onSilentTurnSettled).toHaveBeenCalledWith('task', 'silent-tok');
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', 'notify');
 
+      recordTurnInboxPolicy.mockClear();
       current.deps.noteSessionListActivity.mockClear();
       onPresetSilentTurnNotified.mockClear();
       turnNotificationRegistry.beginTurn('task', {
@@ -926,6 +934,7 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
       expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
       expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(recordTurnInboxPolicy).toHaveBeenCalledExactlyOnceWith('task', null);
     } finally {
       await current.dispose();
     }
@@ -6065,7 +6074,7 @@ describe('auto-resume turn-ended marker hold', () => {
       const id = session.id;
       const sqlite = new Database(':memory:');
       sqlite.exec(
-        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, last_turn_inbox_policy TEXT);' +
         "INSERT INTO sessions (id) VALUES ('task');",
       );
       const readTiming = sqlite.prepare('SELECT active_turn_started_at AS started, last_turn_ended_at AS ended FROM sessions');
