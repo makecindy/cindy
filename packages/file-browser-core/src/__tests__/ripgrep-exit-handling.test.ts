@@ -229,6 +229,8 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(expanded).toEqual(expect.arrayContaining([
       '*.txt',
       '*.md',
+      '*.mmd',
+      '*.mermaid',
       '*.props',
       '*.axaml',
       '*.csproj.user',
