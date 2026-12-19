@@ -420,6 +420,24 @@ describe('permanent Bot model selection', () => {
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });
+  it('keeps capability validation separate from empty-chain local ACP catalog reads', async () => {
+    const h = harness();
+    h.state.chain = [];
+    expect(await h.reconcile.preview('canonical')).toBeNull();
+    expect(await h.reconcile.preview('canonical', undefined, 'mcp-catalog')).toBeNull();
+    const current = { ...h.state.current, agentKind: 'acp' as const, agentDeviceId: null };
+    h.read.mockResolvedValue({ ...h.state, current });
+    expect(await h.reconcile.preview('canonical')).toBeNull();
+    expect(await h.reconcile.preview('canonical', [])).toBeNull();
+    expect(await h.reconcile.preview('canonical', undefined, 'mcp-catalog')).toEqual(current);
+    h.read.mockResolvedValueOnce({ ...h.state, current: { ...current, agentDeviceId: 'other-device' } });
+    expect(await h.reconcile.preview('canonical', undefined, 'mcp-catalog')).toBeNull();
+    h.read.mockResolvedValueOnce({ ...h.state, current, hasRuntimeOverride: true, next: h.state.current });
+    expect(await h.reconcile.preview('canonical', undefined, 'mcp-catalog')).toEqual(h.state.current);
+    h.read.mockResolvedValueOnce(null);
+    expect(await h.reconcile.preview('canonical', undefined, 'mcp-catalog')).toBeNull();
+    expect(h.apply).not.toHaveBeenCalled();
+  });
   describe.each(['paused', 'no-enabled-model'] as const)('after a temporarily %s profile', (unavailable) => {
     it.each([
       { pending: false, changed: false },

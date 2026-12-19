@@ -1150,6 +1150,14 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
     }),
     err => err.code === 'NOT_FOUND',
   );
+  await h.dbClient.drizzle.update(sessions).set({ agentKind: 'acp' }).where(eq(sessions.id, 'bot-preview-1'));
+  const localCatalog = await h.invoke('maker:mcp:custom:list', {
+    agentKind: 'codex',
+    botSessionId: 'bot-preview-1',
+  });
+  assert.equal(localCatalog.agentKind, 'pi');
+  assert.equal(localCatalog.engineKind, 'acp');
+  assert.equal(groupCommitCalls, 0);
   h.assertNoResultMismatch();
 });
 
