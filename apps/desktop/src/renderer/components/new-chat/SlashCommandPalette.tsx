@@ -105,7 +105,7 @@ export function SlashCommandPalette({
 
   useEffect(() => {
     if (filtered.length === 0) return;
-    if (focusedIndex < 0 || focusedIndex >= filtered.length) {
+    if (focusedIndex >= filtered.length) {
       onFocusedIndexChange(0);
     }
   }, [filtered.length, focusedIndex, onFocusedIndexChange]);

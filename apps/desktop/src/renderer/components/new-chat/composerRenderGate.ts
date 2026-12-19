@@ -1,7 +1,6 @@
-export type ComposerTriggerSnapshot =
-  | { kind: 'none' }
-  | { kind: 'slash'; sigil: '/' | '$'; query: string; from: number }
-  | { kind: 'at'; query: string; from: number };
+import type { TriggerState } from './composerTrigger';
+
+export type ComposerTriggerSnapshot = TriggerState;
 
 export interface ComposerRenderSnapshot {
   trigger: ComposerTriggerSnapshot;
@@ -22,7 +21,7 @@ export function shouldRefreshComposerRender(
   if (
     next.trigger.kind === 'slash' &&
     previous.trigger.kind === 'slash' &&
-    previous.trigger.sigil !== next.trigger.sigil
+    (previous.trigger.sigil !== next.trigger.sigil || previous.trigger.inlineSkill !== next.trigger.inlineSkill)
   ) {
     return true;
   }

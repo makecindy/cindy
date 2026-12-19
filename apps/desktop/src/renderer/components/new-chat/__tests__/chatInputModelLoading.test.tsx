@@ -6,6 +6,8 @@ import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { __resetGhostRecentUsageStoreForTest } from '@/cindy-brain/useGhostRecentUsage';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
+import * as palette from '../SlashCommandPalette';
+import { MENU_CURRENT_ROW_ATTR } from '@/components/ui/dropdown-menu-highlight';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
 import type { UnifiedCommand } from '@/lib/slashCommands';
@@ -2856,6 +2858,208 @@ describe.each([
     await press({ isComposing: true, metaKey: true });
     await press({ isComposing: true });
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatInput inline Skill selection', () => {
+  const skills = [
+    { kind: 'agent-skill', name: 'demo', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/demo/SKILL.md', runtimeStatus: 'loaded' },
+    { kind: 'agent-skill', name: 'lib', source: 'skill', scope: 'repo', path: '/workspace/.agents/skills/lib/SKILL.md', runtimeStatus: 'loaded' },
+  ] as const;
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof palette>('../SlashCommandPalette');
+    vi.spyOn(palette, 'SlashCommandPalette').mockImplementation(actual.SlashCommandPalette);
+    Element.prototype.scrollIntoView ??= () => {};
+  });
+
+  afterEach(() => {
+    window.electronAPI = api;
+    clearDraft('inline-skill-draft-restore');
+    roster.commands = null;
+    roster.onLoad = null;
+  });
+
+  async function mount(onSend: ReturnType<typeof vi.fn>, sessionId = 'inline-skill-selection', commands: readonly UnifiedCommand[] = skills) {
+    roster.commands = commands;
+    roster.onLoad = vi.fn();
+    render(<ChatInput {...companionProps()} sessionId={sessionId} onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(roster.onLoad).toHaveBeenCalled());
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  async function typeSlashQuery(editor: Editor, query: string) {
+    await act(async () => {
+      const from = editor.state.selection.from;
+      const insert = () => editor.state.tr.insertText('/', from, from);
+      expect(editor.view.props.handleTextInput?.(editor.view, from, from, '/', insert)).toBe(false);
+      editor.chain().insertContent('/').run();
+      editor.chain().insertContent(query).run();
+    });
+  }
+
+  it('reuses loaded Skills inline and reloads commands for the next leading slash', async () => {
+    await mount(vi.fn().mockResolvedValue(true));
+    const editor = h.editor!;
+    const reads = vi.fn();
+    roster.onLoad = reads;
+    await act(async () => {
+      editor.commands.setContent('<p>text</p>');
+      editor.commands.setTextSelection(5);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(document.body.contains(await screen.findByRole('button', { name: 'demo' }))).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+    await act(async () => {
+      editor.commands.setContent('<p>/</p>');
+      editor.commands.setTextSelection(2);
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalled());
+  });
+
+  it.each(['正文', 'abc'])('inserts a selected Skill after %s and preserves text after the caret', async prefix => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent(`<p>${prefix}后文</p>`);
+      editor.commands.setTextSelection(1 + prefix.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe(`${prefix} /demo 后文`);
+    expect(editor.state.selection.from).toBe(1 + `${prefix} /demo `.length);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it.each(['moved', 'removed', 'empty'])('resolves the keyboard-selected Skill after the roster is refreshed (%s)', async change => {
+    localStorage.clear();
+    _resetComposerSendShortcutPreferenceForTests();
+    const onSend = vi.fn().mockResolvedValue(true);
+    let refreshRoster: (() => void) | undefined;
+    window.electronAPI = new Proxy(api, {
+      get: (target, name) => name === 'skillhub'
+        ? { onLocalStateChanged: (callback: () => void) => { refreshRoster = callback; return noOp; } }
+        : Reflect.get(target, name),
+    });
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>说明</p>');
+      editor.commands.setTextSelection(1 + '说明'.length);
+    });
+    await typeSlashQuery(editor, 'de');
+    fireEvent.keyDown(editor.view.dom, { key: 'ArrowDown', code: 'ArrowDown' });
+    const selected = () => screen.getByRole('button', { name: 'demo' }).hasAttribute(MENU_CURRENT_ROW_ATTR);
+    expect(selected()).toBe(true);
+    const delta = { ...skills[0], name: 'delta' };
+    roster.commands = change === 'moved' ? [delta, { ...skills[0] }] : change === 'removed' ? [delta] : [];
+    act(() => refreshRoster?.());
+    if (change !== 'empty') await screen.findByRole('button', { name: 'delta' });
+    if (change === 'moved') expect(selected()).toBe(true);
+    else await waitFor(() => expect(screen.queryByRole('button', { name: 'demo' })).toBeNull());
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe(change === 'moved' ? '说明 /demo ' : '说明/de');
+    if (change !== 'moved') {
+      await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(onSend.mock.calls[0][0]).toBe('说明/de');
+    }
+  });
+
+  it('keeps inline Skills available after a same-owner generation change but isolates another owner', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const previous = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('inline-owner');
+      await mount(onSend, 'inline-skill-owner');
+      const editor = h.editor!;
+      act(() => setDataOwnerGeneration('inline-owner'));
+      act(() => { editor.commands.insertContent('abc'); });
+      await typeSlashQuery(editor, 'demo');
+      expect(screen.getByRole('button', { name: 'demo' })).toBeTruthy();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo ');
+
+      act(() => setDataOwnerGeneration('another-owner'));
+      act(() => { editor.commands.insertContent('src'); });
+      await typeSlashQuery(editor, 'lib');
+      expect(screen.queryByRole('button', { name: 'lib' })).toBeNull();
+      fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' });
+      expect(editor.getText()).toBe('abc /demo src/lib');
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(previous.dataOwnerId, previous.generation);
+    }
+  });
+
+  it('does not treat a restored same-position path slash as the previously typed inline Skill trigger', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const sessionId = 'inline-skill-draft-restore';
+    await mount(onSend, sessionId);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>abc</p>');
+      editor.commands.setTextSelection(1 + 'abc'.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(editor.getText()).toBe('abc/demo');
+
+    act(() => saveComposerDraft(sessionId, { text: plainTextToTiptapDoc('src/lib'), attachments: [] }));
+    await waitFor(() => expect(editor.getText()).toBe('src/lib'));
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe('src/lib');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('moves Tab from a hovered unavailable Skill to an available Skill before inserting', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend, 'inline-skill-unavailable-hover', [
+      { ...skills[0], name: 'demo-unavailable', runtimeStatus: 'discovered' },
+      skills[0],
+    ]);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>说明</p>');
+      editor.commands.setTextSelection(1 + '说明'.length);
+    });
+    await typeSlashQuery(editor, 'demo');
+    const unavailable = screen.getByRole('button', { name: /demo-unavailable/ });
+    fireEvent.mouseEnter(unavailable);
+    expect(unavailable.hasAttribute(MENU_CURRENT_ROW_ATTR)).toBe(true);
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(screen.getByRole('button', { name: 'demo' }).hasAttribute(MENU_CURRENT_ROW_ATTR)).toBe(true);
+    expect(editor.getText()).toBe('说明/demo');
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Tab', code: 'Tab' }); });
+
+    expect(editor.getText()).toBe('说明 /demo ');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('sends an unselected skill-like English path unchanged when Enter is pressed', async () => {
+    localStorage.clear();
+    _resetComposerSendShortcutPreferenceForTests();
+    const onSend = vi.fn().mockResolvedValue(true);
+    await mount(onSend);
+    const editor = h.editor!;
+    await act(async () => {
+      editor.commands.setContent('<p>src</p>');
+      editor.commands.setTextSelection(1 + 'src'.length);
+    });
+    await typeSlashQuery(editor, 'lib');
+    await act(async () => { fireEvent.keyDown(editor.view.dom, { key: 'Enter', code: 'Enter' }); });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe('src/lib');
   });
 });
 
