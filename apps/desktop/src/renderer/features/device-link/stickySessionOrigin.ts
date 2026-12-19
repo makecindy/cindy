@@ -6,6 +6,10 @@ export function clearStickySessionOrigin(sessionId: string): void {
   lastKnown.delete(sessionId);
 }
 
+export function peekStickySessionDeviceId(sessionId: string): string | undefined {
+  return lastKnown.get(sessionId);
+}
+
 export function getStickySessionDeviceId(sessionId: string | null | undefined): string | undefined {
   if (!sessionId) return undefined;
   const fresh = getSessionDeviceId(sessionId);
