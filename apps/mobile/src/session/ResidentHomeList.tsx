@@ -92,7 +92,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
       {entry ? <Animated.View collapsable={false} pointerEvents={visible ? 'box-none' : 'none'}
         accessibilityElementsHidden={!visible}
         importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
-        style={[styles.host, entry.frame, {
+        style={[styles.host, entry.frame, Platform.OS === 'android' && !visible && styles.hidden, {
           transitionProperty: ['left', 'top', 'width', 'height'],
           transitionDuration: !persistent && reduceMotion === false ? motionDuration.fast : 0,
         }, { opacity: visible ? 1 : 0 }]}>
@@ -141,4 +141,5 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   host: { position: 'absolute', zIndex: 1 },
+  hidden: { display: 'none' },
 });
