@@ -1094,6 +1094,163 @@ test('mounted delivery distinguishes old-request card-action-ack settlement from
   assertSlowFsObserved(t);
 });
 
+test('pluginPipe records autonomous activity only for admitted work and never for pure ping probes or refused writes', async t => {
+  const browser = installSandboxSubstitute(t);
+  let writable = true;
+  const f = await createRuntimeFixture(t, {
+    assertWritable() {
+      if (!writable) throw new Error('HOST_WRITES_DISABLED');
+    },
+  });
+  let clock = 1_760_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  let page = await loaded;
+
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  clock += 5_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  await page.send('send', { type: 'host-request', kind: 'app-context' });
+  await page.send('send', { type: 'host-request', kind: 'capabilities' });
+  await page.send('send', { type: 'session-state-request', sessionIds: ['sess-active'] });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  assert.equal(f.runtime.readPluginLastActivityAt(f.id), null);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+
+  f.runtime.cards.registerCall('auto-act-call', {
+    ghostId: f.id,
+    sessionId: 'sess-active',
+    toolUseId: null,
+    logicalGhostId: f.id,
+    remoteHostId: null,
+  });
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'unknown-call', html: '<p>ignored</p>', v: 2 }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+
+  writable = false;
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unwritable</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'blocked' } }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  writable = true;
+
+  f.setHeld(true);
+  clock += 1_000;
+  await assert.rejects(
+    page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>held</p>', v: 2 }),
+    /PLUGIN_PAGE_UNAVAILABLE/,
+  );
+  assert.deepEqual(
+    await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'held' } }),
+    { ok: false },
+  );
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  await assert.rejects(
+    page.send('send', { type: 'event-verdict', eventId: 'evt-held', verdict: 'allow' }),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), null);
+  f.setHeld(false);
+  const resumedPage = browser.waitForPage(2);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  page = await resumedPage;
+
+  clock += 1_000;
+  const unmountedCardAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>unmounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  let ackAccept = false;
+  let cardUpdateCalls = 0;
+  const origHandleCardUpdate = f.runtime.cards.handleCardUpdate.bind(f.runtime.cards);
+  t.mock.method(f.runtime.cards, 'handleCardUpdate', (sender: string, payload: unknown, hostMail?: boolean) => {
+    cardUpdateCalls += 1;
+    return origHandleCardUpdate(sender, payload, hostMail);
+  });
+  const mounted = f.runtime.mountCardDelivery(() => ({
+    acknowledge() { return ackAccept; },
+    updated() {},
+    retire() {},
+    close() {},
+  }));
+  t.after(() => mounted.close());
+
+  clock += 1_000;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-reject', callId: 'auto-act-call', status: 'done' }),
+    { ok: false },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), unmountedCardAt);
+
+  clock += 1_000;
+  const mountedAckAt = clock;
+  ackAccept = true;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-action-ack', clickId: 'clk-ok', callId: 'auto-act-call', status: 'done' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedAckAt);
+
+  clock += 1_000;
+  const mountedCardAt = clock;
+  cardUpdateCalls = 0;
+  assert.deepEqual(
+    await page.send('send', { type: 'card-update', callId: 'auto-act-call', html: '<p>mounted-ok</p>', v: 2 }),
+    { ok: true },
+  );
+  assert.equal(cardUpdateCalls, 1);
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mountedCardAt);
+
+  clock += 1_000;
+  const corePipeAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'tool-progress', callId: 'auto-act-call', progress: 'working' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), corePipeAt);
+
+  clock += 1_000;
+  const browserExtAt = clock;
+  await page.send('send', { type: 'browser-extension-request', reqId: 'ext-1', op: 'status' });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), browserExtAt);
+
+  clock += 1_000;
+  const eventVerdictAt = clock;
+  assert.deepEqual(
+    await page.send('send', { type: 'event-verdict', eventId: 'evt-1', verdict: 'allow' }),
+    { ok: true },
+  );
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), eventVerdictAt);
+
+  clock += 1_000;
+  const mailAt = clock;
+  await page.send('send', { type: 'mail-draft-update', callId: 'auto-act-call', draft: { subject: 'ok' } });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+
+  clock += 60_000;
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.deepEqual(await page.send('ping'), { ok: true, id: f.id });
+  assert.equal(f.runtime.readPluginLastAutonomousActivityAt(f.id), mailAt);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+  assertSlowFsObserved(t);
+});
+
 test('pending origin belongs to one endorsed call and is retired with the dispatcher or document', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t);

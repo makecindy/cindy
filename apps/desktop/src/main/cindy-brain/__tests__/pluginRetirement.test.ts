@@ -53,11 +53,12 @@ describe('instance retirement', () => {
     };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
+      resumeListeners: Set<() => void>;
       pauseForDesktop(reason: string): void;
       resumeAfterDesktop(): Promise<boolean>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
       taskOrigins, PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
@@ -75,10 +76,13 @@ describe('instance retirement', () => {
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
       sandbox, pluginPipe,
     });
+    const onResumed = vi.fn();
+    fixture.resumeListeners.add(onResumed);
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
+    expect(onResumed).not.toHaveBeenCalled();
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     revision = scenario === 'removed' ? null : 'r2';
@@ -102,6 +106,7 @@ describe('instance retirement', () => {
     const resumed = scenario === 'updated' || scenario === 'removed';
     expect(await resume).toBe(resumed);
     expect(taskOrigins.reset.mock.calls).toEqual(resumed ? [[false], [true]] : [[false]]);
+    expect(onResumed).toHaveBeenCalledTimes(resumed ? 1 : 0);
     expect(order).toEqual(['pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     if (scenario === 'exit-failed') {
       expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ id: 'anonymous', kind: 'node' }));
@@ -128,11 +133,12 @@ describe('instance retirement', () => {
     };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
+      resumeListeners: Set<() => void>;
       pauseForDesktop(reason: string): void;
       resumeAfterDesktop(): Promise<boolean>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
       taskOrigins, PluginRetirement, current: () => true, closed: false, owner: 'owner', suspended: new Set(),
@@ -151,12 +157,15 @@ describe('instance retirement', () => {
       marketInstalls: { clear: vi.fn(async () => {}) },
       sandbox, pluginPipe,
     });
+    const onResumed = vi.fn();
+    fixture.resumeListeners.add(onResumed);
     const old = fixture.retirement.begin('anonymous');
     old.release();
     fixture.pauseForDesktop('held');
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(await fixture.resumeAfterDesktop()).toBe(false);
     expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
+    expect(onResumed).not.toHaveBeenCalled();
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(2);
     expect(pluginPipe.drain).toHaveBeenNthCalledWith(1, undefined, 3_000);
