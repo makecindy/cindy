@@ -304,7 +304,7 @@ for (const cut of ['valid', 'hold', 'renew', 'derived']) {
 test('a legacy admission with no delivery guard falls back to strict writer admission', async t => {
   const f = await fixture(t, 'legacy');
   f.state.afterCommit = () => f.change('hold');
-  await assert.rejects(f.navigate(), { code: 'WRITER_STILL_RUNNING' });
+  await assert.rejects(f.navigate(), (error: { code?: string; cause?: { code?: string } }) => error.code === 'RESULT_UNKNOWN' && error.cause?.code === 'WRITER_STILL_RUNNING');
   assert.deepEqual([f.visible(), f.state.notices], [0, 0]);
 });
 
@@ -440,6 +440,6 @@ test('hold after native navigation prevents a new SQLite transaction', async t =
   let attempts = 0;
   f.state.afterDispatch = () => f.change('hold');
   f.state.onTx = () => attempts++;
-  await assert.rejects(f.navigate(), { code: 'WRITER_STILL_RUNNING' });
+  await assert.rejects(f.navigate(), (error: { code?: string; cause?: { code?: string } }) => error.code === 'RESULT_UNKNOWN' && error.cause?.code === 'WRITER_STILL_RUNNING');
   assert.deepEqual([f.state.sends, attempts, f.visible(), f.state.notices], [1, 0, 2, 0]);
 });

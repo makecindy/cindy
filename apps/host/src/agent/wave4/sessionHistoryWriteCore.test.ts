@@ -18,6 +18,7 @@ import { admitHostProfile } from '../handover-admission.js';
 import { createRequestDocumentRegistry } from '../../assembly/request-document.js';
 import { createTurnExecutor } from '../turn-executor.mjs';
 import { createRestoreWorkspace } from './restoreWorkspace.js';
+import { createSessionHistoryReads } from './sessionHistoryReadCore.js';
 import { createSessionHistoryWrites, type SessionHistoryWriteEngine } from './sessionHistoryWriteCore.js';
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
@@ -175,6 +176,11 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     contextRecovery: () => ({ async resolveHandoffWindow() { return 200_000; } }),
     publish: event => events.push(event as Event),
   });
+  const reads = createSessionHistoryReads({
+    profile, admission: () => lease, readOwner: () => active, holdGeneration: () => state.epoch,
+    getMaker: () => maker, executor: () => currentExecutor,
+    contextRecovery: () => ({ async resolveHandoffWindow() { return 200_000; } }),
+  });
   const ctx = {
     caller: 'local' as const, owner, callerDocument: 'original', signal: controller.signal,
     registerReplyCheck(check: () => boolean) {
@@ -210,6 +216,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
   return {
     f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, lease,
     navigate: (request?: object) => writes('maker:navigate-session-tree', ['source', 'entry', { summarize: true }], call(request)),
+    tree: () => reads('maker:get-session-tree', ['source'], call()),
     rewind: (options: object = { allowFileRestore: false }, request?: object) =>
       writes('maker:rewind:commit', ['source', 'q', options], call(request)),
   };
@@ -254,6 +261,36 @@ test('navigation of a running task never restores it and publishes the visible r
   assert.deepEqual(visible(f.events), ['message_deleted', 'session_changed']);
   assert.ok(f.events.every(event => event.sessionId === 'source'));
   assert.deepEqual(f.rewound(), ['q', 'reply']);
+});
+
+test('a switched branch whose history rewrite fails is reported unknown and is not switched again until the tree is reloaded', async t => {
+  const f = await fixture(t, 'live');
+  f.state.afterDispatch = () => {
+    f.f.raw.exec("CREATE TRIGGER fail_rehydrate BEFORE UPDATE OF rewind_at ON messages WHEN NEW.rewind_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'rehydrate failed'); END");
+  };
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.navigations, 1);
+  f.state.afterDispatch = () => {};
+  f.f.raw.exec('DROP TRIGGER fail_rehydrate');
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.navigations, 1);
+  assert.deepEqual(await f.tree(), tree);
+  assert.deepEqual(await f.navigate(), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(f.state.navigations, 2);
+});
+
+test('a native failure after the branch switch is sent is unknown, while one before sending stays retryable', async t => {
+  const f = await fixture(t, 'live');
+  f.state.beforeDispatch = () => { throw new Error('pi get_tree failed'); };
+  await assert.rejects(f.navigate(), (error: { code?: string }) => error.code !== 'RESULT_UNKNOWN');
+  assert.equal(f.state.navigations, 0);
+  f.state.beforeDispatch = () => {};
+  f.state.afterDispatch = () => { throw new Error('pi get_tree after navigation failed'); };
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.navigations, 1);
+  f.state.afterDispatch = () => {};
+  await assert.rejects(f.navigate(), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.state.navigations, 1);
 });
 
 function requests(f: Awaited<ReturnType<typeof fixture>>) {

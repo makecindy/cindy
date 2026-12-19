@@ -53,6 +53,12 @@ function changed(): never {
   throwIpcError('PRECONDITION_FAILED', 'Task history or writer changed');
 }
 
+const uncertainNavigations = new Set<string>();
+
+function navigationOutcomeUnknown(error: unknown): never {
+  throwIpcError('RESULT_UNKNOWN', 'Branch switch outcome unknown. Reload the task tree before switching again.', { cause: error });
+}
+
 function guardedPi(session: Session | undefined): session is LocalPi {
   const pi = session as Partial<LocalPi> | undefined;
   return pi?.agentKind === 'pi' && !pi.remoteHostId && !pi.agentDeviceId && pi.capabilities?.sessionTree?.supported === true &&
@@ -117,6 +123,9 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
       checkTarget();
     };
     checkTarget();
+    const uncertainKey = `${ports.profile}\0${id}`;
+    if (kind === 'navigate' && uncertainNavigations.has(uncertainKey)) navigationOutcomeUnknown(undefined);
+    let navigationDispatched = false;
     const publisher = ports.navigation;
     const coldPi = !expected && row.agentKind === 'pi' && !!ports.restoreHistory;
     if (kind === 'navigate' && (!publisher || !(guardedPi(expected) || coldPi))) return unsupported();
@@ -131,6 +140,7 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
           if (dispatched || !guardedPi(session) || session.isTurnRunning()) changed();
           check();
           dispatched = true;
+          navigationDispatched = true;
         });
         if (!dispatched) return unsupported();
         return result;
@@ -174,12 +184,26 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
       resolveHandoffWindow: (...params) => ports.resolveHandoffWindow(...params),
       setLastAssistantTranscriptUuid: (...params) => ports.setLastAssistantTranscriptUuid(...params),
     });
-    const result = kind === 'navigate' ? await history.navigate(id, args[1], args[2])
-      : kind === 'preview' ? await withIsolatedRewindPreview(() => history.preview(id, requireString(args[1], 'clientId')))
-      : await history.get(id);
-    delivery();
+    const uncertain = (error: unknown): never => {
+      if (kind !== 'navigate' || !navigationDispatched) throw error;
+      uncertainNavigations.add(uncertainKey);
+      navigationOutcomeUnknown(error);
+    };
+    let result: Awaited<ReturnType<typeof history.get>> | Awaited<ReturnType<typeof history.navigate>> | Awaited<ReturnType<typeof history.preview>>;
+    try {
+      result = kind === 'navigate' ? await history.navigate(id, args[1], args[2])
+        : kind === 'preview' ? await withIsolatedRewindPreview(() => history.preview(id, requireString(args[1], 'clientId')))
+        : await history.get(id);
+      delivery();
+    } catch (error) {
+      return uncertain(error);
+    }
+    if (kind === 'tree') uncertainNavigations.delete(uncertainKey);
     ctx.registerReplyCheck?.(() => {
-      try { delivery(); return true; } catch { return false; }
+      try { delivery(); return true; } catch {
+        if (kind === 'navigate' && navigationDispatched) uncertainNavigations.add(uncertainKey);
+        return false;
+      }
     });
     return result;
   }
