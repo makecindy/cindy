@@ -129,7 +129,7 @@ import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-ho
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
@@ -3430,7 +3430,7 @@ test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO'
   await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
   await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   const generation = session.getTurnGeneration();
   session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
     ? { kind: 'done', generation } : { kind: 'none' };
@@ -3463,6 +3463,36 @@ test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO'
   assert.deepEqual(h.queue.projection(id).pendingQueue, []);
 });
 
+test('FB-1022 Host resumes a queued steer after the send lock releases', async t => {
+  const h = createHarness();
+  t.after(async () => { await h.queue.dispose(); });
+  const id = 'lost-host-terminal-send-lock';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+  session.running = false;
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
+  const release = await acquireSendToSessionLock(id);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+    }
+    assert.deepEqual(session.sent, ['first']);
+  } finally {
+    release();
+  }
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'head']);
+  session.emit({ type: 'done', source: 'claude-code', data: {}, sessionInstanceId: session.instanceId,
+    sessionTurnGeneration: session.getTurnGeneration() });
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(session.sent, ['first', 'head', 'tail']);
+});
+
 for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-generation', 'closing', 'replaced']) {
   test(`FB-1022 Host leaves queued work intact at the ${boundary} boundary`, async t => {
     let ended = 0;
@@ -3479,7 +3509,7 @@ for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-ge
       : { kind: 'done', generation: boundary === 'old-generation' ? generation - 1 : generation };
     session.running = false;
     const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-      hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+      hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
     assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
     if (boundary === 'resumed') session.running = true;
@@ -3517,7 +3547,7 @@ test('FB-1022 Host respects an execution pause and head edit lock after idle rec
   session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
   session.running = false;
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
   for (let i = 0; i < 8; i++) { await settle(); t.mock.timers.tick(250); }
@@ -4094,7 +4124,7 @@ test('FB-1022 a lost Host terminal seals the original change record while the qu
   session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
   session.running = false;
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
   await waitFor(() => !h.queue.isTurnRunning(id));
   const entries = await f.entries(id);
@@ -7865,6 +7895,95 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
   const visible = db.db.prepare("SELECT client_id FROM messages WHERE session_id = 'retry-task' AND rewind_at IS NULL").all();
   assert.deepEqual(visible.map(row => row.client_id), ['retry-user']);
   assert.equal(events.filter(event => event.type === 'message_deleted').length, 1);
+});
+
+test('Host session chips use bounded history only for this device on new and restored tasks', async t => {
+  const h = createHarness({ getLocalDeviceId: () => 'host-A' });
+  t.after(() => h.queue.dispose());
+  const href = 'cindy://session/quoted?device=host-A';
+  for (const id of ['new-task', 'restored-task']) {
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, {
+      clientId: id + '-ref', text: href,
+      agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }],
+    });
+    const wire = h.maker.getSession(id).sent[0];
+    assert.match(wire, /\[Referenced conversation\]/);
+    assert.match(wire, /Session ID: "quoted"/);
+    if (id === 'new-task') {
+      assert.match(wire, /\[Session links note\].+get_chat_history.+session_ids=\["<id>"\], limit=20/);
+    } else {
+      assert.match(wire, /Action: .+get_chat_history.+session_ids=\["quoted"\], limit=20/);
+    }
+    assert.doesNotMatch(wire, /another computer|host-A::|get_task_digest|send_to_session/);
+  }
+});
+
+test('Host plain session links require a matching local device before suggesting history', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const link = async (id, device) => {
+    await enqueue(h, id, { clientId: id + '-ref', text: 'read cindy://session/quoted?device=' + device });
+    return h.maker.getSession(id).sent[0];
+  };
+  const local = await link('same-device', 'host-A');
+  assert.match(local, /get_chat_history/);
+  assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+  const other = await link('other-device', 'host-B');
+  localDeviceId = null;
+  for (const wire of [other, await link('unknown-device', 'host-A')]) {
+    assert.doesNotMatch(wire, /get_chat_history/);
+    assert.match(wire, /cross-computer reading is unavailable/);
+  }
+});
+
+test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  for (const id of ['created-task', 'restored-task']) {
+    localDeviceId = 'host-A';
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, { clientId: id + '-first', text: 'read cindy://session/quoted?device=host-A' });
+    const session = h.maker.getSession(id);
+    assert.match(session.sent[0], /get_chat_history/);
+    assert.doesNotMatch(session.sent[0], /cross-computer reading is unavailable/);
+    const send = async (current, target, chip = false) => {
+      const count = session.sent.length;
+      const href = 'cindy://session/quoted?device=' + target;
+      await h.queue.enqueue(id, {
+        clientId: id + '-ref-' + count, text: chip ? href : 'read ' + href,
+        ...(chip ? { agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }] } : {}),
+      });
+      assert.equal(session.sent.length, count);
+      localDeviceId = current;
+      const sent = Promise.withResolvers();
+      const off = h.maker.onSent(sessionId => { if (sessionId === id) sent.resolve(); });
+      try {
+        session.emit({ type: 'done', data: {} });
+        await sent.promise;
+      } finally { off(); }
+      assert.equal(h.maker.getSession(id), session);
+      assert.equal(session.sent.length, count + 1);
+      const wire = session.sent[count];
+      if (chip) assert.match(wire, /\[Referenced conversation\]/);
+      return wire;
+    };
+    const local = await send('host-B', 'host-B');
+    assert.match(local, /get_chat_history/);
+    assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+    for (const wire of [await send('host-B', 'host-A'), await send(null, 'host-B'), await send(null, 'host-A')]) {
+      assert.doesNotMatch(wire, /get_chat_history/);
+      assert.match(wire, /cross-computer reading is unavailable/);
+    }
+    const restored = await send('host-A', 'host-A', true);
+    assert.match(restored, /get_chat_history/);
+    assert.doesNotMatch(restored, /another computer/);
+    const foreign = await send('host-B', 'host-A', true);
+    assert.match(foreign, /another computer/);
+    assert.doesNotMatch(foreign, /get_chat_history/);
+  }
 });
 
 test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {

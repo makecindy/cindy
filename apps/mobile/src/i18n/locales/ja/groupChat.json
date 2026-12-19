@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "ここからトピックモード",
     "chatModeSwitchedToStandard": "ここから通常チャット",
     "chatModeSwitchedToTopicBy": "{{name}} がトピックモードをオンにしました · 以降の投稿はトピックとして表示されます",
-    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました"
+    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました",
+    "openOriginalSession": "元の会話を見る"
   },
   "mask": {
     "toolAccess": "ツールの権限",

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +22,12 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
+}));
+vi.mock('../ModelGroupsSection', () => ({
+  ModelGroupsSection: ({ providerOpener }: { providerOpener: (source: { providerId: string; agentDeviceId: string }) => (() => void) | null }) => {
+    const open = providerOpener({ providerId: 'member', agentDeviceId: 'fixture-member' });
+    return <button disabled={!open} onClick={open ?? undefined}>Open member</button>;
+  },
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -322,6 +328,37 @@ afterEach(() => {
 });
 
 describe('providers page capabilities', () => {
+  it.each(['remote', 'local', 'unmapped'])('opens a folded member only when its %s owner is available', async kind => {
+    const source = testSource([openai], true, []);
+    source.hooks.useOwnRemoteProviderList = () => ({
+      entries: kind === 'remote' ? [{
+        key: 'fixture-host\nopenai', deviceId: 'fixture-host', deviceName: 'Example computer', provider: openai,
+      }] : [],
+      catalogs: new Map(), ownedShares: new Map(), hiddenShareIds: new Set(), devices: [],
+      groups: {
+        hidden: new Set(), groups: new Map(),
+        memberOf: new Map(kind === 'unmapped' ? [] : [['fixture-member\nmember', {
+          deviceId: kind === 'remote' ? 'fixture-host' : null, providerId: 'openai',
+        }]]),
+      },
+    });
+    function Page() {
+      const [routing, setRouting] = React.useState(true);
+      return <ProvidersSection routing={routing} onRoutingChange={setRouting} />;
+    }
+    render(<MemoryRouter><ModelSettingsSourceContext.Provider value={modelSettings([])}>
+      <ProvidersPageSourceProvider source={source}><Page /></ProvidersPageSourceProvider>
+    </ModelSettingsSourceContext.Provider></MemoryRouter>);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Open member' });
+    expect(button.disabled).toBe(kind === 'unmapped');
+    if (kind === 'unmapped') return;
+    fireEvent.click(button);
+    const back = await screen.findByTestId('provider-back-to-routing');
+    if (kind === 'remote') expect(await screen.findByText('Example computer', { exact: false })).toBeTruthy();
+    fireEvent.click(back);
+    expect(await screen.findByRole('button', { name: 'Open member' })).toBeTruthy();
+  });
+
   it('names each feature once', () => {
     const features: readonly ProvidersPageFeature[] = [...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES, ...SOURCE_PROVIDERS_PAGE_FEATURES];
     expect(new Set(features).size).toBe(features.length);

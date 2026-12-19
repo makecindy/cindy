@@ -801,6 +801,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayloadWithMetadata('maker:interaction-request', cb),
     onInteractionDismissed: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
       onPayloadWithMetadata('maker:interaction-dismissed', cb),
+    listTurnChangeSets: (sessionId: string): Promise<import('../shared/turnChangeSet').TurnChangeSetSummary[]> =>
+      ipcRenderer.invoke('maker:turn-change-sets:list', sessionId),
     getTurnChangeSets: (sessionId: string, ids: string[]): Promise<unknown> =>
       ipcRenderer.invoke('maker:turn-change-sets:get', sessionId, ids),
     getWorkflowProgress: (sessionId: string, taskId: string): Promise<unknown> =>

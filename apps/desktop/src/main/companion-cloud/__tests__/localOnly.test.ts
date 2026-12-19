@@ -1971,4 +1971,84 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
     expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
   });
+
+  it('skips rebuildContext when rehydrated history predates latestContextRebuildAt and clears pendingRebuild if busy', async () => {
+    const oldMs = Date.parse('2026-08-01T00:00:00Z');
+    const rebuildMs = Date.parse('2026-09-15T00:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [
+            { id: 'm-old', seq: '1', authorId: 'human', createdAt: new Date(oldMs).toISOString(), content: [{ type: 'text', text: 'old pruned prompt' }] },
+          ];
+        }
+        return {};
+      },
+    });
+    t.local.host.latestContextRebuildAt = vi.fn(async () => rebuildMs);
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+    });
+
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: false })).toEqual({ ok: true });
+    expect(t.local.rows.map(r => r.clientId)).toContain('cloud-history:m-old');
+    expect(t.local.host.rebuildContext).not.toHaveBeenCalled();
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.pendingRebuild).toBeUndefined();
+  });
+
+  it('keeps independent cloud messages at the same timestamp as exact and ambiguous local removals', async () => {
+    const at = Date.parse('2026-08-10T00:00:00Z');
+    const message = (id: string, seq: number, authorId: string, time: number) =>
+      ({ id, seq: String(seq), authorId, createdAt: new Date(time).toISOString(), content: [{ type: 'text', text: id }] });
+    const t = setup({
+      handler: (route) => route.includes('/messages?') ? [
+        message('keep-before', 1, 'actor-1', at),
+        message('rewound', 2, 'human', at),
+        message('keep-same-role', 3, 'human', at),
+        message('tombstone', 4, 'actor-1', at + 1),
+        message('keep-reply', 5, 'actor-1', at + 1),
+        message('unknown-one', 6, 'human', at + 2),
+        message('unknown-two', 7, 'human', at + 2),
+      ] : {},
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => [
+      { role: 'user', createdAt: at, clientId: 'cloud-history:rewound', removed: true },
+      { role: 'message_tombstone', createdAt: at + 1, clientId: 'cloud-history:tombstone', removed: true },
+      { role: 'user', createdAt: at + 2, clientId: 'legacy-rewind', removed: true },
+    ]);
+
+    const page = await t.runtime.transcript('bot_mia', '9');
+    expect(page.messages.map(row => row.id)).toEqual([
+      'keep-before', 'keep-same-role', 'keep-reply', 'unknown-one', 'unknown-two',
+    ]);
+  });
+
+  it('filters locally rewound, tombstoned, and cleared messages out of runtime.transcript for home-here companions', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [
+            { id: 'm-keep', seq: '4', authorId: 'actor-1', createdAt: new Date(baseMs + 30_000).toISOString(), content: [{ type: 'text', text: 'visible answer' }] },
+            { id: 'm-rewound', seq: '3', authorId: 'human', createdAt: new Date(baseMs + 20_000).toISOString(), content: [{ type: 'text', text: 'rewound prompt' }] },
+            { id: 'm-tombstone', seq: '2', authorId: 'actor-1', createdAt: new Date(baseMs + 10_000).toISOString(), content: [{ type: 'text', text: 'deleted reply' }] },
+            { id: 'm-cleared', seq: '1', authorId: 'human', createdAt: new Date(baseMs).toISOString(), content: [{ type: 'text', text: 'pre-clear prompt' }] },
+          ];
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => [
+      { role: 'user', createdAt: baseMs + 20_000, clientId: 'local-rewound', removed: true },
+      { role: 'message_tombstone', createdAt: baseMs + 10_000, clientId: 'cloud-history:m-tombstone', removed: true },
+    ]);
+    t.local.host.sessionClearedAt = vi.fn(async () => baseMs);
+
+    const page = await t.runtime.transcript('bot_mia');
+    expect(page.messages.map(m => m.id)).toEqual(['m-keep']);
+  });
 });

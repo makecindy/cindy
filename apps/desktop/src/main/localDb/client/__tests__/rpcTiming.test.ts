@@ -1,4 +1,5 @@
 import type { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN, type LogEvent, type RpcRequest } from '../DbTransport';
 const h = vi.hoisted(() => ({ worker: null as (EventEmitter & { sent: RpcRequest[] }) | null }));
@@ -6,7 +7,12 @@ vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events');
   return { Worker: class extends EventEmitter {
     sent: RpcRequest[] = [];
-    constructor() { super(); h.worker = this; }
+    readonly threadName?: string;
+    constructor(_file: string, options: { name?: string }) {
+      super();
+      this.threadName = options.name;
+      h.worker = this;
+    }
     postMessage(req: RpcRequest) { this.sent.push(req); }
     async terminate() { this.emit('exit', 0); return 0; }
   } };
@@ -22,6 +28,17 @@ function replyToLatest(result?: unknown) {
   const worker = h.worker!;
   worker.emit('message', { id: worker.sent.at(-1)!.id, ok: true, result });
 }
+
+it.each([{ useInlineWorker: true }, { workerScriptPath: fileURLToPath(import.meta.url) }])(
+  'identifies the DB thread by role without including the database path or user (%o)',
+  async (options) => {
+    const transport = new WorkerThreadTransport({ ...options, dbPath: '/private/tasks.db', userId: 'private-user' });
+    const closing = transport.close();
+    replyToLatest();
+    await closing;
+    expect(h.worker).toMatchObject({ threadName: 'cindy-db' });
+  },
+);
 
 it.each(['reply', 'timeout', 'preSend'])('skips expired queued writes and admits fresh work on %s', async (trigger) => {
   vi.useFakeTimers({ now: 0 });

@@ -86,6 +86,7 @@ export interface UsageHistoryPayload {
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
   devices?: UsageHistoryDevice[];
+  activeComputersByYear?: Record<string, number>;
   devicesSyncing?: boolean;
   taskDaily?: Array<{ day: string; taskKey: string; tokens: number; auxiliaryTokens?: number }>;
   tasks?: UsageHistoryTask[];
@@ -181,6 +182,7 @@ interface StoredUsageHistoryPayload {
   totals?: unknown;
   anomaly?: unknown;
   devices?: unknown;
+  activeComputersByYear?: Record<string, number>;
 }
 
 function finiteNumber(value: unknown, fallback = 0): number {
@@ -344,6 +346,7 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
     return {
       ...(Array.isArray(parsed.currencies) ? { currencies: parsed.currencies.filter((v): v is MoneyCurrency => v === 'USD' || v === 'CNY') } : {}),
       ...(devices ? { devices } : {}),
+      ...(parsed.activeComputersByYear ? { activeComputersByYear: parsed.activeComputersByYear } : {}),
       generatedAt: finiteNumber(parsed.generatedAt, Date.now()),
       todayKey: typeof parsed.todayKey === 'string' ? parsed.todayKey : '',
       stale: parsed.stale === true,
@@ -478,6 +481,8 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
   if (scope.inflight && !opts?.forceRefresh) return scope.inflight;
   if (opts?.resetPricingRetry) scope.pricingRetryDone = false;
   const seq = ++scope.loadSeq;
+  const getHistory = window.electronAPI?.maker?.usage?.getHistory;
+  if (typeof getHistory !== 'function') return null;
   setRefreshing(scope, true);
   scope.inflight = window.electronAPI.maker.usage
     .getHistory({
@@ -494,8 +499,9 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
       if (seq !== scope.loadSeq) return scope.cache;
       const next = res as UsageHistoryPayload;
       const nextForCache = { ...next, stale: false };
-      if (!next.stale) scope.staleRetryCount = 0;
-      if (next.stale) {
+      const pending = next.stale || (scope.request.device !== 'local' && next.devicesSyncing);
+      if (!pending) scope.staleRetryCount = 0;
+      if (pending) {
         const nextSerialized = serializeForCompare(nextForCache);
         if (nextSerialized !== scope.cacheSerialized) {
           scope.cache = nextForCache;

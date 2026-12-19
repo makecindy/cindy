@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "Themenmodus beginnt hier",
     "chatModeSwitchedToStandard": "Standardchat wird hier fortgesetzt",
     "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
-    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
+    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+    "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
