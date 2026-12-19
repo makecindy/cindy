@@ -193,6 +193,28 @@ describe('preprocessMobileImageForUpload', () => {
     expect(vi.mocked(deleteAsync).mock.calls).toEqual([[copyUri, { idempotent: true }]]);
   });
 
+  it('Android 取消后回收迟到的压缩副本，不回退成可上传的原图', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      vi.mocked(deleteAsync).mockReset();
+      const abort = new AbortController();
+      const statSize = vi.fn();
+      const output = preprocessMobileImageForUpload(bigJpeg, {
+        signal: abort.signal,
+        run: async () => {
+          abort.abort();
+          return { uri: 'file:///tmp/late.jpg' };
+        },
+        statSize,
+      });
+      await expect(output).rejects.toThrow();
+      expect(statSize).not.toHaveBeenCalled();
+      expect(vi.mocked(deleteAsync).mock.calls).toEqual([['file:///tmp/late.jpg', { idempotent: true }]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('处理器返回原图 URI 时保留原图', async () => {
     vi.mocked(deleteAsync).mockReset();
     const out = await preprocessMobileImageForUpload(bigJpeg, {
