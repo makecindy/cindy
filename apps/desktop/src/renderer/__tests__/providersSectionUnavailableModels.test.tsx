@@ -630,7 +630,43 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(disable).not.toHaveBeenCalled();
   });
 
-  it.each(['oauth', 'none'] as const)('does not offer removal for a %s connection', async (method) => {
+  it('reviews only confirmed upstream rows after a loopback catalog shrinks across all three engines', async () => {
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const models = Array.from({ length: 60 }, (_, index) => ({
+      id: `gateway-${index}`, name: `Gateway ${index}`, discoveredMetadata: {}, listedUpstream: true as const,
+    }));
+    const config: CustomProviderConfig = {
+      id: 'loopback', name: 'Local gateway', auth: { method: 'none' }, runtimes: {},
+    };
+    for (const agent of agents) {
+      config.runtimes[agent] = { baseUrl: 'http://127.0.0.1:8000/v1', models: [
+        ...models, { id: 'manual', name: 'Manual' },
+      ] };
+    }
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async ({ agent }) => ({
+      ok: true, complete: true, listingReceipt: agent, models: models.slice(0, 6).map(({ id, name }) => ({ id, name })),
+    }));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    const [saved, , options] = vi.mocked(updateCustomProvider).mock.lastCall!;
+    for (const agent of agents) {
+      expect(options?.listingReceipts?.[agent]).toBe(agent);
+      const rows = saved.runtimes[agent]!.models;
+      expect(rows).toHaveLength(61);
+      expect(rows.filter(row => row.missingUpstream).map(row => row.id)).toEqual(models.slice(6).map(row => row.id));
+    }
+    expect(toast.info).toHaveBeenCalledWith('settings.providers.models.withdrawn.refreshSuspicious', expect.anything());
+    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getAllByRole('checkbox', { checked: false })).toHaveLength(55);
+    expect(within(dialog).queryByText('Manual')).toBeNull();
+  });
+
+  it.each(['oauth', 'none'] as const)('does not offer removal for a non-loopback %s connection', async (method) => {
     selectWithdrawnProvider(method === 'oauth' ? { method, oauth: providerPresetOAuth('openrouter')! } : { method });
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: current, complete: true }));
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);

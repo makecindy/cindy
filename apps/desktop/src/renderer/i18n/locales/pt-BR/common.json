@@ -4917,13 +4917,15 @@
           "fetching": "Buscando modelos…",
           "needBaseUrl": "Preencha primeiro a URL base",
           "failed": "Falha ao buscar a lista de modelos",
-          "pickerTitle": "Selecione os modelos para adicionar ({{runtime}})",
+          "pickerTitle": "Selecione os modelos ({{runtime}})",
           "pickerCount": "{{selected}} de {{total}} selecionados",
           "searchPlaceholder": "Buscar modelos…",
           "selectAll": "Selecionar tudo",
           "clearAll": "Limpar",
+          "selectFetched": "Selecionar apenas os modelos obtidos",
+          "removalHint": "Ao salvar, os modelos desmarcados serão removidos deste mecanismo, inclusive os adicionados manualmente.",
           "empty": "Nenhum modelo correspondente",
-          "confirm": "Adicionar modelos selecionados ({{count}})"
+          "confirm": "Usar modelos selecionados ({{count}})"
         },
         "authMode": {
           "label": "Autenticação",

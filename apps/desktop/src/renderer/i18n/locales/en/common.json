@@ -4847,13 +4847,15 @@
           "fetching": "Fetching models…",
           "needBaseUrl": "Fill in the base URL first",
           "failed": "Failed to fetch the model list",
-          "pickerTitle": "Select models to add ({{runtime}})",
+          "pickerTitle": "Select models ({{runtime}})",
           "pickerCount": "{{selected}} of {{total}} selected",
           "searchPlaceholder": "Search models…",
           "selectAll": "Select all",
           "clearAll": "Clear",
+          "selectFetched": "Select only fetched models",
+          "removalHint": "Saving removes unchecked models from this engine, including any you added manually.",
           "empty": "No matching models",
-          "confirm": "Add selected models ({{count}})"
+          "confirm": "Use selected models ({{count}})"
         },
         "authMode": {
           "label": "Authentication",

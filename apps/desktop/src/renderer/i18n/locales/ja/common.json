@@ -4787,13 +4787,15 @@
           "fetching": "モデルを取得中…",
           "needBaseUrl": "先にベース URL を入力してください",
           "failed": "モデル一覧の取得に失敗しました",
-          "pickerTitle": "追加するモデルを選択（{{runtime}}）",
+          "pickerTitle": "モデルを選択（{{runtime}}）",
           "pickerCount": "{{total}} 件中 {{selected}} 件を選択",
           "searchPlaceholder": "モデルを検索…",
           "selectAll": "すべて選択",
           "clearAll": "クリア",
+          "selectFetched": "今回取得したモデルのみ選択",
+          "removalHint": "保存すると、手動で追加したものも含め、チェックを外したモデルがこのエンジンから削除されます。",
           "empty": "一致するモデルがありません",
-          "confirm": "選択したモデルを追加（{{count}}）"
+          "confirm": "選択したモデルを使用（{{count}}）"
         },
         "authMode": {
           "label": "認証方式",

@@ -64,6 +64,7 @@ import {
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
+import { areProviderRequestUrlsAllowed } from '@/lib/providerModelFetch';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -3225,7 +3226,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        let catalogsComplete = p.auth.method === 'apiKey';
+        let catalogsComplete = p.auth.method === 'apiKey' || (
+          p.auth.method === 'none' && !isManagedLocalProvider(p.id) && p.id !== MANAGED_LMSTUDIO_PROVIDER_ID
+        );
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
@@ -3234,7 +3237,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const batch = await pageApi.customProviders.fetchModelsForRefresh(p, config);
         for (const agent of p.agents) {
           const rt = config.runtimes[agent];
-          if (!rt?.baseUrl) continue;
+          if (!rt?.baseUrl) {
+            catalogsComplete = false;
+            continue;
+          }
           const authMethod =
             p.auth.method === 'none' ? 'none' : p.auth.method === 'oauth' ? 'oauth' : 'apiKey';
           const apiKey = !batch && authMethod === 'apiKey' ? await pageApi.customProviders.readKey(p.id, agent) : null;
@@ -3274,7 +3280,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           );
           rt.models = merged.models;
           added += merged.addedIds.length;
-          if (r.complete !== true) {
+          if (r.complete !== true || !areProviderRequestUrlsAllowed(authMethod, rt.baseUrl, rt.modelsUrl)) {
             catalogsComplete = false;
           } else {
             const result = findWithdrawnCustomProviderModels(

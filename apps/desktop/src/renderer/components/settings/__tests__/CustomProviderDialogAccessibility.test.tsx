@@ -3143,6 +3143,50 @@ describe('model summary and explicit model selection', () => {
     return window.electronAPI.maker.fetchProviderModels;
   }
 
+  it('can select just the complete upstream catalog without losing overrides or changing another engine', async () => {
+    customProviderMocks.readCustomProviderKey.mockResolvedValue(null);
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const retained = { id: 'keep', name: 'Custom', nameExplicit: true, contextWindow: 64000,
+      defaultEnabled: false, reasoning: true, reasoningEfforts: ['low', 'high'] as const };
+    const old = { id: 'old', name: 'Old group', discoveredMetadata: {} };
+    const initial: CustomProviderConfig = { id: 'sync-gateway', name: 'Gateway', auth: { method: 'none' }, runtimes: {
+      codex: { baseUrl, models: [old, { ...retained, reasoningEfforts: [...retained.reasoningEfforts] }] },
+      pi: { baseUrl, models: [old] },
+    } };
+    window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue({
+      ok: true, complete: true, models: [{ id: 'keep', name: 'Upstream' }, { id: 'new', name: 'New model' }],
+    });
+    render(<ProviderConnectionDialog initial={initial} focusAgent="codex" onClose={vi.fn()} onSaved={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.click(fetchButton());
+    const picker = within(await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' }));
+    expect(picker.getByRole('checkbox', { name: /Old group/, checked: true })).toBeTruthy();
+    fireEvent.click(picker.getByRole('button', { name: 'settings.providers.custom.fetch.selectFetched' }));
+    expect(picker.getByRole('checkbox', { name: /Old group/, checked: false })).toBeTruthy();
+    expect(picker.getAllByRole('checkbox', { checked: true })).toHaveLength(2);
+    expect(picker.getByText('settings.providers.custom.fetch.removalHint')).toBeTruthy();
+    fireEvent.click(picker.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+    expect(customProviderMocks.updateCustomProvider).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const { runtimes } = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(runtimes.codex!.models).toMatchObject([retained, { id: 'new' }]);
+    expect(runtimes.pi!.models).toMatchObject([old]);
+  });
+
+  it.each([
+    { complete: false, models: [fetched[1]] },
+    { complete: undefined, models: [fetched[1]] },
+    { complete: true, models: [] },
+  ])('does not offer replacement for an incomplete or empty listing %j', async result => {
+    const fetch = vi.mocked(await openSummary(true));
+    fetch.mockResolvedValueOnce({ ok: true, ...result });
+    fireEvent.click(fetchButton());
+    const picker = within(await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' }));
+    expect(picker.queryByRole('button', { name: 'settings.providers.custom.fetch.selectFetched' })).toBeNull();
+    expect(picker.getByRole('checkbox', { name: /summary-0$/, checked: true })).toBeTruthy();
+  });
+
   it('starts without a fetch and reports fetched counts only after explicit selection', async () => {
     const fetch = await openSummary();
     expect(screen.getByText('settings.providers.custom.fetch.notFetched')).toBeTruthy();

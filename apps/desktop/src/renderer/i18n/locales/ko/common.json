@@ -4787,13 +4787,15 @@
           "fetching": "모델 가져오는 중…",
           "needBaseUrl": "먼저 기본 URL을 입력해 주세요",
           "failed": "모델 목록을 가져오지 못했습니다",
-          "pickerTitle": "추가할 모델 선택({{runtime}})",
+          "pickerTitle": "모델 선택({{runtime}})",
           "pickerCount": "{{total}}개 중 {{selected}}개 선택됨",
           "searchPlaceholder": "모델 검색…",
           "selectAll": "모두 선택",
           "clearAll": "지우기",
+          "selectFetched": "이번에 가져온 모델만 선택",
+          "removalHint": "저장하면 직접 추가한 모델을 포함해 선택하지 않은 모델이 이 엔진에서 삭제됩니다.",
           "empty": "일치하는 모델이 없습니다",
-          "confirm": "선택한 모델 추가({{count}})"
+          "confirm": "선택한 모델 사용({{count}})"
         },
         "authMode": {
           "label": "인증 방식",
