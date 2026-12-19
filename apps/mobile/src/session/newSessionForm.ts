@@ -306,3 +306,121 @@ export function openNewSessionPluginPalette(target: {
   target.setFirstMessageSelection(selection);
   target.focusComposer();
 }
+
+export interface NewSessionVoiceTargetSnapshot {
+  key: string;
+  worktreeProbing: boolean;
+  worktreeBranch: string | null;
+  settledWorktreeBranch: string | null;
+  explicitWorktreeBranch: string | null;
+  checkoutBranch: string | null;
+  mainCheckoutBusy: boolean;
+  targetPickerOpen: boolean;
+}
+
+export function createNewSessionVoiceTargetSnapshot(input: {
+  selectedDeviceId: string;
+  draft: NewSessionDraft;
+  remoteAgentPick: NewSessionRemoteAgentPick | null;
+  pluginEnginePick: {
+    providerId: string;
+    model: string;
+    effort: string;
+    permissionMode: string;
+    agentDeviceId?: string | null;
+  } | null;
+  boundByokNeedsReselection: boolean;
+  effectiveModelGroupId: string | null;
+  modelGroupDraftEffort: string | null;
+  activeDraftSourceRouteId: string | null;
+  sourcePinned: boolean;
+  planModeDraftOn: boolean;
+  worktreeEnabled: boolean;
+  worktreeOnDemand: boolean;
+  worktreeEligible: boolean;
+  worktreeProbing: boolean;
+  worktreeSourceBranch: string;
+  settledWorktreeBranch: string | null;
+  actualRepoBranch: string;
+  hasExplicitWorktreeBranchSelection: boolean;
+  checkoutBranch: string | null;
+  mainCheckoutBusy: boolean;
+  collabDraft: unknown;
+  targetPickerOpen: boolean;
+}): NewSessionVoiceTargetSnapshot {
+  const key = JSON.stringify({
+    selectedDeviceId: input.selectedDeviceId,
+    agentKind: input.draft.agentKind,
+    workspaceKind: input.draft.workspaceKind,
+    workingDir: input.draft.workingDir.trim(),
+    extraDirs: input.draft.extraDirs ?? [],
+    model: input.draft.model.trim(),
+    providerId: input.draft.providerId,
+    effort: input.draft.effort.trim(),
+    permissionMode: input.draft.permissionMode,
+    fastMode: input.draft.fastMode,
+    agentDeviceId: input.draft.agentDeviceId ?? null,
+    selectedSkill: input.draft.selectedSkill ?? null,
+    remoteAgentPick: input.remoteAgentPick
+      ? {
+          deviceId: input.remoteAgentPick.deviceId,
+          agentKind: input.remoteAgentPick.agentKind,
+          model: input.remoteAgentPick.model,
+          providerId: input.remoteAgentPick.providerId,
+          effort: input.remoteAgentPick.effort,
+          fastMode: input.remoteAgentPick.fastMode,
+        }
+      : null,
+    pluginEnginePick: input.pluginEnginePick
+      ? {
+          providerId: input.pluginEnginePick.providerId,
+          model: input.pluginEnginePick.model,
+          effort: input.pluginEnginePick.effort,
+          permissionMode: input.pluginEnginePick.permissionMode,
+          agentDeviceId: input.pluginEnginePick.agentDeviceId ?? null,
+        }
+      : null,
+    boundByokNeedsReselection: input.boundByokNeedsReselection,
+    effectiveModelGroupId: input.effectiveModelGroupId,
+    modelGroupDraftEffort: input.modelGroupDraftEffort,
+    activeDraftSourceRouteId: input.activeDraftSourceRouteId,
+    sourcePinned: input.sourcePinned,
+    planModeDraftOn: input.planModeDraftOn,
+    worktreeEnabled: input.worktreeEnabled,
+    worktreeOnDemand: input.worktreeOnDemand,
+    collabDraft: input.collabDraft ?? null,
+  });
+  return {
+    key,
+    worktreeProbing: input.worktreeProbing,
+    worktreeBranch: input.worktreeEligible
+      ? (input.worktreeEnabled ? input.worktreeSourceBranch : input.actualRepoBranch)
+      : null,
+    settledWorktreeBranch: input.worktreeEnabled ? input.settledWorktreeBranch : null,
+    explicitWorktreeBranch: input.hasExplicitWorktreeBranchSelection
+      ? input.worktreeSourceBranch
+      : null,
+    checkoutBranch: input.checkoutBranch,
+    mainCheckoutBusy: input.mainCheckoutBusy,
+    targetPickerOpen: input.targetPickerOpen,
+  };
+}
+
+export function hasNewSessionVoiceTargetChanged(
+  initial: NewSessionVoiceTargetSnapshot,
+  current: NewSessionVoiceTargetSnapshot,
+): boolean {
+  if (initial.key !== current.key) return true;
+  if (current.targetPickerOpen || current.mainCheckoutBusy) return true;
+  if (initial.explicitWorktreeBranch !== current.explicitWorktreeBranch) return true;
+  if (initial.checkoutBranch !== current.checkoutBranch) return true;
+  if (initial.worktreeBranch !== current.worktreeBranch) {
+    const settledFromInitialProbe =
+      initial.worktreeProbing
+      && initial.worktreeBranch === null
+      && current.worktreeBranch !== null
+      && (initial.settledWorktreeBranch === null || initial.settledWorktreeBranch === current.worktreeBranch);
+    if (!settledFromInitialProbe) return true;
+  }
+  return false;
+}

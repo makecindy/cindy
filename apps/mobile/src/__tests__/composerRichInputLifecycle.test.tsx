@@ -8,6 +8,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { Platform } from 'react-native';
 import { resolveVoiceDraftAtFinish } from '@/session/mobileVoiceInput';
+import { DEFAULT_NEW_SESSION_DRAFT } from '@/session/newSession';
+import { createNewSessionVoiceTargetSnapshot, hasNewSessionVoiceTargetChanged } from '@/session/newSessionForm';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
@@ -720,12 +722,20 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
     draftRef.current = composerDocumentProjectedText(value);
     renderDocument(value);
   };
+  let editScope = ':';
+  let sessionContext = JSON.stringify({ permissionMode: 'ask', model: 'sonnet' });
+  let pastePlaceholders = false;
+  let targetBusy = false;
   const attachmentsRef = { current: [] as string[] };
   const bindings = {
     ...voiceDictationBindings(), draftRef, composerDocumentRef, composerInputRef: ref, Platform,
-    attachmentsRef, getPendingUploadCount: () => 0, composerDocumentsEqual, deviceId: 'phone',
+    attachmentsRef, getPendingUploadCount: () => 0, hasPastePlaceholders: () => pastePlaceholders,
+    isHoldToTalkSessionTargetBusy: () => targetBusy,
+    readHoldToTalkEditScope: () => editScope,
+    readHoldToTalkSessionContext: () => sessionContext,
+    composerDocumentsEqual, deviceId: 'phone',
     getPendingCompanionReplyQuote: () => null, companionReplyQuoteScope: () => 'target',
-    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
+    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialReply: null, initialEditScope: editScope, initialContext: sessionContext, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
     resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
@@ -733,7 +743,13 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
   };
   const handle = pageCallback('handleHoldToTalkAction', bindings);
   const refine = pageCallback('onBackgroundEditRefined', bindings);
-  return { ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine, applyTypedComposerChange, attachmentsRef };
+  return {
+    ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine, applyTypedComposerChange, attachmentsRef,
+    setEditScope: (next: string) => { editScope = next; },
+    setSessionContext: (next: string) => { sessionContext = next; },
+    setPastePlaceholders: (next: boolean) => { pastePlaceholders = next; },
+    setTargetBusy: (next: boolean) => { targetBusy = next; },
+  };
 }
 
 it('preserves edits made while a released voice message is finishing on both screens', () => {
@@ -744,20 +760,203 @@ it('preserves edits made while a released voice message is finishing on both scr
   expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('新输入\n语音');
   expect(existing.sendLatest).not.toHaveBeenCalled();
 
+  const defaultTargetInput = (overrides: Partial<Parameters<typeof createNewSessionVoiceTargetSnapshot>[0]> = {}) => ({
+    selectedDeviceId: 'dev-1',
+    draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' as const, workingDir: '/repo-a' },
+    remoteAgentPick: null,
+    pluginEnginePick: null,
+    boundByokNeedsReselection: false,
+    effectiveModelGroupId: null,
+    modelGroupDraftEffort: null,
+    activeDraftSourceRouteId: null,
+    sourcePinned: false,
+    planModeDraftOn: false,
+    worktreeEnabled: false,
+    worktreeOnDemand: false,
+    worktreeEligible: true,
+    worktreeProbing: false,
+    worktreeSourceBranch: 'main',
+    settledWorktreeBranch: null,
+    actualRepoBranch: 'main',
+    hasExplicitWorktreeBranchSelection: false,
+    checkoutBranch: 'main',
+    mainCheckoutBusy: false,
+    collabDraft: null,
+    targetPickerOpen: false,
+    ...overrides,
+  });
+  const baseTarget = createNewSessionVoiceTargetSnapshot(defaultTargetInput());
   const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
+  const holdToTalkTargetRef = { current: baseTarget };
+  const setHoldToTalkCreateSeq = vi.fn();
   const patchDraft = vi.fn();
   const create = pageCallback('newHoldToTalkAction', {
-    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, holdToTalkTargetRef,
+    createProjectPending: { current: false },
+    runtimeActionSeqRef: { current: 1 },
+    setHoldToTalkCreateSeq, hasNewSessionVoiceTargetChanged, hasPastePlaceholders: () => false,
+    navigation: { isFocused: () => true }, composerPillOpen: {}, patchDraft, resolveVoiceDraftAtFinish,
     getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
     firstMessageRef: { current: '新输入' },
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
-      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+      initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialTarget: baseTarget, initialRuntimeActionSeq: 1 } },
   });
   create(action);
   expect(patchDraft).toHaveBeenCalledWith({ firstMessage: '新输入\n语音' });
   expect(holdToTalkCreatePendingRef.current).toBeNull();
+  expect(setHoldToTalkCreateSeq).not.toHaveBeenCalled();
 });
+
+it('suppresses automatic new-session voice submission when execution target, picker, paste, or focus changes', () => {
+  const makeTarget = (overrides: Partial<Parameters<typeof createNewSessionVoiceTargetSnapshot>[0]> = {}) =>
+    createNewSessionVoiceTargetSnapshot({
+      selectedDeviceId: 'dev-1',
+      draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project', workingDir: '/repo-a' },
+      remoteAgentPick: null,
+      pluginEnginePick: null,
+      boundByokNeedsReselection: false,
+      effectiveModelGroupId: null,
+      modelGroupDraftEffort: null,
+      activeDraftSourceRouteId: null,
+      sourcePinned: false,
+      planModeDraftOn: false,
+      worktreeEnabled: false,
+      worktreeOnDemand: false,
+      worktreeEligible: true,
+      worktreeProbing: false,
+      worktreeSourceBranch: 'main',
+      settledWorktreeBranch: null,
+      actualRepoBranch: 'main',
+      hasExplicitWorktreeBranchSelection: false,
+      checkoutBranch: 'main',
+      mainCheckoutBusy: false,
+      collabDraft: null,
+      targetPickerOpen: false,
+      ...overrides,
+    });
+  const initialTarget = makeTarget();
+  const runCase = (opts: {
+    currentTarget?: ReturnType<typeof makeTarget>;
+    pastePlaceholders?: boolean;
+    createProjectPending?: boolean;
+    runtimeActionSeq?: number;
+    focused?: boolean;
+  } = {}) => {
+    const attachmentsRef = { current: [] };
+    const holdToTalkCreatePendingRef: { current: { draft: string; target: ReturnType<typeof makeTarget>; runtimeActionSeq: number } | null } = { current: null };
+    const holdToTalkTargetRef = { current: opts.currentTarget ?? initialTarget };
+    const setHoldToTalkCreateSeq = vi.fn();
+    const patchDraft = vi.fn();
+    const action = pageCallback('newHoldToTalkAction', {
+      ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, holdToTalkTargetRef,
+      createProjectPending: { current: opts.createProjectPending ?? false },
+      runtimeActionSeqRef: { current: opts.runtimeActionSeq ?? 1 },
+      setHoldToTalkCreateSeq, hasNewSessionVoiceTargetChanged,
+      hasPastePlaceholders: () => opts.pastePlaceholders ?? false,
+      navigation: { isFocused: () => opts.focused ?? true },
+      composerPillOpen: {}, patchDraft, resolveVoiceDraftAtFinish,
+      getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: { start: 0, end: 0 } },
+      setFirstMessageSelection: vi.fn(), firstMessageRef: { current: '' },
+      holdToTalkDraftSnapshotRef: {
+        current: {
+          initialDraft: '',
+          initialSelection: { start: 0, end: 0 },
+          initialAttachments: attachmentsRef.current,
+          initialUploadCount: 0,
+          initialTarget,
+          initialRuntimeActionSeq: 1,
+        },
+      },
+    });
+    action({ type: 'send', text: '修复登录问题' });
+    return { holdToTalkCreatePendingRef, setHoldToTalkCreateSeq, patchDraft };
+  };
+
+  const unchanged = runCase();
+  expect(unchanged.patchDraft).toHaveBeenCalledWith({ firstMessage: '修复登录问题' });
+  expect(unchanged.holdToTalkCreatePendingRef.current).toEqual({ draft: '修复登录问题', target: initialTarget, runtimeActionSeq: 1 });
+  expect(unchanged.setHoldToTalkCreateSeq).toHaveBeenCalledTimes(1);
+
+  for (const drifted of [
+    makeTarget({ draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project', workingDir: '/repo-b' } }),
+    makeTarget({ draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'dialogue', workingDir: '' } }),
+    makeTarget({ draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project', workingDir: '/repo-a', permissionMode: 'bypassPermissions' } }),
+    makeTarget({ draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project', workingDir: '/repo-a', agentKind: 'codex' } }),
+    makeTarget({ draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project', workingDir: '/repo-a', model: 'gpt-6' } }),
+    makeTarget({ activeDraftSourceRouteId: 'route-implicit' }),
+    makeTarget({ planModeDraftOn: true }),
+    makeTarget({ worktreeEnabled: true }),
+    makeTarget({ worktreeEligible: false, worktreeProbing: false }),
+    makeTarget({ actualRepoBranch: 'feature/x' }),
+    makeTarget({ collabDraft: { members: [{ role: 'reviewer' }] } }),
+    makeTarget({ targetPickerOpen: true }),
+    makeTarget({ mainCheckoutBusy: true }),
+    makeTarget({ selectedDeviceId: 'dev-2' }),
+  ]) {
+    const result = runCase({ currentTarget: drifted });
+    expect(result.patchDraft).toHaveBeenCalledWith({ firstMessage: '修复登录问题' });
+    expect(result.holdToTalkCreatePendingRef.current).toBeNull();
+    expect(result.setHoldToTalkCreateSeq).not.toHaveBeenCalled();
+  }
+
+  expect(runCase({ pastePlaceholders: true }).holdToTalkCreatePendingRef.current).toBeNull();
+  expect(runCase({ createProjectPending: true }).holdToTalkCreatePendingRef.current).toBeNull();
+  expect(runCase({ runtimeActionSeq: 2 }).holdToTalkCreatePendingRef.current).toBeNull();
+  expect(runCase({ focused: false }).holdToTalkCreatePendingRef.current).toBeNull();
+
+  const probingStart = makeTarget({ worktreeEnabled: true, worktreeEligible: false, worktreeProbing: true, worktreeSourceBranch: 'HEAD', settledWorktreeBranch: null, actualRepoBranch: 'HEAD' });
+  const eligibleSettled = makeTarget({ worktreeEnabled: true, worktreeEligible: true, worktreeProbing: false, worktreeSourceBranch: 'main', settledWorktreeBranch: 'main', actualRepoBranch: 'main' });
+  expect(hasNewSessionVoiceTargetChanged(probingStart, eligibleSettled)).toBe(false);
+  const reprobeStart = makeTarget({ worktreeEnabled: true, worktreeEligible: false, worktreeProbing: true, worktreeSourceBranch: 'HEAD', settledWorktreeBranch: 'main', actualRepoBranch: 'HEAD' });
+  const reprobeDifferent = makeTarget({ worktreeEnabled: true, worktreeEligible: true, worktreeProbing: false, worktreeSourceBranch: 'feature', settledWorktreeBranch: 'feature', actualRepoBranch: 'main' });
+  expect(hasNewSessionVoiceTargetChanged(reprobeStart, reprobeDifferent)).toBe(true);
+  expect(hasNewSessionVoiceTargetChanged(eligibleSettled, makeTarget({ worktreeEnabled: true, worktreeEligible: false, worktreeProbing: false }))).toBe(true);
+});
+
+it.each(['mode-changed', 'target-busy', 'blurred', 'pasting', 'queue-edit', 'refined-after-edit-switch'] as const)(
+  'guards existing-session delayed voice send against context drift (%s)',
+  (scenario) => {
+    const view = mountVoiceOverlayEdit();
+    if (scenario === 'mode-changed') {
+      view.setSessionContext(JSON.stringify({ permissionMode: 'bypassPermissions', model: 'sonnet' }));
+      view.handle({ type: 'send', text: '语音' });
+      expect(view.sendLatest).not.toHaveBeenCalled();
+      expect(composerDocumentProjectedText(view.composerDocumentRef.current)).toBe('ab\n语音');
+      return;
+    }
+    if (scenario === 'target-busy') {
+      view.setTargetBusy(true);
+      view.handle({ type: 'send', text: '语音' });
+      expect(view.sendLatest).not.toHaveBeenCalled();
+      expect(composerDocumentProjectedText(view.composerDocumentRef.current)).toBe('ab\n语音');
+      return;
+    }
+    if (scenario === 'blurred') {
+      view.navigation.isFocused.mockReturnValue(false);
+      view.handle({ type: 'send', text: '语音' });
+      expect(view.sendLatest).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === 'pasting') {
+      view.setPastePlaceholders(true);
+      view.handle({ type: 'send', text: '语音' });
+      expect(view.sendLatest).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === 'queue-edit') {
+      view.setEditScope('queued-1:');
+      view.handle({ type: 'send', text: '语音' });
+      expect(view.sendLatest).not.toHaveBeenCalled();
+      expect(composerDocumentProjectedText(view.composerDocumentRef.current)).toBe('ab');
+      return;
+    }
+    view.handle({ type: 'edit', text: '原句' });
+    view.setEditScope('queued-2:');
+    view.refine({ initialText: '原句', refinedText: '润色句' });
+    expect(composerDocumentProjectedText(view.composerDocumentRef.current)).toBe('a原句b');
+  },
+);
 
 it('keeps a new attachment out of the automatic voice submission', () => {
   const existing = mountVoiceOverlayEdit();

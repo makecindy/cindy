@@ -68,12 +68,15 @@ import {
   openNewSessionPluginPalette,
   captureNewSessionOwner,
   createInitialNewSessionDraft,
+  createNewSessionVoiceTargetSnapshot,
+  hasNewSessionVoiceTargetChanged,
   markNewSessionIncomingShare,
   patchNewSessionDraft,
   restoreNewSessionDraft,
   setNewSessionFirstMessage,
   type NewSessionModelGroupChoice,
   type NewSessionPluginEngineChoice,
+  type NewSessionVoiceTargetSnapshot,
 } from '@/session/newSessionForm';
 import {
   useNewSessionStashedDraft,
@@ -1398,6 +1401,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     discardAllPendingUploads,
     waitForPendingUploads,
     beginOutboxAttachmentHandoff, getUploadPreview, waitForPastePlaceholdersSettled,
+    hasPastePlaceholders,
     getPendingUploadCount,
     hasAttachmentInput,
     getUploadedSource,
@@ -2338,13 +2342,58 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
-  const holdToTalkCreatePendingRef = useRef<string | null>(null);
+  const holdToTalkTarget = createNewSessionVoiceTargetSnapshot({
+    selectedDeviceId,
+    draft,
+    remoteAgentPick,
+    pluginEnginePick,
+    boundByokNeedsReselection,
+    effectiveModelGroupId,
+    modelGroupDraftEffort: modelGroupDraftEffort ?? null,
+    activeDraftSourceRouteId,
+    sourcePinned,
+    planModeDraftOn,
+    worktreeEnabled,
+    worktreeOnDemand,
+    worktreeEligible: worktreeEligibility.status === 'eligible',
+    worktreeProbing: worktreeEligibility.status === 'probing',
+    worktreeSourceBranch,
+    settledWorktreeBranch: worktreeSettledBranch?.sourceBranch ?? null,
+    actualRepoBranch,
+    hasExplicitWorktreeBranchSelection,
+    checkoutBranch: worktreeCheckout.status?.current ?? null,
+    mainCheckoutBusy,
+    collabDraft,
+    targetPickerOpen:
+      devicePickerOpen
+      || agentPickerOpen
+      || workspacePickerOpen
+      || browseOpen
+      || modelSheetOpen
+      || permissionSheetOpen
+      || contextSheetOpen
+      || worktreeBranchSheetOpen
+      || createProjectOpen
+      || createProjectPending.current
+      || Boolean(worktreeCheckout.dialog),
+  });
+  const isHoldToTalkScreenFocused = useCallback(() => navigation.isFocused(), [navigation]);
+  const holdToTalkTargetRef = useRef<NewSessionVoiceTargetSnapshot>(holdToTalkTarget);
+  holdToTalkTargetRef.current = holdToTalkTarget;
+  const holdToTalkCreatePendingRef = useRef<{
+    draft: string;
+    target: NewSessionVoiceTargetSnapshot;
+    runtimeActionSeq: number;
+  } | null>(null);
+  const [holdToTalkCreateSeq, setHoldToTalkCreateSeq] = useState(0);
   const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
     initialAttachments: typeof attachments;
     initialUploadCount: number;
+    initialTarget: NewSessionVoiceTargetSnapshot;
+    initialRuntimeActionSeq: number;
     initialSelection: { start: number; end: number };
     insertedRange?: { start: number; end: number; text: string };
   } | null>(null);
@@ -2352,12 +2401,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     failedVoiceRetry.clear();
     clearVoiceSpeakerFiltered();
     setVoiceError(null);
+    holdToTalkCreatePendingRef.current = null;
     const initialDraft = firstMessageRef.current;
     const rawSelection = firstMessageSelectionRef.current;
     holdToTalkDraftSnapshotRef.current = {
       initialDraft,
       initialAttachments: attachmentsRef.current,
       initialUploadCount: getPendingUploadCount(),
+      initialTarget: holdToTalkTargetRef.current,
+      initialRuntimeActionSeq: runtimeActionSeqRef.current,
       initialSelection: {
         start: Math.max(0, Math.min(initialDraft.length, rawSelection.start)),
         end: Math.max(0, Math.min(initialDraft.length, rawSelection.end)),
@@ -2367,12 +2419,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     const snapshot = holdToTalkDraftSnapshotRef.current;
     if (!snapshot) return;
+    const currentTarget = holdToTalkTargetRef.current;
+    const currentRuntimeActionSeq = runtimeActionSeqRef.current;
     const merged = resolveVoiceDraftAtFinish(
       snapshot,
       firstMessageRef.current,
       action,
       snapshot.initialAttachments !== attachmentsRef.current
-        || snapshot.initialUploadCount !== getPendingUploadCount(),
+        || snapshot.initialUploadCount !== getPendingUploadCount()
+        || hasPastePlaceholders()
+        || createProjectPending.current
+        || snapshot.initialRuntimeActionSeq !== currentRuntimeActionSeq
+        || !navigation.isFocused()
+        || hasNewSessionVoiceTargetChanged(snapshot.initialTarget, currentTarget),
     );
     if (!merged.insertion) return;
     holdToTalkDraftSnapshotRef.current = {
@@ -2380,7 +2439,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       insertedRange: merged.insertion,
     };
     const end = merged.insertion.end;
-    holdToTalkCreatePendingRef.current = merged.shouldSend ? merged.draft : null;
+    if (merged.shouldSend) {
+      holdToTalkCreatePendingRef.current = {
+        draft: merged.draft,
+        target: currentTarget,
+        runtimeActionSeq: currentRuntimeActionSeq,
+      };
+      setHoldToTalkCreateSeq((current) => current + 1);
+    } else {
+      holdToTalkCreatePendingRef.current = null;
+    }
     patchDraft({ firstMessage: merged.draft });
     voiceDictationMarks.mark(NEW_SESSION_VOICE_DICTATION_SCOPE);
     firstMessageSelectionRef.current = { start: end, end };
@@ -2388,7 +2456,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, getPendingUploadCount, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
+  }, [composerPillOpen.onCollapsedPress, getPendingUploadCount, hasPastePlaceholders, navigation, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
     failedVoiceRetry,
@@ -7511,6 +7579,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 firstMessageInputRef={firstMessageInputRef}
                 firstMessageSelectionRef={firstMessageSelectionRef}
                 holdToTalkCreatePendingRef={holdToTalkCreatePendingRef}
+                holdToTalkCreateSeq={holdToTalkCreateSeq}
+                holdToTalkTargetRef={holdToTalkTargetRef}
+                runtimeActionSeqRef={runtimeActionSeqRef}
+                createProjectPendingRef={createProjectPending}
+                hasPastePlaceholders={hasPastePlaceholders}
+                isScreenFocused={isHoldToTalkScreenFocused}
                 handleHoldToTalkStart={handleHoldToTalkStart}
                 handleHoldToTalkAction={handleHoldToTalkAction}
                 openVoiceOverlayRef={openVoiceOverlayRef}
@@ -8430,7 +8504,17 @@ interface NewSessionComposerInputProps {
   windowHeight: number;
   firstMessageInputRef: RefObject<TextInputInstance | null>;
   firstMessageSelectionRef: RefObject<{ start: number; end: number }>;
-  holdToTalkCreatePendingRef: RefObject<string | null>;
+  holdToTalkCreatePendingRef: RefObject<{
+    draft: string;
+    target: NewSessionVoiceTargetSnapshot;
+    runtimeActionSeq: number;
+  } | null>;
+  holdToTalkCreateSeq: number;
+  holdToTalkTargetRef: RefObject<NewSessionVoiceTargetSnapshot>;
+  runtimeActionSeqRef: RefObject<number>;
+  createProjectPendingRef: RefObject<boolean>;
+  hasPastePlaceholders: () => boolean;
+  isScreenFocused: () => boolean;
   handleHoldToTalkStart: () => void;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
@@ -8496,6 +8580,12 @@ function NewSessionComposerInput({
   firstMessageInputRef,
   firstMessageSelectionRef,
   holdToTalkCreatePendingRef,
+  holdToTalkCreateSeq,
+  holdToTalkTargetRef,
+  runtimeActionSeqRef,
+  createProjectPendingRef,
+  hasPastePlaceholders,
+  isScreenFocused,
   handleHoldToTalkStart,
   handleHoldToTalkAction,
   openVoiceOverlayRef,
@@ -8697,8 +8787,17 @@ function NewSessionComposerInput({
     const pending = holdToTalkCreatePendingRef.current;
     if (pending === null) return;
     holdToTalkCreatePendingRef.current = null;
-    if (firstMessage === pending) void create();
-  }, [create, firstMessage, holdToTalkCreatePendingRef]);
+    if (
+      firstMessage === pending.draft
+      && !hasPastePlaceholders()
+      && !createProjectPendingRef.current
+      && pending.runtimeActionSeq === runtimeActionSeqRef.current
+      && isScreenFocused()
+      && !hasNewSessionVoiceTargetChanged(pending.target, holdToTalkTargetRef.current)
+    ) {
+      void create();
+    }
+  }, [create, createProjectPendingRef, firstMessage, hasPastePlaceholders, holdToTalkCreatePendingRef, holdToTalkCreateSeq, holdToTalkTargetRef, isScreenFocused, runtimeActionSeqRef]);
 
   const renderCreateButton = () => (
     <Pressable

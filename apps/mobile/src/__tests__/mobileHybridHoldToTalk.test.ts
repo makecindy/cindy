@@ -31,11 +31,12 @@ vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
 
 async function recording(currentDraft = 'draft', pending = 'preview') {
   const stop = vi.fn<() => Promise<string>>();
+  const cancel = vi.fn(async () => undefined);
   vi.mocked(createMobileVoiceControllerSession).mockImplementationOnce((options) => ({
     start: async () => options.onLiveTranscript?.({ settled: '', pending, source: 'local' }),
     currentDraft: () => currentDraft,
     stop,
-    cancel: async () => undefined,
+    cancel,
   }));
   const driver = createMobileHybridHoldToTalkDriver({
     getDeviceId: () => 'host',
@@ -44,7 +45,7 @@ async function recording(currentDraft = 'draft', pending = 'preview') {
     apiFetch: async () => { throw new Error('Unexpected network request'); },
   });
   expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
-  return { driver, stop };
+  return { driver, stop, cancel };
 }
 
 describe('mobile hybrid hold to talk', () => {
@@ -91,5 +92,25 @@ describe('mobile hybrid hold to talk', () => {
     expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
     resolveStop('final');
     await first;
+  });
+
+  it('cancels an in-flight send finish and pauseForLimit stop immediately when driver.cancel is called', async () => {
+    const sendRun = await recording();
+    let resolveSendStop!: (text: string) => void;
+    sendRun.stop.mockReturnValueOnce(new Promise((resolve) => { resolveSendStop = resolve; }));
+    const finishing = sendRun.driver.finish('send');
+    sendRun.driver.cancel();
+    expect(sendRun.cancel).toHaveBeenCalledTimes(1);
+    resolveSendStop('late transcript');
+    expect(await finishing).toEqual({ kind: 'cancelled' });
+
+    const limitRun = await recording();
+    let resolveLimitStop!: (text: string) => void;
+    limitRun.stop.mockReturnValueOnce(new Promise((resolve) => { resolveLimitStop = resolve; }));
+    const pausing = limitRun.driver.pauseForLimit?.();
+    limitRun.driver.cancel();
+    expect(limitRun.cancel).toHaveBeenCalledTimes(1);
+    resolveLimitStop('late limit transcript');
+    await pausing;
   });
 });
