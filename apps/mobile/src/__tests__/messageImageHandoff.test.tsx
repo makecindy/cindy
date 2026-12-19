@@ -62,6 +62,7 @@ function fixture(historyFrames: Map<string, unknown> | null = null) {
     useEffect: React.useEffect, useRef: React.useRef, useCallback: React.useCallback,
     useContext: React.useContext, MessageHeavyContentVisibilityContext: React.createContext(true),
     MessageListItemInViewportContext, useMessageHistoryPositioning,
+    BeginPayloadOpenContext: React.createContext(null),
     HistoryImageFramesContext: React.createContext(historyFrames),
     attachmentIntrinsicSizeCache: cache, ATTACHMENT_INTRINSIC_CACHE_MAX: 500,
     attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,

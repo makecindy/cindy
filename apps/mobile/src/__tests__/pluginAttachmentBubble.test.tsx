@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement, useImperativeHandle, useState } from 'react';
+import { act, createElement, useImperativeHandle, useState, type ComponentProps, type ReactNode } from 'react';
+import { Platform } from 'react-native';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -31,7 +32,7 @@ vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null
 vi.mock('react-native', async () => {
   const React = await import('react');
   const window = { width: 402, height: 874, scale: 3, fontScale: 1 };
-  const view = ({ children, testID, accessibilityLabel, accessibilityState, accessibilityRole, 'aria-expanded': ariaExpanded, onPress }: any) => React.createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': ariaExpanded ?? accessibilityState?.expanded, role: accessibilityRole, onClick: onPress }, children);
+  const view = ({ children, testID, accessibilityLabel, accessibilityState, accessibilityRole, 'aria-expanded': ariaExpanded, onPress, disabled }: any) => React.createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': ariaExpanded ?? accessibilityState?.expanded, role: accessibilityRole, 'aria-disabled': disabled || undefined, onClick: disabled ? undefined : onPress }, children);
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
     View: view, Text: view, Pressable: view, ScrollView: view, Modal: () => null,
@@ -61,6 +62,7 @@ vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
   FileCode: () => null, FileImage: () => null, FileSpreadsheet: () => null, FileText: () => null, FileVideo: () => null,
+  ArrowDown: () => null, Play: () => null,
   ArrowLeftRight: () => null, ArrowUp: () => null, Bot: () => null, Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null, Circle: () => null, CircleAlert: () => null, CircleCheck: () => null, CircleDashed: () => null, CircleMinus: () => null, CircleStop: () => null, CircleX: () => null, Copy: () => null, Ellipsis: () => null, ExternalLink: () => null, File: () => null, Ghost: () => null, Layers: () => null, ListTodo: () => null, LoaderCircle: () => null, PencilLine: () => null, RefreshCw: () => null, Send: () => null, Share: () => null, Sparkles: () => null, Split: () => null, Timer: () => null, Trash2: () => null, TriangleAlert: () => null, Undo2: () => null, X: () => null,
 }));
 vi.mock('react-native-svg', () => ({ default: () => null, Circle: () => null }));
@@ -86,7 +88,14 @@ vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+vi.mock('@/session/NativePreviewModal', () => ({
+  NativePreviewModal: ({ children, visible }: { children: ReactNode; visible: boolean }) => visible ? children : null,
+}));
+vi.mock('@/session/ImageLightbox', () => ({
+  ImageLightbox: ({ images, initialUrl, onClose }: { images: { title?: string; url: string }[]; initialUrl: string; onClose: () => void }) =>
+    <button data-testid="fixture.activeAttachment" onClick={onClose}>{images.find((image) => image.url === initialUrl)?.title}</button>,
+}));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -1069,6 +1078,154 @@ describe('companion native read position', () => {
   });
 });
 
-vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
+vi.mock('@/session/RemoteAttachmentPreview', () => ({
+  RemoteAttachmentPreview: ({ name, onClose }: { name: string; onClose: () => void }) =>
+    <button data-testid="fixture.activeAttachment" onClick={onClose}>{name}</button>,
+}));
 
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
+
+describe('same-history attachment preview selection', () => {
+  it.each([
+    'old first', 'new first', 'new then close', 'file', 'image', 'older detail', 'newer detail',
+    'retained history', 'changed task', 'changed device', 'changed account',
+  ] as const)('keeps the current history and latest explicit selection (%s)', async (scene) => {
+      const { createRoot } = await import('react-dom/client');
+      const previousPlatform = Platform.OS;
+      const previousExpansion = viewportHarness.expanded;
+      const previousAccount = viewportHarness.accountGeneration;
+      Platform.OS = 'android';
+      viewportHarness.expanded = true;
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      const audioA = `cindy-media://blobs/${'a'.repeat(64)}.wav`;
+      const audioB = `cindy-media://blobs/${'b'.repeat(64)}.wav`;
+      const projected = { projected: true, summary: 'Read file', toolName: 'Read', toolUseId: 'detail', toolUseMessageId: 'detail-use', version: 1 } as const;
+      const items = buildMobileMessageRenderItems([
+        msg('earlier', 'user', JSON.stringify({ text: '', files: [{ name: 'Earlier.wav', path: audioA, mimeType: 'audio/wav' }] })),
+        msg('audio-use', 'tool_use', { toolName: 'mcp:cindy:ghost_call', toolUseId: 'audio', input: {} }, { toolUseId: 'audio' }),
+        msg('audio-result', 'tool_result', { xdt_audio_tracks: [{ title: 'Later.wav', xdt_audio_url: audioB }] }, { toolUseId: 'audio' }),
+        msg('detail-user', 'user', 'Read the note'),
+        msg('detail-use', 'tool_use', { toolName: 'Read', toolUseId: 'detail', input: {} },
+          { toolUseId: 'detail', mobileToolInputProjection: projected }),
+        msg('detail-result', 'tool_result', 'Read complete', { toolUseId: 'detail' }),
+        msg('detail-tail', 'assistant', 'Finished', { agentMeta: { turnCompleted: true } }),
+        msg('file', 'user', JSON.stringify({ text: '', files: [{ name: 'Notes.txt', path: '/fixture/Notes.txt' }] })),
+        msg('image', 'user', JSON.stringify({ text: '', images: [{ url: 'https://fixture.invalid/Chart.png', originalName: 'Chart.png', mimeType: 'image/png' }] })),
+      ]);
+      type Resolver = NonNullable<ComponentProps<typeof MessageRenderer>['onResolveRemoteMedia']>;
+      type Source = Awaited<ReturnType<Resolver>>;
+      const pending = new Map<string, { finish: (source: Source) => void; signal?: AbortSignal }>();
+      const resolve = vi.fn<Resolver>((request, options) => new Promise((finish) => pending.set(request.url, { finish, signal: options?.signal })));
+      type DetailLoader = NonNullable<ComponentProps<typeof MessageRenderer>['onLoadToolInput']>;
+      const details: { finish?: (input: Awaited<ReturnType<DetailLoader>>) => void } = {};
+      const loadInput = vi.fn<DetailLoader>(() => new Promise((finish) => { details.finish = finish; }));
+      const completeInput = async () => {
+        expect(details.finish).toBeDefined();
+        await act(async () => details.finish!({ body: 'Loaded fixture body', toolName: 'Read' }));
+      };
+      const detailViewer = () => host.querySelector<HTMLElement>('[data-testid="message.payloadModal"]');
+      const openInput = () => click('[data-testid="message.toolInputPayloadButton"]');
+      const viewer = () => host.querySelector<HTMLButtonElement>('[data-testid="fixture.activeAttachment"]');
+      const cards = () => [...host.querySelectorAll<HTMLElement>('[data-testid="message.audioAttachmentCard"]')];
+      const click = async (selector: string) => {
+        const button = host.querySelector<HTMLElement>(selector);
+        expect(button).not.toBeNull();
+        await act(async () => button!.click());
+      };
+      const complete = async (url: string) => {
+        const request = pending.get(url);
+        expect(request?.signal?.aborted).toBe(false);
+        await act(async () => request!.finish({
+          url: 'https://fixture.invalid/playback.wav', ossKey: 'fixture-audio', mimeType: 'audio/wav',
+          size: 10, expiresAt: '2099-01-01T00:00:00Z', previewable: true,
+        }));
+      };
+      let active = true;
+      let task = 's';
+      let device = 'fixture-host';
+      const draw = async () => act(async () => root.render(
+        <MessageHistoryActive.Provider value={active}>
+          <MessageRenderer items={items} onResolveRemoteMedia={resolve} onLoadToolInput={loadInput} remoteDeviceId={device} sessionId={task} />
+        </MessageHistoryActive.Provider>,
+      ));
+      try {
+        await draw();
+        if (scene === 'retained history' || scene === 'changed task' || scene === 'changed device' || scene === 'changed account') {
+          await openInput();
+          if (scene === 'retained history') {
+            active = false;
+            await draw();
+            active = true;
+          } else if (scene === 'changed task') {
+            task = 'next-task';
+          } else if (scene === 'changed device') {
+            device = 'next-host';
+          } else {
+            viewportHarness.accountGeneration += 1;
+          }
+          await draw();
+          await completeInput();
+          expect(detailViewer()).toBeNull();
+          expect(resolve).not.toHaveBeenCalled();
+          expect(loadInput).toHaveBeenCalledTimes(1);
+          await openInput();
+          await completeInput();
+          expect(detailViewer()?.textContent).toContain('Loaded fixture body');
+          expect(loadInput).toHaveBeenCalledTimes(2);
+          return;
+        }
+        expect(cards().map((card) => card.getAttribute('aria-label'))).toEqual([
+          expect.stringContaining('Earlier.wav'), expect.stringContaining('Later.wav'),
+        ]);
+        expect(resolve.mock.calls.filter(([request]) => request.kind === 'audio')).toHaveLength(0);
+        if (scene === 'older detail') await openInput();
+        await act(async () => cards()[0]!.click());
+        expect(viewer()).toBeNull();
+        if (scene === 'older detail') {
+          await completeInput();
+          expect(detailViewer()).toBeNull();
+          await complete(audioA);
+          expect(viewer()?.textContent).toBe('Earlier.wav');
+        } else if (scene === 'newer detail') {
+          await openInput();
+          await complete(audioA);
+          expect(viewer()).toBeNull();
+          await completeInput();
+          expect(detailViewer()?.textContent).toContain('Loaded fixture body');
+        } else if (scene === 'file' || scene === 'image') {
+          await click(scene === 'file' ? '[data-testid="message.filePreviewButton"]' : '[data-testid="message.mediaPreviewButton"]');
+          expect(viewer()?.textContent).toBe(scene === 'file' ? 'Notes.txt' : 'Chart.png');
+          await complete(audioA);
+          expect(viewer()?.textContent).toBe(scene === 'file' ? 'Notes.txt' : 'Chart.png');
+        } else {
+          await act(async () => cards()[1]!.click());
+          if (scene === 'old first') {
+            await complete(audioA);
+            expect(viewer()).toBeNull();
+          }
+          await complete(audioB);
+          expect(viewer()?.textContent).toBe('Later.wav');
+          if (scene === 'new then close') {
+            await act(async () => viewer()!.click());
+            expect(viewer()).toBeNull();
+          }
+          if (scene !== 'old first') {
+            await complete(audioA);
+            expect(viewer()?.textContent ?? null).toBe(scene === 'new then close' ? null : 'Later.wav');
+          }
+        }
+        if (scene !== 'older detail') expect(cards()[0]!.getAttribute('aria-disabled')).toBeNull();
+        expect(resolve.mock.calls.filter(([request]) => request.kind === 'audio').map(([request]) => request.url))
+          .toEqual(scene === 'old first' || scene === 'new first' || scene === 'new then close' ? [audioA, audioB] : [audioA]);
+        expect(loadInput).toHaveBeenCalledTimes(scene === 'older detail' || scene === 'newer detail' ? 1 : 0);
+      } finally {
+        await act(async () => root.unmount());
+        viewportHarness.expanded = previousExpansion;
+        viewportHarness.accountGeneration = previousAccount;
+        Platform.OS = previousPlatform;
+      }
+    },
+  );
+});
