@@ -1,5 +1,6 @@
+import { registerModelProgress } from './ipc/modelProgressCore.ts';
 import { randomBytes, verify, createPublicKey } from 'node:crypto';
-import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
+import { createHostMarketInstallProgressFrame, createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
@@ -30,7 +31,22 @@ import {
   SKILLHUB_LOCAL_STATE_CHANGED,
   SKILLHUB_PUBLISH_PROGRESS,
 } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, HOST_WINDOW_KEY_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  HOST_GIT_WATCH_STREAM_HEADER,
+  HOST_WINDOW_KEY_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_DOCUMENT_POLICY,
+  HOST_IPC_MANIFEST_PATH,
+  HOST_IPC_PATH_PREFIX,
+  HOST_STARTUP_RESUME_CAPABILITY,
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
+  hostIpcPath,
+  isCaptureTrafficWindowRole,
+  isCompanionCloudChannel,
+  isHostGhostMirrorPush,
+  validateCaptureTrafficStreams,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 
@@ -114,18 +130,62 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
     windowSignal, windowKey: key,
     authorizeOpen(document, { windowBinding, owner, born }) {
       if (!challenge || windowSignal.aborted || !windowBinding || !owner || typeof document !== 'string') return false;
-      const { version, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
-      if (version !== 1 || !['main', 'secondary'].includes(windowRole) || windowBinding.streamId !== streamId
+      const { version, kind, windowRole, connectionGeneration, ownerStamp, proof } = windowBinding;
+      if (version !== 1 || windowBinding.streamId !== streamId
         || windowBinding.documentId !== document || ownerStamp?.dataOwnerId !== owner.dataOwnerId
         || ownerStamp?.ownerGeneration !== owner.ownerGeneration || !Number.isSafeInteger(connectionGeneration)
         || connectionGeneration < 1 || (generation !== undefined && generation !== connectionGeneration)
         || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+      if (kind === 'capture-traffic') {
+        if (!isCaptureTrafficWindowRole(windowRole)) return false;
+        const streams = validateCaptureTrafficStreams(windowRole, windowBinding.streams);
+        if (!streams) return false;
+        const message = captureTrafficOpenSigningMessage({
+          instanceId: instance,
+          streamId,
+          challenge,
+          connectionGeneration,
+          documentId: document,
+          born,
+          owner,
+          windowRole,
+          streams,
+        });
+        const signature = Buffer.from(proof, 'base64url');
+        if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature)) return false;
+        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams }));
+        return true;
+      }
+      if (kind !== undefined || !['main', 'secondary'].includes(windowRole)) return false;
       const message = JSON.stringify(['cindy-window-open', version, 2, instance, streamId, challenge,
         connectionGeneration, document, born, owner.dataOwnerId, owner.ownerGeneration, windowRole]);
       const signature = Buffer.from(proof, 'base64url');
       if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature)) return false;
       approved.set(owner, Object.freeze({ windowRole, connectionGeneration }));
       return true;
+    },
+    authorizeCaptureRetiring(document, { captureRetireProof, owner, ticket }, expectedRole, expectedConnectionGeneration) {
+      if (!challenge || windowSignal.aborted || !captureRetireProof || typeof captureRetireProof !== 'object'
+        || !owner || typeof document !== 'string' || typeof ticket !== 'string' || !ticket) return false;
+      const { version, kind, windowRole, connectionGeneration, ownerStamp, proof } = captureRetireProof;
+      if (version !== 1 || kind !== 'capture-traffic-retire' || windowRole !== expectedRole
+        || captureRetireProof.streamId !== streamId || captureRetireProof.documentId !== document
+        || ownerStamp?.dataOwnerId !== owner.dataOwnerId || ownerStamp?.ownerGeneration !== owner.ownerGeneration
+        || connectionGeneration !== expectedConnectionGeneration
+        || (generation !== undefined && generation !== connectionGeneration)
+        || typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return false;
+      const message = captureTrafficRetireSigningMessage({
+        instanceId: instance,
+        streamId,
+        challenge,
+        connectionGeneration,
+        documentId: document,
+        ticket,
+        owner,
+        windowRole,
+      });
+      const signature = Buffer.from(proof, 'base64url');
+      return signature.toString('base64url') === proof && verify(null, Buffer.from(message), key, signature);
     },
     takeWindowBinding(owner) {
       const binding = approved.get(owner);
@@ -181,6 +241,62 @@ function wallpaperWriter(response, stream, owner) {
       if (downloads.size >= 128 && !downloads.has(payload.downloadId)) return false;
       downloads.set(payload.downloadId, { current, bytes });
       pending.set(registration, downloads);
+      return true;
+    };
+  };
+}
+
+function marketInstallProgressWriter(response, stream, owner) {
+  const pending = new Map();
+  let blocked = false;
+  function write({ current, bytes }) {
+    if (!current()) return false;
+    blocked = !response.write(bytes);
+    response.flush?.();
+    return true;
+  }
+  function flush() {
+    blocked = false;
+    for (const [registration, items] of pending) {
+      for (const [key, item] of items) {
+        items.delete(key);
+        if (!items.size) pending.delete(registration);
+        write(item);
+        if (blocked) return;
+      }
+    }
+  }
+  response.on('drain', flush);
+  stream.signal.addEventListener('abort', () => {
+    response.off('drain', flush);
+    pending.clear();
+  }, { once: true });
+  return (registration, life, active) => {
+    const current = () => {
+      try {
+        life.assertCurrent();
+        return active() && !registration.signal.aborted && registration.document === life.id && stream.current(registration.owner);
+      } catch { return false; }
+    };
+    registration.signal.addEventListener('abort', () => pending.delete(registration), { once: true });
+    return payload => {
+      if (!current()) return false;
+      let bytes;
+      try {
+        const frame = createHostMarketInstallProgressFrame({
+          streamId: stream.id,
+          documentId: life.id,
+          ownerStamp: owner,
+          progress: payload,
+        });
+        bytes = 'data: ' + JSON.stringify(frame) + '\n\n';
+      } catch { return false; }
+      if (!blocked && !response.writableNeedDrain) return write({ current, bytes });
+      const items = pending.get(registration) ?? new Map();
+      const key = `${payload.pluginId}\0${payload.deferredFailurePluginName !== undefined ? 'deferred-failure' : 'progress'}`;
+      if (items.size >= 128 && !items.has(key)) return false;
+      items.set(key, { current, bytes });
+      pending.set(registration, items);
       return true;
     };
   };
@@ -318,7 +434,7 @@ export function createHostServer(input) {
           if (!owner) { send(response, 409, { error: 'PRECONDITION_FAILED' }); return; }
           const window = owner.dataOwnerId && body.stream !== undefined
             ? deps.ipcRoute?.authenticatedDocument?.(body.stream, body.window, owner) ?? null : null;
-          if (owner.dataOwnerId ? !window : action !== 'enter-local') {
+          if (owner.dataOwnerId ? (!window || window.windowBinding?.kind === 'capture-traffic') : action !== 'enter-local') {
             send(response, 403, { error: 'PERMISSION_DENIED' }); return;
           }
           const ticket = await deps.localMode.issue(window, body.window, action, { ...source });
@@ -620,7 +736,8 @@ export function createHostServer(input) {
           () => deps.readSessionOwnerStamp?.(),
           () => request.aborted || response.destroyed,
         ) : undefined;
-        const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
+        const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
+          || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
           ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
@@ -640,7 +757,10 @@ export function createHostServer(input) {
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
           if (body?.windowRole !== undefined || (body?.windowBinding !== undefined &&
             (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'open' || !nativeDocument()
-              || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))) {
+              || !documentStream?.current(body.owner) || !documentStream.authorizeOpen(request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER], body)))
+            || (body?.captureRetireProof !== undefined &&
+              (channel !== DOCUMENT_LIFETIME_CONTROL || body.operation !== 'mark-retiring' || !nativeDocument()
+                || !documentStream?.current(body.owner)))) {
             send(response, 403, { error: 'window_proof_denied' });
             return;
           }
@@ -736,10 +856,10 @@ export function createHostServer(input) {
         const confirmationDocument = (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve')
           && (request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined || streamId !== undefined);
         const resolveDocumentConfirmation = confirmationDocument
-          ? (kind, requestId, confirmed, cancel = false) => {
+          ? (kind, requestId, confirmed, cancel = false, defer = false) => {
               const doc = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
               if (!nativeDocument() || !documentStream || typeof doc !== 'string' || !doc) return false;
-              return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel);
+              return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel, defer);
             }
           : undefined;
         const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation });
@@ -842,7 +962,7 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = event.type === 'host_wallpaper_progress'
+          const visible = event.type === 'host_model_progress' || event.type === 'host_wallpaper_progress' || event.type === 'host_market_install_progress'
             || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
             || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
@@ -891,9 +1011,11 @@ export function createHostServer(input) {
             response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
             response.flush?.();
           }) : undefined;
+        let onDisconnectStream;
+        let onRevokeStream;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
           writeEvent(event, true);
           response.flush?.();
         });
@@ -913,10 +1035,25 @@ export function createHostServer(input) {
           const windows = new AbortController();
           const owner = { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration };
           const registeredDocuments = new Map();
+          let transportDisconnected = false;
+          let streamRevoked = false;
+          onRevokeStream = () => { streamRevoked = true; };
+          const disconnectStream = () => {
+            if (transportDisconnected) return;
+            transportDisconnected = true;
+            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            registeredDocuments.clear();
+            controller.abort();
+          };
+          onDisconnectStream = disconnectStream;
           const stream = {
             id: streamId, signal: controller.signal,
             ...windowOpenProof(key, deps.instanceId, streamId, challenge, AbortSignal.any([controller.signal, windows.signal])),
+            isTransportDisconnectOnly() {
+              return transportDisconnected && !streamRevoked && !stopping && !logoutFlight && !windows.signal.aborted;
+            },
             retire() {
+              streamRevoked = true;
               registeredDocuments.clear();
               controller.abort();
             },
@@ -934,30 +1071,55 @@ export function createHostServer(input) {
               return stream.connected() && !ownerRequestUnavailable()
                 && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
             },
-            resolveConfirmation(document, kind, requestId, confirmed, cancel = false) {
+            resolveConfirmation(document, kind, requestId, confirmed, cancel = false, defer = false) {
               if (typeof document !== 'string' || !document || !stream.current(owner)) return false;
               const handle = registeredDocuments.get(document);
               if (!handle) return false;
               return cancel
                 ? (typeof handle.cancel === 'function' ? handle.cancel(kind, requestId) : false)
-                : handle.resolve(kind, requestId, confirmed);
+                : handle.resolve(kind, requestId, confirmed, defer);
             },
             registerDocument(document) {
               if (!stream.current(owner)) return false;
-              const deliver = event => stream.current(owner) &&
-                sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
               const life = deps.ipcRoute?.authenticatedDocument?.(streamId, document, owner);
               if ((challenge || deps.regionalHandover) && !life) return false;
+              const isCaptureTraffic = life?.windowBinding?.kind === 'capture-traffic';
+              const deliver = isCaptureTraffic
+                ? () => false
+                : event => stream.current(owner) &&
+                    sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
               if (life?.windowBinding) {
                 deliver.retireWindow = life.retire;
-                deliver.bindWindow = (registration, active) => {
-                  life.assertCurrent();
-                  if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
-                  return Object.freeze({ ...life.windowBinding,
-                    ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
-                };
+                if (isCaptureTraffic) {
+                  deliver.bindCaptureTrafficWindow = (registration, active) => {
+                    life.assertCurrent();
+                    if (registration.document !== document || !stream.current(registration.owner)) {
+                      throw new Error('Window changed');
+                    }
+                    return Object.freeze({
+                      windowRole: life.windowBinding.windowRole,
+                      connectionGeneration: life.windowBinding.connectionGeneration,
+                      streams: life.windowBinding.streams,
+                      isRetiring: () => active() && life.isCaptureRetiring?.() === true,
+                      wasStreamDisconnectOnly: () => life.wasStreamDisconnectOnly?.() === true,
+                      assertActive() {
+                        if (!active()) throw new Error('Window changed');
+                        life.assertCurrent();
+                      },
+                    });
+                  };
+                } else {
+                  deliver.bindWindow = (registration, active) => {
+                    life.assertCurrent();
+                    if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
+                    registerModelProgress(response, stream, registration, life, active);
+                    return Object.freeze({ ...life.windowBinding,
+                      ...(progress && { sendWallpaperProgress: progress(registration, life, active) }),
+                      sendMarketInstallProgress: marketProgress(registration, life, active) });
+                  };
+                }
               }
-              if (pluginUiFrames) {
+              if (pluginUiFrames && !isCaptureTraffic) {
                 deliver.pluginUi = frame => {
                   if (!stream.current(owner) || !isWebAuthorized(request, deps) || response.writableEnded || response.destroyed
                     || response.writableLength > HOST_PROMPT_BUFFER_BYTES) return false;
@@ -968,7 +1130,7 @@ export function createHostServer(input) {
                   return true;
                 };
               }
-              if (deps.regionalHandover || life) {
+              if ((deps.regionalHandover || life) && !isCaptureTraffic) {
                 deliver.regional = frame => {
                   const current = () => {
                     try { life.assertCurrent(); } catch { return false; }
@@ -1009,20 +1171,18 @@ export function createHostServer(input) {
             },
           };
           const progress = progressHeaders['x-cindy-wallpaper-progress'] === '1' && wallpaperWriter(response, stream, owner);
+          const marketProgress = marketInstallProgressWriter(response, stream, owner);
           documentStreams.set(streamId, stream);
-          response.once('close', () => {
-            if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
-            registeredDocuments.clear();
-            controller.abort();
-          });
+          response.once('close', disconnectStream);
         }
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
           response.write(': ping\n\n');
         }, 15_000);
-        const revoke = deps.webAuth.onRevoke(() => response.end());
+        const revoke = deps.webAuth.onRevoke(() => { onRevokeStream?.(); response.end(); });
         request.on('close', () => {
+          onDisconnectStream?.();
           disconnectSearch?.();
           disconnectGitWatch?.();
           disconnectController?.();

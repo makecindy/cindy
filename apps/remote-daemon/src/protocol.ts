@@ -62,6 +62,7 @@ export interface ActiveRemoteDesktopSummary {
   peer: string;
   displayId: string;
   controlling: boolean;
+  privacyActive?: true;
   connectedAt: number;
 }
 

@@ -1,3 +1,43 @@
+import { promiseHooks } from 'node:v8';
+import { assertSessionNotRestarting, SessionRestartInProgressError, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { updateGhostPrefsForRelocation } from '../../../desktop/src/main/cindy-brain/ghostPreferenceRelocation.js';
+import { commitSessionPermissionModeWith, createSetSessionPermissionMode } from '../../../desktop/src/main/maker-ipc/sessionPermissionSettings.js';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { createHostAttachments } from '../attachments.js';
+import { hostBlobStore } from '../media-store.js';
+import { pluginMessageText } from '../../../desktop/src/shared/pluginMessage.js';
+import { DatabaseSync } from 'node:sqlite';
+import { admitRetiredPluginWriter } from '../agent/m7/pluginTaskRetirementCore.js';
+import { pluginTaskRetirementSql } from '../../../desktop/src/main/maker-ipc/pluginTaskWriterCore.js';
+import { transportCloseSql } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { type PluginAnswerPorts } from '../agent/wave4/plugin43/answers.js';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createHostProfile } from '../ipc-bindings/profile.js';
+import { hostAssemblySources } from '../assembly/wiring/index.js';
+import { signedPluginWindow } from './pluginAnswerWindow.fixture.js';
+import { createLiveRuntimePorts, createSessionControlAdmission } from '../assembly/wiring/services.js';
+import { createHostAnswerRoute, createHostPluginGateway, guardAnswerDispatcher } from './gateway.js';
+import { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
+import { Session } from '../../../../packages/maker-core/src/session.js';
+import { acquireHostAdmission, enterLegacyWriter } from '../../../../packages/maker-core/src/handover-gate.js';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { readPluginTaskConfig, writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import type { PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostSessionReader } from '../agent/companion-assembly.js';
+import { createHostMessageStore } from '../message-store.js';
+import {
+  getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
+import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import type { PluginTaskRun } from '../../../desktop/src/shared/pluginTasks.js';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { buildRegistry, type Catalog, type CatalogModel, type Provider, type ProviderView } from '@cindy/model-providers';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +51,7 @@ import { chromium } from 'playwright-core';
 import {
   beginAppSessionBoundary,
   commitVolatileAppSession,
+  ownerScopedUserDataPath,
   LOCAL_DATA_OWNER_ID,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
@@ -19,7 +60,7 @@ import { setOrgImLaneSource } from '../../../desktop/src/main/cindy-brain/orgImH
 import { companionHomes, companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -63,6 +104,7 @@ function assertSlowFsObserved(t: TestContext): void {
 }
 
 function installSandboxSubstitute(t: TestContext) {
+  const received = new Map<string, (call: string) => void>();
   const pages: SubstitutePage[] = [];
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   const notifyLoaded = (page: SubstitutePage) => {
@@ -103,7 +145,10 @@ function installSandboxSubstitute(t: TestContext) {
                 if (scriptCalls === 2) notifyLoaded(page);
               },
               async evaluateHandle() {
-                return { async evaluate() { return true; } };
+                return { async evaluate(_send: unknown, payload: { type?: string; callId: string; args: { label: string } }) {
+                  if (payload?.type === 'tool-call') received.get(payload.args.label)?.(payload.callId);
+                  return true;
+                } };
               },
               send(kind: 'ping' | 'send', payload?: unknown) {
                 assert.ok(binding, 'binding must be exposed');
@@ -119,7 +164,7 @@ function installSandboxSubstitute(t: TestContext) {
     return browser;
   });
   return {
-    pages,
+    pages, received,
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -145,6 +190,9 @@ async function createMigratedDb(dbPath: string, onStatement?: (sql: string) => v
 async function createQueryRuntimeFixture(
   t: TestContext,
   opts: {
+    restart?: { profile: string; prior?: LostGrant };
+    maker?: ReturnType<typeof createFakeMaker>;
+    modelRouteSources?: Parameters<typeof createHostPluginRuntime>[0]['modelRouteSources'];
     plugins?: Array<{
       id: string;
       manifest: Record<string, unknown>;
@@ -163,8 +211,8 @@ async function createQueryRuntimeFixture(
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pipe-query-'));
-  cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const profile = opts.restart?.profile ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pipe-query-')));
+  if (!opts.restart) cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
   const ownerId = LOCAL_DATA_OWNER_ID;
   configureHostOwner({ userDataDir: profile, ownerId: null });
   commitVolatileAppSession('local', null, true);
@@ -194,6 +242,7 @@ async function createQueryRuntimeFixture(
       minCindyVersion: '0.1.61',
       id: 'query-full',
       name: 'Query Full Plugin',
+      tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
       kind: 'chip',
       version: '1.0.0',
       entry: 'main.js',
@@ -212,6 +261,12 @@ async function createQueryRuntimeFixture(
 
   const installed = new Map<string, InstalledGhost>();
   for (const def of pluginDefs) {
+    if (opts.restart?.prior) {
+      const original = manager.list().find(item => item.manifest.id === def.id);
+      assert.ok(original);
+      installed.set(def.id, original);
+      continue;
+    }
     const archive = await writeTestCindyPackage(path.join(profile, `${def.id}.cindy`), def.manifest, {
       'main.js': `globalThis.__pluginId = ${JSON.stringify(def.id)};`,
     });
@@ -237,9 +292,9 @@ async function createQueryRuntimeFixture(
     assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
     credentials: { read: () => null, write() {}, remove: () => true },
     getLoginEmail: () => null,
-    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    modelRouteSources: opts.modelRouteSources ?? (() => ({ localViews: async () => [], localAgents: () => [] })),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
-    getSession: sessionId => runningSessions.has(sessionId) ? ({ isTurnRunning: () => true } as never) : undefined,
+    getSession: sessionId => opts.maker ? opts.maker.getSession(sessionId) : runningSessions.has(sessionId) ? ({ isTurnRunning: () => true } as never) : undefined,
     requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
     invalidateFileConfirmations() {},
     publish() {},
@@ -268,7 +323,7 @@ async function createQueryRuntimeFixture(
   }
   assert.equal(pages.size, pluginDefs.length);
 
-  return { profile, ownerId, db, dbClient, manager, runtime, installed, pages, sandbox, runningSessions, revealed };
+  return { cleanup, profile, ownerId, db, dbClient, manager, runtime, installed, pages, sandbox, runningSessions, revealed };
 }
 
 test('host-request routes control-points and org-im-status and fails closed on unsupported host kinds', async t => {
@@ -1256,3 +1311,1598 @@ test('runtime boundary cut and runtime.close reject post-cut query operations cl
   await assert.rejects(page.send('send', { type: 'tasks-request', kind: 'list' }));
   assertSlowFsObserved(t);
 });
+
+function localTaskCatalog(): { catalog: Catalog; views: ProviderView[] } {
+  const model = (id: string, extra: Partial<CatalogModel> = {}): CatalogModel => ({
+    id,
+    name: id,
+    contextWindow: 200_000,
+    efforts: ['low', 'medium', 'high'],
+    defaultEffort: 'medium',
+    ...extra,
+  });
+  const xdProvider: Provider = {
+    id: 'xd',
+    name: 'Cindy AI',
+    source: 'builtin',
+    agents: ['claude-code', 'codex', 'pi'],
+    auth: { method: 'apiKey' },
+    routing: {
+      'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
+      codex: { wireProtocol: 'openai-responses', authStrategy: 'api_key' } as never,
+      pi: { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
+    },
+    models: {
+      'claude-code': [
+        model('claude-sonnet-4-6', { supportsFastMode: true }),
+        model('claude-opus-4-6', { supportsFastMode: true }),
+      ],
+      codex: [
+        model('gpt-5.4', { supportsFastMode: false }),
+        model('gpt-5.4-mini', { efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: false }),
+      ],
+      pi: [
+        model('pi-sonnet-4-6', { supportsFastMode: false }),
+      ],
+    },
+  };
+  const catalog = { providers: [xdProvider] } as Catalog;
+  return { catalog, views: buildRegistry(catalog, { xd: true }, {}, { disabledModels: {}, disabledProviders: {} }) };
+}
+
+async function exclusiveTaskProfile(profile: string) {
+  const occupancy = await acquireHostAdmission(profile, {
+    async verifyRetirement(root) { assert.equal(root, profile); },
+    async fenceDatabases(root) { assert.equal(root, profile); },
+  }, true);
+  assert.ok(occupancy.admission);
+  return occupancy.admission;
+}
+
+test('bound task creation commits the session and receipt once without dispatching or changing the queue', async t => {
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const { views } = localTaskCatalog();
+  const f = await createQueryRuntimeFixture(t, {
+    modelRouteSources: () => ({ localViews: async () => views, localAgents: () => ['claude-code'] }),
+  });
+  const page = f.pages.get('query-full')!;
+  const request = { type: 'tasks-request', kind: 'create', route, title: 'Cold task', requestKey: 'first' };
+  const create = async (overrides: object = {}) => await page.send('send', { ...request, ...overrides }) as
+    | { ok: true; data: { taskId: string } }
+    | { ok: false; error: { code: string } };
+  let onAdmit: (() => void) | undefined;
+  const maker = createFakeMaker();
+  const queue = createInputQueue({
+    getMaker: () => maker,
+    getOwner: getCurrentDbClientSnapshot,
+    hub: { publish() {} },
+    sent() { assert.fail('cold task must not be sent'); },
+  });
+  t.after(() => queue.dispose());
+  let generation = 1;
+  let busy = false;
+  let pending = false;
+  let notify = true;
+  const events: string[] = [];
+  const counters = () => f.db.prepare(`
+    SELECT (SELECT count(*) FROM sessions WHERE source = 'plugin') AS tasks,
+      (SELECT count(*) FROM plugin_task_requests) AS receipts,
+      (SELECT count(*) FROM messages) AS messages
+  `).get();
+  setSessionOpeningModelAdmission(async body => {
+    onAdmit?.();
+    return body;
+  });
+  const checkCaps = async (enabled: boolean) => {
+    const result = await page.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
+      ok: boolean; data: { operations: string[]; exactRoute: boolean; remoteRoutes: boolean };
+    };
+    assert.equal(result.ok, true);
+    assert.equal(result.data.operations.includes('create'), enabled);
+    assert.equal(result.data.operations.includes('send'), enabled);
+    assert.equal(result.data.operations.includes('cancel'), enabled);
+    assert.equal(result.data.exactRoute, enabled);
+    assert.equal(result.data.remoteRoutes, false);
+  };
+  await checkCaps(false);
+  assert.equal((await create()).ok, false);
+  const running = queue.isTurnRunning;
+  const queued = queue.hasPendingQueuedWork;
+  queue.isTurnRunning = (id: string) => busy || running(id);
+  queue.hasPendingQueuedWork = (id: string) => pending || queued(id);
+  const shared = await acquireHostAdmission(f.profile, {
+    async verifyRetirement() { assert.fail(); },
+    async fenceDatabases() { assert.fail(); },
+  });
+  f.cleanup.after(shared.release);
+  const legacy = enterLegacyWriter(f.profile);
+  f.cleanup.after(legacy.release);
+  const services = {
+    profileDir: f.profile, admission: shared.admission,
+    inputQueue: queue,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: f.ownerId, ownerGeneration: generation }),
+      profileHoldGeneration: () => queue.profileHoldGeneration(),
+      isOwnerBoundaryPending: () => false,
+      assertWritable() { if (queue.isHeldForDesktop()) throw new Error('held'); },
+    },
+  };
+  const bind = () => bindPluginTaskCreation(services, {
+    current: () => true,
+    plugins: () => f.runtime,
+    sessionCreated(id) {
+      events.push(id);
+      if (!notify) throw new Error('delivery lost');
+    },
+  });
+  const none = { tasks: 0, receipts: 0, messages: 0 };
+  assert.equal(shared.admission, null);
+  bind();
+  const unowned = await create();
+  assert.deepEqual(counters(), none);
+  assert.equal(unowned.ok, false);
+  await checkCaps(false);
+  legacy.release();
+  shared.release();
+  const lease = await exclusiveTaskProfile(f.profile);
+  f.cleanup.after(lease.release);
+  assert.throws(() => enterLegacyWriter(f.profile));
+  services.admission = lease;
+  bind();
+  await checkCaps(true);
+  assert.deepEqual(counters(), none);
+  for (const change of [
+    () => { queue.holdForDesktop(HOLD_MESSAGE); },
+    () => { generation++; },
+    () => { pending = true; },
+    () => { busy = true; },
+    () => { services.inputQueue = { ...queue }; },
+  ]) {
+    let admitted = false;
+    onAdmit = () => { admitted = true; change(); };
+    const response = await create();
+    assert.equal(admitted, true, JSON.stringify(response));
+    assert.equal(response.ok, false);
+    assert.deepEqual(counters(), none);
+    assert.deepEqual(events, []);
+    if (queue.isHeldForDesktop()) assert.equal(await queue.releaseDesktopHold(), true);
+    busy = pending = false;
+    services.inputQueue = queue;
+  }
+  onAdmit = undefined;
+  assert.equal((await create({ route: { ...route, agentDeviceId: 'peer' } })).ok, false);
+  assert.equal((await create({ permissionMode: 'auto' })).ok, false);
+  f.db.exec("CREATE TEMP TRIGGER refuse_creation BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'blocked'); END");
+  assert.equal((await create()).ok, false);
+  assert.deepEqual(counters(), none);
+  f.db.exec('DROP TRIGGER refuse_creation');
+  notify = false;
+  assert.equal((await create()).ok, false);
+  assert.equal(events.length, 1);
+  notify = true;
+  const [left, right] = await Promise.all([create(), create()]);
+  assert.ok(left.ok && right.ok);
+  assert.equal(left.data.taskId, right.data.taskId);
+  assert.deepEqual(events, [left.data.taskId]);
+  assert.equal((await create({ title: 'Another task' })).ok, false);
+  assert.deepEqual(counters(), { tasks: 1, receipts: 1, messages: 0 });
+  const pair = await Promise.all([create({ requestKey: 'second' }), create({ requestKey: 'second' })]);
+  assert.ok(pair[0].ok && pair[1].ok);
+  assert.equal(pair[0].data.taskId, pair[1].data.taskId);
+  assert.deepEqual(counters(), { tasks: 2, receipts: 2, messages: 0 });
+  assert.deepEqual(events, [left.data.taskId, pair[0].data.taskId]);
+  assert.equal(maker.sessions.size, 0);
+  onAdmit = () => lease.release();
+  assert.equal((await create({ requestKey: 'lost-lease' })).ok, false);
+  await checkCaps(false);
+  assert.deepEqual(counters(), { tasks: 2, receipts: 2, messages: 0 });
+  assertSlowFsObserved(t);
+});
+
+for (const rebind of [false, true]) test(`bound plugin task sends once and reconciles after restart (rebind=${rebind})`,
+  t => runBoundTask(t, rebind, false));
+
+test('plugin task content reaches the live queue and survives durable replay', t => runBoundTask(t, true, true));
+
+test('released task admission refuses dispatch and cancellation of an active run',
+  t => runBoundTask(t, false, false, true));
+
+async function runBoundTask(t: TestContext, rebind: boolean, rich: boolean, release = false) {
+  const maker = createFakeMaker();
+  const { catalog, views } = localTaskCatalog();
+  const previous = getActiveCatalog();
+  setActiveCatalog(catalog);
+  t.after(() => setActiveCatalog(previous));
+  let writable = true;
+  let duringRoute: (() => void) | undefined;
+  const f = await createQueryRuntimeFixture(t, {
+    maker,
+    assertWritable() { if (!writable) throw new Error('revoked'); },
+    modelRouteSources: () => ({
+      localAgents: () => ['claude-code'],
+      localViews: async () => { duringRoute?.(); return views; },
+    }),
+  });
+  const page = f.pages.get('query-full')!;
+  const call = (body: object) => page.send('send', { type: 'tasks-request', ...body });
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const getOwner = getCurrentDbClientSnapshot;
+  const storage = new OwnerSessionStorage({ db: () => f.dbClient });
+  Object.assign(maker, { getSessionMeta: (id: string) => storage.get(id) });
+  let sends = 0;
+  const off = maker.onSent(() => { sends++; });
+  const hub = { publish() {} };
+  let failBeforeAdmission = false;
+  const rejectedPaths: string[] = [];
+  const newQueue = () => createInputQueue({
+    createAttachments({ assertCurrent }: { assertCurrent(): void }) {
+      const attachments = createHostAttachments({ getOwner, assertCurrent });
+      return {
+        ...attachments,
+        async materialize(...args: Parameters<typeof attachments.materialize>) {
+          if (failBeforeAdmission) {
+            const [, item] = args;
+            rejectedPaths.push(...[...item.files ?? [], ...item.contextFiles ?? []].map(file => file.path).filter(Boolean));
+            throw new Error('Unavailable before admission');
+          }
+          return attachments.materialize(...args);
+        },
+      };
+    },
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    async admitLocalRoute(opts: { providerId?: string; model?: string }) {
+      assert.equal(opts.providerId, route.providerId);
+      assert.equal(opts.model, route.model);
+    },
+    getMaker: () => maker,
+    getOwner,
+    hub,
+    statDirectory: (dir: string) => fs.stat(dir),
+    readSession: createHostSessionReader(() => false),
+    persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    sent() {},
+  });
+  let queue = newQueue();
+  setSessionOpeningModelAdmission(async body => body);
+  let generation = 1;
+  let ownerId = f.ownerId;
+  const admission = await exclusiveTaskProfile(f.profile);
+  f.cleanup.after(admission.release);
+  const bind = () => bindPluginTaskCreation({
+    profileDir: f.profile, admission,
+    inputQueue: queue,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: generation }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => queue.profileHoldGeneration(),
+      assertWritable() { if (queue.isHeldForDesktop() || !writable) throw new Error('held'); },
+    },
+  }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
+  bind();
+  try {
+    const opened = await call({ kind: 'create', title: 'Local', requestKey: 'create-local', route }) as {
+      ok: boolean; data: { taskId: string; revision: number };
+    };
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const { taskId, revision } = opened.data;
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m8AAAAASUVORK5CYII=';
+    const file = (text: string, name: string) => ({ base64: Buffer.from(text).toString('base64'), name });
+    const text = 'Local task';
+    const context = 'Build output: step 3';
+    const media = {
+      context, attachments: [{ base64: png, name: 'shot.png' }, file('body', 'body.txt')],
+      contextAttachments: [file('private context', 'context.txt')],
+    };
+    const input = { kind: 'send', taskId, expectedRevision: revision, text, ...(rich ? media : {}) };
+    type Reply = { ok: boolean; data: PluginTaskRun };
+    const submit = async (requestKey: string) => await call({ ...input, requestKey }) as Reply;
+    const getRun = async (runId: string) => await call({ kind: 'getRun', runId }) as Reply;
+    const cancel = async (runId: string) => await call({ kind: 'cancel', runId, requestKey: 'stop-' + runId }) as Reply;
+    const rows = () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'send'").get();
+    if (rich) {
+      const invalid = await call({ ...input, attachments: [{ base64: 'AB==' }], requestKey: 'first' }) as Reply;
+      assert.equal(invalid.ok, false);
+      assert.deepEqual(rows(), { n: 0 });
+    }
+    for (const invalidate of [
+      () => { writable = false; }, () => { generation++; }, () => { ownerId = 'other-account'; },
+      () => { queue.holdForDesktop(HOLD_MESSAGE); },
+    ]) {
+      let fired = false;
+      duringRoute = () => { fired = true; invalidate(); };
+      const reply = await submit('revoked');
+      assert.ok(fired, JSON.stringify(reply));
+      assert.equal(reply.ok, false);
+      assert.deepEqual(rows(), { n: 0 });
+      assert.equal(sends, 0);
+      writable = true;
+      ownerId = f.ownerId;
+      if (queue.isHeldForDesktop()) assert.equal(await queue.releaseDesktopHold(), true);
+    }
+    duringRoute = undefined;
+    const waitFor = async (predicate: () => Promise<boolean>, name: string) => {
+      const end = Date.now() + 8000;
+      do {
+        if (await predicate()) return;
+        await new Promise(resolve => setImmediate(resolve));
+      } while (Date.now() < end);
+      assert.fail(name);
+    };
+    const [first, concurrent] = await Promise.all([submit('first'), submit('first')]);
+    assert.ok(first.ok, JSON.stringify(first));
+    assert.equal(concurrent.ok, true, JSON.stringify(concurrent));
+    assert.equal(concurrent.data.runId, first.data.runId);
+    assert.deepEqual(rows(), { n: 1 });
+    const original = first.data.runId;
+    assert.equal((await submit('first')).data.runId, original);
+    await waitFor(async () => sends === 1 && (await getRun(original)).data.status === 'running', 'run must dispatch');
+    const live = maker.getSession(taskId)!;
+    assert.equal(live.sent.length, 1);
+    assert.equal((await getRun(original)).data.execution?.instanceId, live.instanceId);
+    if (release) {
+      admission.release();
+      const cancelled = await cancel(original);
+      const next = await submit('after-release');
+      assert.deepEqual([cancelled.ok, next.ok, live.aborted, sends, rows()], [false, false, 0, 1, { n: 1 }]);
+      assert.equal((await getRun(original)).data.status, 'running');
+      return;
+    }
+    if (rich) {
+      const blocks = live.sent[0] as Array<{ type: string; text?: string; path?: string }>;
+      assert.ok(Array.isArray(blocks));
+      assert.ok(blocks.some(block => block.type === 'text' && block.text?.includes(pluginMessageText(text, context))));
+      const image = blocks.find(block => block.type === 'image');
+      assert.ok(image?.path && path.isAbsolute(image.path));
+      assert.equal((await fs.readFile(image.path)).toString('base64'), png);
+      const files = blocks.filter(block => block.type === 'file');
+      assert.deepEqual(await Promise.all(files.map(block => fs.readFile(block.path!, 'utf8'))), ['body', 'private context']);
+      for (const changed of [
+        { text: 'Edited' }, { context: 'Other context' }, { attachments: [file('changed', 'body.txt')] },
+        { contextAttachments: [file('changed', 'context.txt')] },
+        { contextAttachments: [file('private context', 'renamed.txt')] },
+      ]) {
+        const response = await call({ ...input, requestKey: 'first', ...changed }) as { ok: boolean; error: { code: string } };
+        assert.equal(response.ok, false);
+        assert.equal(response.error.code, 'IDEMPOTENCY_CONFLICT');
+      }
+      assert.deepEqual(rows(), { n: 1 });
+      assert.equal(sends, 1);
+    }
+    const generationAtStart = live.generation;
+    live.generation++;
+    assert.equal((await getRun(original)).data.status, 'reconciling');
+    live.generation = generationAtStart;
+    assert.equal((await getRun(original)).data.status, 'running');
+    const queued = await submit('cancel-queued');
+    assert.equal(queued.data.status, 'queued');
+    const dropped = await cancel(queued.data.runId);
+    assert.ok(dropped.ok, JSON.stringify(dropped));
+    assert.equal(dropped.data.status, 'cancelled');
+    assert.equal(live.aborted, 0);
+    live.emit({ type: 'text', data: { text: 'Confirmed result' } });
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitFor(async () => (await getRun(original)).data.status === 'completed', 'terminal receipt missing');
+    const terminal = (await getRun(original)).data;
+    assert.ok(terminal.outputMessageId);
+    const message = f.db.prepare('SELECT role FROM messages WHERE session_id = ? AND client_id = ?');
+    assert.deepEqual(message.get(taskId, terminal.outputMessageId), { role: 'assistant' });
+    assert.deepEqual(message.get(taskId, first.data.inputMessageId), { role: 'user' });
+    assert.equal(message.get(taskId, queued.data.inputMessageId), undefined);
+    if (rich) {
+      const page = await call({ kind: 'readMessages', taskId }) as {
+        ok: boolean; data: { items: { id: string; content: unknown }[] };
+      };
+      assert.ok(page.ok, JSON.stringify(page));
+      const saved = f.db.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(taskId, first.data.inputMessageId) as { content: string };
+      const raw = saved.content;
+      const history = JSON.parse(raw);
+      assert.deepEqual(page.data.items.find(item => item.id === first.data.inputMessageId)?.content, history);
+      assert.equal(history.text, pluginMessageText(text, context));
+      const [range] = history.pastedTextRanges;
+      assert.equal(range.start, text.length + 2);
+      assert.equal(range.end, history.text.length);
+      assert.ok(range.display);
+      assert.equal(history.images.length, 1);
+      assert.equal(history.images[0].originalName, 'shot.png');
+      assert.equal((await fs.readFile(hostBlobStore.resolveSafe(history.images[0].url).absPath)).toString('base64'), png);
+      assert.equal(history.files.length, 1);
+      assert.equal(await fs.readFile(history.files[0].path, 'utf8'), 'body');
+      assert.equal(raw.includes('context.txt'), false);
+      assert.equal(raw.includes('private context'), false);
+    }
+    if (rich) {
+      failBeforeAdmission = true;
+      const failed = await submit('before-admission');
+      failBeforeAdmission = false;
+      assert.ok(failed.ok);
+      assert.equal(failed.data.status, 'failed');
+      assert.equal(rejectedPaths.length, 2);
+      for (const filePath of rejectedPaths) await assert.rejects(fs.stat(filePath), { code: 'ENOENT' });
+      const replay = await submit('before-admission');
+      assert.equal(replay.data.runId, failed.data.runId);
+      assert.equal(replay.data.status, 'failed');
+      assert.equal((await getRun(original)).data.status, terminal.status);
+      assert.equal(message.get(taskId, failed.data.inputMessageId), undefined);
+      assert.equal(sends, 1);
+    }
+    const another = rich ? await call({
+      kind: 'send', taskId, expectedRevision: revision, text: '', attachments: [media.attachments[0]], requestKey: 'abort-running',
+    }) as Reply : await submit('abort-running');
+    assert.ok(another.ok, JSON.stringify(another));
+    await waitFor(async () => sends === 2 && (await getRun(another.data.runId)).data.status === 'running', 'second run must dispatch');
+    if (rich) assert.ok(live.sent[1].some((block: { type: string }) => block.type === 'image'));
+    const stopping = await cancel(another.data.runId);
+    assert.ok(stopping.ok, JSON.stringify(stopping));
+    await waitFor(async () => ['cancelled', 'interrupted'].includes((await getRun(another.data.runId)).data.status), 'cancel settlement');
+    assert.equal(live.aborted, 1);
+    assert.equal(sends, 2);
+    const last = await submit('before-restart');
+    await waitFor(async () => sends === 3 && (await getRun(last.data.runId)).data.status === 'running', 'last run must start');
+    const manual = { clientId: 'manual-old', text: 'preserve me' };
+    await queue.enqueue(taskId, manual);
+    const waiting = await submit('pending-input');
+    assert.equal(waiting.data.status, 'queued');
+    if (rebind) bind();
+    await queue.stop(taskId, { keepQueue: true, pauseQueue: true });
+    const expected = [manual.clientId, waiting.data.inputMessageId];
+    const persistedIds = async () => (await loadAgentInputQueueSnapshotState(taskId)).items.map(item => item.clientId);
+    assert.deepEqual(await persistedIds(), expected);
+    await queue.dispose();
+    queue = newQueue();
+    bind();
+    assert.deepEqual((await submit('first')).data, terminal);
+    assert.equal((await submit('cancel-queued')).data.status, 'cancelled');
+    const projection = await queue.getProjection(taskId);
+    assert.equal(projection.queuePaused, true);
+    const observed = await queue.pluginTaskQueue().inspect(taskId);
+    assert.equal(observed.pending.some((item: { clientId: string }) => item.clientId === last.data.inputMessageId), false);
+    assert.equal(observed.execution, null);
+    if (rich) {
+      const restored = observed.pending.find((item: { clientId: string }) => item.clientId === waiting.data.inputMessageId)!;
+      assert.equal(restored.text, pluginMessageText(text, context));
+      assert.equal(restored.autoReviewUserText, text);
+      assert.equal(restored.files?.length, 2);
+      assert.equal(restored.contextFiles?.length, 1);
+      assert.equal(await fs.readFile(restored.contextFiles[0].path, 'utf8'), 'private context');
+      assert.equal(JSON.stringify(projection).includes('context.txt'), false);
+    }
+    assert.equal(sends, 3);
+    const rawReceipt = () => f.db.prepare('SELECT revision, payload FROM plugin_task_requests WHERE id = ?').get(last.data.runId);
+    const before = rawReceipt();
+    const detail = await getRun(last.data.runId);
+    const list = await call({ kind: 'listRuns', taskId }) as { data: { items: PluginTaskRun[] } };
+    const listed = list.data.items.find(item => item.runId === last.data.runId);
+    assert.deepEqual([detail.data.status, listed?.status], rebind
+      ? ['reconciling', 'reconciling'] : ['interrupted', 'interrupted']);
+    assert.equal(list.data.items.find(item => item.runId === waiting.data.runId)?.status, 'queued');
+    const retries = await Promise.all([submit('before-restart'), submit('before-restart')]);
+    for (const reply of retries) {
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.equal(reply.data.runId, last.data.runId);
+      assert.equal(reply.data.status, detail.data.status);
+    }
+    assert.equal(sends, 3);
+    assert.deepEqual(await persistedIds(), expected);
+    assert.deepEqual(rawReceipt(), before);
+    assert.deepEqual(projection.pendingQueue.map((item: { clientId: string }) => item.clientId), expected);
+    assert.equal((await submit('pending-input')).data.runId, waiting.data.runId);
+    assert.equal((await cancel(waiting.data.runId)).data.status, 'cancelled');
+    assert.deepEqual(await persistedIds(), [manual.clientId]);
+    assert.equal(message.get(taskId, waiting.data.inputMessageId), undefined);
+    assert.deepEqual(rows(), { n: rich ? 6 : 5 });
+    assert.deepEqual(f.db.prepare(
+      "SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'send' AND json_extract(payload, '$.status') = 'failed'",
+    ).get(), { n: rich ? 1 : 0 });
+    assert.equal(sends, 3);
+    const revoked = await call({ kind: 'create', title: 'Retired', requestKey: 'revoked-task', route }) as typeof opened;
+    let checks = 0;
+    duringRoute = () => { if (++checks === 2) generation++; };
+    const retiring = await call({
+      ...input, taskId: revoked.data.taskId, expectedRevision: revoked.data.revision, requestKey: 'retiring',
+    }) as Reply;
+    await waitFor(async () => checks >= 2 && !(await queue.getProjection(revoked.data.taskId)).turnInProgress,
+      'generation change at acceptance must block dispatch');
+    assert.equal(sends, 3);
+    duringRoute = undefined;
+    const duplicate = await call({
+      ...input, taskId: revoked.data.taskId, expectedRevision: revoked.data.revision, requestKey: 'retiring',
+    }) as Reply;
+    assert.equal(duplicate.data.runId, retiring.data.runId);
+    assert.equal(sends, 3);
+    if (rebind) {
+      await queue.dispose();
+      clearCurrentDbClient(f.dbClient);
+      f.db.close();
+      const dbPath = path.join(f.profile, 'queries.sqlite');
+      let afterObservation: (() => void) | undefined;
+      const reopened = await createMigratedDb(dbPath);
+      const client = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+      setCurrentDbClient(client, f.ownerId);
+      const concurrent = new Database(dbPath);
+      queue = newQueue();
+      const originalQueue = queue.pluginTaskQueue;
+      queue.pluginTaskQueue = () => {
+        const tasks = originalQueue();
+        const observe = tasks.observe;
+        tasks.observe = (id: string) => {
+          const result = observe(id);
+          afterObservation?.();
+          return result;
+        };
+        return tasks;
+      };
+      bind();
+      try {
+        const persisted = () => reopened.prepare('SELECT revision, payload FROM plugin_task_requests WHERE id = ?').get(last.data.runId);
+        assert.deepEqual(persisted(), before);
+        assert.equal((await getRun(last.data.runId)).data.status, 'reconciling');
+        assert.deepEqual(persisted(), before);
+        assert.deepEqual(await persistedIds(), [manual.clientId]);
+        let writes = 0;
+        const changeOnRead = (status: string) => {
+          afterObservation = () => {
+            afterObservation = undefined;
+            writes += concurrent.prepare(`UPDATE plugin_task_requests SET revision = revision + 1,
+              payload = json_set(payload, '$.status', ?) WHERE id = ?`).run(status, last.data.runId).changes;
+          };
+        };
+        changeOnRead('stopping');
+        assert.equal((await getRun(last.data.runId)).data.status, 'stopping');
+        assert.equal(writes, 1);
+        assert.equal((await getRun(last.data.runId)).data.status, 'reconciling');
+        changeOnRead('interrupted');
+        const terminalList = await call({ kind: 'listRuns', taskId }) as typeof list;
+        assert.equal(terminalList.data.items.find(item => item.runId === last.data.runId)?.status, 'interrupted');
+        assert.equal(writes, 2);
+        assert.equal((await getRun(last.data.runId)).data.status, 'interrupted');
+        assert.equal(sends, 3);
+      } finally {
+        afterObservation = undefined;
+        concurrent.close();
+        await queue.dispose();
+        clearCurrentDbClient(client);
+        reopened.close();
+      }
+    }
+    assertSlowFsObserved(t);
+  } finally {
+    off();
+    await queue.dispose();
+  }
+}
+
+for (const scenario of ['cold', 'hot', 'lost', 'retired', 'reinstall', 'before-claim', 'unsigned', 'late', 'changed', 'held', 'reloaded']) test(
+  'signed task origin uses the bound queue and one retry: ' + scenario, t => runSignedTask(t, scenario));
+
+for (const answer of ['gateway', 'gateway-cold']) {
+  for (const scenario of ['cold', 'lost', 'retired', 'reinstall', 'unsigned', 'late', 'changed', 'held', 'reloaded', 'live-revoke',
+    ...answer === 'gateway-cold' ? ['concurrent', 'cleared', 'replaced', 'race-owner', 'race-held', 'race-cycled', 'race-stable'] : []]) test(
+    `signed task origin through the production answer gateway: ${answer} ${scenario}`, t => runSignedTask(t, `${answer}:${scenario}`));
+}
+
+for (const scenario of ['send-granted', 'send-denied', 'load-granted', 'load-denied', 'owner', 'reload', 'hold']) test(
+  'initial plugin permission before tool result: ' + scenario,
+  t => runSignedTask(t, (scenario.endsWith('denied') ? 'gateway:' : 'gateway-cold:') + 'initial-' + scenario));
+
+test('signed live plugin cannot use a pending confirmation on the next session', t => runSignedTask(t, 'live-replace'));
+
+type LostGrant = {
+  pid: number;
+  document: string;
+  confirmation: string;
+  taskId: string;
+  callId: string;
+  revision: Extract<InstalledGhost['approval'], { state: 'approved' }>['revision'];
+  preferenceStamp: string;
+};
+
+async function preferenceStamp() {
+  const { dev, ino, mtimeNs, size } = await fs.stat(ownerScopedUserDataPath('ghost-errand-prefs.json'), { bigint: true });
+  return [dev, ino, mtimeNs, size].join('/');
+}
+
+function observeLiveCommit(t: TestContext, db: Database.Database, client: ReturnType<typeof createDbClientForHandle>,
+  taskId: string, committed: () => void) {
+  let inside = false;
+  let sawCommit = false;
+  let settled = false;
+  t.mock.method(db, 'transaction', new Proxy(db.transaction, {
+    apply(make, receiver, args) {
+      const transaction = Reflect.apply(make, receiver, args);
+      if (!inside) return transaction;
+      return new Proxy(transaction, {
+        apply(run, context, values) {
+          const result = Reflect.apply(run, context, values);
+          assert.equal(db.inTransaction, false);
+          const reader = new Database(db.name, { readonly: true, fileMustExist: true });
+          try {
+            assert.deepEqual(reader.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+            assert.equal(reader.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'acceptEdits');
+          } finally { reader.close(); }
+          sawCommit = true;
+          committed();
+          return result;
+        },
+      });
+    },
+  }));
+  t.mock.method(client, 'tx', new Proxy(client.tx, {
+    apply(tx, receiver, args) {
+      if (args[0] !== 'bots.persistSessionPermission' || sawCommit) return Reflect.apply(tx, receiver, args);
+      assert.deepEqual(args[1], { sessionId: taskId, mode: 'acceptEdits' });
+      const completed = new WeakSet<Promise<unknown>>();
+      const stop = promiseHooks.onSettled(promise => { completed.add(promise); });
+      inside = true;
+      try {
+        const reply = Reflect.apply(tx, receiver, args);
+        settled = sawCommit && completed.has(reply);
+        return reply;
+      } finally {
+        inside = false;
+        stop();
+      }
+    },
+  }));
+  return () => assert.ok(settled, 'The in-process client must settle before returning to the recovery owner');
+}
+
+const restartCases = [
+  { name: 'signed live plugin at SQLite commit before client return', cut: 'live-commit', exit: 80 },
+  { name: 'signed live plugin loses only the confirmed window reply', cut: 'live-reply', exit: 81 },
+  { name: 'signed live plugin serializes explicit revocation behind the grant', cut: 'live-revoke', exit: 82 },
+  { name: 'signed live plugin compensates before a queued revocation', cut: 'live-rollback', exit: 83 },
+  { name: 'signed plugin restart after a lost grant', cut: 'reply', exit: 77 },
+  { name: 'signed plugin interruption before updateConfiguration', cut: 'sqlite', exit: 78 },
+  { name: 'signed plugin interruption before publish', cut: 'preferences', exit: 79 },
+] as const;
+
+type Restart = { profile: string; point: typeof restartCases[number]; prior?: LostGrant };
+
+for (const point of restartCases) test(point.name, async t => {
+  const scenario = point.cut.startsWith('live-') ? point.cut : 'lost';
+  if (process.send && process.argv[2] === 'lost-grant-writer') {
+    const profile = await fs.realpath(process.argv[3]!);
+    assert.equal(path.dirname(profile), await fs.realpath(os.tmpdir()));
+    assert.match(path.basename(profile), /^cindy-lost-grant-[a-zA-Z0-9]+$/);
+    assert.deepEqual(await fs.readdir(profile), []);
+    await runSignedTask(t, scenario, { profile, point });
+    assert.fail('Writer returned without crossing the lost reply boundary');
+  }
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lost-grant-')));
+  try {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const imports = process.execArgv.filter((arg, index, args) =>
+      arg === '--import' || args[index - 1] === '--import' || arg.startsWith('--import='));
+    const writer = fork(fileURLToPath(import.meta.url), ['lost-grant-writer', profile], {
+      env, execArgv: [...imports, '--test-name-pattern=^' + point.name + '$'],
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    const receipts: LostGrant[] = [];
+    writer.on('message', receipt => receipts.push(receipt as LostGrant));
+    const [code, signal] = await once(writer, 'close');
+    assert.equal(signal, null);
+    assert.equal(code, point.exit);
+    assert.equal(receipts.length, 1);
+    const prior = receipts[0]!;
+    assert.equal(prior.pid, writer.pid);
+    assert.notEqual(prior.pid, process.pid);
+    await runSignedTask(t, scenario, { profile, prior, point });
+    t.diagnostic(`grant writer=${prior.pid} successor=${process.pid} ${scenario === 'lost' ? 'writes=1 ' : ''}automatic=0 point=${point.cut}`);
+  } finally {
+    t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  }
+});
+
+async function runSignedTask(t: TestContext, requested: string, restart?: Restart) {
+  const answerRoute = /^gateway(-cold)?(?::(.+))?$/.exec(requested);
+  const viaGateway = !!answerRoute;
+  const coldAnswer = !!answerRoute?.[1];
+  const scenario = answerRoute ? answerRoute[2] ?? 'cold' : requested;
+  const prior = restart?.prior;
+  const liveCut = scenario.startsWith('live-');
+  const revoked = scenario === 'live-revoke' || scenario === 'live-rollback';
+  const rollback = scenario === 'live-rollback';
+  const expectedChanges = rollback ? ['acceptEdits', 'ask', 'ask'] : revoked ? ['acceptEdits', 'ask'] : ['acceptEdits'];
+  const finalMode = revoked ? 'ask' : 'acceptEdits';
+  const coldTask = scenario !== 'hot' && !liveCut;
+  const maker = createFakeMaker();
+  let createdSessions = 0;
+  if (coldAnswer) {
+    const create = maker.createSession.bind(maker);
+    Object.assign(maker, {
+      async createSession(opts: Parameters<typeof create>[0]) {
+        createdSessions++;
+        const restoredSession = await create(opts);
+        const emit = restoredSession.emitStatus.bind(restoredSession);
+        let status = 'active';
+        return Object.assign(restoredSession, {
+          getStatus: () => status,
+          emitStatus(next: string) { status = next; emit(next); },
+        });
+      },
+    });
+  }
+  let dispatches = 0;
+  if (restart || liveCut) t.after(maker.onSent(() => { dispatches++; }));
+  const { catalog, views } = localTaskCatalog();
+  const previous = getActiveCatalog();
+  setActiveCatalog(catalog);
+  t.after(() => setActiveCatalog(previous));
+  let held = false;
+  let queueHold: () => unknown = () => null;
+  const f = await createQueryRuntimeFixture(t, {
+    maker, restart, isProfileHeld: () => held || Boolean(queueHold()),
+    modelRouteSources: () => ({ localAgents: () => ['claude-code'], localViews: async () => views }),
+  });
+  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
+  const getOwner = getCurrentDbClientSnapshot;
+  const storage = new OwnerSessionStorage({ db: () => f.dbClient });
+  Object.assign(maker, { getSessionMeta: (id: string) => storage.get(id) });
+  const hub = { publish() {} };
+  const newQueue = () => createInputQueue({
+    createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({ getOwner, assertCurrent }),
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    async admitLocalRoute(opts: { providerId?: string; model?: string }) {
+      assert.equal(opts.providerId, route.providerId);
+      assert.equal(opts.model, route.model);
+    },
+    getMaker: () => maker,
+    getOwner,
+    hub,
+    statDirectory: (dir: string) => fs.stat(dir),
+    readSession: createHostSessionReader(() => false),
+    persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    sent() {},
+  });
+  setSessionOpeningModelAdmission(async body => body);
+
+  let queue = newQueue();
+  f.cleanup.after(() => queue.dispose());
+  if (viaGateway) queueHold = () => queue.profileHoldReason();
+  const holdGeneration = () => viaGateway ? queue.profileHoldGeneration() : 1;
+
+  const page = f.pages.get('query-full')!;
+  const plugin = f.installed.get('query-full')!;
+  const id = installedGhostStoragePart(plugin);
+  if (!prior) writePluginTaskConfig(id, { permissionMode: 'ask' });
+  const admission = await acquireHostAdmission(f.profile, {
+    async verifyRetirement(root) { assert.equal(root, f.profile); },
+    async fenceDatabases(root) { assert.equal(root, f.profile); },
+  }, !prior);
+  f.cleanup.after(() => admission.release());
+  const changes: string[] = [];
+  const starts = new Set<(event: { type: string; session: { id: string } }) => void>();
+  async function reopen(taskId: string) {
+    const meta = await storage.get(taskId);
+    assert.ok(meta && meta.id === taskId && meta.permissionMode);
+    assert.equal(await storage.getStatus(taskId), 'active');
+    return attach(taskId, meta.permissionMode);
+  }
+  function attach(taskId: string, mode: unknown = f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId)) {
+    assert.ok(mode === 'ask' || mode === 'acceptEdits');
+    const stop = Promise.withResolvers<void>();
+    const stream = viaGateway ? { async *events() { await stop.promise; }, async close() { stop.resolve(); }, async abort() {} } : {};
+    const live = new Session({
+      id: taskId, workDir: f.profile, agentKind: 'claude-code', permissionMode: mode, logger: silentLog as never,
+      capabilities: { permissionModes: [{ id: 'ask' }, { id: 'acceptEdits' }], setPermissionModeMidSession: { supported: true } } as never,
+      handle: { ...stream, setInteractionResolver() {}, async setPermissionMode(mode: string) { changes.push(mode); } } as unknown as ConstructorParameters<typeof Session>[0]['handle'],
+    });
+    maker.sessions.set(taskId, live);
+    for (const listener of starts) listener({ type: 'session:created', session: { id: taskId } });
+    f.cleanup.after(() => maker.closeSessionIfCurrent(live));
+    return live;
+  }
+  const owner = { dataOwnerId: f.ownerId, ownerGeneration: 1 };
+  const events: string[] = [];
+  const activeLease = admission.admission!;
+  const lease = { profile: activeLease.profile, release: activeLease.release.bind(activeLease), assertCurrent: () => activeLease.assertCurrent(),
+    assertDeliveryCurrent: () => activeLease.assertCurrent() };
+  const authority = { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    assertWritable: lease.assertCurrent, profileHoldGeneration: holdGeneration };
+  const sessionControlAdmission = createSessionControlAdmission(lease, () => owner, () => () => {})!;
+  f.cleanup.after(sessionControlAdmission.dispose);
+  assert.notEqual(sessionControlAdmission.current(), lease);
+  const instanceId = prior ? 'native-b' : 'native-a';
+  let restores = 0;
+  let afterRestore: (() => void | Promise<void>) | undefined;
+  let barriers = 0;
+  let beforeRestore: (() => Promise<void>) | undefined;
+  const owners = createWave4RuntimeOwners({
+    ...authority, profileDir: f.profile, instanceId, admission: () => lease,
+    heldReason: () => queueHold() as string | null, maker: () => null, orca: () => null,
+    captureDocument: (request, admission) => confirmations.captureDocument(request, () => owner, admission),
+  });
+  const confirmations = owners.bindConfirmations(createHostConfirmations({ current: () => true, onRegistered() {} }));
+  async function startOwner() {
+    const attach = await owners.beginStartup();
+    attach({ current: () => true, rotate: async () => assert.fail(), im: { official: () => null } });
+  }
+  await startOwner();
+  f.cleanup.after(owners.retire);
+  f.cleanup.after(() => confirmations.close());
+  const db = new DatabaseSync(path.join(f.profile, 'handover-reboot.sqlite'));
+  f.cleanup.after(() => db.close());
+  if (!prior) db.exec(transportCloseSql(['receipt', 'boot', 'scope', 'file', f.ownerId], 9, undefined));
+  admitRetiredPluginWriter(lease, db, f.ownerId, lease.assertCurrent);
+
+  if (!prior && scenario !== 'unsigned') {
+    db.exec(pluginTaskRetirementSql());
+    admitRetiredPluginWriter(lease, db, f.ownerId, lease.assertCurrent);
+  }
+  const startsListener = (onEvent: (event: { type: string; session: { id: string } }) => void) => {
+    starts.add(onEvent);
+    return () => { starts.delete(onEvent); };
+  };
+  type Gateway = NonNullable<ReturnType<PluginAnswerPorts['gateway']>>;
+  type Guard = NonNullable<Parameters<Gateway['answerPluginCall']>[3]>;
+  const scope = new AsyncLocalStorage<Guard>();
+  const revision = () => {
+    const ghost = f.runtime.getHostToolGhost(id);
+    assert.ok(ghost?.approval.state === 'approved');
+    return ghost.approval.revision;
+  };
+  async function reinstall() {
+    const previousRevision = revision();
+    const replacement = await writeTestCindyPackage(path.join(f.profile, 'replacement.cindy'),
+      { ...plugin.manifest, version: '2.0.0' }, { 'main.js': 'globalThis.__pluginId = "query-full";' });
+    const installed = await f.manager.update(replacement, {
+      expectedInstalledApproval: ghostInstallApprovalToken(plugin.approval),
+      namespace: 'local', taskCapabilityApproved: true, targetCapabilityApproved: true,
+    });
+    assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
+    assert.notEqual(revision(), previousRevision);
+  }
+  let background: string;
+  const unexpected = (): never => assert.fail('Unexpected gateway port');
+  const production = viaGateway ? createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test',
+    getSession: key => maker.getSession(key) ?? undefined,
+    async restoreSession(key, check) {
+      await check();
+      await beforeRestore?.();
+      const restoredSession = await queue.restoreSession(key, check);
+      restores++;
+      await afterRestore?.();
+      return restoredSession;
+    },
+    cards: {
+      send: unexpected, writeMessage: unexpected, publishMessage: unexpected,
+      async request(sessionId: string, prompt: { kind: string }) {
+        assert.equal(sessionId, background);
+        assert.equal(prompt.kind, 'permission');
+        return { kind: 'permission', behavior: 'allow', permissionUpdates: [] };
+      },
+    } as never,
+    credentials: { encrypt: unexpected, decrypt: unexpected, read: () => null },
+    requestHostPermission: unexpected,
+    fileConfirmation: new GhostGrantConfirmBridge({ broadcast: unexpected }),
+    pluginDevices: {
+      getLocalDeviceId: unexpected, deviceLabel: unexpected, captureCaller: unexpected,
+      captureTarget: unexpected, invoke: unexpected, withAccountAccess: unexpected,
+    } as never,
+  }) : undefined;
+  if (production) f.cleanup.after(() => production.close());
+  const gateway = production ?? {
+    answerPluginCall: createHostAnswerRoute({
+      async assertSession(sessionId) {
+        assert.equal(sessionId, background);
+        return { owner, session: { clearedAt: null } };
+      },
+      async authorize(input) { assert.ok(input.stillCurrent()); },
+      resolveTool: () => ({ ok: true, instance: id, revision: revision(), ghostId: plugin.manifest.id,
+        namespace: 'local', tool: { name: 'echo' } }),
+      async run(grant, args, signal) {
+        await grant.assertCurrent();
+        const dispatcher = guardAnswerDispatcher(f.runtime.dispatcher, scope.getStore());
+        const result = await dispatcher.callGhostTool({ ghostId: id, sessionId: background, tool: grant.tool, args, signal });
+        assert.ok(result.ok);
+        return { content: [{ type: 'text', text: String(result.result) }] };
+      },
+    }, scope),
+  };
+  const services = createLiveRuntimePorts({
+    lease: () => sessionControlAdmission.current() as { assertCurrent(): void; assertDeliveryCurrent(): void } | null,
+    holdGeneration, assertWritable: lease.assertCurrent,
+    gateway: () => gateway, pluginRevision: revision, device: () => null, memory: () => null, protection: () => null,
+  });
+  const forbidden = (): never => assert.fail('Credential access');
+  services.beginStartup()({ current: f.runtime.current,
+    credentials: { encrypt: forbidden, decrypt: forbidden, read: forbidden, write: forbidden, remove: forbidden } });
+  const inputs = {
+    ...services.ports, profileDir: f.profile, admission: lease, plugins: f.runtime,
+    taskWriteAdmission: authority, captureWave4: owners.capture, sessionControlAdmission,
+    profileWritableListeners: new Set(),
+    hostProfile: createHostProfile({ ...authority, account: () => null, fetch: forbidden, applyProfile: forbidden, invalidateAccount: forbidden }),
+    account: { realm: 'global' }, hostLog: { warn: (message: string) => t.diagnostic(message) },
+    hostWriteRefusal: queueHold, assertHostIpcWritable: lease.assertCurrent, runtime: { owner: owner.dataOwnerId },
+    generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    profileHolds: { subscribe: () => () => {} }, ownerBoundary: { onStop: () => () => {} }, interactionBroker: {},
+
+    get inputQueue() { return queue; },
+    eventHub: { publish(event: { patch: { permissionMode: string } }) { events.push(event.patch.permissionMode); } },
+    targetedConfirmations: confirmations, agentGraph: { maker: { getSession: (key: string) => maker.getSession(key), on: startsListener } },
+  } as unknown as Parameters<typeof hostAssemblySources>[0];
+  let expectedGrant: LostGrant | undefined;
+  let checkRelocation: (() => void) | undefined;
+  if (restart && !prior && (rollback || (!liveCut && restart.point.cut !== 'reply'))) {
+    const { point } = restart;
+    const bind = f.runtime.bindTaskExecutionPorts;
+    t.mock.method(f.runtime, 'bindTaskExecutionPorts', (ports: Parameters<typeof bind>[0]) => {
+      const writer = ports.taskPermissions;
+      assert.ok(writer);
+      if (rollback) {
+        const observed = t.mock.method(writer, 'updateConfiguration');
+        checkRelocation = () => {
+          assert.equal(observed.mock.callCount(), 1);
+          assert.match(String(observed.mock.calls[0]!.error), /preferences are relocating/i);
+        };
+        return bind(ports);
+      }
+      const update = writer.updateConfiguration;
+      let updates = 0;
+      function interrupt(): never {
+        assert.ok(expectedGrant);
+        assert.equal(dispatches, 0);
+        assert.deepEqual(events, []);
+        assert.equal(f.db.inTransaction, false);
+        assert.equal(updates, point.cut === 'sqlite' ? 0 : 1);
+        assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(),
+          [{ task: expectedGrant.taskId, mode: 'acceptEdits' }]);
+        assertSlowFsObserved(t);
+        process.exit(point.exit);
+      }
+      writer.updateConfiguration = (...args) => {
+        assert.equal(args[0], id);
+        assert.equal(args[1], 'acceptEdits');
+        if (point.cut === 'sqlite') interrupt();
+        update(...args);
+        updates++;
+      };
+      writer.publish = (task, mode) => {
+        assert.equal(point.cut, 'preferences');
+        assert.equal(task, expectedGrant?.taskId);
+        assert.equal(mode, 'acceptEdits');
+        interrupt();
+      };
+      bind(ports);
+    });
+  }
+  bindPluginTaskCreation(inputs, { plugins: () => f.runtime, current: f.runtime.current, sessionCreated() {} });
+  const refused = {
+    ok: false, error: { code: 'PERMISSION_DENIED', message: 'Task write permission was not confirmed', retryable: false },
+  };
+  if (prior && restart) {
+    const { taskId } = prior;
+    assert.equal(revision(), prior.revision);
+    const expectedMode = restart.point.cut === 'sqlite' || scenario === 'live-commit' || rollback ? 'ask' : 'acceptEdits';
+    const restartedStamp = await preferenceStamp();
+    if (restart.point.cut === 'preferences') assert.notEqual(restartedStamp, prior.preferenceStamp);
+    else assert.equal(restartedStamp, prior.preferenceStamp);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, expectedMode);
+    const restored = liveCut ? await reopen(taskId) : undefined;
+    if (restored) assert.deepEqual(restored.stablePermissionModeState, { mode: finalMode, generation: 0 });
+    const successor = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+    const read = await page.send('send', { type: 'tasks-request', kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+    assert.ok(read.ok);
+    assert.equal(read.data.taskId, taskId);
+    assert.equal(read.data.permissionMode, finalMode);
+    assert.deepEqual(await successor.observe(taskId), { available: false, granted: false });
+    assert.ok(prior.document && successor.documentId);
+    assert.notEqual(successor.documentId, prior.document);
+    assert.equal(await successor.decide(prior.confirmation, prior.document, true), false);
+    assert.equal(await successor.decide(prior.confirmation, false, true), false);
+    assert.equal((await successor.retry(taskId)).granted, false);
+    const replay = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId: prior.callId,
+    });
+    assert.deepEqual(replay, refused);
+    const denied = await page.send('send', { type: 'tasks-request', kind: 'requestWriteAccess', taskId });
+    assert.deepEqual(denied, refused);
+    assert.deepEqual(await queue.pluginTaskQueue().inspect(taskId), { pending: [], execution: null });
+    assert.equal(maker.sessions.size, restored ? 1 : 0);
+    assert.equal(dispatches, 0);
+    assert.deepEqual(changes, []);
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes ORDER BY rowid').all(),
+      expectedChanges.map(mode => ({ task: taskId, mode })));
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), finalMode);
+    assert.equal(f.db.prepare('SELECT count(*) FROM messages WHERE session_id = ?').pluck().get(taskId), 0);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, expectedMode);
+    assert.equal(await preferenceStamp(), restartedStamp);
+    if (restored) {
+      assertSlowFsObserved(t);
+      if (scenario === 'live-commit') {
+        const explicit = await page.send('send', {
+          type: 'tasks-request', kind: 'send', taskId, requestKey: 'after-live-cut',
+          text: 'Explicit send', expectedRevision: read.data.revision,
+        }) as { ok: boolean; error?: { code: string } };
+        assert.equal(explicit.ok, false);
+        assert.equal(explicit.error?.code, 'PERMISSION_DENIED');
+      }
+      assert.equal(maker.getSession(taskId), restored);
+      assert.deepEqual(restored.stablePermissionModeState, { mode: finalMode, generation: 0 });
+      assert.equal(dispatches, 0);
+      t.diagnostic(`writes=${expectedChanges.join('>')} session=sqlite=${finalMode} preference=${expectedMode} replay=0`);
+      return;
+    }
+    if (restart.point.cut !== 'reply') {
+      const call = (request: object) => page.send('send', { type: 'tasks-request', ...request });
+      const created = await call({ kind: 'create', requestKey: 'after-cut', title: 'After restart', route }) as {
+        ok: boolean; data: PluginTaskView;
+      };
+      assert.ok(created.ok);
+      assert.notEqual(created.data.taskId, taskId);
+      assert.equal(created.data.permissionMode, expectedMode);
+      const send = { kind: 'send', taskId, requestKey: 'explicit-after-cut', text: 'Explicit send', expectedRevision: read.data.revision };
+      type Sent = { ok: true; data: PluginTaskRun } | { ok: false; error: { code: string } };
+      const result = await call(send) as Sent;
+      if (expectedMode === 'ask') {
+        assert.equal(result.ok, false);
+        assert.equal(result.error.code, 'PERMISSION_DENIED');
+        assert.equal(dispatches, 0);
+        assert.equal(maker.sessions.has(taskId), false);
+      } else {
+        assert.ok(result.ok, JSON.stringify(result));
+        const { runId } = result.data;
+        const until = async (...statuses: string[]) => {
+          const deadline = Date.now() + 8000;
+          do {
+            const state = await call({ kind: 'getRun', runId }) as Sent;
+            assert.ok(state.ok);
+            if (statuses.includes(state.data.status)) return;
+            await new Promise(resolve => setImmediate(resolve));
+          } while (Date.now() < deadline);
+          assert.fail('Missing execution receipt');
+        };
+        await until('running');
+        const replayed = await call(send) as Sent;
+        assert.ok(replayed.ok);
+        assert.equal(replayed.data.runId, runId);
+        assert.equal(dispatches, 1);
+        const live = maker.getSession(taskId)!;
+        assert.equal(live.stablePermissionModeState.mode, 'acceptEdits');
+        const cancelled = await call({ kind: 'cancel', runId, requestKey: 'cancel-after-cut' }) as Sent;
+        assert.ok(cancelled.ok);
+        await until('cancelled', 'interrupted');
+        assert.equal(live.aborted, 1);
+        assert.equal(await maker.closeSessionIfCurrent(live, 'idle', { onlyIfIdle: true }), 'closed');
+        assert.equal(maker.sessions.has(taskId), false);
+      }
+      assert.equal(await preferenceStamp(), restartedStamp);
+      const later = expectedMode === 'ask' ? 'acceptEdits' : 'ask';
+      writePluginTaskConfig(id, { permissionMode: later });
+      const laterStamp = await preferenceStamp();
+      assert.notEqual(laterStamp, restartedStamp);
+      const unchanged = async () => {
+        assert.equal(await preferenceStamp(), laterStamp);
+        assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, later);
+        assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+        assert.equal(dispatches, expectedMode === 'ask' ? 0 : 1);
+        assert.deepEqual(events, []);
+      };
+      if (later === 'ask') {
+        const next = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+        assert.ok(next.ok);
+        assert.equal(next.data.permissionMode, 'acceptEdits');
+        const denied = await call({ ...send, requestKey: 'after-revoke', expectedRevision: next.data.revision }) as Sent;
+        assert.equal(denied.ok, false);
+        assert.equal(denied.error.code, 'PERMISSION_DENIED');
+        await unchanged();
+      }
+      held = true;
+      await assert.rejects(successor.retry(taskId));
+      held = false;
+      assert.equal((await successor.retry(taskId)).granted, false);
+      await unchanged();
+      const switched = await signedPluginWindow(t, { dataOwnerId: 'next-owner', ownerGeneration: 2 }, confirmations, inputs, instanceId);
+      await assert.rejects(switched.retry(taskId));
+      await unchanged();
+      await reinstall();
+      assert.equal((await successor.retry(taskId)).granted, false);
+      await unchanged();
+      db.exec('DELETE FROM plugin_task_retirement');
+      await assert.rejects(successor.retry(taskId));
+      await unchanged();
+      t.diagnostic(`cut=${restart.point.cut} default=${expectedMode} task=acceptEdits explicit=${dispatches} later=${later}`);
+    }
+    return;
+  }
+  const created = await page.send('send', {
+    type: 'tasks-request', kind: 'create', requestKey: 'permission', title: 'Access', route,
+  }) as { ok: boolean; data: PluginTaskView };
+  assert.equal(created.ok, true);
+  const request = (taskId: string) => page.send('send', {
+    type: 'tasks-request', kind: 'requestWriteAccess', taskId,
+  });
+  background = created.data.taskId;
+  assert.equal((await request(background) as { ok: boolean }).ok, false);
+  if (!coldAnswer) attach(background);
+  else assert.equal(maker.getSession(background), null);
+  const example = { plugin: plugin.manifest.id, namespace: 'local', tool: 'echo' };
+  const client = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+  const tasks = () => {
+    const count = f.db.prepare('SELECT count(*) FROM sessions').pluck().get();
+    assert.ok(typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
+    return count;
+  };
+  const raced = ['cleared', 'replaced', 'race-owner', 'race-held', 'race-cycled'];
+  if (coldAnswer && raced.includes(scenario)) {
+    const before = tasks();
+    const generation = queue.profileHoldGeneration();
+    const delivered: string[] = [];
+    f.sandbox.received.set('signed', call => {
+      delivered.push(call);
+      void page.send('send', { type: 'tool-result', callId: call, ok: true, result: 'done' });
+    });
+    afterRestore = async () => {
+      afterRestore = undefined;
+      barriers++;
+      if (scenario === 'cleared') f.db.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(Date.now(), background);
+      if (scenario === 'replaced') attach(background);
+      if (scenario === 'race-owner') {
+        owner.dataOwnerId = 'replacement-owner';
+        owner.ownerGeneration++;
+      }
+      if (scenario === 'race-held' || scenario === 'race-cycled') queue.holdForDesktop('Host profile held for the trial');
+      if (scenario === 'race-cycled') assert.equal(await queue.releaseDesktopHold(), true);
+    };
+    const settled = await client.call(background, { ...example, args: { label: 'signed' } })
+      .then(value => ({ ok: value.ok }), (error: Error) => ({ ok: false, error: error.message }));
+    const widened = f.db.prepare("SELECT count(*) FROM sessions WHERE permission_mode != 'ask'").pluck().get();
+    t.diagnostic(`race=${scenario} barriers=${barriers} restores=${restores} sessions=${createdSessions} delivered=${delivered.length} ` +
+      `created=${tasks() - before} widened=${widened} hold=${queue.profileHoldGeneration() - generation} settled=${JSON.stringify(settled)}`);
+    assert.equal(barriers, 1);
+    assert.equal(restores, 1);
+    assert.equal(createdSessions, 1);
+    assert.deepEqual(delivered, []);
+    assert.equal(settled.ok, false);
+    assert.equal(tasks(), before);
+    assert.equal(widened, 0);
+    assert.deepEqual(events, []);
+    assert.deepEqual(changes, []);
+    assert.equal(dispatches, 0);
+    if (scenario === 'race-held') assert.equal(await queue.releaseDesktopHold(), true);
+    return;
+  }
+  if (coldAnswer && scenario === 'race-stable') {
+    afterRestore = async () => {
+      afterRestore = undefined;
+      barriers++;
+      await Promise.resolve();
+    };
+  }
+  if (coldAnswer && scenario === 'concurrent') {
+    const before = tasks();
+    const arrived = Promise.withResolvers<void>();
+    let waiting = 0;
+    beforeRestore = async () => {
+      if (++waiting === 2) arrived.resolve();
+      await arrived.promise;
+    };
+    const labels = ['signed', 'rival'];
+    const delivered = new Map<string, string>();
+    const settle = (call: Promise<{ ok: boolean }>) => call.then(value => ({ ok: value.ok }), (error: Error) => ({ ok: false, error: error.message }));
+    const answers = labels.map(label => {
+      const sent = Promise.withResolvers<void>();
+      f.sandbox.received.set(label, call => { delivered.set(label, call); sent.resolve(); });
+      const outcome = settle(client.call(background, { ...example, args: { label } }));
+      return { label, outcome, ready: Promise.race([sent.promise, outcome]) };
+    });
+    await Promise.all(answers.map(answer => answer.ready));
+    const created: Record<string, boolean> = {};
+    for (const [label, call] of delivered) {
+      const reply = await page.send('send', {
+        type: 'tasks-request', kind: 'create', requestKey: label, title: label, route, callId: call,
+      }) as { ok: boolean };
+      created[label] = reply.ok;
+      await page.send('send', { type: 'tool-result', callId: call, ok: true, result: 'done' });
+    }
+    const outcomes = await Promise.all(answers.map(answer => answer.outcome));
+    t.diagnostic(`concurrent restores=${restores} sessions=${createdSessions} delivered=${[...delivered.keys()]} created=${JSON.stringify(created)} outcomes=${JSON.stringify(outcomes)}`);
+    assert.equal(createdSessions, 1);
+    assert.equal(delivered.size, 1);
+    assert.deepEqual(Object.values(created), [true]);
+    assert.equal(tasks(), before + 1);
+    assert.deepEqual(outcomes.map(outcome => outcome.ok).sort(), [false, true]);
+    assert.deepEqual(events, []);
+    assert.equal(dispatches, 0);
+    return;
+  }
+  const pending = Promise.withResolvers<string>();
+  let delivered = 0;
+  f.sandbox.received.set('signed', call => { delivered++; pending.resolve(call); });
+  let result = client.call(background, { ...example, args: { label: 'signed' } });
+  let callId = await Promise.race([pending.promise, result.then(() => assert.fail('Missing signed call'))]);
+  let target = await page.send('send', {
+    type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId,
+  }) as { ok: boolean; data: PluginTaskView };
+  if (coldAnswer) {
+    assert.ok(maker.getSession(background));
+    assert.equal(restores, 1);
+    assert.equal(createdSessions, 1);
+    assert.equal(delivered, 1);
+    assert.equal(barriers, scenario === 'race-stable' ? 1 : 0);
+    assert.equal(target.ok, scenario !== 'unsigned', JSON.stringify(target));
+    const count = tasks();
+    const replayed = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'signed', title: 'signed', route, callId,
+    }) as { ok: boolean; data?: PluginTaskView };
+    assert.equal(tasks(), count);
+    assert.ok(!replayed.ok || (target.ok && replayed.data?.taskId === target.data.taskId), JSON.stringify(replayed));
+    const plain = await page.send('send', {
+      type: 'tasks-request', kind: 'create', requestKey: 'plain', title: 'plain', route,
+    }) as { ok: boolean; data: PluginTaskView };
+    assert.equal(plain.ok, true);
+    assert.equal(plain.data.permissionMode, 'ask');
+    assert.deepEqual(await request(plain.data.taskId), refused);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(plain.data.taskId), 'ask');
+    t.diagnostic(`cold-first=${target.ok} replay=${JSON.stringify(replayed.ok ? replayed.data?.taskId === (target.ok && target.data.taskId) : replayed)}`);
+  }
+  if (scenario === 'unsigned') {
+    assert.equal(target.ok, false);
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    assert.equal((await result).ok, true);
+    return;
+  }
+  assert.equal(target.ok, true, JSON.stringify(target));
+  const taskId = target.data.taskId;
+  assert.equal(maker.sessions.has(taskId), false);
+  if (scenario === 'before-claim') {
+    const subscribed = starts.size > 0;
+    attach(taskId);
+    maker.sessions.delete(taskId);
+    assert.equal(starts.size, 0);
+    const first = request(taskId);
+    const observed = await Promise.race([first, client.prompt.then(async prompt => {
+      await client.decide(prompt);
+      return first;
+    })]);
+    assert.deepEqual(observed, refused);
+    assert.equal(subscribed, true);
+    assert.deepEqual(await request(taskId), refused);
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    assert.equal((await result).ok, true);
+    assert.equal((await client.observe(taskId)).available, false);
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  const active = liveCut ? await reopen(taskId) : coldTask ? undefined : attach(taskId);
+  const decision = request(taskId);
+  const prompt = await Promise.race([client.prompt, decision.then(value => assert.fail(JSON.stringify(value)))]);
+  if (scenario.startsWith('initial-')) {
+    const grant = !scenario.endsWith('denied');
+    const held = scenario === 'initial-hold';
+    if (held) queue.holdForDesktop(HOLD_MESSAGE);
+    assert.equal(await client.decide(prompt, false, grant), true);
+    const verdict = await decision as { ok: boolean; data?: { granted: boolean } };
+    if (held) assert.equal(verdict.ok, false);
+    else {
+      assert.equal(verdict.ok, true);
+      assert.equal(verdict.data?.granted, grant);
+      assert.deepEqual(await request(taskId), refused);
+    }
+    const sending = scenario.startsWith('initial-send');
+    if (sending) {
+      const call = (input: object) => page.send('send', { type: 'tasks-request', ...input });
+      const view = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+      assert.ok(view.ok);
+      const sent = Promise.withResolvers<void>();
+      f.cleanup.after(maker.onSent(() => sent.resolve()));
+      const run = await call({ kind: 'send', taskId, expectedRevision: view.data.revision,
+        requestKey: 'initial-send', text: 'First message', context: 'New task' }) as { ok: boolean };
+      assert.ok(run.ok);
+      await sent.promise;
+    } else if (!held) await reopen(taskId);
+    if (scenario === 'initial-owner') owner.ownerGeneration++;
+    if (scenario === 'initial-reload') client.reload();
+    const reply = scenario === 'initial-owner' || scenario === 'initial-reload' || held
+      ? assert.rejects(result) : result.then(value => assert.equal(value.ok, true));
+    await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+    await reply;
+    assert.equal(delivered, 1);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId),
+      grant && !held ? 'acceptEdits' : 'ask');
+    assert.equal(f.db.prepare('SELECT COUNT(*) FROM messages WHERE session_id = ?').pluck().get(taskId), sending ? 1 : 0);
+    if (sending) assert.equal(maker.getSession(taskId)?.sent.length, 1);
+    return;
+  }
+  assert.equal(await client.decide(prompt, true), false);
+  assert.equal(await client.decide(prompt), true);
+  assert.equal(await client.decide(prompt), false);
+  assert.deepEqual(await decision, { ok: true, data: { granted: false } });
+  assert.deepEqual(await request(taskId), refused);
+  await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+  assert.equal((await result).ok, true);
+  assert.deepEqual(changes, []);
+  if (scenario === 'reinstall') {
+    assert.equal((await client.observe(taskId)).available, true);
+    await reinstall();
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal((await client.observe(taskId)).available, false);
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  if (scenario === 'retired') {
+    assert.equal((await client.observe(taskId)).available, true);
+    const offline = await signedPluginWindow(t, owner, confirmations, { ...inputs, plugins: null }, instanceId);
+    await assert.rejects(offline.observe(taskId), /Original plugin task writer unavailable/);
+    await assert.rejects(offline.retry(taskId), /Original plugin task writer unavailable/);
+    client.reload();
+    await assert.rejects(client.retry(taskId));
+    await assert.rejects(client.observe(taskId));
+    assert.deepEqual(events, []);
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'ask');
+    return;
+  }
+  const mode = f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck();
+  assert.equal(mode.get(taskId), 'ask');
+  const lifetime = restart ? '' : 'TEMP ';
+  f.db.exec(`CREATE ${lifetime}TABLE permission_writes(task TEXT, mode TEXT);
+    CREATE ${lifetime}TRIGGER count_changes AFTER UPDATE OF permission_mode ON sessions
+    BEGIN INSERT INTO permission_writes VALUES(NEW.id, NEW.permission_mode); END`);
+  const other = await signedPluginWindow(t, owner, confirmations, inputs, instanceId);
+  other.setReadOnly(true);
+  await assert.rejects(other.observe(background));
+  await assert.rejects(other.observe(taskId));
+  await assert.rejects(other.retry(taskId));
+  other.setReadOnly(false);
+  other.reload();
+  assert.deepEqual(await other.observe(background), { available: false, granted: false });
+  await assert.rejects(other.observe(taskId), /permission request changed/i);
+  await assert.rejects(other.retry(taskId));
+  await assert.rejects(client.retry(taskId));
+  assert.equal((await client.observe(taskId)).available, true);
+  held = true;
+  await assert.rejects(client.retry(taskId));
+  held = false;
+  assert.equal((await client.observe(taskId)).available, true);
+  const applying = client.retry(taskId);
+  const confirm = await Promise.race([client.prompt, applying.then(() => assert.fail('No retry prompt'))]);
+  assert.equal((await client.retry(taskId)).granted, false);
+  assert.equal(await client.decide(confirm, true, true), false);
+  if (scenario === 'late' || scenario === 'changed' || scenario === 'held' || scenario === 'reloaded') {
+    const rejected = assert.rejects(applying);
+    if (scenario === 'held') held = true;
+    if (scenario === 'reloaded') {
+      client.reload();
+      await assert.rejects(client.observe(taskId));
+    }
+    if (scenario === 'late') { attach(taskId); maker.sessions.delete(taskId); }
+    if (scenario === 'changed') {
+      owner.dataOwnerId = 'replacement-owner';
+      owner.ownerGeneration++;
+    }
+    await client.decide(confirm, false, true);
+    await rejected;
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), []);
+    assert.equal(mode.get(taskId), 'ask');
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+    return;
+  }
+  if (scenario === 'live-replace') {
+    assert.ok(active);
+    const rejected = assert.rejects(applying);
+    const next = await withSessionRestartLock(taskId, async () => {
+      await maker.closeSessionIfCurrent(active);
+      return reopen(taskId);
+    });
+    assert.notEqual(next, active);
+    assert.deepEqual(active.stablePermissionModeState, next.stablePermissionModeState);
+    await client.decide(confirm, false, true);
+    await rejected;
+    assert.equal(await client.decide(confirm, false, true), false);
+    await assert.rejects(client.retry(taskId), /permission request changed/i);
+    assert.deepEqual(next.stablePermissionModeState, { mode: 'ask', generation: 0 });
+    assert.equal(maker.getSession(taskId), next);
+    assert.equal(mode.get(taskId), 'ask');
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), []);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+    assert.deepEqual(changes, []);
+    assert.deepEqual(events, []);
+    assert.equal(dispatches, 0);
+    assertSlowFsObserved(t);
+    return;
+  }
+  if (liveCut && restart) {
+    assert.ok(active);
+    assert.deepEqual(active.stablePermissionModeState, { mode: 'ask', generation: 0 });
+    assert.ok(process.send);
+    const receipt = async () => {
+      const sent: LostGrant = {
+        pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+        preferenceStamp: await preferenceStamp(),
+      };
+      await new Promise<void>((resolve, reject) => process.send!(sent, error => error ? reject(error) : resolve()));
+    };
+    const atCommit = scenario === 'live-commit';
+    if (atCommit) await receipt();
+    let relocating: Promise<void> | undefined;
+    let revoke: Promise<unknown> | undefined;
+    const manual = createSetSessionPermissionMode({
+      commitSessionPermissionMode: (key, next, remote) => commitSessionPermissionModeWith({
+        maker, log: silentLog as never,
+        async assertPermissionSettingsEditable() {
+          assert.deepEqual(changes, rollback ? ['acceptEdits', 'ask'] : ['acceptEdits']);
+          assert.deepEqual(events, rollback ? [] : ['acceptEdits']);
+        },
+        broadcastSessionPatched(key, patch) {
+          assert.equal(key, taskId);
+          events.push(String(patch.permissionMode));
+        },
+        async syncBotLinkedLanePermissions() {},
+        markRemoteSettingPersistedInsideHandler() { assert.fail(); },
+      }, key, next, remote),
+    });
+    const assertSettled = observeLiveCommit(t, f.db, f.dbClient, taskId, () => {
+      assert.throws(() => assertSessionNotRestarting(taskId), SessionRestartInProgressError);
+      assert.equal(maker.getSession(taskId), active);
+      assert.deepEqual(active.stablePermissionModeState, { mode: 'acceptEdits', generation: 1 });
+      assert.deepEqual(changes, ['acceptEdits']);
+      assert.deepEqual(events, []);
+      assert.equal(dispatches, 0);
+      assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'ask');
+      if (atCommit) {
+        assertSlowFsObserved(t);
+        process.exit(restart.point.exit);
+      }
+      if (revoked) queueMicrotask(() => {
+        assertSettled();
+        assert.throws(() => assertSessionNotRestarting(taskId), SessionRestartInProgressError);
+        if (rollback) relocating = updateGhostPrefsForRelocation('ghost-errand-prefs.json', raw => raw);
+        revoke = manual(taskId, 'ask');
+      });
+    });
+    if (!rollback && !atCommit) client.loseReply();
+    const outcome = assert.rejects(applying, rollback ? /\[INTERNAL\] Host handler failed/ : /RESULT_UNKNOWN/);
+    assert.equal(await client.decide(confirm, false, true), true);
+    await outcome;
+    assertSettled();
+    assertSessionNotRestarting(taskId);
+    assert.equal(client.lostGrant, !rollback);
+    if (revoked) assert.equal(await revoke, true);
+    await relocating;
+    if (rollback) {
+      assert.ok(checkRelocation);
+      checkRelocation();
+    }
+    assert.deepEqual(changes, expectedChanges);
+    assert.deepEqual(events, rollback ? ['ask'] : expectedChanges);
+    assert.equal(mode.get(taskId), finalMode);
+    assert.equal((await storage.get(taskId))?.permissionMode, finalMode);
+    assert.deepEqual(active.stablePermissionModeState, { mode: finalMode, generation: expectedChanges.length });
+    assert.equal(await client.decide(confirm, false, true), false);
+    if (rollback) await assert.rejects(client.retry(taskId), /permission request changed/i);
+    else assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal(dispatches, 0);
+    assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes ORDER BY rowid').all(),
+      expectedChanges.map(mode => ({ task: taskId, mode })));
+    assertSlowFsObserved(t);
+    await receipt();
+    process.exit(restart.point.exit);
+  }
+  if (restart && restart.point.cut !== 'reply') {
+    expectedGrant = {
+      pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+      preferenceStamp: await preferenceStamp(),
+    };
+    const sent = expectedGrant;
+    assert.ok(process.send);
+    await new Promise<void>((resolve, reject) => process.send!(sent, error => error ? reject(error) : resolve()));
+    await Promise.all([client.decide(confirm, false, true), applying]);
+    assert.fail('Confirmed writer missed the requested interruption');
+  }
+  if (scenario === 'lost') client.loseReply();
+  const reply = scenario === 'lost'
+    ? assert.rejects(applying, /RESULT_UNKNOWN/)
+    : applying.then(result => assert.equal(result.granted, true));
+  assert.equal(await client.decide(confirm, false, true), true);
+  await reply;
+  assert.equal(client.lostGrant, scenario === 'lost');
+  if (restart) {
+    assert.equal(mode.get(taskId), 'acceptEdits');
+    assert.deepEqual(events, ['acceptEdits']);
+    assert.equal(dispatches, 0);
+    assertSlowFsObserved(t);
+    const receipt: LostGrant = {
+      pid: process.pid, taskId, callId, document: client.documentId, confirmation: confirm, revision: revision(),
+      preferenceStamp: await preferenceStamp(),
+    };
+    assert.ok(process.send);
+    return new Promise<never>(() => process.send!(receipt, error => process.exit(error ? 1 : 77)));
+  }
+  assert.equal((await client.retry(taskId)).available, false);
+  assert.equal((await client.observe(taskId)).available, false);
+  assert.equal(mode.get(taskId), 'acceptEdits');
+  assert.equal(mode.get(background), 'ask');
+  assert.deepEqual(f.db.prepare('SELECT * FROM permission_writes').all(), [{ task: taskId, mode: 'acceptEdits' }]);
+  assert.equal(f.db.prepare('SELECT count(*) FROM messages WHERE session_id = ?').pluck().get(taskId), 0);
+  assert.equal(maker.sessions.has(taskId), !coldTask);
+  assert.deepEqual(changes, coldTask ? [] : ['acceptEdits']);
+  assert.deepEqual(events, ['acceptEdits']);
+  assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'acceptEdits');
+  if (scenario === 'lost') {
+    const call = (value: object) => page.send('send', { type: 'tasks-request', ...value });
+    const read = await call({ kind: 'get', taskId }) as { ok: boolean; data: PluginTaskView };
+    assert.ok(read.ok);
+    const send = {
+      kind: 'send', taskId, expectedRevision: read.data.revision, requestKey: 'after-lost',
+      text: 'Send after recovery', context: 'Only to the selected task',
+      contextAttachments: [{ name: 'instructions.txt', base64: Buffer.from('synthetic input').toString('base64') }],
+    };
+    let sends = 0;
+    const detach = maker.onSent(() => { sends++; });
+    f.cleanup.after(detach);
+    type RunReply = { ok: boolean; data: PluginTaskRun };
+    const first = await call(send) as RunReply;
+    assert.ok(first.ok, JSON.stringify(first));
+    const { runId, inputMessageId } = first.data;
+    const until = async (statuses: string[]) => {
+      const end = Date.now() + 8000;
+      do {
+        const run = await call({ kind: 'getRun', runId }) as RunReply;
+        assert.ok(run.ok);
+        if (statuses.includes(run.data.status)) return run.data.status;
+        await new Promise(resolve => setImmediate(resolve));
+      } while (Date.now() < end);
+      assert.fail('Missing execution receipt');
+    };
+    await until(['running']);
+    const live = maker.getSession(taskId)!;
+    assert.equal(sends, 1);
+    assert.equal(live.sent.length, 1);
+    const blocks = live.sent[0] as Array<{ type: string; text?: string; path?: string }>;
+    assert.ok(blocks.some(block => block.text?.includes(pluginMessageText(send.text, send.context))));
+    const file = blocks.find(block => block.type === 'file');
+    assert.ok(file?.path);
+    assert.equal(await fs.readFile(file.path, 'utf8'), 'synthetic input');
+    assert.equal((await call(send) as RunReply).data.runId, runId);
+    const cancel = { kind: 'cancel', runId, requestKey: 'cancel-after-lost' };
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    const settled = await until(['cancelled', 'interrupted']);
+    assert.equal(live.aborted, 1);
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    assert.equal(live.aborted, 1);
+    await queue.dispose();
+    const afterShutdown = live.aborted;
+    assert.equal(afterShutdown, 2);
+    assert.equal(maker.sessions.has(taskId), false);
+    clearCurrentDbClient(f.dbClient);
+    f.db.close();
+    const reopened = await createMigratedDb(path.join(f.profile, 'queries.sqlite'));
+    const next = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
+    setCurrentDbClient(next, f.ownerId);
+    f.cleanup.after(() => { clearCurrentDbClient(next); reopened.close(); });
+    queue = newQueue();
+    bindPluginTaskCreation(inputs, { plugins: () => f.runtime, current: f.runtime.current, sessionCreated() {} });
+    assert.deepEqual(await client.observe(taskId), { available: false, granted: false });
+    assert.equal((await client.retry(taskId)).granted, false);
+    assert.equal(reopened.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'acceptEdits');
+    const replayed = await call(send) as RunReply;
+    assert.ok(replayed.ok, JSON.stringify(replayed));
+    assert.equal(replayed.data.runId, runId);
+    assert.equal(replayed.data.status, settled);
+    assert.equal((await call(cancel) as RunReply).ok, true);
+    assert.equal((await call({ kind: 'getRun', runId }) as RunReply).data.status, settled);
+    const history = reopened.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().all(taskId, inputMessageId);
+    assert.equal(history.length, 1);
+    assert.equal(JSON.parse(String(history[0])).text, pluginMessageText(send.text, send.context));
+    assert.equal(String(history[0]).includes('instructions.txt'), false);
+    assert.deepEqual(events, ['acceptEdits']);
+    assert.equal(readPluginTaskConfig(id, { allowMigrate: false }).permissionMode, 'acceptEdits');
+    assert.equal(live.aborted, afterShutdown);
+    assert.equal(maker.sessions.has(taskId), false);
+    assert.equal(sends, 1);
+  }
+  assertSlowFsObserved(t);
+}

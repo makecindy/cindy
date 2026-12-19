@@ -7,6 +7,8 @@
     "appearance-settings:remove-wallpaper",
     "appearance-settings:reset-fields",
     "appearance-settings:select-theme",
+    "chat-attachment:cleanup",
+    "chat-attachment:stage",
     "cindy-media:chat-attachments-clear",
     "cindy-media:report-draft-urls",
     "cindy-media:storage-scan",
@@ -14,6 +16,10 @@
     "companion-wallpapers:import-wallpaper",
     "companion-wallpapers:remove-wallpaper",
     "companion-wallpapers:reset",
-    "companion-wallpapers:set-patch"
+    "companion-wallpapers:set-patch",
+    "image-cache:cleanup-files",
+    "image-cache:cleanup-session",
+    "image-cache:from-buffer",
+    "image-cache:from-path"
   ]
 }

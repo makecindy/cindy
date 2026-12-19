@@ -7,6 +7,7 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
@@ -71,6 +72,7 @@ vi.mock('@/theme', () => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
+let container: HTMLElement;
 let runtime: RichContentRuntime;
 const png = 'iVBORw0KGgo' + 'A'.repeat(30);
 function render(kind: 'mermaid' | 'math', source: string, active = true, readingScale: ReadingScale = 'md') {
@@ -88,7 +90,8 @@ beforeEach(() => {
   state.appState = 'active';
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
-  root = createRoot(document.createElement('div'));
+  container = document.createElement('div');
+  root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
@@ -106,12 +109,35 @@ it('preserves one video renderer retry after resuming an interrupted load and re
   expect(onStatusChange).not.toHaveBeenCalled();
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(3);
+  expect(state.live).toBe(0);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(0);
   expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
 
+  const stale = state.props;
   show('second');
-  act(() => state.props.onRenderProcessGone());
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
   expect(state.mounts).toBe(4);
+  act(() => { stale.onRenderProcessGone(); stale.onError(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(5);
   expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('returns to the poster after Android renderer loss (didCrash=%s) until playback is requested', didCrash => {
+  act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
+  act(() => state.play());
+  const first = state.props;
+  act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  act(() => state.play());
+  expect(state.mounts).toBe(2);
+  act(() => { first.onError(); first.onRenderProcessGone(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onContentProcessDidTerminate());
+  expect(state.live).toBe(0);
+  expect(state.openURL).not.toHaveBeenCalled();
 });
 
 it('keeps video login and return navigation inside the persistent native WebView', () => {
@@ -338,13 +364,16 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('wrong');
 });
 
-it('recovers bounded once for math and exposes retry for mermaid when the Android render process is killed', () => {
+it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {
   render('math', 'a+b=c'); tick();
   expect(state.mounts).toBe(1);
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(2);
+  expect(container.textContent).not.toContain('a+b=c');
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(2);
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('a+b=c');
 
   render('mermaid', 'graph LR; A-->B'); tick();
   const mermaidMounts = state.mounts;

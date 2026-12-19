@@ -795,3 +795,41 @@ describe('the process-wide default for unreadable settings files', () => {
     }
   });
 });
+
+describe('locked settings publication', () => {
+  it('cannot run a missing, late or replayed publication outside the original lock', async () => {
+    const { dir, file, store } = createTempStore();
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      let late!: () => void;
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { late = write; },
+      })).rejects.toThrow('Missing settings publication');
+      expect(late).toThrow('Expired settings publication');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+      await store.updateAtomic(edit, {
+        publishLocked: async write => {
+          expect(fs.existsSync(file + '.lock')).toBe(true);
+          write();
+          expect(write).toThrow('Expired settings publication');
+        },
+      });
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects a settings scope replacement during authorization before invoking the updater', async () => {
+    let scope = 'a';
+    const { dir, file, store } = createTempStore(undefined, { scopeKey: () => scope });
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { scope = 'b'; write(); },
+      })).rejects.toThrow('scope changed');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

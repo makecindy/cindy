@@ -112,6 +112,7 @@ export interface RemoteAgentWireStartOptions {
   planMode?: boolean;
   displayReasoning?: string;
   resumeSessionId?: string;
+  requireNativeResume?: true;
   codexHistoryHasProductPrompt?: boolean;
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
@@ -284,6 +285,9 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.vendorOptions?._cindyRequireNativeResume === true) {
+    wire.requireNativeResume = true;
+  }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(opts.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
@@ -321,6 +325,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && value.requireNativeResume === true) wire.requireNativeResume = true;
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
   const reservePercent = sanitizeModelGroupReservePercent(value.subscriptionReservePercent);
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
