@@ -171,6 +171,7 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
   let active: ActiveWindowSession<S> | null = null;
   let openSeq = 0;
   let openTail: Promise<void> | null = null;
+  const pendingCloses = new Set<Promise<void>>();
 
   function captureOwner(document: HostCloudLoginDocument): () => void {
     const initial = ports.readOwner();
@@ -190,9 +191,32 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
     return previous;
   }
 
+  function sendClose(input: { generation: number; windowId?: string }, document: HostCloudLoginDocument): Promise<void> {
+    const call = ports.invokeClose(input, document);
+    const settled = call.then(() => undefined, () => undefined);
+    pendingCloses.add(settled);
+    void settled.then(() => pendingCloses.delete(settled));
+    return call;
+  }
+
+  async function settlePendingCloses(document: HostCloudLoginDocument): Promise<void> {
+    while (pendingCloses.size > 0) {
+      const aborted = Promise.withResolvers<void>();
+      const onAbort = () => aborted.resolve();
+      document.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        if (document.signal.aborted) changed();
+        await Promise.race([Promise.all([...pendingCloses]), aborted.promise]);
+      } finally {
+        document.signal.removeEventListener('abort', onAbort);
+      }
+      if (document.signal.aborted) changed();
+    }
+  }
+
   function compensateClose(session: ActiveWindowSession<S>): void {
     if (session.openerDoc.signal.aborted) return;
-    void ports.invokeClose(
+    void sendClose(
       { generation: session.generation, ...(session.loginDoc ? { windowId: session.loginDoc.id } : {}) },
       session.openerDoc,
     ).catch(() => undefined);
@@ -273,6 +297,12 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
     deviceId: string,
     document: HostCloudLoginDocument,
   ): Promise<void> {
+    if (pendingCloses.size > 0) {
+      await settlePendingCloses(document);
+      if (seq !== openSeq) changed();
+      check();
+      if (!ports.isOpenSender(sender)) changed();
+    }
     const minGeneration = Math.max(1, manager.state().generation + 1);
     const reply = await ports.invokeOpen({ deviceId, minGeneration }, document);
     try {
@@ -292,7 +322,7 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
           return;
         }
         if (!document.signal.aborted) {
-          void ports.invokeClose({ generation: reply.generation }, document).catch(() => undefined);
+          void sendClose({ generation: reply.generation }, document).catch(() => undefined);
         }
         changed();
       }
@@ -320,7 +350,7 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
       active = session;
     } catch (error) {
       if (!reply.reused && !document.signal.aborted) {
-        void ports.invokeClose({ generation: reply.generation }, document).catch(() => undefined);
+        void sendClose({ generation: reply.generation }, document).catch(() => undefined);
       }
       throw error;
     }
@@ -356,7 +386,7 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
     const closing = active?.generation === generation ? clearActive() : null;
     manager.reset();
     if (closing && !closing.openerDoc.signal.aborted) {
-      await ports.invokeClose(
+      await sendClose(
         { generation, ...(closing.loginDoc ? { windowId: closing.loginDoc.id } : {}) },
         closing.openerDoc,
       );

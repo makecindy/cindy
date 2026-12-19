@@ -85,7 +85,7 @@ function createFixture() {
   const invokeDispatch = vi.fn();
   const invokePoll = vi.fn();
   const invokeEnd = vi.fn(async () => {});
-  const invokeClose = vi.fn(async () => {});
+  const invokeClose = vi.fn(async (_input: { generation: number; windowId?: string }, _document: HostCloudLoginDocument) => {});
 
   const coordinator = createHostCloudLoginWindowCoordinator<FakeSender>({
     manager,
@@ -341,5 +341,84 @@ describe('hostCloudLoginWindowCore', () => {
     expect(f.invokeOpen).toHaveBeenLastCalledWith({ deviceId: 'dev-1', minGeneration: 4 }, openerDoc2);
     expect(f.invokeClose).toHaveBeenCalledExactlyOnceWith({ generation: 4 }, openerDoc2);
     expect(f.getState()).toEqual({ generation: 5, target: targetA });
+  });
+
+  it('lets the latest same-target open wait for the superseded open close, survives a failed close, and stops when the document goes away', async () => {
+    const f = createFixture();
+    const target = { deviceId: 'dev-1', name: 'Box 1', ordinal: 1 };
+    let hostEpoch: number | null = null;
+    let hostDoc: string | null = null;
+    let epoch = 0;
+    const firstReply = Promise.withResolvers<void>();
+    let holdFirstReply = true;
+    const closeGates: Array<PromiseWithResolvers<void>> = [];
+    const trace: string[] = [];
+    f.invokeOpen.mockImplementation(async (input: { deviceId: string; minGeneration: number }, doc: { id: string }) => {
+      if (holdFirstReply) {
+        holdFirstReply = false;
+        await firstReply.promise;
+      }
+      const reused = hostEpoch !== null && hostDoc === doc.id && input.deviceId === target.deviceId;
+      if (!reused) {
+        epoch = Math.max(epoch + 1, input.minGeneration);
+        hostEpoch = epoch;
+        hostDoc = doc.id;
+      }
+      trace.push(`open ${hostEpoch} reused=${reused}`);
+      return { generation: hostEpoch, target, reused };
+    });
+    f.invokeClose.mockImplementation(async (input: { generation: number }) => {
+      trace.push(`close ${input.generation}`);
+      const gate = Promise.withResolvers<void>();
+      closeGates.push(gate);
+      await gate.promise;
+      if (hostEpoch === input.generation) hostEpoch = null;
+    });
+    const settleTick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+    const doc = makeDoc('doc-same-target');
+    const earlier = f.coordinator.open(f.opener, 'dev-1', doc);
+    const latest = f.coordinator.open(f.opener, 'dev-1', doc);
+    firstReply.resolve();
+    await expect(earlier).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    await settleTick();
+    expect(f.invokeOpen).toHaveBeenCalledTimes(1);
+    expect(closeGates).toHaveLength(1);
+    closeGates[0]!.resolve();
+    await latest;
+    expect(f.invokeOpen).toHaveBeenCalledTimes(2);
+    expect(f.getState()).toEqual({ generation: hostEpoch, target });
+    const presented = f.getState().generation;
+    expect(f.invokeClose.mock.calls.map(([input]) => input.generation)).not.toContain(presented);
+    expect(trace).toEqual(['open 1 reused=false', 'close 1', `open ${presented} reused=false`]);
+
+    f.invokeClose.mockImplementationOnce(async (input: { generation: number }) => {
+      trace.push(`close ${input.generation} failed`);
+      throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+    });
+    f.manager.reset();
+    const afterFailure = f.coordinator.open(f.opener, 'dev-1', doc);
+    await expect(afterFailure).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    expect(f.getState().target).toBeNull();
+    const retryClose = closeGates.at(-1)!;
+    const retry = f.coordinator.open(f.opener, 'dev-1', doc);
+    await settleTick();
+    retryClose.resolve();
+    await retry;
+    expect(f.getState()).toEqual({ generation: hostEpoch, target });
+    expect(f.invokeClose.mock.calls.filter(([input]) => input.generation === f.getState().generation)).toHaveLength(0);
+
+    const goneDoc = makeDoc('doc-gone');
+    f.manager.reset();
+    const opensBefore = f.invokeOpen.mock.calls.length;
+    const waiting = f.coordinator.open(f.opener, 'dev-1', goneDoc);
+    await settleTick();
+    goneDoc.abort();
+    await expect(waiting).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    expect(f.invokeOpen).toHaveBeenCalledTimes(opensBefore);
+    closeGates.at(-1)!.resolve();
+    const revived = makeDoc('doc-after-gone');
+    await f.coordinator.open(f.opener, 'dev-1', revived);
+    expect(f.getState()).toEqual({ generation: hostEpoch, target });
   });
 });
