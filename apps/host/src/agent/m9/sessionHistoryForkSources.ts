@@ -40,6 +40,7 @@ interface HistoryRuntime {
 export interface SettledFork {
   owner: string;
   child: string;
+  commitUnknown: boolean;
 }
 
 interface Sources {
@@ -127,10 +128,12 @@ export async function openSessionHistoryForkSources(ports: Sources) {
       return fork?.owner === owner && fork.child === op.baseline;
     },
     async consistent(op) {
+      const fork = settledForks.get(op.execution);
+      if (fork?.owner !== owner || fork.child !== op.baseline) return false;
       checkOwner();
-      await snapshot.client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, op.baseline)).limit(1);
+      const [row] = await snapshot.client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, op.baseline)).limit(1);
       checkOwner();
-      return true;
+      return !!row || !fork.commitUnknown;
     },
   };
   const reconcileSettledForks = async () => {
@@ -235,6 +238,7 @@ export async function openSessionHistoryForkSources(ports: Sources) {
               admitTarget: (target, targetChild) => ports.admitTarget(target, targetChild, write),
               async fork(source, message, options) {
                 let returned = false;
+                let commitUnknown = false;
                 try {
                   const result = await branches.forkSessionAtMessage(source, message, {
                     ...options, beforeEffect() {
@@ -248,8 +252,11 @@ export async function openSessionHistoryForkSources(ports: Sources) {
                   });
                   if (result.id === child) completed = { execution, child, resource };
                   return result;
+                } catch (error) {
+                  commitUnknown = isDbTransportOutcomeUnknown(error);
+                  throw error;
                 } finally {
-                  if (returned) settledForks.set(execution, { owner, child });
+                  if (returned) settledForks.set(execution, { owner, child, commitUnknown });
                 }
               },
             };

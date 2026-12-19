@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { body, fixture } from '../test-support/session-mutations-fixture.js';
 
@@ -287,6 +288,53 @@ test('a fork committed just before a hold releases its directory claim after rel
   t.mock.restoreAll();
   assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [1, 1, 1]);
   assert.equal(await f.queue.releaseDesktopHold(), true);
+  const done = await body(await a.call([request()], fork));
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [2, 2, 0]);
+  slowFs(t);
+});
+
+function loseForkCommit(t: TestContext, f: Fixture) {
+  const tx = f.client.tx.bind(f.client);
+  const lost: Parameters<typeof tx>[] = [];
+  t.mock.method(f.client, 'tx', async (...args: Parameters<typeof tx>) => {
+    if (args[0] !== 'fork.session' || lost.length) return tx(...args);
+    lost.push(args);
+    throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'fork commit reply lost');
+  });
+  return { land: () => tx(lost[0][0], lost[0][1]) };
+}
+
+test('a fork whose task row commit is unconfirmed keeps its directory claim and refuses the next fork into it', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  await f.seed('sibling', 'pi', 'source');
+  loseForkCommit(t, f);
+  const first = request();
+  const unknown = await body(await a.call([first], fork));
+  assert.equal(unknown.error?.code, 'RESULT_UNKNOWN', JSON.stringify(unknown));
+  assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [1, 0, 1]);
+  for (const next of [request(), { ...request(), sourceSessionId: 'sibling', messageClientId: 'sibling-reply' }]) {
+    const refused = await body(await a.call([next], fork));
+    assert.notEqual(refused.status, 200, JSON.stringify(refused));
+    assert.deepEqual([f.children().length, claims(f.profile)], [0, 1]);
+  }
+  assert.equal(state(await body(await a.call([{ ...first, action: 'status' }], fork))), 'unknown');
+  slowFs(t);
+});
+
+test('an unconfirmed fork commit that later lands releases its directory claim on the next fork', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  const commit = loseForkCommit(t, f);
+  const unknown = await body(await a.call([request()], fork));
+  assert.equal(unknown.error?.code, 'RESULT_UNKNOWN', JSON.stringify(unknown));
+  assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [1, 0, 1]);
+  await commit.land();
+  t.mock.restoreAll();
+  assert.equal(f.children().length, 1);
   const done = await body(await a.call([request()], fork));
   assert.equal(done.status, 200, JSON.stringify(done));
   assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [2, 2, 0]);
