@@ -7061,6 +7061,54 @@ test('Host plain session links require a matching local device before suggesting
   }
 });
 
+test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  for (const id of ['created-task', 'restored-task']) {
+    localDeviceId = 'host-A';
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, { clientId: id + '-first', text: 'read cindy://session/quoted?device=host-A' });
+    const session = h.maker.getSession(id);
+    assert.match(session.sent[0], /get_chat_history/);
+    assert.doesNotMatch(session.sent[0], /cross-computer reading is unavailable/);
+    const send = async (current, target, chip = false) => {
+      const count = session.sent.length;
+      const href = 'cindy://session/quoted?device=' + target;
+      await h.queue.enqueue(id, {
+        clientId: id + '-ref-' + count, text: chip ? href : 'read ' + href,
+        ...(chip ? { agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }] } : {}),
+      });
+      assert.equal(session.sent.length, count);
+      localDeviceId = current;
+      const sent = Promise.withResolvers();
+      const off = h.maker.onSent(sessionId => { if (sessionId === id) sent.resolve(); });
+      try {
+        session.emit({ type: 'done', data: {} });
+        await sent.promise;
+      } finally { off(); }
+      assert.equal(h.maker.getSession(id), session);
+      assert.equal(session.sent.length, count + 1);
+      const wire = session.sent[count];
+      if (chip) assert.match(wire, /\[Referenced conversation\]/);
+      return wire;
+    };
+    const local = await send('host-B', 'host-B');
+    assert.match(local, /get_chat_history/);
+    assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+    for (const wire of [await send('host-B', 'host-A'), await send(null, 'host-B'), await send(null, 'host-A')]) {
+      assert.doesNotMatch(wire, /get_chat_history/);
+      assert.match(wire, /cross-computer reading is unavailable/);
+    }
+    const restored = await send('host-A', 'host-A', true);
+    assert.match(restored, /get_chat_history/);
+    assert.doesNotMatch(restored, /another computer/);
+    const foreign = await send('host-B', 'host-A', true);
+    assert.match(foreign, /another computer/);
+    assert.doesNotMatch(foreign, /get_chat_history/);
+  }
+});
+
 test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
