@@ -207,6 +207,21 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(parsed[1]!.scene).toBe("active|session|heap=low|age=1s");
   });
 
+  it("retains verified identity after a clock rollback and drops malformed evidence independently", () => {
+    const now = 1_750_000_000_000;
+    const origin = "1.2.3(42)@12345678123412341234123456789abc|start=u|sample=u";
+    const scene = "background|session|heap=low|age=u";
+    const row = { id: "exit:1:2", source: "exit_info", reason: "anr", timestampMs: now, origin, scene };
+    const parse = (extra: Partial<typeof row>) => parseNativeCrashRecords([{ ...row, ...extra }], now)[0]!;
+    expect(parse({})).toMatchObject({ origin, scene });
+    const invalidScene = parse({ scene: scene.replace("age=u", "age=private") });
+    expect(invalidScene.origin).toBe(origin);
+    expect(invalidScene.scene).toBeUndefined();
+    const invalidOrigin = parse({ origin: origin.replace("sample=u", "sample=/private") });
+    expect(invalidOrigin.scene).toBe(scene);
+    expect(invalidOrigin.origin).toBeUndefined();
+  });
+
   it("probes the bridge and tolerates old or failing native builds", () => {
     setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ readCrashRecords: async () => "[]" }) });
     expect(supportsCrashScene()).toBe(false);

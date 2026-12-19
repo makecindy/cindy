@@ -6,7 +6,7 @@ import {
 } from '@cindy/maker-shared/diagnostic-events';
 import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
 import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore';
-import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic } from './structuredDiagnosticEvents';
+import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic, buildNativeCrashDiagnostic } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
   formatMobileDiagnosticBuildVersion,
@@ -805,6 +805,57 @@ describe('Android process exit delivery', () => {
     expect(acknowledgeStoredCrashes).toHaveBeenCalledExactlyOnceWith({ nativeIds: nativeCrashes.map(item => item.id), jsIds: [] });
     await second.diagnostics.sendSnapshot();
     expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === 'NATIVE_JAVA_CRASH')).toHaveLength(20);
+  });
+
+  it.each(['java_crash', 'anr'] as const)('preserves full %s evidence and the current send time after repeat, retry and restore', async reason => {
+    const version = '1.2.3(42)@12345678123412341234123456789abc|start=u|sample=u';
+    const action = 'active>background|home>session|heap=critical|age=u';
+    const stage = 'trace=available|timeout=input|wait=monitor|owner=matched';
+    const phase = 'cpu=100/1000|bg=1|svc=chat|link=online|win=1000|q=0/1|rc=0|retry=1|io=100|to=0';
+    const record = {
+      ...crash(42), reason, origin: version, scene: action, work: phase, summaryMs: timestampMs + 1000,
+      anr: reason === 'anr' ? stage : undefined,
+    };
+    const first = setup({ platform: 'android', preference: true });
+    first.diagnostics.setAuthScope('acct-1');
+    await first.diagnostics.start();
+    const input = buildNativeCrashDiagnostic(record);
+    first.diagnostics.record(input);
+    first.diagnostics.record(input);
+    first.fetchMock.mockResolvedValueOnce(response(503));
+    await first.scheduler.advance(2000);
+    const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    const storedMeta = JSON.parse(queue).entries[0].event.meta;
+    expect(Object.keys(storedMeta)).toHaveLength(12);
+    expect(storedMeta.repeatCount).toBe(2);
+    first.diagnostics.dispose();
+
+    const acknowledge = vi.fn();
+    const retry = setup({ platform: 'android', preference: true, queue, acknowledgeStoredCrashes: acknowledge,
+      readStoredCrashes: async () => ({ nativeCrashes: [record], launchJsCrashes: [] }) });
+    await retry.scheduler.advance(48 * 3600_000);
+    retry.diagnostics.setAuthScope('acct-1');
+    await retry.diagnostics.start();
+    await flushPromises();
+    await retry.diagnostics.sendSnapshot();
+    for (const env of [first, retry]) {
+      const logs = env.bodies().flatMap(body => body.__logs__).filter(log => log.code === input.code);
+      expect(logs).toHaveLength(1);
+      const event = JSON.parse(logs[0]!.msg);
+      expect(Object.keys(event.meta)).toHaveLength(12);
+      expect(event.meta).toMatchObject({
+        code: record.id, component: version + '|summary=' + record.summaryMs, reportMs: env.scheduler.now(),
+        repeatCount: 2, errorName: record.exceptionClass, reason, status: 1, foreground: false,
+        action, phase, kind: reason === 'anr' ? 'anr_frames' : 'java_frames',
+        ...(reason === 'anr' ? { stage } : { sizeBucket: record.pssBucket }),
+      });
+      expect(event.stack).toContain('at app.cindy.Screen.draw(SourceFile:42)');
+      expect(logs[0]!.repeatCount).toBe('2');
+      expect(event.meta).not.toHaveProperty('source');
+      expect(JSON.stringify(event)).not.toContain('private');
+    }
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ nativeIds: [record.id], jsIds: [] });
+    retry.diagnostics.dispose();
   });
 
   it('rechecks consent after reading native history for a one-shot upload', async () => {

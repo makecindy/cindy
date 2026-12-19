@@ -77,9 +77,10 @@ export function createSlsDiagnosticTransport(
     const events = batch.events.map(event => {
       if (!event.code?.startsWith('NATIVE_')) return event;
       const { route: _reportingRoute, ...exit } = event;
+      const { reportMs: _previousAttempt, repeatCount, sizeBucket, source, ...evidence } = exit.meta ?? {};
       return sanitizeStructuredDiagnosticEvent({
         ...exit,
-        meta: { ...exit.meta, reportMs },
+        meta: { reportMs, repeatCount, ...evidence, sizeBucket, source },
       }) ?? exit;
     });
     const encoded = encodeDiagnosticBatchForSls({ ...batch, events }, {

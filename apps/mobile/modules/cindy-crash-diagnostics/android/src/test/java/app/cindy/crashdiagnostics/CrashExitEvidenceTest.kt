@@ -42,7 +42,7 @@ class CrashExitEvidenceTest {
     assertTrue(encoded.toByteArray().size <= 128)
     val scene = CrashScene.atExit(encoded, now)
     assertEquals("active>background|home>session|heap=critical|age=4s", scene)
-    assertNull(CrashScene.atExit(encoded, now - 5000))
+    assertEquals("active>background|home>session|heap=critical|age=u", CrashScene.atExit(encoded, now - 5000))
     assertNull(CrashScene.atExit("c1:$now:active:private:high", now))
     assertNull(CrashScene.encode("active", "/private/input", now, 0, 0))
     val kills = listOf(exit(12, now, 2, scene), exit(12, now - 4000, 3), exit(13, now - 5000, 9))
@@ -53,6 +53,30 @@ class CrashExitEvidenceTest {
     assertEquals(listOf(scene, null, null), second.records.map { it.scene })
     assertTrue(second.records.all { it.detailTrace == null && it.pssBucket == "256m-512m" })
     assertEquals(listOf("signaled", "low_memory", "excessive_resource"), second.records.map { it.reason })
+  }
+
+  @Test
+  fun validatesTimeSceneAndWorkIndependentlyFromProcessIdentity() {
+    val version = "1.2.3(42)@12345678123412341234123456789abc"
+    val start = now - 10_000
+    val raw = CrashScene.encode("background", "session", now, 0, 100, version, startedMs = start)!!
+    val rolledBack = CrashScene.decode(raw, now - 1000)!!
+    assertEquals("$version|start=$start|sample=u", rolledBack.origin)
+    assertEquals("background|session|heap=low|age=u", rolledBack.scene)
+    assertTrue(rolledBack.work!!.startsWith("cpu=u/u"))
+    val parts = raw.split(':').toMutableList()
+    parts[2] = (now + 1000).toString(36)
+    val reversed = CrashScene.decode(parts.joinToString(":"), now + 2000)!!
+    assertEquals("$version|start=u|sample=$now", reversed.origin)
+    assertEquals(rolledBack.scene, reversed.scene)
+    parts[1] = "/private"
+    parts[2] = "-1"
+    parts[3] = "9"
+    parts[7] = "private"
+    val invalid = CrashScene.decode(parts.joinToString(":"), now)!!
+    assertEquals(ProcessEvidence(null, "$version|start=u|sample=u", null), invalid)
+    parts[6] = "/private"
+    assertNull(CrashScene.decode(parts.joinToString(":"), now))
   }
 
   @Test

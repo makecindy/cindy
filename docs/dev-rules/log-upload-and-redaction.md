@@ -38,10 +38,10 @@
 
 - `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
 - `meta.kind` 区分 `java_frames`、`anr_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
-- `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。
+- `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
 - 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 
-- `meta.component` 是退出进程的版本、build、OTA UUID（去掉短横线）或 embedded，附带进程启动估算时间 start、现场采样时间 sample、首份摘要生成时间 summary。事件 ts 是退出时间，reportMs 是本轮编码尝试时间，均为 Unix 毫秒。unknown、u 或字段缺失表示不可用。批次版本是补报上下文，不能回填退出版本。
+- `meta.component` 是退出进程的版本、build、OTA UUID（去掉短横线）或 embedded，附带进程启动估算时间 start、现场采样时间 sample、首份摘要生成时间 summary。事件 ts 是退出时间，reportMs 是本轮编码尝试时间，均为 Unix 毫秒。unknown、u 或字段缺失表示不可用。批次版本是补报上下文，不能回填退出版本。自动结构化事件沿用入队 11 项、发送 12 项的元数据预算。优先保留退出标识、版本、异常类、原因、状态、现场及证据分类。发送时保留本次 reportMs 和已有 repeatCount，满额时先省略 source，再省略 sizeBucket，手动诊断日志仍可查看这两项。
 - `meta.phase` 为资源线索。cpu 的两项是同进程 CPU 时间增量和对应的单调观测时长，bg 是采样时已连续观察到的后台时长。svc 是本进程聊天、后台工作、上传服务的观察结果，link 是设备连接状态。win 是 JS 工作窗口时长。q 给出采样开启后观察到的 HistoryDiskStore 未完成写请求数和窗口峰值，rc 是中继重连成功数，retry 是连接失败并返回正重试间隔的次数。io 是已完成的缓存文件写入和替换的最大观测耗时，to 仅计明确的超时错误，没有完成写入时两者都未知。不能依据资源超限原因或 PSS 推算 CPU。
 - 上述资源数值取分桶下界。时长桶（毫秒）为 0、1、10、100、1000、5000、15000、60000、300000、1800000，计数桶为 0、1、2、4、8、16、32、64、128、256。窗口不等长，不用两个下界计算精确占用率。
 - `meta.stage` 只随系统 ANR 记录。trace 区分 available、missing、failed、truncated（原始读取上限 192 KiB）。timeout 来自系统描述前缀，wait 来自主线程明确等待线索。只有同一进程段明确指向的持锁线程才标 owner=matched，并以 `owner: at` 区分其栈帧。系统有 trace 也可能提取不到安全帧。旧记录缺少可信标志时不解析原文，JS 卡顿不作为 ANR。

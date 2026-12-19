@@ -74,7 +74,7 @@ class AnrEvidenceTest {
     assertEquals(observed.origin, later.records.single().origin)
     assertEquals(summaryAt, later.records.single().summaryMs)
     val absent = CrashScene.decode(CrashScene.encode("active", "other", now, 0, 0, "private", "private"), now)!!
-    assertTrue(absent.work.startsWith("cpu=u/u|bg=u|svc=unknown"))
+    assertTrue(absent.work!!.startsWith("cpu=u/u|bg=u|svc=unknown"))
     assertFalse(absent.toString().contains("private"))
   }
 }

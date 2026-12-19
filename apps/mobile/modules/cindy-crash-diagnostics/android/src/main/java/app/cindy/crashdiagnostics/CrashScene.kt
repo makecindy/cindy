@@ -1,6 +1,6 @@
 package app.cindy.crashdiagnostics
 
-internal data class ProcessEvidence(val scene: String, val origin: String, val work: String)
+internal data class ProcessEvidence(val scene: String?, val origin: String?, val work: String?)
 
 internal object CrashScene {
   private val states = listOf("active", "inactive", "background", "unknown")
@@ -49,25 +49,33 @@ internal object CrashScene {
     if (raw == null || raw.length > 128) return null
     val parts = raw.split(':')
     if (parts.size != 8 || parts[0] != "c2") return null
-    val sampledAt = parts[1].toLongOrNull(36) ?: return null
-    val startedAt = parts[2].toLongOrNull(36) ?: return null
-    if (startedAt !in 0..sampledAt || sampledAt !in 1..timestampMs) return null
-    val age = (timestampMs - sampledAt) / 1000L
-    val work = parts[7]
-    if (age > 999_999_999L || !Regex("[0-3]{1,3}").matches(parts[3]) ||
-      !Regex("[0-8]{1,4}").matches(parts[4]) || !Regex("[0-4]").matches(parts[5]) ||
-      !identity.matches(parts[6]) || !Regex("[0-9u]{3}[0-5][0-3][0-9u]{7}").matches(work)) return null
+    val sample = wallTime(parts[1])
+    val start = wallTime(parts[2])
+    val sampledAt = sample?.takeIf { it <= timestampMs }
+    val startedAt = start?.takeIf { it <= timestampMs && (sample == null || it <= sample) }
+    val age = sampledAt?.takeIf { start == null || start <= it }
+      ?.let { (timestampMs - it) / 1000L }?.takeIf { it <= 999_999_999L }
+    val origin = parts[6].takeIf(identity::matches)?.let { "$it|start=${startedAt ?: "u"}|sample=${sampledAt ?: "u"}" }
+    val scene = if (Regex("[0-3]{1,3}").matches(parts[3]) && Regex("[0-8]{1,4}").matches(parts[4]) &&
+      Regex("[0-4]").matches(parts[5])) {
+      val state = parts[3].map { states[it.digitToInt()] }.joinToString(">")
+      val action = parts[4].map { actions[it.digitToInt()] }.joinToString(">")
+      val heap = heapBuckets[parts[5].toInt()]
+      "$state|$action|heap=$heap|age=${age?.let { "${it}s" } ?: "u"}"
+    } else null
+    val work = decodeWork(parts[7])
+    return if (scene == null && origin == null && work == null) null else ProcessEvidence(scene, origin, work)
+  }
+
+  private fun wallTime(raw: String): Long? =
+    raw.takeIf { Regex("[0-9a-z]{1,10}").matches(it) }?.toLongOrNull(36)?.takeIf { it in 1..99_999_999_999_999L }
+
+  private fun decodeWork(work: String): String? {
+    if (!Regex("[0-9u]{3}[0-5][0-3][0-9u]{7}").matches(work)) return null
     fun value(i: Int, scale: List<Int> = bounds) = work[i].digitToIntOrNull()?.let { scale[it].toString() } ?: "u"
-    val state = parts[3].map { states[it.digitToInt()] }.joinToString(">")
-    val action = parts[4].map { actions[it.digitToInt()] }.joinToString(">")
-    val heap = heapBuckets[parts[5].toInt()]
-    return ProcessEvidence(
-      "$state|$action|heap=$heap|age=${age}s",
-      "${parts[6]}|start=${startedAt.takeIf { it > 0 } ?: "u"}|sample=$sampledAt",
-      "cpu=${value(0)}/${value(1)}|bg=${value(2)}|svc=${services[work[3].digitToInt()]}|link=${links[work[4].digitToInt()]}" +
-        "|win=${value(5)}|q=${value(6, counts)}/${value(7, counts)}|rc=${value(8, counts)}|retry=${value(9, counts)}" +
-        "|io=${value(10)}|to=${value(11, counts)}",
-    )
+    return "cpu=${value(0)}/${value(1)}|bg=${value(2)}|svc=${services[work[3].digitToInt()]}|link=${links[work[4].digitToInt()]}" +
+      "|win=${value(5)}|q=${value(6, counts)}/${value(7, counts)}|rc=${value(8, counts)}|retry=${value(9, counts)}" +
+      "|io=${value(10)}|to=${value(11, counts)}"
   }
 
   fun atExit(raw: String?, timestampMs: Long) = decode(raw, timestampMs)?.scene

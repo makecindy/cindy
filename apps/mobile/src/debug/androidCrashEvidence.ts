@@ -5,7 +5,7 @@ const nativeToken = /^(?:SIG(?:SEGV|BUS|ABRT|FPE|ILL|TRAP|KILL|SYS|PIPE)|(?:SEGV
 const credential = /(?:gh[pousr]_|github_pat_|sk-|eyJ[\w-]+\.|AKIA|AIza|Bearer_|xox[baprs]-)/i;
 const state = '(?:active|inactive|background|unknown)';
 const action = '(?:home|auth|settings|plugins|session|desktop|resource|companion|other)';
-const scene = new RegExp(`^${state}(?:>${state}){0,2}\\|${action}(?:>${action}){0,3}\\|heap=(?:low|mid|high|critical|unknown)\\|age=\\d{1,9}s$`);
+const scene = new RegExp(`^${state}(?:>${state}){0,2}\\|${action}(?:>${action}){0,3}\\|heap=(?:low|mid|high|critical|unknown)\\|age=(?:\\d{1,9}s|u)$`);
 
 export function safeCrashId(value: unknown): string | undefined {
   return typeof value === 'string' && /^(?:exit|java):\d{1,14}:\d{1,10}$/.test(value) ? value : undefined;
@@ -69,7 +69,7 @@ export function crashEvidence(reason: unknown, raw: unknown, anr?: string) {
   return { stack, kind: truncated && stack ? kind + '_truncated' : kind };
 }
 
-const originPattern = /^(?:\d{1,5}(?:\.\d{1,5}){1,3}|unknown)\((?:\d{1,12}|unknown)\)@(?:[a-f0-9]{32}|embedded|unknown)\|start=(?:\d{1,14}|u)\|sample=\d{1,14}$/;
+const originPattern = /^(?:\d{1,5}(?:\.\d{1,5}){1,3}|unknown)\((?:\d{1,12}|unknown)\)@(?:[a-f0-9]{32}|embedded|unknown)\|start=(?:\d{1,14}|u)\|sample=(?:\d{1,14}|u)$/;
 const duration = '(?:u|0|1|10|100|1000|5000|15000|60000|300000|1800000)';
 const count = '(?:u|0|1|2|4|8|16|32|64|128|256)';
 const workPattern = new RegExp(
