@@ -170,6 +170,7 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
   const { manager } = ports;
   let active: ActiveWindowSession<S> | null = null;
   let openSeq = 0;
+  let openTail: Promise<void> | null = null;
 
   function captureOwner(document: HostCloudLoginDocument): () => void {
     const initial = ports.readOwner();
@@ -248,6 +249,30 @@ export function createHostCloudLoginWindowCoordinator<S>(ports: HostCloudLoginWi
     const seq = ++openSeq;
     const check = captureOwner(document);
     check();
+    const previous = openTail;
+    const turn = Promise.withResolvers<void>();
+    openTail = turn.promise;
+    try {
+      if (previous) {
+        await previous;
+        if (seq !== openSeq) changed();
+        check();
+        if (!ports.isOpenSender(sender)) changed();
+      }
+      await openInTurn(sender, seq, check, deviceId, document);
+    } finally {
+      turn.resolve();
+      if (openTail === turn.promise) openTail = null;
+    }
+  }
+
+  async function openInTurn(
+    sender: S,
+    seq: number,
+    check: () => void,
+    deviceId: string,
+    document: HostCloudLoginDocument,
+  ): Promise<void> {
     const minGeneration = Math.max(1, manager.state().generation + 1);
     const reply = await ports.invokeOpen({ deviceId, minGeneration }, document);
     try {

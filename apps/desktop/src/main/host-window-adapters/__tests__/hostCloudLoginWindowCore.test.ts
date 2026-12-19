@@ -331,11 +331,14 @@ describe('hostCloudLoginWindowCore', () => {
     f.invokeOpen.mockReturnValueOnce(lateReply.promise);
     const lateOpen = f.coordinator.open(f.secondOpener, 'dev-1', openerDoc2);
     f.invokeOpen.mockResolvedValueOnce({ generation: 5, target: targetA, reused: false });
-    await f.coordinator.open(f.secondOpener, 'dev-1', openerDoc2);
-    expect(f.getState()).toEqual({ generation: 5, target: targetA });
+    const winner = f.coordinator.open(f.secondOpener, 'dev-1', openerDoc2);
+    expect(f.invokeOpen).toHaveBeenCalledTimes(4);
 
     lateReply.resolve({ generation: 4, target: targetA, reused: false });
     await expect(lateOpen).rejects.toThrow(/CLOUD_SETTINGS_SCOPE_CHANGED/);
+    await winner;
+    expect(f.invokeOpen).toHaveBeenCalledTimes(5);
+    expect(f.invokeOpen).toHaveBeenLastCalledWith({ deviceId: 'dev-1', minGeneration: 4 }, openerDoc2);
     expect(f.invokeClose).toHaveBeenCalledExactlyOnceWith({ generation: 4 }, openerDoc2);
     expect(f.getState()).toEqual({ generation: 5, target: targetA });
   });

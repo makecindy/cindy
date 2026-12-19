@@ -1236,3 +1236,102 @@ test('cloud-login-window replaces active session on target switch and second aut
     t.diagnostic('cloud-login-window replacement route slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
   }
 });
+
+test('cloud-login-window keeps the later chosen instance when the earlier open reaches the Host last', async t => {
+  const f = await cloudFixture(t);
+  f.cloud.setLoginRequired(true);
+  f.cloud.setSecondLoginInstance(true);
+  const page = await f.openWindow();
+  type Sender = { id: number };
+  const openerSender: Sender = { id: 1 };
+  const loginSender: Sender = { id: 2 };
+  const openerDoc = { id: page.document, signal: new AbortController().signal };
+  const loginDoc = { id: 'login-doc-order', signal: new AbortController().signal };
+  let winState: CloudLoginWindowState = { generation: 0, target: null };
+  let completedCount = 0;
+  const openedUrls: string[] = [];
+  const invokeRoute = async (channel: string, body: unknown, doc: { id: string; signal: AbortSignal }) => {
+    const res = await page.callChannel(channel, body, { doc: doc.id });
+    const parsed = await res.json() as { ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };
+    if (res.status !== 200 || parsed.ok !== true) {
+      throw createIpcError((parsed.error?.code ?? 'INTERNAL') as never, parsed.error?.message ?? 'Host rejected');
+    }
+    return parsed.result;
+  };
+  const scopeChanged = () => createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED');
+  const manager: HostCloudLoginWindowManager<Sender> = {
+    present(_sender, target, generation, check) {
+      check();
+      winState = { generation, target: { ...target } };
+      return loginSender;
+    },
+    focus() {},
+    reset() { winState = { generation: winState.generation + 1, target: null }; },
+    state: () => winState,
+    assertSender(sender) { if (sender !== loginSender) throw scopeChanged(); },
+    assertCurrent(sender, generation) {
+      if (sender !== loginSender || !winState.target || winState.generation !== generation) throw scopeChanged();
+      return winState.target;
+    },
+    isSuperseded: (sender, generation) => sender === loginSender && generation < winState.generation,
+    complete(sender, generation) {
+      if (sender !== loginSender || winState.generation !== generation) throw scopeChanged();
+      completedCount++;
+      winState = { generation: winState.generation + 1, target: null };
+    },
+    controller: { markRendererReady() {} },
+  };
+  const firstHeld = Promise.withResolvers<void>();
+  const delivered: string[] = [];
+  let openCalls = 0;
+  const coordinator = createHostCloudLoginWindowCoordinator<Sender>({
+    manager,
+    isOpenSender: sender => sender === openerSender,
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), realm: 'cn' }),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    expectedAuthOrigin: () => authOrigin,
+    openExternal: async url => { openedUrls.push(url); },
+    async invokeOpen(input, doc) {
+      const call = ++openCalls;
+      if (call === 1) await firstHeld.promise;
+      try {
+        return await invokeRoute(CLOUD_LOGIN_WINDOW.open, input, doc) as never;
+      } finally {
+        delivered.push(input.deviceId);
+        if (call === 2) firstHeld.resolve();
+      }
+    },
+    invokeReady: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.ready, input, doc) as Promise<never>,
+    invokeStart: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.start, input, doc) as Promise<never>,
+    invokeDispatch: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.dispatch, input, doc) as Promise<never>,
+    invokePoll: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.poll, input, doc) as Promise<never>,
+    invokeEnd: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.end, input, doc) as Promise<never>,
+    invokeClose: (input, doc) => invokeRoute(CLOUD_LOGIN_WINDOW.close, input, doc) as Promise<never>,
+  });
+
+  const openA = coordinator.open(openerSender, deviceId, openerDoc);
+  const openB = coordinator.open(openerSender, deviceIdB, openerDoc);
+  if (openCalls < 2) firstHeld.resolve();
+  const [a, b] = await Promise.allSettled([openA, openB]);
+  assert.equal(a.status, 'rejected');
+  assert.match(String((a as PromiseRejectedResult).reason), /CLOUD_SETTINGS_SCOPE_CHANGED/);
+  assert.equal(b.status, 'fulfilled');
+  assert.deepEqual(delivered, [deviceId, deviceIdB]);
+  assert.equal(winState.target?.deviceId, deviceIdB);
+  const generation = winState.generation;
+
+  assert.equal((await coordinator.ready(loginSender, loginDoc)).target?.deviceId, deviceIdB);
+  const started = await coordinator.start(loginSender, generation, loginDoc);
+  const dispatched = await coordinator.dispatch(
+    loginSender,
+    { generation, handle: started.handle, action: { type: 'start-browser', kind: 'social', providerOrConnectionId: 'google', label: 'Google' } },
+    loginDoc,
+  );
+  assert.equal(dispatched.state.step, 'browser-redirect');
+  assert.equal(openedUrls.length, 1);
+  assert.ok(openedUrls[0]!.includes(`device_id=${encodeURIComponent(deviceIdB)}`));
+  f.cloud.setPollReady(true);
+  const finished = await coordinator.poll(loginSender, { generation, handle: started.handle }, loginDoc);
+  assert.equal(finished.complete, true);
+  assert.equal(completedCount, 1);
+});
