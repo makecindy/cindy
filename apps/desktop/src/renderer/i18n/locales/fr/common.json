@@ -9050,6 +9050,12 @@
         "groupPermissionHint": "Utilisées quand quelqu’un mentionne le bot dans un groupe ou envoie /new"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Vous seul pouvez le déclencher",
+          "follow": "Suivre l’ami",
+          "permissionHint": "Vous pouvez renforcer les règles d’approbation de ce chat à partir du prochain message.",
+          "membersHint": "Si cette option est activée, les autres membres peuvent mentionner le bot. Leurs demandes sont limitées à l’approbation automatique."
+        },
         "title": "Conversations de groupe",
         "description": "Donnez à un groupe où se trouve le bot son propre projet, modèle et autorisations, et choisissez si les autres membres peuvent poser des questions.",
         "rules": "Ce que vous ne définissez pas : un groupe lié à un projet suit ce projet dans Projets et modèles ; un groupe sans projet suit le projet du bot ou, s’il n’en a pas, ses réglages de modèle. La conversation principale d’un groupe et ses sujets partagent un même réglage.",
@@ -14745,7 +14751,8 @@
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
-        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+        "openOriginalSession": "Voir la conversation d'origine"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",

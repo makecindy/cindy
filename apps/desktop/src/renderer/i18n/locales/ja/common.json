@@ -8897,6 +8897,12 @@
         "groupPermissionHint": "グループでボットを @ して新しいトピックを始めたり /new を送ったりしたときの権限"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "自分だけが呼び出せる",
+          "follow": "仲間に従う",
+          "permissionHint": "このチャットの承認を厳しくできます。次のメッセージから適用されます。",
+          "membersHint": "オンにすると、他のメンバーもボットにメンションして質問できます。承認は自動承認までに制限されます。"
+        },
         "title": "グループチャット",
         "description": "ボットが参加しているグループごとに、プロジェクト・モデル・権限と、ほかのメンバーが質問できるかを個別に指定できます。",
         "rules": "指定しない項目は、プロジェクトを設定したグループなら「プロジェクトとモデル」のそのプロジェクトに、設定していないグループならボットの「プロジェクト」に従います。ボットにもプロジェクトがなければ、ボットのモデル設定に従います。グループのメインとトピックは同じグループの設定を共有します。",
@@ -14552,7 +14558,8 @@
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
-        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました",
+        "openOriginalSession": "元の会話を見る"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",

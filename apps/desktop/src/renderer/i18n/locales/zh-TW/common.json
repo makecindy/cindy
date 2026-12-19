@@ -8897,6 +8897,12 @@
         "groupPermissionHint": "群組裡 @ 機器人開新話題、發 /new 時用的權限"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "僅你可觸發",
+          "follow": "跟隨夥伴",
+          "permissionHint": "可為此群組設定更嚴格的審批方式，從下一則訊息開始生效。",
+          "membersHint": "開啟後，其他成員也能 @ 機器人提問。他們的請求最高按自動審批執行。"
+        },
         "title": "群組",
         "description": "為機器人所在的某個群組單獨指定專案、模型與權限，以及群組裡其他成員能不能提問。",
         "rules": "沒有單獨設定的項目：已選擇專案的群組跟隨「專案與模型」裡那個專案的設定，未選擇專案的群組跟隨機器人的「專案」，機器人也沒選專案時跟隨機器人的「模型」設定。群組主線與群組裡的話題共用同一個群組的設定。",
@@ -14552,7 +14558,8 @@
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
-        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
+        "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話",
+        "openOriginalSession": "查看原對話"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",

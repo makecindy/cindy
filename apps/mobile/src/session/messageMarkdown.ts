@@ -1410,7 +1410,7 @@ function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
 }
 
 const MARKDOWN_LINK_CLOSE_RE_SOURCE =
-  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov))\\)`;
+  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov)|cindy-attachment://[A-Za-z0-9][A-Za-z0-9._:-]{0,127})\\)`;
 
 function matchMarkdownLink(
   input: string,

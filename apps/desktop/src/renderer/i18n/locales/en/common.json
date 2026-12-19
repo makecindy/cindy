@@ -8958,6 +8958,12 @@
         "groupPermissionHint": "Used when someone @mentions the bot to start a topic or sends /new in a group"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Only you can trigger it",
+          "follow": "Follow buddy",
+          "permissionHint": "You can set a stricter approval mode for this chat. Applies from the next message.",
+          "membersHint": "Other members can mention the bot when enabled. Their requests can use at most automatic approval."
+        },
         "title": "Group chats",
         "description": "Give a group the bot is in its own project, model and permissions, and choose whether other members can ask.",
         "rules": "Anything you don’t set: a group with a project follows that project in Projects and models; a group without one follows the bot’s Project, or the bot’s Model settings when it has none. A group’s main chat and its topics share one setting.",
@@ -14620,7 +14626,8 @@
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
-        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat",
+        "openOriginalSession": "View original conversation"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",

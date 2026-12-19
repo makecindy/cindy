@@ -62,9 +62,9 @@ export function createHostWindowRoles(source: WindowSource) {
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
 
-  function capture({ sender, senderFrame }: SenderEvent, doc: Document) {
+  function capture({ sender, senderFrame }: SenderEvent, doc: Document, waitsForConnection = false) {
     const signal = doc.abort.signal;
-    if (signal.aborted) return;
+    if (signal.aborted || (!ready && !waitsForConnection)) return;
     const previous = targets.get(signal);
     if (previous) {
       if (senderFrame !== previous.frame) expired();

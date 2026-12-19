@@ -671,3 +671,23 @@ it.each([
   })));
   expect([...node.querySelectorAll('[data-role="link"]')].map(link => link.textContent)).toEqual(expected);
 });
+
+it('opens matching inline cindy-attachment links and leaves unknown attachment ids non-interactive', async () => {
+  const onOpenInlineAttachment = vi.fn();
+  const validId = '60000000-0000-4000-8000-000000000001';
+  const missingId = '60000000-0000-4000-8000-999999999999';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    content: `[查看](cindy-attachment://${validId}) · [无效](cindy-attachment://${missingId})`,
+    authorKind: 'bot',
+    richContent: true,
+    inlineAttachmentIds: new Set([validId]),
+    onOpenInlineAttachment,
+  })));
+  const buttons = [...node.querySelectorAll('[data-role="button"]')];
+  expect(buttons.map(el => el.textContent)).toEqual(['查看']);
+  await act(async () => {
+    buttons[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onOpenInlineAttachment).toHaveBeenCalledWith(validId);
+  expect(node.textContent).toContain('无效');
+});
