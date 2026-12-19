@@ -8452,6 +8452,10 @@ describe('native account assignment on the executing computer', () => {
       const profiles: Array<string | undefined> = [];
       for (const sessionId of ['implicit-a', 'implicit-b']) {
         const handle = await agent.startSession({ ...options, sessionId });
+        if (kind === 'claude-code') {
+          expect(start.mock.calls.at(-1)![0].providerId).toBeUndefined();
+          expect(getSessionSubscriptionAccount(sessionId)?.contextProviderId).toBe('anthropic');
+        }
         profiles.push(start.mock.calls.at(-1)![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir);
         await handle.close();
       }
