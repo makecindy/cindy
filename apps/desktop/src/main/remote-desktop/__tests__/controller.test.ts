@@ -15,7 +15,8 @@ it('only offers files on capable hosts and binds transfers to the current contro
   const { controller, deps, start, revoke } = harness();
   const caps = () => controller.request('phone', { op: 'capabilities' });
   expect(await caps()).not.toHaveProperty('desktopFiles');
-  deps.files = new DesktopFileHost();
+  const clipboard = vi.fn(async () => ({ version: '1', paths: [] }));
+  deps.files = new DesktopFileHost(clipboard);
   expect(await caps()).toMatchObject({ desktopFiles: true, desktopFileStream: true, desktopFileDirect: true });
   const { lease } = await start();
   const begin = { op: 'desktopFiles', lease, action: 'begin', entries: [{ path: 'f', size: 2 }] } as const;
@@ -26,7 +27,9 @@ it('only offers files on capable hosts and binds transfers to the current contro
   await expect(controller.request('phone', extended)).rejects.toThrow('DESKTOP_FILE_DIRECT_REQUIRED');
   deps.directFiles = peer => peer === 'phone';
   await expect(controller.request('phone', extended)).rejects.toThrow('DESKTOP_DROP_TARGET');
+  expect(clipboard).not.toHaveBeenCalled();
   const { id } = await request() as { id: string };
+  expect(clipboard).toHaveBeenCalledTimes(1);
   const abort = () => controller.request('phone', { op: 'desktopFiles', action: 'cancel', id, lease });
   await controller.request('phone', { op: 'control', lease, enabled: false });
   await expect(abort()).rejects.toThrow('DESKTOP_VIEW_ONLY');
@@ -34,6 +37,7 @@ it('only offers files on capable hosts and binds transfers to the current contro
   await expect(abort()).rejects.toThrow('CLIPBOARD_EXPIRED');
   revoke();
   await expect(request()).rejects.toThrow();
+  expect(clipboard).toHaveBeenCalledTimes(1);
 });
 
 function harness() {
