@@ -1971,7 +1971,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     try {
       const result = await submit({
         entry, deviceId, providers: [provider(providerId, ['medium'])],
-        writableDirs: 'writableDirs' in row ? [...row.writableDirs] : undefined,
+        writableDirs: 'writableDirs' in row ? row.writableDirs?.slice() : undefined,
         worktree: 'worktree' in row ? row.worktree : undefined,
         composerKey: key, navigate, leaveDuringPreflight: true,
         duringPreflight: () => {
@@ -2616,7 +2616,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.createSession).not.toHaveBeenCalled();
     expect(result.setPending).not.toHaveBeenCalled();
     expect(result.toastError).toHaveBeenCalledWith('settings.ghosts.page.creatorUnavailable');
-    expect(result.environment.getComposerDraft()?.builtInSkillIntent).toBeDefined();
+    expect(result.environment.getComposerDraft(result.environment.NEW_MAKER_DRAFT_KEY)?.builtInSkillIntent).toBeDefined();
   });
   it.each([
     [undefined, 'cindy-plugin-creator', 'cindy:cindy-plugin-creator'],
