@@ -158,6 +158,9 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     onClose();
   }, [onClose]);
   const closed = () => {
+    if (Platform.OS === 'android' && !visible && rows.length) {
+      setRows(current => current === rows ? [] : current);
+    }
     const commit = pendingCloseCommit.current;
     pendingCloseCommit.current = null;
     if (commit) {

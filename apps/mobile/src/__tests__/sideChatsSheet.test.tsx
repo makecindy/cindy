@@ -42,7 +42,8 @@ const component = source.statements.find((node): node is ts.FunctionDeclaration 
 if (!component) throw new Error('SideChatsSheet production component is missing');
 const sheet = { props: null as any };
 const native = ({ children }: any) => <div>{children}</div>;
-const translate = (key: string) => key;
+const translate = vi.fn((key: string) => key);
+const pickerWindow = { height: 800 };
 const bindings = {
   sideChatsCache, useLayoutEffect: React.useLayoutEffect,
   React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
@@ -53,7 +54,7 @@ const bindings = {
   ),
   X: () => null, iconSize: { sm: 16 }, iconStroke: { regular: 1.5 }, radius: { container: 12 },
   useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), makeStyles: () => ({}),
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), useWindowDimensions: () => ({ height: 800 }),
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }), useWindowDimensions: () => pickerWindow,
   computeContextSheetSnapHeights: () => ({}), SheetSurface: native,
   SheetModal: (props: any) => { sheet.props = props; return <div>{props.children}</div>; },
   MainWindowActionButton: ({ action }: any) => <button data-testid={action.testID} disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
@@ -338,6 +339,41 @@ describe('side chat picker', () => {
       expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
       expect(maker.getSession).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
     } finally { act(() => root.unmount()); }
+  });
+
+  it('stops rebuilding dismissed side-chat rows during Android tablet resizing', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div'), root = createRoot(host);
+    const maker = { listSideChats: vi.fn(async () => [child]), getSession: vi.fn(async () => child) };
+    const onSelect = vi.fn();
+    const update = async (visible: boolean, height: number) => {
+      pickerWindow.height = height;
+      await act(async () => root.render(<Picker visible={visible} session={main} maker={maker}
+        onSelect={onSelect} onClose={vi.fn()} onCreate={async () => null} />));
+    };
+    try {
+      await update(true, 960);
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.open.child"]')!.click());
+      await update(false, 720);
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(onSelect).not.toHaveBeenCalled();
+      const dismissed = sheet.props.onClosed;
+      act(() => dismissed());
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(child);
+      translate.mockClear();
+      await update(false, 480);
+      await update(false, 960);
+      expect(translate.mock.calls.some(([key]) => key === 'session.sideChat.item')).toBe(false);
+      expect(maker.listSideChats).toHaveBeenCalledOnce();
+      await update(true, 720);
+      act(() => dismissed());
+      expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).not.toBeNull();
+      expect(maker.listSideChats).toHaveBeenCalledTimes(2);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+    } finally {
+      pickerWindow.height = 800;
+      act(() => root.unmount());
+    }
   });
 
   it('navigates once after native dismissal; reopening cancels an old selection', async () => {
