@@ -112,6 +112,7 @@ function setup(
   const registry = new SchedulerToolRegistry();
   const deps = {
     getScheduler: () => scheduler as unknown as Scheduler,
+    syncProjectAutomationModelOverride: async () => {},
     getLocalDeviceId: opts.getLocalDeviceId,
     ...(opts.remote === false ? {} : { remote }),
   };
