@@ -157,6 +157,7 @@ import { HomeChromeFrost } from '@/session/HomeChromeFrost';
 import { HomeGlassMenuPanel, HomeMenuScrim } from '@/session/HomeGlassMenuPanel';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { ModalContentArea } from '@/platform/ModalContentArea';
 import { sessionPaneLayout } from './sessionPaneLayout';
 import { floatingTopRow, sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
@@ -5615,39 +5616,42 @@ function RevokedAccessTip({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const Area = Platform.OS === 'android' ? ModalContentArea : Fragment;
   return (
     <Modal animationType="fade" transparent visible={deviceName != null} onRequestClose={onClose}>
       <View style={styles.revokedTipBackdrop} testID="home.revokedTip.backdrop">
-        <View style={styles.revokedTipCard}>
-          <View style={styles.revokedTipHeader}>
-            <View style={styles.revokedTipIcon}>
-              <Lock color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+        <Area>
+          <View style={styles.revokedTipCard}>
+            <View style={styles.revokedTipHeader}>
+              <View style={styles.revokedTipIcon}>
+                <Lock color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+              </View>
+              <Pressable
+                accessibilityLabel={t('devices.list.a11y.close')}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={onClose}
+                style={({ pressed }) => [styles.revokedTipClose, pressed && styles.pressed]}
+              >
+                <X color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+              </Pressable>
             </View>
-            <Pressable
-              accessibilityLabel={t('devices.list.a11y.close')}
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={onClose}
-              style={({ pressed }) => [styles.revokedTipClose, pressed && styles.pressed]}
-            >
-              <X color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-            </Pressable>
+            <Text style={styles.revokedTipTitle}>{t('devices.list.revoked.title')}</Text>
+            <Text style={styles.revokedTipBody}>
+              {t('devices.list.revoked.body', { deviceName: deviceName ?? t('devices.list.thisComputer') })}
+            </Text>
+            <MainWindowActionButton
+              action={{
+                busy: retrying,
+                label: t('devices.list.revoked.retry'),
+                onPress: onRetry,
+                testID: 'home.revokedTip.retry',
+                tone: 'primary',
+              }}
+              style={styles.revokedTipRetry}
+            />
           </View>
-          <Text style={styles.revokedTipTitle}>{t('devices.list.revoked.title')}</Text>
-          <Text style={styles.revokedTipBody}>
-            {t('devices.list.revoked.body', { deviceName: deviceName ?? t('devices.list.thisComputer') })}
-          </Text>
-          <MainWindowActionButton
-            action={{
-              busy: retrying,
-              label: t('devices.list.revoked.retry'),
-              onPress: onRetry,
-              testID: 'home.revokedTip.retry',
-              tone: 'primary',
-            }}
-            style={styles.revokedTipRetry}
-          />
-        </View>
+        </Area>
       </View>
     </Modal>
   );
