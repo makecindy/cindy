@@ -11,6 +11,8 @@ import { RichAnswer } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
 import { Tip } from '@/components/ui/tooltip';
+import { Spinner } from '@/components/ui/spinner';
+import { parseBotGroupAttachmentLinkHref } from '../../../shared/botGroupChat';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import { ChatLoadingImage } from './ChatLoadingImage';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -287,6 +289,11 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
   return defaultUrlTransform(url);
 };
 
+export interface MarkdownInlineAttachmentInfo {
+  name: string;
+  state?: 'loading' | 'unavailable';
+}
+
 interface MarkdownRendererProps {
   messageSnapshot?: object;
   groupMentionSegments?: BotGroupMentionSegments;
@@ -304,6 +311,8 @@ interface MarkdownRendererProps {
   currentSessionTitle?: string | null;
   allowPrivilegedLinks?: boolean;
   resolveImageSrc?: (src: string) => string | null;
+  resolveInlineAttachment?: (attachmentId: string) => MarkdownInlineAttachmentInfo | null;
+  onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
   readableBareLinks?: boolean;
   emitSourceLines?: boolean;
   remoteMediaOrigin?: RemoteMediaOrigin;
@@ -1618,6 +1627,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   currentSessionTitle,
   allowPrivilegedLinks = true,
   resolveImageSrc,
+  resolveInlineAttachment,
+  onOpenInlineAttachment,
   readableBareLinks = false,
   emitSourceLines = false,
   remoteMediaOrigin: remoteMediaOriginProp,
@@ -1924,6 +1935,51 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         const safeProps = omitMarkdownInternalProps(rawProps);
         delete safeProps[BARE_PATH_ATTR];
         delete safeProps[RAW_LOCAL_LINK_HREF_PROP];
+        const inlineAttachmentId = resolveInlineAttachment ? parseBotGroupAttachmentLinkHref(href) : null;
+        if (inlineAttachmentId !== null) {
+          const info = resolveInlineAttachment?.(inlineAttachmentId);
+          if (!info) return <span>{children}</span>;
+          const hasLabel = nodeToText(children).trim().length > 0;
+          if (info.state === 'loading') {
+            return (
+              <span
+                role="status"
+                data-testid="markdown-inline-attachment"
+                data-attachment-id={inlineAttachmentId}
+                data-state="loading"
+                title={`${info.name} · ${t('bots.groupChat.files.loading')}`}
+                className="inline-flex items-baseline gap-1 text-[var(--text-tertiary)]"
+              >
+                <Spinner size={12} aria-hidden className="inline-block shrink-0 align-[-0.125em]" />
+                <span>{children}</span>
+              </span>
+            );
+          }
+          const unavailable = info.state === 'unavailable';
+          return (
+            <button
+              type="button"
+              data-testid="markdown-inline-attachment"
+              data-attachment-id={inlineAttachmentId}
+              data-state={unavailable ? 'unavailable' : 'ready'}
+              title={unavailable ? `${info.name} · ${t('bots.groupChat.files.unavailable')}` : info.name}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenInlineAttachment?.(inlineAttachmentId, event.currentTarget);
+              }}
+              className={cn(
+                'inline appearance-none rounded-sm border-0 bg-transparent p-0 text-left font-[inherit] text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                MARKDOWN_LINK_CLASS,
+                unavailable && 'decoration-dashed text-[var(--text-secondary)]',
+              )}
+            >
+              {hasLabel && (
+                <FileTypeIcon name={info.name} size={14} className="mr-1 inline-block align-[-0.125em]" />
+              )}
+              {children}
+            </button>
+          );
+        }
         const targetHref =
           allowPrivilegedLinks && typeof rawLocalHref === 'string' ? rawLocalHref : href;
         if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session-card/')) {
@@ -1989,7 +2045,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       currentSessionTitle,
       allowPrivilegedLinks,
       resolveImageSrc,
+      resolveInlineAttachment,
+      onOpenInlineAttachment,
       readableBareLinks,
+      t,
       remoteMediaOrigin,
       remoteMediaOriginProp,
       resolveMediaInWorkspace,
@@ -2010,9 +2069,16 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   useLayoutEffect(() => {
     if (isStreaming && markdownRootRef.current) assignStreamingHeadingIds(markdownRootRef.current);
   }, [isStreaming, renderedContent]);
-  const urlTransform = resolveImageSrc
+  const baseUrlTransform = resolveImageSrc
     ? allowlistedImageUrlTransform
     : allowPrivilegedLinks ? trustedUrlTransform : previewSafeUrlTransform;
+  const urlTransform = useMemo<UrlTransform>(() => {
+    if (!resolveInlineAttachment) return baseUrlTransform;
+    return (url, key, node) => {
+      if (key === 'href' && parseBotGroupAttachmentLinkHref(url)) return url.trim();
+      return baseUrlTransform(url, key, node);
+    };
+  }, [baseUrlTransform, resolveInlineAttachment]);
 
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">

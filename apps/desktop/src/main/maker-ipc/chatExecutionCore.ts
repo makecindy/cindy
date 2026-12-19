@@ -8,7 +8,7 @@ import {
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
-  isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId,
+  isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
@@ -1320,7 +1320,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const failureCode = readImportedBotGroupRuntimeFailureCode(m);
         const legacy = failureCode ? m.content.find(b => b.namespace === 'cindy.local-history')?.data : undefined;
         const topicTitle = normalizeBotGroupTopicTitle(m.title);
-        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, ...(topicTitle ? { title: topicTitle } : {}), text: bodyText(m),
+        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, ...(topicTitle ? { title: topicTitle } : {}), text: stripBotGroupAttachmentLinks(bodyText(m)),
           ...(failureCode ? { historicalExecutionFailure: { code: failureCode,
             botName: typeof legacy?.authorName === 'string' ? legacy.authorName : m.author.name } } : {}),
           ...(execution.mask_owner_id ? { sentAt: m.createdAt, ...(m.maskAttribution ? { aiReply: m.maskAttribution } : {}) } : {}),

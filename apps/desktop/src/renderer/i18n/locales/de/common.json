@@ -14550,7 +14550,8 @@
         "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
         "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
         "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
-        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
+        "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+        "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",

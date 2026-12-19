@@ -14674,7 +14674,8 @@
         "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
         "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
         "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
-        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar"
+        "chatModeSwitchedToStandardBy": "{{name}} cambió al chat estándar",
+        "openOriginalSession": "Ver conversación original"
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",

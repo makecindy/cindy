@@ -14481,7 +14481,8 @@
         "chatModeSwitchedToTopic": "从这里开始使用话题模式",
         "chatModeSwitchedToStandard": "从这里恢复普通对话",
         "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
-        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
+        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话",
+        "openOriginalSession": "查看原对话"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",

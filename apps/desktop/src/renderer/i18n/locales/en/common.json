@@ -14549,7 +14549,8 @@
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
-        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat"
+        "chatModeSwitchedToStandardBy": "{{name}} switched to standard chat",
+        "openOriginalSession": "View original conversation"
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
