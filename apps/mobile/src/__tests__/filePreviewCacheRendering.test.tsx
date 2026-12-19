@@ -3,10 +3,15 @@ import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
+import { queueFileBrowserPath, takeFileBrowserPath } from '@/session/fileBrowserActions';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { __testing, flushComposerDraftWrites, readComposerDocumentDraft, readComposerDraft } from '@/session/composerDraftStore';
+import { composerDocumentProjectedText, pastedTextComposerNode, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 
 const state = vi.hoisted(() => ({
   scope: '',
+  navigate: vi.fn(),
+  disk: new Map<string, string>(),
   listDir: vi.fn(),
   readFile: vi.fn(),
   scroll: vi.fn(),
@@ -46,7 +51,7 @@ vi.mock('react-native-safe-area-context', async () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('expo-router', () => {
-  const router = {};
+  const router = { navigate: state.navigate };
   return {
     Stack: {
       Screen: ({ options }: { options?: Record<string, unknown> }) => {
@@ -64,7 +69,7 @@ vi.mock('expo-router', () => {
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, bottomRight: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
-vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
+vi.mock('@/auth/AuthContext', () => { const auth = { accountGeneration: 1 }; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
 vi.mock('@/device-link/remoteRetry', () => ({ withTransientRemoteRetry: (read: () => unknown) => read() }));
@@ -88,7 +93,11 @@ vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors: tokens.darkColors }), useThemedStyles: (make: any) => make(tokens.darkColors) };
 });
-vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => {}, multiRemove: async () => {} } }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  getItem: async (key: string) => state.disk.get(key) ?? null,
+  setItem: async (key: string, value: string) => { state.disk.set(key, value); },
+  multiRemove: async (keys: string[]) => { keys.forEach(key => state.disk.delete(key)); },
+} }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map(key => [key, () => null])));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
@@ -145,6 +154,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
   state.scope += 'next';
+  state.disk.clear();
+  state.navigate.mockClear();
   state.params = { sessionId: 'task', deviceId: 'device', relPath: 'README.md' };
   state.sessions = defaultSessions;
   state.pager = null;
@@ -189,6 +200,51 @@ function expectVisiblePage(relPath: string, meta: string) {
   });
 }
 describe('cached file preview presentation', () => {
+  it.each([false, true])('adds a file only after the unopened task restores its draft (rich: %s)', async rich => {
+    const sessionId = rich ? 'child-rich' : 'child-text';
+    state.params = { sessionId, deviceId: 'device', relPath: 'report.html' };
+    state.sessions = [{ id: sessionId, workingDir: '/repo' }];
+    const draft = 'Compare this with my earlier notes';
+    const original: ComposerDocument = rich
+      ? { version: 1, nodes: [pastedTextComposerNode(draft)] }
+      : textComposerDocument(draft);
+    const textKey = __testing.storageKeyForSession(sessionId);
+    const documentKey = __testing.documentStorageKeyForSession(sessionId);
+    state.disk.set(textKey, draft);
+    if (rich) state.disk.set(documentKey, JSON.stringify(original));
+    await open(false);
+    const page = state.pager.renderItem({ item: state.pager.data[0], index: 0 });
+    act(() => page.props.children.props.htmlBrowserActions.onAddToTask());
+    await flushComposerDraftWrites(sessionId);
+    expect(state.disk.get(textKey)).toBe(draft);
+    expect(await readComposerDraft(sessionId)).toBe(draft);
+    const restored = await readComposerDocumentDraft(sessionId) ?? textComposerDocument(draft);
+    expect(restored).toEqual(original);
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    const { pathname, params } = state.navigate.mock.calls[0]![0];
+    expect(pathname).toBe('/sessions/[sessionId]');
+    expect(params).toEqual({ sessionId, deviceId: 'device', focusComposerRequestKey: expect.any(String) });
+    const target = { accountGeneration: 1, sessionId, deviceId: 'device' };
+    const next = takeFileBrowserPath(params.focusComposerRequestKey, target, restored)!;
+    expect(composerDocumentProjectedText(next)).toBe(`${draft} @report.html `);
+    expect(next.nodes[0]).toMatchObject({ type: rich ? 'pasted-text' : 'text' });
+    expect(next.nodes).toContainEqual(expect.objectContaining({ type: 'mention', kind: 'file', label: 'report.html' }));
+    expect(takeFileBrowserPath(params.focusComposerRequestKey, target, restored)).toBeNull();
+  });
+
+  it('appends a directory only to the latest document at the selected destination', () => {
+    const target = { accountGeneration: 1, sessionId: 'task', deviceId: 'device' };
+    const path = { relPath: 'reports', type: 'dir' } as const;
+    const { focusComposerRequestKey: key } = queueFileBrowserPath(target, path);
+    const latest = textComposerDocument('New notes\n');
+    for (const other of [{ deviceId: 'other' }, { sessionId: 'other' }, { accountGeneration: 2 }]) {
+      expect(takeFileBrowserPath(key, { ...target, ...other }, latest)).toBeNull();
+    }
+    const next = takeFileBrowserPath(key, target, latest)!;
+    expect(composerDocumentProjectedText(next)).toBe('New notes\n@reports/ ');
+    const repeat = queueFileBrowserPath(target, path);
+    expect(takeFileBrowserPath(repeat.focusComposerRequestKey, target, next)).toBeNull();
+  });
   async function focus(focused: boolean) {
     state.focused = focused;
     await open(false);
