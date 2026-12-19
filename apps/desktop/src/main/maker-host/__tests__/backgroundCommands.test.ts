@@ -168,10 +168,10 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
 
   const accepted = createQueuedAcceptedCallbacks();
   let queued: AgentInputQueuedMessage | undefined;
-  let releaseLookup!: () => void;
-  const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve; });
+  const firstEnqueue = Promise.withResolvers<void>();
+  const lookupGate = Promise.withResolvers<void>();
   const getSessionMeta = vi.fn(async () => {
-    if (timing === 'during retry lookup' && getSessionMeta.mock.calls.length > 1) await lookupGate;
+    if (timing === 'during retry lookup' && getSessionMeta.mock.calls.length > 1) await lookupGate.promise;
     return {};
   });
   const enqueue = vi.fn(async (request: Parameters<Parameters<typeof createSchedulerQueueBridge>[0]['enqueue']>[0]) => {
@@ -195,27 +195,35 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
   });
   const capture = vi.fn(async (request: BackgroundCommandReportRequest) => {
     await bridge.enqueuePrompt(request);
+    firstEnqueue.resolve();
     throw new Error('snapshot temporarily unavailable');
   });
-  const service = buildService(capture, logDir, { reportRetryDelayMs: 500, reportRetryMaxDelayMs: 500 });
+  const retryMs = 500;
+  const service = buildService(capture, logDir, { reportRetryDelayMs: retryMs, reportRetryMaxDelayMs: retryMs });
   try {
-    await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([{ runId, state: 'failed' }]));
-    if (timing === 'during retry lookup') await vi.waitFor(() => expect(getSessionMeta).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await firstEnqueue.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.getStatusSnapshot().pendingReports).toMatchObject([{ runId, state: 'failed' }]);
+    if (timing === 'during retry lookup') {
+      await vi.advanceTimersByTimeAsync(retryMs);
+      expect(getSessionMeta).toHaveBeenCalledTimes(2);
+    }
     expect(queued).toBeDefined();
     const original = queued!;
     await accepted.run(sessionId, original);
     await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent, delivery: 'turn' } },
       { kind: 'session-dispatch', source: 'test', dispatched: true });
     queued = undefined;
-    releaseLookup();
+    lookupGate.resolve();
+    await vi.advanceTimersByTimeAsync(retryMs + 1);
     await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow());
-    // real-wait: observe one full retry interval after durable dispatch.
-    await new Promise(resolve => setTimeout(resolve, 650));
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledTimes(timing === 'before retry' ? 1 : 2);
     expect(service.getStatusSnapshot().pendingReports).toEqual([]);
   } finally {
-    releaseLookup();
+    lookupGate.resolve();
+    vi.useRealTimers();
     await service.dispose();
   }
 });

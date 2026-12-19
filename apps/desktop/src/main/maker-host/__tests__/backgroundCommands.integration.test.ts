@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, readFileSync } from 'node:fs';
 import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -56,6 +56,16 @@ const longRunningCommand = `${JSON.stringify(process.execPath)} -e "console.log(
 async function waitForChildReady(result: Awaited<ReturnType<ReturnType<typeof buildService>['start']>>) {
   if (!result.ok) throw new Error('start should succeed');
   await vi.waitFor(async () => expect(await readFile(result.logPath, 'utf8')).toContain('child-ready'), { timeout: 5_000 });
+}
+
+function readSettledReport(metaPath: string) {
+  const receipt = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+    state: string;
+    report: { text: string; persistedContent: string };
+  };
+  expect(receipt.state).toBe('settled');
+  expect(receipt.report).toMatchObject({ text: expect.any(String), persistedContent: expect.any(String) });
+  return receipt.report;
 }
 
 function firstReport(capture: ReturnType<typeof vi.fn>) {
@@ -141,16 +151,14 @@ it('dispose 停投递心跳：已受理未落盘的报告不再续写 mtime（�
   const metaName = dirEntries.find((name) => name.startsWith('bg-') && name.endsWith('.meta.json'));
   expect(metaName).toBeDefined();
   const metaFile = path.join(logDir, metaName!);
-  const metaBefore = JSON.parse(await readFile(metaFile, 'utf8')) as { report?: unknown };
-  expect(metaBefore.report).toBeDefined();
+  const reportBefore = readSettledReport(metaFile);
   const before = (await stat(metaFile)).mtimeMs;
   await service.dispose();
   // real-wait: 「心跳不再前进」是负向观察，心跳周期 2s，等过一个周期再比 mtime。
   await new Promise((resolve) => setTimeout(resolve, 2_600));
   const after = (await stat(metaFile)).mtimeMs;
   expect(Math.abs(after - before)).toBeLessThan(100);
-  const kept = JSON.parse(await readFile(metaFile, 'utf8')) as { report?: unknown };
-  expect(kept.report).toEqual(metaBefore.report);
+  expect(readSettledReport(metaFile)).toEqual(reportBefore);
 });
 
 it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启动对账（报告不随进程死亡丢失）', async () => {
@@ -175,7 +183,7 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   // real-wait: 断言 meta 未被删除是负向观察，需等杀树引发的 exit 回调走完。
   await new Promise((resolve) => setTimeout(resolve, 400));
   await expect(access(metaPath)).resolves.toBeUndefined();
-  const stored = JSON.parse(await readFile(metaPath, 'utf8')) as { report: { text: string; persistedContent: string } };
+  const stored = readSettledReport(metaPath);
   accepting = true;
   const capture2 = vi.fn();
   const revived = buildService(capture2, logDir);
@@ -184,8 +192,8 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  expect(report.persistedContent).toBe(stored.report.persistedContent);
-  expect(report.text).toBe(stored.report.text);
+  expect(report.persistedContent).toBe(stored.persistedContent);
+  expect(report.text).toBe(stored.text);
   expect(report.text).toContain('宿主请求终止');
   expect(report.text).toMatch(/完整日志：|日志快照|暂时无法读取日志/);
   expect(report.text).not.toContain('观察中断');
@@ -213,11 +221,10 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     await writeFile(path.join(logDir, 'finish'), '');
     const metaPath = `${started.logPath}.meta.json`;
-    await vi.waitFor(async () => {
-      const meta = JSON.parse(await readFile(metaPath, 'utf8'));
-      expect(meta.state).toBe('settled');
-      expect(meta.report.text).toContain('exit 7');
-      expect(meta.report.text).toContain('observed-tail');
+    await vi.waitFor(() => {
+      const report = readSettledReport(metaPath);
+      expect(report.text).toContain('exit 7');
+      expect(report.text).toContain('observed-tail');
     }, { timeout: 10_000 });
     expect(capture).toHaveBeenCalledTimes(1);
     rejectHandoff(new Error('queue unavailable'));
@@ -247,6 +254,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     return { clientId: 'c1' };
   });
   const service = buildService(capture, logDir, {
+    startGraceMs: 0,
     reportRetryDelayMs: 800,
     reportRetryMaxDelayMs: 800,
   });
@@ -256,24 +264,15 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
+  expect(started.completed).toBeUndefined();
   const metaPath = `${started.logPath}.meta.json`;
-  await vi.waitFor(
-    async () => {
-      const raw = await readFile(metaPath, 'utf8');
-      expect(raw).toContain('"settled"');
-    },
-    { timeout: 10_000 },
-  );
-  const settled = JSON.parse(await readFile(metaPath, 'utf8')) as {
-    state?: string;
-    report?: { text?: string; persistedContent?: string };
-  };
-  expect(settled.state).toBe('settled');
-  expect(settled.report?.text).toContain('exit 7');
-  expect(settled.report?.text).toContain('ledger-tail-line');
-  const pendingRelease = settled.report?.text?.includes('资源状态：进程树终止未确认');
-  expect(settled.report?.persistedContent).toContain(pendingRelease ? '后台命令根进程已退出' : '后台命令完成');
-  expect(settled.report?.text).toContain(pendingRelease ? '日志快照' : '完整日志');
+  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  const settled = readSettledReport(metaPath);
+  expect(settled.text).toContain('exit 7');
+  expect(settled.text).toContain('ledger-tail-line');
+  const pendingRelease = settled.text.includes('资源状态：进程树终止未确认');
+  expect(settled.persistedContent).toContain(pendingRelease ? '后台命令根进程已退出' : '后台命令完成');
+  expect(settled.text).toContain(pendingRelease ? '日志快照' : '完整日志');
   releaseFirstAttempt?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
   await service.dispose();
@@ -332,10 +331,7 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   expect(started.completed).toBeUndefined();
   const metaPath = `${started.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-  await vi.waitFor(async () => {
-    const raw = await readFile(metaPath, 'utf8');
-    expect(raw).toContain('"settled"');
-  }, { timeout: 10_000 });
+  readSettledReport(metaPath);
   expect(lastRequest?.onSnapshotPersisted).toBeTypeOf('function');
   lastRequest?.onSnapshotPersisted?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
@@ -380,10 +376,7 @@ it('会话不可逆接受也算持久交接：空闲会话当场派发的补投�
   const metaPath = `${started.logPath}.meta.json`;
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(last?.onAcceptedCommit).toBeTypeOf('function');
-  await vi.waitFor(
-    async () => expect(JSON.parse(await readFile(metaPath, 'utf8')).state).toBe('settled'),
-    { timeout: 10_000 },
-  );
+  readSettledReport(metaPath);
   last?.onAcceptedCommit?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await service.dispose();
@@ -829,12 +822,12 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('termination unconfirmed'), { runId: started.runId });
     expect(service.runningCount()).toBe(0);
     expect(capture).not.toHaveBeenCalled();
-    expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'settled' });
+    readSettledReport(`${started.logPath}.meta.json`);
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
     await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
       { runId: started.runId, state: 'discarded' },
     ]), { timeout: 15_000 });
-    const report = JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report;
+    const report = readSettledReport(`${started.logPath}.meta.json`);
     expect(report.text).toContain('宿主请求终止');
     expect(report.persistedContent).toContain('释放未确认');
     await service.whenReleased();
