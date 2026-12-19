@@ -58,32 +58,46 @@ export function createHostPluginUiReplay<TSender extends object>(deps: {
   invoke(args: readonly unknown[], document: InterestDocument): Promise<unknown>;
   send(sender: TSender, payload: { epoch: string; updates: unknown[] }): void;
 }) {
-  type Interest = { document: InterestDocument; args: readonly unknown[]; epoch: string; owner: HostIpcOwnerStamp };
+  type Interest = { document: InterestDocument; args: readonly unknown[]; epoch: string; owner: HostIpcOwnerStamp; order: number };
   const latest = new Map<TSender, Interest>();
+  let issued = 0;
+  let connection = 0;
   const current = (sender: TSender, interest: Interest) => {
     const owner = deps.readOwner();
     const document = deps.currentDocument(sender);
     return latest.get(sender) === interest && !interest.document.signal.aborted && document?.signal === interest.document.signal && !!owner?.dataOwnerId && matchesHostIpcOwnerStamp(interest.owner, owner);
   };
+  const forget = (sender: TSender, interest: Interest) => { if (latest.get(sender) === interest) latest.delete(sender); };
+  const replay = (sender: TSender, interest: Interest) => {
+    const stream = connection;
+    void deps.invoke(interest.args, interest.document).then(result => {
+      const updates = (result as { updates?: unknown } | null)?.updates;
+      if (stream === connection && current(sender, interest) && Array.isArray(updates)) deps.send(sender, { epoch: interest.epoch, updates });
+    }, () => undefined);
+  };
   return {
-    forward(sender: TSender, args: readonly unknown[], invoke: () => Promise<unknown>) {
-      const epoch = (args[0] as { epoch?: unknown } | null)?.epoch;
+    async forward(sender: TSender, args: readonly unknown[], document: InterestDocument, dispatch: () => Promise<unknown>) {
+      const order = ++issued;
+      const stream = connection;
       const owner = deps.readOwner();
-      const document = deps.currentDocument(sender);
-      if (typeof epoch === 'string' && owner?.dataOwnerId && document && !document.signal.aborted) {
-        const interest: Interest = { document, args, epoch, owner: { ...owner } };
-        latest.set(sender, interest);
-        document.signal.addEventListener('abort', () => { if (latest.get(sender) === interest) latest.delete(sender); }, { once: true });
-      }
-      return invoke();
+      const accepted = owner?.dataOwnerId ? { ...owner } : null;
+      const result = await dispatch();
+      const epoch = (args[0] as { epoch?: unknown } | null)?.epoch;
+      const previous = latest.get(sender);
+      const now = deps.readOwner();
+      if (typeof epoch !== 'string' || !accepted || !now?.dataOwnerId || !matchesHostIpcOwnerStamp(accepted, now)
+        || document.signal.aborted || (previous && previous.order > order)) return result;
+      const interest: Interest = { document, args, epoch, owner: accepted, order };
+      latest.set(sender, interest);
+      document.signal.addEventListener('abort', () => forget(sender, interest), { once: true });
+      if (stream !== connection) replay(sender, interest);
+      return result;
     },
     reconnected() {
+      connection += 1;
       for (const [sender, interest] of [...latest]) {
-        if (!current(sender, interest)) { if (latest.get(sender) === interest) latest.delete(sender); continue; }
-        void deps.invoke(interest.args, interest.document).then(result => {
-          const updates = (result as { updates?: unknown } | null)?.updates;
-          if (current(sender, interest) && Array.isArray(updates)) deps.send(sender, { epoch: interest.epoch, updates });
-        }, () => undefined);
+        if (current(sender, interest)) replay(sender, interest);
+        else forget(sender, interest);
       }
     },
   };

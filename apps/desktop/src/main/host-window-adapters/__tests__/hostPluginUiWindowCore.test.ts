@@ -15,7 +15,12 @@ function fakeSender() {
   };
 }
 
-function register(alias = HOST_PLUGIN_UI_ALIAS as Parameters<typeof registerHostIpcProxies>[0]['aliases'] extends readonly (infer A)[] | undefined ? A : never) {
+type Registration = Parameters<typeof registerHostIpcProxies>[0];
+type Alias = NonNullable<Registration['aliases']>[number];
+function register(alias: Alias = HOST_PLUGIN_UI_ALIAS, options: {
+  track?: Registration['trackWebContents'];
+  captureWindow?: (document: { id: string }) => void;
+} = {}) {
   const entry = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST)!;
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = {
@@ -26,7 +31,7 @@ function register(alias = HOST_PLUGIN_UI_ALIAS as Parameters<typeof registerHost
   const invoke = vi.fn(async (_entry: unknown, _args: readonly unknown[], _document: { id: string; signal: AbortSignal }) => ({ updates: [] }));
   const captured: Array<{ id: string }> = [];
   const routed = registerHostIpcProxies({
-    ipcMain, entries: [entry], aliases: [alias],
+    ipcMain, entries: [entry], aliases: [alias], trackWebContents: options.track,
     admit: {
       'trusted-app-renderer': event => { if (!trusted.has(event.sender)) throw new Error('[PERMISSION_DENIED] untrusted renderer'); },
       'trusted-main-shell-renderer': () => {},
@@ -34,7 +39,7 @@ function register(alias = HOST_PLUGIN_UI_ALIAS as Parameters<typeof registerHost
     },
     proxy: {
       invoke: invoke as never, captureEvent: () => async () => {}, invalidate() {},
-      captureWindow: (_event, document) => { captured.push({ id: document.id }); },
+      captureWindow: (_event, document) => { options.captureWindow?.(document); captured.push({ id: document.id }); },
     },
   });
   claimProxiedChannels(ipcMain, () => {}, routed);
@@ -72,14 +77,15 @@ describe('client-mode plugin UI interest alias', () => {
     expect(r.invoke.mock.calls[2]![2].id).not.toBe(document.id);
   });
 
-  it('lets the alias observe the mapped interest of the calling window before it reaches the Host', async () => {
+  it('lets the alias observe the mapped interest and document of an admitted window only', async () => {
     const seen: unknown[] = [];
-    const r = register({ ...HOST_PLUGIN_UI_ALIAS, forward: async (sender, args, dispatch) => { seen.push([sender, args]); return dispatch(); } });
+    const r = register({ ...HOST_PLUGIN_UI_ALIAS, forward: async (sender, args, document, dispatch) => { seen.push([sender, args, document.id]); return dispatch(); } });
     const sender = fakeSender();
     r.trusted.add(sender);
     await r.call(sender, MCP_APPS_INVOKE, null, { op: 'native-interest', epoch: '7', entries: [] });
-    expect(seen).toEqual([[sender, [{ epoch: '7', entries: [] }]]]);
     expect(r.invoke).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([[sender, [{ epoch: '7', entries: [] }], r.invoke.mock.calls[0]![2].id]]);
+    await expect(r.call(fakeSender(), MCP_APPS_INVOKE, null, { op: 'native-interest', epoch: '8', entries: [] })).rejects.toThrow(/PERMISSION_DENIED/);
     await expect(r.call(sender, MCP_APPS_INVOKE, null, { op: 'plugin-action' })).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
     expect(seen).toHaveLength(1);
   });
@@ -171,9 +177,9 @@ describe('createHostPluginUiReplay', () => {
     const f = replay();
     const a = f.window();
     const b = f.window();
-    await f.r.forward(a.sender, [{ epoch: '1', entries: ['a1'] }], async () => ({ updates: [] }));
-    await f.r.forward(a.sender, [{ epoch: '2', entries: ['a2'] }], async () => ({ updates: [] }));
-    await f.r.forward(b.sender, [{ epoch: '5', entries: ['b'] }], async () => ({ updates: [] }));
+    await f.r.forward(a.sender, [{ epoch: '1', entries: ['a1'] }], a.document, async () => ({ updates: [] }));
+    await f.r.forward(a.sender, [{ epoch: '2', entries: ['a2'] }], a.document, async () => ({ updates: [] }));
+    await f.r.forward(b.sender, [{ epoch: '5', entries: ['b'] }], b.document, async () => ({ updates: [] }));
     f.r.reconnected();
     await flush();
     expect(f.invoke.mock.calls.map(([args, document]) => [args, document.id])).toEqual([
@@ -190,9 +196,9 @@ describe('createHostPluginUiReplay', () => {
     const a = f.window();
     const b = f.window();
     const c = f.window();
-    await f.r.forward(a.sender, [{ epoch: '1', entries: [] }], async () => ({ updates: [] }));
-    await f.r.forward(b.sender, [{ epoch: '1', entries: [] }], async () => ({ updates: [] }));
-    await f.r.forward(c.sender, [{ epoch: '1', entries: [] }], async () => ({ updates: [] }));
+    await f.r.forward(a.sender, [{ epoch: '1', entries: [] }], a.document, async () => ({ updates: [] }));
+    await f.r.forward(b.sender, [{ epoch: '1', entries: [] }], b.document, async () => ({ updates: [] }));
+    await f.r.forward(c.sender, [{ epoch: '1', entries: [] }], c.document, async () => ({ updates: [] }));
     a.abort.abort();
     f.state.documents.set(b.sender, { id: 'doc-reloaded', signal: new AbortController().signal });
     f.invoke.mockRejectedValueOnce(new Error('PRECONDITION_FAILED'));
@@ -204,5 +210,125 @@ describe('createHostPluginUiReplay', () => {
     f.r.reconnected();
     await flush();
     expect(f.invoke).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('client-mode plugin UI replay admission order', () => {
+  type Interest = { epoch: string; entries: string[] };
+  function wired() {
+    const state = { owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 } as { dataOwnerId: string; ownerGeneration: number } | null, unproven: false };
+    let track!: (sender: never) => { id: string; signal: AbortSignal };
+    const replayed = vi.fn(async (args: readonly unknown[], _document: { id: string; signal: AbortSignal }) =>
+      ({ updates: [{ key: 'k', revision: 1, state: { title: (args[0] as Interest).epoch } }] }));
+    const sent: Array<{ sender: object; payload: { epoch: string } }> = [];
+    const replay = createHostPluginUiReplay<object>({
+      readOwner: () => state.owner, currentDocument: sender => track(sender as never), invoke: replayed,
+      send: (sender, payload) => { sent.push({ sender, payload }); },
+    });
+    const r = register({ ...HOST_PLUGIN_UI_ALIAS, forward: replay.forward }, {
+      track: fn => { track = fn as never; },
+      captureWindow: () => { if (state.unproven) throw new Error('[PERMISSION_DENIED] window not proven'); },
+    });
+    const trustedWindow = () => { const sender = fakeSender(); r.trusted.add(sender); return sender; };
+    const subscribe = (sender: object, epoch: string, entries: string[]) =>
+      r.call(sender, MCP_APPS_INVOKE, null, { op: 'native-interest', epoch, entries });
+    const replays = () => replayed.mock.calls.map(([args, document]) => [(args[0] as Interest).epoch, (args[0] as Interest).entries, document.id]);
+    return { ...r, state, replay, replayed, replays, sent, track: (sender: object) => track(sender as never), trustedWindow, subscribe };
+  }
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+  const held = () => {
+    const gate = Promise.withResolvers<{ updates: never[] }>();
+    return { gate, run: async () => gate.promise };
+  };
+
+  it('a refused, stale, unproven or unauthorised request never replaces the accepted subscription or becomes valid on reconnect', async () => {
+    const f = wired();
+    const a = f.trustedWindow();
+    await f.subscribe(a, '2', ['accepted']);
+    const doc = f.track(a).id;
+    f.invoke.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] MCP_APP_STALE_INTEREST'));
+    await expect(f.subscribe(a, '1', ['stale'])).rejects.toThrow(/STALE/);
+    f.invoke.mockRejectedValueOnce(new Error('[PERMISSION_DENIED] PLUGIN_PAGE_UNAVAILABLE'));
+    await expect(f.subscribe(a, '3', ['refused'])).rejects.toThrow(/PERMISSION_DENIED/);
+    f.state.unproven = true;
+    await expect(f.subscribe(a, '4', ['unproven'])).rejects.toThrow(/PERMISSION_DENIED/);
+    f.state.unproven = false;
+    const forged = fakeSender();
+    await expect(f.subscribe(forged, '1', ['forged'])).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(f.call(a, MCP_APPS_INVOKE, null, { op: 'plugin-action', epoch: '9', entries: ['action'] })).rejects.toThrow(/UNSUPPORTED/);
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays()).toEqual([['2', ['accepted'], doc]]);
+    expect(f.sent).toEqual([{ sender: a, payload: { epoch: '2', updates: [{ key: 'k', revision: 1, state: { title: '2' } }] } }]);
+
+    await f.subscribe(a, '5', []);
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays().at(-1)).toEqual(['5', [], doc]);
+  });
+
+  it('records an interest only after the Host accepted it and never lets an older late reply overwrite a newer one', async () => {
+    const f = wired();
+    const a = f.trustedWindow();
+    const older = held();
+    f.invoke.mockImplementationOnce(older.run);
+    const pending = f.subscribe(a, '2', ['older']);
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays()).toEqual([]);
+    await f.subscribe(a, '3', ['newer']);
+    older.gate.resolve({ updates: [] });
+    await pending;
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays().map(([epoch]) => epoch)).toEqual(['3']);
+  });
+
+  it('replays an interest the Host accepted only after a reconnect onto the newest stream', async () => {
+    const f = wired();
+    const a = f.trustedWindow();
+    await f.subscribe(a, '1', ['first']);
+    const slow = held();
+    f.invoke.mockImplementationOnce(slow.run);
+    const pending = f.subscribe(a, '2', ['second']);
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays().map(([epoch]) => epoch)).toEqual(['1']);
+    slow.gate.resolve({ updates: [] });
+    await pending;
+    await flush();
+    expect(f.replays().map(([epoch]) => epoch)).toEqual(['1', '2']);
+  });
+
+  it('delivers only the replay of the newest stream when an older replay answers late', async () => {
+    const f = wired();
+    const a = f.trustedWindow();
+    await f.subscribe(a, '1', ['only']);
+    const late = Promise.withResolvers<{ updates: unknown[] }>();
+    f.replayed.mockImplementationOnce(async () => late.promise as never);
+    f.replay.reconnected();
+    f.replay.reconnected();
+    await flush();
+    late.resolve({ updates: [{ key: 'k', revision: 0, state: { title: 'late' } }] });
+    await flush();
+    expect(f.replays().map(([epoch]) => epoch)).toEqual(['1', '1']);
+    expect(f.sent.map(item => item.payload)).toEqual([{ epoch: '1', updates: [{ key: 'k', revision: 1, state: { title: '1' } }] }]);
+  });
+
+  it('drops the record on navigation and on an account switch before the next stream', async () => {
+    const f = wired();
+    const a = f.trustedWindow();
+    const b = f.trustedWindow();
+    await f.subscribe(a, '1', ['a']);
+    await f.subscribe(b, '1', ['b']);
+    a.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    a.emit('did-navigate');
+    f.replay.reconnected();
+    await flush();
+    expect(f.replays().map(([, entries]) => entries)).toEqual([['b']]);
+    f.state.owner = { dataOwnerId: 'owner-a', ownerGeneration: 2 };
+    f.replay.reconnected();
+    await flush();
+    expect(f.replayed).toHaveBeenCalledTimes(1);
   });
 });
