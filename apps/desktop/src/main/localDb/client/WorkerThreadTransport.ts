@@ -60,6 +60,7 @@ interface QueuedRpc {
   background: boolean;
 }
 
+const DB_WORKER_NAME = 'cindy-db';
 const SLEEP_DETECTION_SLACK_MS = 5_000;
 const RPC_SLOW_DEBUG_MS = 250;
 const RPC_SLOW_WARN_MS = 1_000;
@@ -538,11 +539,13 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
-    const tx = item.req.args as { name?: string; args?: { manualAcp?: unknown; requireHistoryWriter?: boolean } } | undefined;
+    const tx = item.req.args as { name?: string; args?: { caller?: unknown; manualAcp?: unknown; requireHistoryWriter?: boolean } } | undefined;
     const transaction = tx?.name;
     const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
       transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'bots.deleteProfile' ||
       transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
+      (transaction === 'bots.createThreadLane' && tx?.args?.caller !== undefined) ||
       (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
     const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
@@ -650,12 +653,12 @@ export class WorkerThreadTransport implements DbTransport {
     const { onCorruption: _onCorruption, ...options } = this.opts;
     const workerData = { ...options, corruptionFlag: this.corruptionFlag };
     if (this.opts.workerScriptPath) {
-      return new Worker(this.resolveWorkerScriptPath(), { workerData });
+      return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
     }
     if (this.shouldUseInlineWorker()) {
-      return new Worker(getInlineDbWorkerCode(), { eval: true, workerData });
+      return new Worker(getInlineDbWorkerCode(), { name: DB_WORKER_NAME, eval: true, workerData });
     }
-    return new Worker(this.resolveWorkerScriptPath(), { workerData });
+    return new Worker(this.resolveWorkerScriptPath(), { name: DB_WORKER_NAME, workerData });
   }
 
   private shouldUseInlineWorker(): boolean {

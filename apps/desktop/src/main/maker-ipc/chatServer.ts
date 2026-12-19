@@ -94,7 +94,7 @@ import type { CompanionCloudSyncSetting } from '../../shared/companionCloudSync.
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame } from '@cindy/maker-shared/chat-read-receipts';
-import { readAllRoomMessages } from '../companion-cloud/room.js';
+import { readTranscriptPage } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { readGroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type RoomExecution, type ServerPlan } from './chatExecutionCore.js';
@@ -345,18 +345,78 @@ function createChatServer(
   };
   let actors: Actor[] = [];
   let selfId = '';
+  const DESKTOP_IDLE_ROOM_MESSAGES = 4_000;
+  const DESKTOP_CHAT_HISTORY_MAX_PAGES = 20;
+  const CHAT_CACHE_PRUNE_INITIAL_DELAY_MS = 60_000;
+  const CHAT_CACHE_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  const CHAT_CACHE_PRUNE_RETRY_BACKOFF_MS = 5 * 60 * 1000;
   const histories = new Map<string, ChatHistory>();
-  const transcriptViews = new Map<string, { generation: string; cursor: string; messages: Awaited<ReturnType<typeof readAllRoomMessages>> }>();
+  let chatCachePruneTimer: ReturnType<typeof setTimeout> | undefined;
+  let chatCachePruneInFlight = false;
+  let lastChatCachePruneAt = 0;
+  let chatCachePruneRetryAfter = 0;
   function history(reader = selfId): ChatHistory | undefined {
     if (!selfId || !deps.chatHistoryStore) return undefined;
     let value = histories.get(reader);
     if (!value) {
-      value = createChatHistory({ api: route => api(route, 'GET', undefined, reader === selfId ? undefined : reader),
-        store: deps.chatHistoryStore(config.baseUrl, selfId, reader, cacheCurrent), current, newGeneration: randomUUID, readerId: reader, coalesceWrites: true });
+      value = createChatHistory({
+        api: route => api(route, 'GET', undefined, reader === selfId ? undefined : reader),
+        store: deps.chatHistoryStore(config.baseUrl, selfId, reader, cacheCurrent),
+        current,
+        newGeneration: randomUUID,
+        readerId: reader,
+        coalesceWrites: true,
+        maxIdleMessages: DESKTOP_IDLE_ROOM_MESSAGES,
+        maxPages: DESKTOP_CHAT_HISTORY_MAX_PAGES,
+      });
       if (connected) value.reconnect();
       histories.set(reader, value);
     }
     return value;
+  }
+  function scheduleChatCachePrune(): void {
+    if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneTimer || chatCachePruneInFlight) return;
+    const now = Date.now();
+    if (now < chatCachePruneRetryAfter) return;
+    if (lastChatCachePruneAt > 0 && now - lastChatCachePruneAt < CHAT_CACHE_PRUNE_INTERVAL_MS) return;
+    chatCachePruneTimer = setTimeout(() => {
+      chatCachePruneTimer = undefined;
+      if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneInFlight) return;
+      chatCachePruneInFlight = true;
+      const activeReaderIds = [
+        selfId,
+        ...(assistantActorId ? [assistantActorId] : []),
+        ...actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => a.id),
+        ...histories.keys(),
+      ];
+      const protectedRooms: Array<{ readerActorId: string; roomId: string }> = [];
+      for (const [reader, cached] of histories) {
+        for (const roomId of cached.cachedRooms()) {
+          protectedRooms.push({ readerActorId: reader, roomId });
+        }
+      }
+      for (const roomId of rooms.keys()) {
+        protectedRooms.push({ readerActorId: selfId, roomId });
+      }
+      void deps.pruneChatHistoryCache({
+        endpoint: config.baseUrl,
+        humanActorId: selfId,
+        activeReaderIds,
+        protectedRooms,
+        current: cacheCurrent,
+      }).then(
+        outcome => {
+          if (outcome.completed && current()) lastChatCachePruneAt = Date.now();
+        },
+        error => {
+          chatCachePruneRetryAfter = Date.now() + CHAT_CACHE_PRUNE_RETRY_BACKOFF_MS;
+          deps.log?.warn('Chat cache prune postponed', chatErrorDiagnostic(error));
+        },
+      ).finally(() => {
+        chatCachePruneInFlight = false;
+      });
+    }, CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
+    chatCachePruneTimer.unref?.();
   }
   function writableHistory(roomId: string, reader = selfId): ChatHistory | undefined {
     return canWriteRoom(roomId) ? history(reader) : undefined;
@@ -1416,6 +1476,7 @@ function createChatServer(
       }
       profileFailures = failures;
       registrationFailures = 0; registrationRetryAt = 0;
+      scheduleChatCachePrune();
       const key = JSON.stringify([selfId, assistantActorId, actors.map(a => [a.id, a.kind, a.externalId, a.name, a.avatar ?? null]),
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
       if (key !== registryKey) {
@@ -1492,25 +1553,15 @@ function createChatServer(
     };
     companion ??= startCompanionCloud({ api: companionApi(), backgroundMirror: { api: companionApi(backgroundGate), check: backgroundGate.check }, backgroundIdentity: { api: companionApi(workGate), isDeferred: error => error instanceof WorkRequestDeferred },
       host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current: ownerCurrent, log: deps.log,
-      transcript: deps.chatHistoryStore ? async (roomId, actorId, refresh) => {
+      transcriptPage: deps.chatHistoryStore ? async (roomId, actorId, before, refresh) => {
         const cache = history()!;
-        const key = `${actorId}:${roomId}`;
         if (refresh) cache.invalidate(roomId);
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const snapshot = await cache.snapshot(roomId);
-          const previous = transcriptViews.get(key);
-          if (previous?.generation === snapshot.cacheGeneration && previous.cursor === snapshot.cursor) return previous.messages;
-          const messages = await readAllRoomMessages(async <T>(route: string): Promise<T> => {
-            const query = new URL(`https://chat.invalid${route}`).searchParams;
-            return await cache.page(roomId, query) as T;
-          }, roomId, actorId);
-          if (cache.generation(roomId) === snapshot.cacheGeneration) {
-            transcriptViews.set(key, { generation: snapshot.cacheGeneration, cursor: snapshot.cursor, messages });
-            return messages;
-          }
-        }
-        throw new Error('CHAT_HISTORY_CHANGED');
+        return readTranscriptPage(async <T>(route: string): Promise<T> => {
+          const query = new URL(`https://chat.invalid${route}`).searchParams;
+          return await cache.page(roomId, query) as T;
+        }, roomId, actorId, before);
       } : undefined,
+      invalidateTranscript: deps.chatHistoryStore ? (roomId) => { history()?.invalidate(roomId); } : undefined,
       bots: () => actors.filter(a => a.kind === 'bot' && !a.disabled && a.homeDeviceId === self && localBot(a.id)?.status === 'active'
         && !companion?.isShadowed(a.externalId) && !keptLocal(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
       cloudSync: { read: botId => cloudSync.get(botId) ?? { off: false },
@@ -1545,7 +1596,8 @@ function createChatServer(
     }
     if (key !== JSON.stringify(host.homes.persistedShadows())) host.homes.setPersistedShadows(shadows);
     host.homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
-      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup, localOnly: companion.localOnly() }));
+      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup,
+      localPrunedBefore: companion.localPrunedBefore, localOnly: companion.localOnly() }));
   }
   async function syncActorProfiles(botId: string) {
     actorsStale = true;
@@ -3894,7 +3946,9 @@ function createChatServer(
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
       threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear(); edits.dispose();
-      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
+      if (chatCachePruneTimer) clearTimeout(chatCachePruneTimer);
+      chatCachePruneTimer = undefined;
+      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); histories.clear(); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
       attachmentRefreshes.clear();

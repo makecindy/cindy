@@ -124,6 +124,7 @@ try {
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
   const connectionArgs = new Map([
+    ['ghosts:mail-preview', ['e2e-session', 'https://mail.example.test/draft', false]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
     ['local-db:sessions:discard-unused', ['e2e-session']],
@@ -185,8 +186,15 @@ try {
       if (connectionArgs.has(entry.channel)) {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
+        const mailPreview = entry.channel === 'ghosts:mail-preview';
         const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
+        if (mailPreview) {
+          const writeArgs = [args[0], args[1], true];
+          assert.equal(checkHostIpcArgs(entry, writeArgs), null, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PERMISSION_DENIED' }, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, writeArgs, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+        }
         await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
         currentOwner = desktopOwner;
         try {
@@ -237,6 +245,11 @@ try {
       } finally {
         currentOwner = signedOut();
       }
+    } else if (entry.channel === 'analytics:consent-accept' || entry.channel === 'analytics:legal-terms-accept') {
+      const consentArgs = [{ role: 'main', ticket: 'e2e-ticket', proof: 'A'.repeat(86) }];
+      assert.equal(checkHostIpcArgs(entry, consentArgs), null, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, consentArgs), error =>
+        error.code === 'PRECONDITION_FAILED' || error.code === 'PERMISSION_DENIED', entry.channel);
     } else {
       const invokeArgs = entry === providerUpdate ? providerEditArgs
         : entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];

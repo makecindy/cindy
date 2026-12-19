@@ -517,6 +517,19 @@ test('stopping a still-loading logic page rejects its startup waiter', async t =
   assert.equal(runtime.stateOf(f.id), 'off');
 });
 
+test('a logic page refused while maintenance is closing leaves no pending sandbox work behind', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  const sandbox = createHeadlessPluginSandbox({
+    ownerKey: () => 'fixture', isCurrent: () => true, bridgeSource: '', maintenanceClosed: () => true,
+    send: async () => ({ ok: true }), pageHandler: () => () => new Response(),
+  });
+  t.after(() => sandbox.close());
+  const runtime = new GhostRuntime({ adapter: sandbox.adapter, onStateChanged() {} });
+  assert.equal((await runtime.spawn(f.runtime.getGhost(f.id))).ok, false);
+  assert.equal(sandbox.inFlightCount(), 0);
+});
+
 test('plugin runtime closes the browser even when a logic-page binding never settles', { timeout: 5_000 }, async t => {
   const installing = Promise.withResolvers();
   const cleanupBinding = Promise.withResolvers();

@@ -1759,7 +1759,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const foreignPath = payload.workspace.platform === 'win32' ? path.win32 : path.posix;
     const realWorkspace = foreignPath.resolve(payload.workspace.workingDir);
     const virtualByReal = new Map<string, string>();
-    const virtualFor = (raw: string, index: number): string => {
+    const virtualFor = (raw: string): string => {
       const resolved = foreignPath.resolve(raw);
       const key = payload.workspace.platform === 'win32' ? resolved.toLowerCase() : resolved;
       const existing = virtualByReal.get(key);
@@ -1768,12 +1768,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const insideWorkspace = relative === '' || (!relative.startsWith('..') && !foreignPath.isAbsolute(relative));
       const virtual = insideWorkspace
         ? path.join(shadowDir, ...relative.split(/[\\/]+/).filter(Boolean))
-        : path.join(mirrorRoot, 'additional', 'dir-' + index);
+        : path.join(mirrorRoot, 'additional', 'dir-v2-' + createHash('sha256').update(key).digest('hex').slice(0, 24));
       virtualByReal.set(key, virtual);
       return virtual;
     };
     const virtualAll = [...payload.workspace.extraDirs, ...payload.workspace.writableDirs]
-      .map((dir, index) => payload.virtualWorkspace ? virtualFor(dir, index) : dir);
+      .map((dir) => payload.virtualWorkspace ? virtualFor(dir) : dir);
     if (payload.virtualWorkspace) await Promise.all([...new Set(virtualAll)].map((dir) => fsp.mkdir(dir, { recursive: true })));
     const extraCount = payload.workspace.extraDirs.length;
     const pathAliases = [{ from: payload.workspace.workingDir, to: shadowDir }];
@@ -5620,6 +5620,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     },
     runCount(): number {
       return [...runs.values()].filter((run) => run.closedAt === undefined).length;
+    },
+    maintenanceActiveCount(): number {
+      return [...runs.values()].filter((run) => run.closedAt === undefined).length
+        + runDisposals.size
+        + pendingStandbyCompletions.size
+        + sharedImageJobs.activeCount()
+        + remoteDecisionJobs.activeCount();
     },
     dispose(): Promise<void> {
       if (disposal) return disposal;

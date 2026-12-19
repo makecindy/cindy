@@ -2177,6 +2177,57 @@ it('keeps a provider application, approval, transport identity and leave on its 
   expect(state.card.mock.calls.every(([, opts]) => opts.body.audience === 'cindy-agent-net-sharing')).toBe(true);
 });
 
+it('registers the guest route immediately when direct-join sendRequest returns approved without getRequest', async () => {
+  const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId: 'direct-private-provider', invitation: 'R'.repeat(43),
+    networkId: state.api.certificate.networkId, rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const link = buildAgentNetSharingInvitation(receipt, 'https://friend.example.test');
+  const resolved = resolveAgentNetProviderShareLink(link)!;
+  state.http.mockResolvedValueOnce(Response.json({ shareId: receipt.resourceId, providerId: 'claude', providerLabel: 'Remote', deviceName: 'Owner',
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' }, state: 'unused', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }));
+  await resolved.api.preview(resolved.invitation);
+  state.http.mockResolvedValueOnce(Response.json({
+    requestId: 'direct-request', status: 'approved', pairingCode: '0000',
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shareId: receipt.resourceId, memberId: 'direct-member',
+  }));
+  const joined = await providerShareApi.sendRequest(receipt.invitation, 'unit-display-card');
+  expect(joined.status).toBe('approved');
+  const admitted = agentNetSharingRoute('provider-share', receipt.resourceId)!;
+  expect(admitted.memberId).toBe('direct-member');
+  expect(admitted.seed).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  state.http.mockResolvedValueOnce(Response.json({}));
+  await providerShareApi.leave('direct-member');
+  expect(agentNetSharingRoute('provider-share', receipt.resourceId)?.retired).toBe(true);
+});
+
+it('indexes unused link ids from listOwned so revokeLink routes to the private relay', async () => {
+  const linkId = 'd'.repeat(64);
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        shares: [{
+          shareId: 'private-host-share',
+          providerId: 'claude',
+          providerLabel: 'Claude',
+          hostDeviceId: 'self-device',
+          createdAt: '2026-10-01T00:00:00.000Z',
+          requests: [],
+          members: [],
+          links: [{ linkId, createdAt: '2026-10-01T00:00:00.000Z', expiresAt: new Date(Date.now() + 86_400_000).toISOString() }],
+        }],
+      });
+    }
+    if (pathname.endsWith(`/provider-shares/links/${linkId}/revoke`) && init?.method === 'POST') {
+      return Response.json({ linkId, status: 'withdrawn' });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+  const owned = await providerShareApi.listOwned();
+  expect(owned[0]?.links?.map(item => item.linkId)).toEqual([linkId]);
+  await providerShareApi.revokeLink(linkId);
+  expect(state.http.mock.calls.some(([url]) => String(url).endsWith(`/provider-shares/links/${linkId}/revoke`))).toBe(true);
+});
+
 it.each([false, true])('waits for Retry-After in received lists (healthy second origin: %s)', async (partial) => {
   const current = state.api;
   state.api = new AgentNetClient(current.base, current.identity, current.certificate, current.rootPublicKey, undefined, { fetch: state.http });

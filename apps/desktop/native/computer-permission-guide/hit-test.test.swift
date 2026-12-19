@@ -7,6 +7,53 @@ private enum PermissionGuideHitTests {
             checks += 1
             if !condition { failures.append(message); print("FAIL: \(message)") }
         }
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let settled = start.addingTimeInterval(settingsPaneSettleInterval)
+        var target = SettingsTarget()
+        check(target.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: start), "first pane")
+        check(!target.accepts(pid: 1, window: 11, title: "Screen Recording", requested: .screenRecording, at: start), "other window hidden")
+        check(!target.accepts(pid: 2, window: 10, title: nil, requested: .screenRecording, at: start), "other process hidden")
+        check(!target.accepts(pid: 1, window: 10, title: "Accessibility", requested: .screenRecording, at: settled), "other pane hidden")
+        check(target.accepts(pid: 1, window: 10, title: nil, requested: .screenRecording, at: settled), "missing title keeps pane")
+        check(target.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: settled), "return to pane")
+        var navigating = SettingsTarget()
+        check(navigating.accepts(pid: 1, window: 10, title: "General", requested: .screenRecording, at: start), "previous pane accepted before navigation")
+        check(navigating.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: start.addingTimeInterval(1)), "navigation updates bound pane")
+        check(!navigating.accepts(pid: 1, window: 10, title: "General", requested: .screenRecording, at: settled), "leaving navigated pane hidden")
+        check(navigating.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: settled), "returning to navigated pane accepted")
+        let early = start.addingTimeInterval(0.8)
+        let later = settled.addingTimeInterval(2)
+        var recording = SettingsTarget()
+        check(recording.accepts(pid: 1, window: 10, title: "录屏与系统录音", requested: .screenRecording, at: start), "already at recording pane")
+        check(!recording.accepts(pid: 1, window: 10, title: "Bluetooth", requested: .screenRecording, at: early), "quick departure hides the guide")
+        check(recording.accepts(pid: 1, window: 10, title: "录屏与系统录音", requested: .screenRecording, at: later), "quick departure preserves the recording pane")
+        var blank = SettingsTarget()
+        check(blank.accepts(pid: 1, window: 10, title: "", requested: .screenRecording, at: start), "initial blank title allows navigation")
+        check(blank.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: early), "recording after blank title")
+        check(!blank.accepts(pid: 1, window: 10, title: "", requested: .screenRecording, at: early), "blank pane hidden during navigation interval")
+        check(!blank.accepts(pid: 1, window: 10, title: "", requested: .screenRecording, at: later), "blank pane hidden after navigation interval")
+        check(blank.accepts(pid: 1, window: 10, title: "Screen Recording", requested: .screenRecording, at: later), "return from blank pane")
+        var switching = SettingsTarget()
+        for (title, visible) in [("Accessibility", true), ("Privacy & Security", true),
+                                 ("Screen & System Audio Recording", true), ("Battery", false),
+                                 ("Screen & System Audio Recording", true)] {
+            check(switching.accepts(pid: 1, window: 10, title: title, requested: .screenRecording, at: early) == visible,
+                  "recording request navigates through other panes and locks on arrival: \(title)")
+        }
+        let controlPanes: [(String, SettingsTarget.Pane)] = [
+            ("辅助功能", .accessibility), ("System & App Protection Override", .protectionOverride),
+        ]
+        for (title, requested) in controlPanes {
+            var control = SettingsTarget()
+            if requested == .protectionOverride {
+                check(control.accepts(pid: 1, window: 10, title: "Accessibility", requested: requested, at: start),
+                      "override request starts on legacy control pane")
+            }
+            check(control.accepts(pid: 1, window: 10, title: title, requested: requested, at: early), "control pane reached")
+            check(!control.accepts(pid: 1, window: 10, title: "Screen Recording", requested: requested, at: early),
+                  "switching away from the control pane hides the guide")
+            check(control.accepts(pid: 1, window: 10, title: title, requested: requested, at: later), "return to control")
+        }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             for origin in [NSPoint.zero, NSPoint(x: 37, y: 21)] {
                 let controller = PermissionCardController(
@@ -31,6 +78,45 @@ private enum PermissionGuideHitTests {
                     return view.subviews.lazy.compactMap { findRow($0) }.first
                 }
                 guard let row = findRow(card) else { fatalError("Production card has no app row") }
+                check(row.accessibilityLabel() == "CuaDriver", "preserves the computer-use drag label")
+                let remote = PermissionCardController(
+                    appURL: URL(fileURLWithPath: "/state/CindyRemoteDaemon.app"), locale: .zhCN, remoteName: "Cindy 远程桌面"
+                )
+                let remoteCard = remote.view
+                remoteCard.appearance = NSAppearance(named: appearance)
+                remoteCard.frame = cardFrame
+                remote.update(accessibilityGranted: true, screenRecordingGranted: false,
+                              draggedAccessibility: false, draggedScreenRecording: false)
+                remoteCard.layoutSubtreeIfNeeded()
+                guard let drag = findRow(remoteCard) else { fatalError("Missing remote desktop drag row") }
+                func texts(_ view: NSView) -> [String] {
+                    if let label = view as? NSTextField { return [label.stringValue] }
+                    return view.subviews.flatMap(texts)
+                }
+                check(drag.accessibilityLabel() == "Cindy 远程桌面", "remote desktop drag label")
+                check(texts(remoteCard).contains("Cindy 远程桌面") && !texts(remoteCard).contains("CuaDriver"), "remote desktop identity")
+                check(drag.dragEnabled && drag.frame.width == 400, "remote desktop initially draggable")
+                drag.onDragEnded?([])
+                check(drag.dragEnabled && texts(remoteCard).contains(where: { $0.contains("拖入") }), "failed drag can retry")
+                drag.onDragEnded?(.copy)
+                check(drag.dragEnabled && texts(remoteCard).contains(where: { $0.contains("旁的开关") }), "drop still requires consent")
+                for language in [GuideLocale.en, .zhCN] {
+                    for modern in [false, true] {
+                        let control = PermissionCardController(appURL: URL(fileURLWithPath: "/System/Applications/Calculator.app"),
+                            locale: language, remoteName: "Cindy Remote Desktop", protectionOverride: modern)
+                        _ = control.view
+                        control.update(accessibilityGranted: false, screenRecordingGranted: true,
+                                       draggedAccessibility: false, draggedScreenRecording: false)
+                        check(control.requestedPane == (modern ? .protectionOverride : .accessibility), "control target follows desktop version")
+                        let labels = texts(control.view)
+                        check(labels.contains("System & App Protection Override") == modern, "control pane follows desktop version")
+                        check(labels.contains(where: { $0.contains("整机") || $0.contains("entire Mac") }) == modern, "whole Mac control")
+                    }
+                }
+                var closed = false
+                remote.onClose = { closed = true }
+                remoteCard.subviews.compactMap { $0 as? NonactivatingCloseButton }.first?.performClick(nil)
+                check(closed, "can dismiss without granting")
                 check(row.frame.width == 400 && row.frame.height == 64, "real app row layout")
                 for (name, point) in [
                     ("icon", NSPoint(x: 34, y: 32)),
