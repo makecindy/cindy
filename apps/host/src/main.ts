@@ -6433,6 +6433,9 @@ function startDeviceLink(): void {
       });
     }),
     profileDir, worktree, version: layout.version,
+    fileOps: {
+      getRipgrepBinaryPath: () => agentGraph?.getRipgrepBinaryPath() ?? null,
+    },
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
     subscriptionAccounts: {

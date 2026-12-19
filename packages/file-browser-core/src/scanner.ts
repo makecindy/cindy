@@ -436,11 +436,16 @@ export async function readFileChunk(
   }
 }
 
+export interface FileMutationOptions {
+  beforeMutation?: () => void | Promise<void>;
+}
+
 export async function writeFile(
   workdir: string,
   relPath: string,
   content: string,
   expectedResolvedPath?: string,
+  options?: FileMutationOptions,
 ): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
@@ -478,7 +483,11 @@ export async function writeFile(
     await probeHandle.close();
   }
 
-  await publishFileBytes(realAbs, buf, assertTarget);
+  await options?.beforeMutation?.();
+  await publishFileBytes(realAbs, buf, async () => {
+    await assertTarget();
+    await options?.beforeMutation?.();
+  });
   const after = await fs.stat(realAbs);
   return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
 }
@@ -531,11 +540,13 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, beforePublish?
 export async function createFile(
   workdir: string,
   relPath: string,
+  options?: FileMutationOptions,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  await options?.beforeMutation?.();
   const handle = await fs.open(abs, 'wx');
   await handle.close();
   const st = await fs.stat(abs);
@@ -545,11 +556,13 @@ export async function createFile(
 export async function createFolder(
   workdir: string,
   relPath: string,
+  options?: FileMutationOptions,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  await options?.beforeMutation?.();
   await fs.mkdir(abs, { recursive: false });
   const st = await fs.stat(abs);
   return { relPath: sub, type: 'directory', size: 0, mtimeMs: st.mtimeMs };
@@ -559,6 +572,7 @@ export async function renameEntry(
   workdir: string,
   fromRel: string,
   toRel: string,
+  options?: FileMutationOptions,
 ): Promise<FileStat> {
   const fromSub = assertInsideWorkdir(workdir, fromRel);
   const toSub = assertInsideWorkdir(workdir, toRel);
@@ -600,6 +614,7 @@ export async function renameEntry(
       if (code !== 'ENOENT') throw err;
     }
   }
+  await options?.beforeMutation?.();
   await fs.rename(source, absTo);
   return {
     relPath: toSub,
@@ -609,12 +624,17 @@ export async function renameEntry(
   };
 }
 
-export async function deleteEntry(workdir: string, relPath: string): Promise<void> {
+export async function deleteEntry(
+  workdir: string,
+  relPath: string,
+  options?: FileMutationOptions,
+): Promise<void> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
   await assertRealPathInsideWorkdir(workdir, abs);
   const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
+  await options?.beforeMutation?.();
   await fs.rm(entryAbs, { recursive: true, force: true });
 }
 

@@ -159,6 +159,7 @@ import { createSharedTaskContextUsageGuard } from '../../desktop/src/main/maker-
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
+import { registerHostFileOpChannels, type HostDeviceLinkFileOpsPorts } from './device-link-file-ops.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
@@ -424,6 +425,7 @@ export interface HostDeviceLinkPorts {
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
   makerMemory?: RemoteResourceProvider;
+  fileOps?: HostDeviceLinkFileOpsPorts;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -867,27 +869,55 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       });
     }
   }
+  const captureFileOpAccess = (write: boolean): (() => void) => {
+    const source = getDeviceLinkInvokeContext();
+    if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
+      return () => {
+        assertCurrent();
+        if (write) refuseWhileHeld();
+      };
+    }
+    return captureResourceAccess(source.controllerDeviceId, write);
+  };
   registry.register('fs:list-dir', async ([arg]) => {
-    assertCurrent();
+    const checkAccess = captureFileOpAccess(false);
+    checkAccess();
     const obj = requireObject(arg);
     const result = await listDir(requireString(obj.path, 'path'), { canonicalDirectory: obj.canonicalDirectory === true });
-    assertCurrent();
+    checkAccess();
     return result;
   });
   registry.register('fs:stat-path', async ([arg]) => {
-    assertCurrent();
+    const checkAccess = captureFileOpAccess(false);
+    checkAccess();
     const obj = requireObject(arg);
     const result = await statPath(requireString(obj.path, 'path'), obj.canonicalDirectory === true);
-    assertCurrent();
+    checkAccess();
     return result;
   });
   registry.register('fs:mkdir-p', async ([arg]) => {
-    refuseWhileHeld();
-    assertCurrent();
+    const checkWrite = captureFileOpAccess(true);
+    const checkReply = captureFileOpAccess(false);
+    checkWrite();
     const obj = requireObject(arg);
     const result = await mkdirP(requireString(obj.path, 'path'));
-    assertCurrent();
+    checkReply();
     return result;
+  });
+  registerHostFileOpChannels(registry, {
+    ...deps.fileOps,
+    assertCurrent,
+    assertCaller: channel => { remoteResourceContext(channel); },
+    captureAccess: captureFileOpAccess,
+    captureWriteAdmission: () => {
+      const checkAccess = captureFileOpAccess(true);
+      return captureHostTaskWriteAdmission({
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+        assertWritable: () => { assertCurrent(); refuseWhileHeld(); checkAccess(); },
+      });
+    },
   });
   registry.register(MAKER_INVOKE.SESSION_IN_TURN, ([sessionId]) => {
     assertCurrent();

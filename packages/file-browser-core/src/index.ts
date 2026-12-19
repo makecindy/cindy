@@ -22,6 +22,7 @@ export {
   type DirEntry,
   type FileReadResult,
   type FileChunkResult,
+  type FileMutationOptions,
   type FileStat,
   type ListDirOptions,
 } from './scanner.js';
@@ -67,11 +68,14 @@ export {
 export {
   buildWin32SystemBlocklist,
   buildSystemPathBlocklist,
+  buildSystemPathBlocklistWithRealpaths,
+  getSystemPathBlocklistWithRealpaths,
   stripWinNamespace,
   isPathAllowedAgainst,
   buildSensitiveMediaBlocklist,
   getSensitiveMediaBlocklist,
   isDirectoryArchiveAllowed,
   type SystemBlocklistOptions,
+  type SystemPathBlocklistRealpathOptions,
   type SensitiveMediaBlocklistOptions,
 } from './filePathPolicy.js';

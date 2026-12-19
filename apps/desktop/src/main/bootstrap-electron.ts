@@ -198,7 +198,7 @@ import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
 import { parseDesktopQrHandoffId } from '../shared/authIpc';
 import path from 'node:path';
 import fs from 'node:fs';
-import { textFilePreviewResult, TEXT_PREVIEW_LIMIT_MB } from './text-file-preview';
+import { readTextFilePreview, type TextFilePreviewResult } from './text-file-preview';
 import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -536,7 +536,6 @@ import {
   resolveShellOpenPathTarget,
 } from './shellOpenPath';
 import { isCindyPackageFilePath } from '../shared/cindyFile';
-import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
@@ -4695,11 +4694,6 @@ ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } =>
   getQuotaOverviewService().rebuildSoon();
   return { ok: true };
 });
-
-function posixToWin32(p: string): string {
-  if (process.platform !== 'win32' || !p) return p;
-  return posixDrivePathToWin32(p);
-}
 
 async function fetchLightboxImage(url: string) {
   const controller = new AbortController();
@@ -9007,69 +9001,7 @@ const registerIpcHandlers = () => {
     async (
       _event: Electron.IpcMainInvokeEvent,
       params: { filePath: string; allowFileTransfer?: boolean },
-    ): Promise<{
-      success: boolean;
-      error?: string;
-      reason?: 'oversize' | 'not_found' | 'forbidden' | 'read_failed';
-      data?: string;
-      transferRequired?: boolean;
-      size: number;
-      limitMb?: number;
-    }> => {
-      try {
-        const filePath = posixToWin32(params.filePath);
-        const MAX_PREVIEW_MB = TEXT_PREVIEW_LIMIT_MB;
-        const MAX_PREVIEW = MAX_PREVIEW_MB * 1024 * 1024;
-
-        if (!filePath || !path.isAbsolute(filePath)) {
-          return {
-            success: false,
-            error: 'Path must be absolute',
-            reason: 'forbidden',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-        if (!isPathAllowed(filePath)) {
-          return {
-            success: false,
-            error: '不允许访问该路径',
-            reason: 'forbidden',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-
-        let stat: fs.Stats;
-        try {
-          stat = await fs.promises.stat(filePath);
-        } catch {
-          return {
-            success: false,
-            error: 'File not found',
-            reason: 'not_found',
-            size: 0,
-            limitMb: MAX_PREVIEW_MB,
-          };
-        }
-        const size = stat.size;
-
-        if (size > MAX_PREVIEW) {
-          return { success: false, reason: 'oversize', size, limitMb: MAX_PREVIEW_MB };
-        }
-
-        const data = await fs.promises.readFile(filePath);
-        return textFilePreviewResult(data, params.allowFileTransfer === true);
-      } catch (err) {
-        return {
-          success: false,
-          error: err instanceof Error ? err.message : String(err),
-          reason: 'read_failed',
-          size: 0,
-          limitMb: 10,
-        };
-      }
-    },
+    ): Promise<TextFilePreviewResult> => readTextFilePreview(params, { isPathAllowed }),
   );
 
   ipcMain.handle(
