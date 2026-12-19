@@ -25,12 +25,14 @@ export interface CompanionCloudActor {
 }
 
 export interface CompanionCloudSnapshot {
+  readonly __companionCloudStateVersion?: 1 | 2;
   enabled: boolean;
   selfDeviceId: string | null;
   humanActorId: string | null;
   actors: CompanionCloudActor[];
   demotedBotIds: string[];
   localOnly?: CompanionLocalOnly[];
+  disabledRemoteHomes?: Array<{ actorId: string; botId: string; deviceId: string }>;
 }
 
 export interface CompanionLocalOnly {

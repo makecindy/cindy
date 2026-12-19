@@ -66,10 +66,13 @@ describe('registerCompanionHomes', () => {
 });
 
 describe('retired actors', () => {
-  it('drops disabled actors from the snapshot and never registers them', async () => {
+  it('keeps only disabled remote identities apart from the visible cloud roster', async () => {
     const snapshot = companionSnapshot({ enabled: true, selfDeviceId: 'me', humanActorId: 'human', actors: [
-      { ...bot('actor-a', 'a', null), disabled: true }, bot('actor-b', 'b', 'me')] });
+      { ...bot('actor-a', 'a', null), disabled: true }, bot('actor-b', 'b', 'me'),
+      { ...bot('actor-c', 'c', 'other'), disabled: true }, { ...bot('actor-d', 'd', 'me'), disabled: true },
+    ] });
     expect(snapshot.actors.map(actor => actor.externalId)).toEqual(['b']);
+    expect(snapshot.disabledRemoteHomes).toEqual([{ actorId: 'actor-c', botId: 'c', deviceId: 'other' }]);
     const { api, calls } = fakeApi(() => ({}));
     await registerCompanionHomes({ api, selfDeviceId: 'me', actors: [{ ...bot('actor-a', 'a', null), disabled: true }], botIds: ['a'], isDemoted: () => false });
     expect(calls).toEqual([]);

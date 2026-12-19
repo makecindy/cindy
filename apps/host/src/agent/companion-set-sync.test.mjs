@@ -209,12 +209,16 @@ test('switching sync off is saved to the profile database and still holds after 
   assert.equal(f.runtime.canRun(BOT), false);
   assert.equal(f.actor.disabled, true);
   assert.deepEqual(f.patches(), [{ disabled: true, expectedHomeDeviceId: SELF }]);
+  const snapshot = await f.runtime.readCloudState();
+  assert.equal(snapshot.actors.some(actor => actor.externalId === BOT), false);
+  assert.ok(snapshot.localOnly?.some(entry => entry.botId === BOT));
   f.say('private-after-off', Date.now() + 1);
   await f.settle();
   f.runtime.dispose();
   const restarted = startRuntime(t, f, f.actor);
   f.say('private-after-restart', Date.now() + 1);
   await restarted.settle();
+  assert.ok((await restarted.runtime.readCloudState()).localOnly?.some(entry => entry.botId === BOT));
   assert.deepEqual([...f.imported(), ...restarted.imported()], ['before']);
   assert.equal(restarted.runtime.canRun(BOT), false);
 });
@@ -227,6 +231,7 @@ test('switching sync back on records when it resumed and mirrors only what was s
   assert.equal(f.stored().off, false);
   assert.equal(typeof since, 'number');
   assert.equal(f.actor.disabled, false);
+  assert.equal((await f.runtime.readCloudState()).localOnly?.some(entry => entry.botId === BOT) ?? false, false);
   assert.equal(f.runtime.canRun(BOT), true, 'the cloud directory is fresh again when the action returns');
   f.say('shared-after-on', since + 1);
   await f.settle();
