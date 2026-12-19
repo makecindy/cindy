@@ -5582,6 +5582,7 @@
         "manualAdd": "Modell manuell hinzufügen",
         "manualId": "Modell-ID",
         "saveProvider": "Anbieter speichern",
+        "piOnlyHint": "Diese Verbindung ist zunächst nur für Pi verfügbar. Richten Sie nach dem Speichern über „{{edit}}“ Claude Code oder Codex ein.",
         "removeModel": "Modell entfernen"
       },
       "byok": {

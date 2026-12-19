@@ -5659,6 +5659,7 @@
         "manualAdd": "Agregar un modelo manualmente",
         "manualId": "ID del modelo",
         "saveProvider": "Guardar proveedor",
+        "piOnlyHint": "Esta conexión empieza usándose solo con Pi. Después de guardarla, usa «{{edit}}» para configurar Claude Code o Codex.",
         "removeModel": "Quitar modelo"
       },
       "byok": {

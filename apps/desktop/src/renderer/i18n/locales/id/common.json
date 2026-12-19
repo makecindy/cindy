@@ -5568,6 +5568,7 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
+        "piOnlyHint": "Koneksi ini awalnya hanya digunakan oleh Pi. Setelah disimpan, gunakan “{{edit}}” untuk menyiapkan Claude Code atau Codex.",
         "removeModel": "Hapus model"
       },
       "byok": {

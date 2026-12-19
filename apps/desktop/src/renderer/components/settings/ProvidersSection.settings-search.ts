@@ -193,6 +193,7 @@ export const providersSettings = defineSettings({
       'settings.providers.local.title',
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
+      'settings.providers.connection.piOnlyHint',
       'settings.providers.wizard.officialModelPlugins',
       'settings.providers.detail.googleAiPlan.title',
       'settings.providers.detail.googleAiPlan.description',

@@ -2224,6 +2224,12 @@ export function ProviderConnectionDialog({
   const detectionKeyMissing = detectionAuthFailed && !f.apiKey.trim();
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
+  const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
+    selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
+    !draft?.config.runtimes['claude-code'] &&
+    !(detection?.signature === detectionSignature && (detection.pending || detection.preset))
+    ? fieldId('pi-only-hint')
+    : undefined;
   const storedModelFetchSummary = modelFetchSummary[activeTab];
   const activeModelFetchSummary = storedModelFetchSummary?.signature ===
     providerModelFetchRequestSignature(f, authMode) &&
@@ -3267,6 +3273,11 @@ export function ProviderConnectionDialog({
         </div>
 
         <div className="flex shrink-0 flex-wrap justify-end gap-2.5 border-t border-[var(--border-default)] p-4">
+          {piOnlyHintId && (
+            <p id={piOnlyHintId} className="w-full text-12 leading-snug text-[var(--text-secondary)]">
+              {t('settings.providers.connection.piOnlyHint', { edit: t('settings.providers.custom.editAria') })}
+            </p>
+          )}
           <Button
             variant="secondary"
             size="lg"
@@ -3280,6 +3291,8 @@ export function ProviderConnectionDialog({
           </Button>
           <Button
             ref={saveButtonRef}
+            data-settings-search-action="Save the current provider connection and selected models"
+            aria-describedby={piOnlyHintId}
             variant={simpleAdding ? 'cta' : 'primary'}
             size="lg"
             loading={saving}

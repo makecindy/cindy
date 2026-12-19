@@ -2370,6 +2370,7 @@ describe('new-connection identification', () => {
         models: [{ id: 'private-image', name: 'Private image', mode: 'image_generation' }],
       } } },
     }} />);
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.advanced.label' }));
     const images = screen.getByLabelText('settings.providers.custom.fields.openaiImages');
     expect((images as HTMLInputElement).checked).toBe(false);
@@ -2627,6 +2628,34 @@ describe('new-connection identification', () => {
     expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
     expect(customProviderMocks.createCustomProvider.mock.calls[0][0].runtimes.pi.models).toEqual([expect.objectContaining({ id: 'correct-model' })]);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('describes the Pi-only scope on the save button for an unrecognized endpoint', async () => {
+    await openIdentification(preset, 'https://custom.example/v1');
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(hint.id).not.toBe('');
+  });
+  it('shows the Pi scope only after declining a matched preset', async () => {
+    await openIdentification();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.keepCustom' }));
+    expect(screen.getByText('settings.providers.connection.piOnlyHint')).toBeTruthy();
+  });
+  it('does not label an existing connection or a draft with an independent engine as Pi only', async () => {
+    const pi = { baseUrl: 'https://custom.example/v1', models: [{ id: 'chat', name: 'Chat' }] };
+    const initial = { id: 'saved', name: 'Saved', runtimes: { pi } };
+    const edit = render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    edit.unmount();
+    render(<ProviderConnectionDialog onDetected={vi.fn()} onSaved={vi.fn()} onClose={vi.fn()} draft={{
+      preset, agent: 'pi', apiKey: '', config: {
+        ...initial, runtimes: { pi, codex: { ...pi, baseUrl: 'https://other.example/v1' } },
+      },
+    }} />);
+    await act(async () => {});
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
   });
   it('uses the HTML add layout and saves only Pi for the shared custom connection', async () => {
     await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);

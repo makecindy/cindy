@@ -5520,6 +5520,7 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
+        "piOnlyHint": "この接続はまず Pi でのみ使用されます。保存後、「{{edit}}」で Claude Code または Codex を設定できます。",
         "removeModel": "モデルを削除"
       },
       "byok": {
