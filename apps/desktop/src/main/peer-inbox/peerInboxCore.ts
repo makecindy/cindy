@@ -344,17 +344,32 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   async function pump(): Promise<void> {
+    if (disposed) return;
     if (!handlesHere()) {
       capped = new Set();
       return;
     }
     const state = await localState();
-    const now = ports.now();
-    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, now, preferences.scheduleMinutes);
-    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
+    }
+    const scheduleNow = ports.now();
+    const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, scheduleNow, preferences.scheduleMinutes);
+    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
+    }
     const nextCapped = new Set<string>();
     for (const message of messages.filter(item => item.state === 'new').reverse()) {
       if (disposed) return;
+      if (!handlesHere()) {
+        capped = new Set();
+        return;
+      }
       const decision = decidePeerInboxHandling({
         message: {
           id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt: message.requestedAt ?? null,
@@ -365,13 +380,21 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         isContinuation: Boolean(message.replyToId),
         autoRuns: (local ?? state).autoRuns[message.fromId],
         scheduleDue,
-        now,
+        now: ports.now(),
       });
       if (!decision.handle) {
         if (decision.reason === 'cap') nextCapped.add(message.fromId);
         continue;
       }
+      if (decision.counted && nextCapped.has(message.fromId)) {
+        continue;
+      }
       await startHandling(message, decision.counted, decision.continuation).catch(error => ports.warn('handle', error));
+    }
+    if (disposed) return;
+    if (!handlesHere()) {
+      capped = new Set();
+      return;
     }
     capped = nextCapped;
   }
@@ -447,16 +470,27 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       && peerInboxArrivalFor(preferences, message.fromId) === 'scheduled');
   }
 
+  function capReady(now: number): boolean {
+    if (!local || capped.size === 0) return false;
+    for (const actorId of capped) {
+      if (!isPeerInboxCapReached(local.autoRuns[actorId], now, preferences.hourlyCap)) return true;
+    }
+    return false;
+  }
+
   function start(): void {
     cancelTick ??= ports.setTimer(() => {
-      if (loadRetryAt !== null && ports.now() >= loadRetryAt) {
+      if (disposed) return;
+      const now = ports.now();
+      if (loadRetryAt !== null && now >= loadRetryAt) {
         void sync();
         return;
       }
       if (!handlesHere()) return;
       if (Object.values(local?.claims ?? {}).some(claim => claim.settlement)) void sync(loadRetryAt === null);
+      else if (loadRetryAt === null && capReady(now)) void sync();
       else if (loadRetryAt === null && scheduleWaiting()
-        && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
+        && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, now, preferences.scheduleMinutes)) void sync(false);
     }, SCHEDULE_TICK_MS);
     void sync();
   }
