@@ -6707,3 +6707,78 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
 });
+
+test('Harmony direct cloud companion refresh purges retained pre-clear cached rows using createdAt and keeps cursor when >100 post-clear messages do not overlap', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(960), actor = roomUuid(961), self = roomUuid(962);
+  let clearAt = null;
+  let stage = 0;
+  const initialFirstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const initialOlderPage = [
+    roomMessage(100, actor, 100),
+    roomMessage(99, self, 99),
+  ];
+  const overlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(220 - i, i % 2 === 0 ? actor : self, 220 - i));
+  const nonOverlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(500 - i, i % 2 === 0 ? actor : self, 500 - i));
+  const app = await roomFixture('direct-clear-cached-refresh', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      return clearAt === null ? [] : [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 2 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') {
+      if (stage === 0) return initialFirstPage;
+      if (stage === 1) return overlappingRefreshPage;
+      return nonOverlappingRefreshPage;
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return initialOlderPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  await app.companions.readRoom(true);
+  assert.equal(room.messages.has(roomUuid(99)), true);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 100);
+  stage = 1;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(100)), false);
+  assert.equal(room.messages.has(roomUuid(101)), true);
+  assert.equal(room.messages.has(roomUuid(220)), true);
+  assert.equal(room.before, null);
+  assert.equal(room.gap, undefined);
+
+  const interiorBackfill = roomMessage(115, actor, 50);
+  room.messages.set(interiorBackfill.id, {
+    ...room.messages.get(roomUuid(115)),
+    createdAt: interiorBackfill.createdAt,
+  });
+  room.before = '101';
+  room.loadedOlder = true;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(115)), false);
+  assert.equal(room.before, '101');
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 250);
+  stage = 2;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(101)), false);
+  assert.equal(room.messages.has(roomUuid(220)), false);
+  assert.equal(room.messages.has(roomUuid(500)), true);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '401');
+  assert.equal(room.gap, undefined);
+});

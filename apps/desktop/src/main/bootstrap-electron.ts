@@ -1656,6 +1656,7 @@ import {
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
+import { GoalStorage } from './goal-host/storage.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
 import { admitPluginEngineSwitchTarget } from './maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
@@ -8198,8 +8199,15 @@ const registerIpcHandlers = () => {
         return getProjectAutomationLoader();
       });
       registerGoalHandlers();
-      setGoalClearObserver((sid) => {
-        void getGoalController()?.clearGoal(sid);
+      setGoalClearObserver(async (sid) => {
+        const controller = getGoalController();
+        if (controller) {
+          await controller.clearGoal(sid);
+          return;
+        }
+        await new GoalStorage(() => getDbClient().drizzle).clear(sid);
+        const lateController = getGoalController();
+        if (lateController) await lateController.clearGoal(sid);
       });
       setGoalIdleObserver((sid) => {
         void getGoalController()?.maybeContinueActiveGoal(sid);

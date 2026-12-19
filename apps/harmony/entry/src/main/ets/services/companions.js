@@ -480,6 +480,20 @@ export class Companions {
       const clearBoundary = !room.group && typeof room.clearedAt === 'number' ? room.clearedAt : null;
       const before = page.length === 100 ? page[99]?.seq : null;
       if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw feedbackError('room_history_invalid');
+      if (!older && clearBoundary !== null) {
+        let clearedCached = false;
+        for (const [id, old] of room.messages) {
+          const oldTime = Date.parse(old.createdAt);
+          if (Number.isFinite(oldTime) && oldTime <= clearBoundary) {
+            room.messages.delete(id);
+            clearedCached = true;
+          }
+        }
+        if (clearedCached && room.messages.size === 0) {
+          room.gap = undefined;
+          room.loadedOlder = false;
+        }
+      }
       const retain = !older && room.loadedOlder && before;
       const overlaps = retain && page.some(m => room.messages.has(m.id));
       const reachedGap = older && room.gap && page.some(m => chatCursor(m?.seq) && BigInt(m.seq) <= room.gap.previousHead);
@@ -492,9 +506,7 @@ export class Companions {
       let hitClearBoundary = false;
       if (!older) {
         for (const [id, old] of room.messages) {
-          const cleared = clearBoundary !== null && old.time <= clearBoundary;
-          if (cleared) hitClearBoundary = true;
-          if (!retain || BigInt(old.seq) >= BigInt(before) || cleared) {
+          if (!retain || BigInt(old.seq) >= BigInt(before)) {
             room.messages.delete(id);
           }
         }

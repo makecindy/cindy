@@ -1261,4 +1261,80 @@ describe('skill files on take-over', () => {
     })).rejects.toThrow('CLEAR_DB_FAILED');
     expect(local.host.insertHistory).not.toHaveBeenCalled();
   });
+
+  it.each(['roomId', 'history', 'latestRows'] as const)(
+    'persists pendingRebuild immediately after applySessionClearedAt advances so retry rebuilds context after %s failure',
+    async (failureStage) => {
+      const clearAt = 1_800_000_000_000;
+      let localClearedAt: number | null = null;
+      let failOnce = true;
+      const prefs = [profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearAt } }];
+      const room = [roomMessage('old-1', 1, 'human', 'before clear', clearAt - 5_000)];
+      const { api } = fakeApi((route, method) => {
+        if (route === '/preferences' && method === 'GET') return prefs.map((p, i) => ({ ...p, revision: i + 1 }));
+        if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+          if (failureStage === 'history' && failOnce) {
+            failOnce = false;
+            throw new Error('HISTORY_TRANSIENT_FAILURE');
+          }
+          return room;
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      const { state } = memoryState();
+      state.update(actor.externalId, actor.id, entry => { entry.localPrunedBefore = clearAt; });
+      const local = fakeLocal({
+        sessionClearedAt: async () => localClearedAt,
+        applySessionClearedAt: vi.fn(async (_sessionId: string, ms: number) => {
+          if (localClearedAt !== null && localClearedAt >= ms) return false;
+          localClearedAt = ms;
+          return true;
+        }),
+        latestRows: vi.fn(async () => {
+          if (failureStage === 'latestRows' && failOnce) {
+            failOnce = false;
+            throw new Error('LATEST_ROWS_FAILURE');
+          }
+          return [];
+        }),
+      });
+      const roomId = async () => {
+        if (failureStage === 'roomId' && failOnce) {
+          failOnce = false;
+          throw new Error('ROOM_ID_FAILURE');
+        }
+        return ROOM;
+      };
+
+      await expect(materializeCompanion({
+        api,
+        state,
+        host: local.host,
+        actor,
+        roomId,
+      })).rejects.toThrow();
+
+      expect(state.bot(actor.externalId)?.pendingRebuild).toBe(true);
+      expect(state.bot(actor.externalId)?.localPrunedBefore).toBeUndefined();
+      expect(state.bot(actor.externalId)?.prefs[COMPANION_SESSION_CLEAR_KEY]).toMatchObject({
+        local: true,
+        clearedAtMs: clearAt,
+      });
+      expect(local.host.rebuildContext).not.toHaveBeenCalled();
+
+      const retry = await materializeCompanion({
+        api,
+        state,
+        host: local.host,
+        actor,
+        roomId,
+      });
+
+      expect(retry.inserted).toBe(0);
+      expect(retry.rebuild).toBe('rebuilt');
+      expect(local.host.applySessionClearedAt).toHaveBeenCalledTimes(2);
+      expect(local.host.rebuildContext).toHaveBeenCalledTimes(1);
+      expect(state.bot(actor.externalId)?.pendingRebuild).toBeUndefined();
+    },
+  );
 });

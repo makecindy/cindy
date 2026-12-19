@@ -1,0 +1,262 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as schema from '../../localDb/schema.js';
+
+const mocks = vi.hoisted(() => ({
+  dbClient: null as {
+    drizzle: ReturnType<typeof drizzle>;
+    sqlite: Database.Database;
+    exec: (sql: string, params: unknown[], beforeCommit?: () => void) => Promise<void>;
+  } | null,
+  events: [] as string[],
+  clearSessionContextInDb: vi.fn(async (sessionId: string, atMs?: number) => {
+    mocks.events.push(`db-clear:${sessionId}:${atMs}`);
+    const db = mocks.dbClient?.sqlite;
+    if (!db || typeof atMs !== 'number') return;
+    db.prepare('UPDATE sessions SET cleared_at = MAX(COALESCE(cleared_at, 0), ?), updated_at = MAX(COALESCE(updated_at, 0), ?), sdk_session_id = NULL WHERE id = ?')
+      .run(atMs, atMs, sessionId);
+  }),
+}));
+
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => mocks.dbClient!,
+  getCurrentDbClientSnapshot: () => ({ client: mocks.dbClient!, userId: 'test-user', clientEpoch: 1 }),
+}));
+
+vi.mock('../../localDb/ipc/sessions.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../localDb/ipc/sessions.js')>();
+  return {
+    ...actual,
+    clearSessionContextInDb: mocks.clearSessionContextInDb,
+  };
+});
+
+import { createCompanionCloudHost } from '../host.js';
+
+function createTestDb() {
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      cleared_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      sdk_session_id TEXT
+    );
+    CREATE TABLE agent_input_queue_snapshots (
+      session_id TEXT PRIMARY KEY,
+      items_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
+  const db = drizzle(sqlite, { schema });
+  mocks.dbClient = {
+    drizzle: db,
+    sqlite,
+    async exec(sql: string, params: unknown[], beforeCommit?: () => void) {
+      beforeCommit?.();
+      mocks.events.push('queue-snapshot-clear');
+      sqlite.prepare(sql).run(...params);
+    },
+  };
+  return sqlite;
+}
+
+describe('createCompanionCloudHost applySessionClearedAt', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.events.length = 0;
+  });
+
+  it('delegates persistClear inside clearSessionRuntime without issuing a duplicate queue clear', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-1', 1000, 1000, 'sdk-old');
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots (session_id, items_json, updated_at) VALUES (?, ?, ?)')
+        .run('sess-1', JSON.stringify([{ clientId: 'q-new', text: 'newly queued after clear' }]), 5100);
+
+      const clearSessionRuntime = vi.fn(async (
+        sessionId: string,
+        clearedAtMs: number,
+        recheckBoundary: () => Promise<boolean>,
+        persistClear: () => Promise<void>,
+      ) => {
+        mocks.events.push(`runtime-start:${sessionId}:${clearedAtMs}`);
+        if (!(await recheckBoundary())) return false;
+        await persistClear();
+        mocks.events.push(`runtime-seal:${sessionId}:${clearedAtMs}`);
+        return true;
+      });
+      const observeClearBoundary = vi.fn();
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-1',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        observeClearBoundary,
+        clearSessionRuntime,
+      });
+
+      const applied = await host.materializer!.applySessionClearedAt!('sess-1', 5000, { assertCurrent() {} });
+
+      expect(applied).toBe(true);
+      expect(observeClearBoundary).not.toHaveBeenCalled();
+      expect(mocks.events).toEqual([
+        'runtime-start:sess-1:5000',
+        'db-clear:sess-1:5000',
+        'runtime-seal:sess-1:5000',
+      ]);
+      expect(sqlite.prepare('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?').get('sess-1')).toEqual({
+        cleared_at: 5000,
+        sdk_session_id: null,
+      });
+      expect(sqlite.prepare('SELECT COUNT(*) AS c FROM agent_input_queue_snapshots WHERE session_id = ?').get('sess-1')).toEqual({ c: 1 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('leaves sessions.cleared_at untouched when clearSessionRuntime fails before persistClear so retry re-runs cleanup', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-retry', 1000, 1000, 'sdk-old');
+
+      let failOnce = true;
+      const clearSessionRuntime = vi.fn(async (
+        _sessionId: string,
+        _clearedAtMs: number,
+        recheckBoundary: () => Promise<boolean>,
+        persistClear: () => Promise<void>,
+      ) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('GOAL_CLEAR_TRANSIENT');
+        }
+        if (!(await recheckBoundary())) return false;
+        await persistClear();
+        return true;
+      });
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-retry',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        clearSessionRuntime,
+      });
+
+      await expect(
+        host.materializer!.applySessionClearedAt!('sess-retry', 5000, { assertCurrent() {} }),
+      ).rejects.toThrow('GOAL_CLEAR_TRANSIENT');
+      expect(sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-retry')).toEqual({ cleared_at: 1000 });
+      expect(mocks.clearSessionContextInDb).not.toHaveBeenCalled();
+
+      const retried = await host.materializer!.applySessionClearedAt!('sess-retry', 5000, { assertCurrent() {} });
+      expect(retried).toBe(true);
+      expect(sqlite.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get('sess-retry')).toEqual({ cleared_at: 5000 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('preserves post-clear queue state when local clear boundary already covers cloud clear', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-2', 9000, 9000, 'sdk-new');
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots (session_id, items_json, updated_at) VALUES (?, ?, ?)')
+        .run('sess-2', JSON.stringify([{ clientId: 'q2', text: 'post-clear queued' }]), 9500);
+
+      const clearSessionRuntime = vi.fn();
+      const observeClearBoundary = vi.fn();
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-2',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        observeClearBoundary,
+        clearSessionRuntime,
+      });
+
+      const applied = await host.materializer!.applySessionClearedAt!('sess-2', 5000, { assertCurrent() {} });
+
+      expect(applied).toBe(false);
+      expect(mocks.clearSessionContextInDb).not.toHaveBeenCalled();
+      expect(clearSessionRuntime).not.toHaveBeenCalled();
+      expect(observeClearBoundary).toHaveBeenCalledWith('sess-2', 9000);
+      expect(sqlite.prepare('SELECT COUNT(*) AS c FROM agent_input_queue_snapshots WHERE session_id = ?').get('sess-2')).toEqual({ c: 1 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('clears persisted queue snapshot before persisting DB clear when clearSessionRuntime is not provided', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-3', null, 1000, 'sdk-old');
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots (session_id, items_json, updated_at) VALUES (?, ?, ?)')
+        .run('sess-3', JSON.stringify([{ clientId: 'q3', text: 'stale queued' }]), 1000);
+
+      const observeClearBoundary = vi.fn();
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-3',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        observeClearBoundary,
+      });
+
+      const applied = await host.materializer!.applySessionClearedAt!('sess-3', 7000, { assertCurrent() {} });
+
+      expect(applied).toBe(true);
+      expect(observeClearBoundary).toHaveBeenCalledWith('sess-3', 7000);
+      expect(mocks.events).toEqual(['queue-snapshot-clear', 'db-clear:sess-3:7000']);
+      expect(sqlite.prepare('SELECT COUNT(*) AS c FROM agent_input_queue_snapshots WHERE session_id = ?').get('sess-3')).toEqual({ c: 0 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('aborts older cloud clear when a newer local clear advances sessions.cleared_at during async cleanup', async () => {
+    const sqlite = createTestDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at, updated_at, sdk_session_id) VALUES (?, ?, ?, ?)')
+        .run('sess-race', 1000, 1000, 'sdk-old');
+      const observeClearBoundary = vi.fn();
+      const clearSessionRuntime = vi.fn(async (
+        sessionId: string,
+        _clearedAtMs: number,
+        recheckBoundary: () => Promise<boolean>,
+        persistClear: () => Promise<void>,
+      ) => {
+        sqlite.prepare('UPDATE sessions SET cleared_at = 9000, sdk_session_id = ? WHERE id = ?')
+          .run('sdk-newer', sessionId);
+        if (!(await recheckBoundary())) return false;
+        await persistClear();
+        return true;
+      });
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'sess-race',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+        observeClearBoundary,
+        clearSessionRuntime,
+      });
+
+      const applied = await host.materializer!.applySessionClearedAt!('sess-race', 5000, { assertCurrent() {} });
+
+      expect(applied).toBe(false);
+      expect(mocks.clearSessionContextInDb).not.toHaveBeenCalled();
+      expect(observeClearBoundary).toHaveBeenCalledWith('sess-race', 9000);
+      expect(sqlite.prepare('SELECT cleared_at, sdk_session_id FROM sessions WHERE id = ?').get('sess-race')).toEqual({
+        cleared_at: 9000,
+        sdk_session_id: 'sdk-newer',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
