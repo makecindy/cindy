@@ -196,7 +196,7 @@ export function RemoteDesktopPermissions() {
                 if (currentTarget.open) currentTarget.scrollIntoView?.({ block: 'nearest' });
               }}
             >
-              <summary className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md font-medium text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+              <summary className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-lg font-medium text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
                 <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
                 {t('remoteDesktop.standbySteps')}
               </summary>
