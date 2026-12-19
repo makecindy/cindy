@@ -891,6 +891,7 @@ import {
   markWorkerIdleIfStatus,
   restoreWorkerDoneIfIdle,
   reconcileInactiveTeamWorkersForLead,
+  readVerifiedOrcaWorkerTarget,
   releaseWorkerCreationReservation,
   removeWorker,
   renewWorkerCreationReservation,
@@ -23300,6 +23301,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.getAcceptedInputProvenance(id), inputCoordinator.getActiveInputClientIds(id),
     ),
     captureTargetScope: () => captureOrcaCatalogAuthority(),
+    readTargetWorker: (leadSessionId, targetRef, owner) =>
+      readVerifiedOrcaWorkerTarget(owner, leadSessionId, targetRef, id => maker.getSession(id)),
   });
   orcaCollabServiceHolder = {
     getLocalSessionRuntime: readSessionRuntimeWithAcp,

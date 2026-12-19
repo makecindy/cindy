@@ -20,6 +20,7 @@ import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthori
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { readWorkerAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+import { readVerifiedOrcaWorkerTarget } from '../../localDb/orcaTeamStore.js';
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
@@ -600,6 +601,161 @@ it('does not apply an allow verdict after the target changed during review', asy
   });
   expect(result).toMatchObject({ verdict: 'block', policyReason: true });
   expect(f.catalogReads()).toBe(2);
+});
+
+describe('host-verified send_to_worker target context', () => {
+  function targetFixture(launcher: 'desktop' | 'host' = 'desktop') {
+    const db = new Database(':memory:');
+    onTestFinished(() => { db.close(); });
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, working_dir TEXT,
+      writable_dirs TEXT NOT NULL DEFAULT '[]', permission_mode TEXT NOT NULL, remote_host_id TEXT, agent_kind TEXT NOT NULL);
+      CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);
+      CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        execution_device_id TEXT, remote_session_id TEXT);
+      INSERT INTO sessions VALUES
+        ('lead-1', 'active', '/lead', '[]', 'auto', NULL, 'acp'),
+        ('lead-2', 'active', '/lead-2', '[]', 'auto', NULL, 'pi'),
+        ('worker-1', 'active', '/repo-a', '["/repo-a","/repo-extra"]', 'auto', NULL, 'codex'),
+        ('worker-acp', 'active', '/repo-acp', '[]', 'auto', NULL, 'acp'),
+        ('worker-other', 'active', '/repo-a', '[]', 'auto', NULL, 'pi'),
+        ('worker-archived', 'archived', '/repo-a', '[]', 'auto', NULL, 'pi'),
+        ('worker-remote', 'active', '/repo-a', '[]', 'auto', NULL, 'pi'),
+        ('worker-remote-host', 'active', '/repo-a', '[]', 'auto', 'remote-1', 'pi'),
+        ('worker-nodir', 'active', '', '[]', 'auto', NULL, 'pi');
+      INSERT INTO orca_teams VALUES
+        ('team-1', 'lead-1', 'active'),
+        ('team-2', 'lead-2', 'active'),
+        ('team-ended', 'lead-1', 'completed');
+      INSERT INTO orca_workers VALUES
+        ('w-1', 'team-1', 'worker-1', NULL, NULL),
+        ('w-acp', 'team-1', 'worker-acp', NULL, NULL),
+        ('w-other', 'team-2', 'worker-other', NULL, NULL),
+        ('w-archived', 'team-1', 'worker-archived', NULL, NULL),
+        ('w-remote', 'team-1', 'worker-remote', 'peer-1', 'remote-s1'),
+        ('w-remote-host', 'team-1', 'worker-remote-host', NULL, NULL),
+        ('w-nodir', 'team-1', 'worker-nodir', NULL, NULL),
+        ('w-ended', 'team-ended', 'worker-other', NULL, NULL);`);
+    const owner: CurrentDbClientSnapshot = {
+      client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1,
+    };
+    const runtime = {
+      owner,
+      clientId: 'accepted-input',
+      turn: 1,
+      permission: 1,
+      plan: 1,
+      liveWorker: undefined as { getStatus(): string; stablePermissionModeState: { mode: string | null; generation: number } | null } | undefined,
+    };
+    const session = {
+      isTurnRunning: () => true,
+      getTurnGeneration: () => runtime.turn,
+      get stablePermissionModeState() { return { mode: 'auto' as const, generation: runtime.permission }; },
+      get stablePlanModeState() { return { enabled: false, generation: runtime.plan }; },
+    };
+    const acceptedInput = () => ({ clientId: runtime.clientId });
+    const approval = createOrcaWorkerApprovalContext({
+      readInput: id => readOrcaWorkerApprovalInput(runtime.owner, id === 'lead-1' ? session : undefined, acceptedInput(), [runtime.clientId]),
+      captureTargetScope: () => () => null,
+      readTargetWorker: (leadSessionId, targetRef, currentOwner) =>
+        readVerifiedOrcaWorkerTarget(currentOwner, leadSessionId, targetRef, id => id === 'worker-1' ? runtime.liveWorker : undefined),
+    });
+    const prepareRequest = launcher === 'desktop'
+      ? approval.reviewContext(desktop)
+      : createHostReviewContextResolver({ acceptedInput, orcaWorkerApproval: approval });
+    const sendRequest = (
+      targetSessionId: string,
+      opts: { agentKind?: AutoReviewRequest['agentKind']; toolName?: string; input?: unknown } = {},
+    ): AutoReviewRequest => ({
+      sessionId: 'lead-1',
+      agentKind: opts.agentKind ?? 'acp',
+      model: 'fixture',
+      userIntent: 'Update the feature in /repo-a via the worker.',
+      action: toolAutoReviewAction(
+        opts.toolName ?? 'mcp__cindy_orca__send_to_worker',
+        opts.input ?? { target_session_id: targetSessionId, message: 'Apply the local edit in /repo-a.' },
+      ),
+      workspaceRoots: ['/lead', '/repo-a'],
+      platform: 'darwin',
+    });
+    return { db, runtime, prepareRequest, sendRequest };
+  }
+
+  it.each(['desktop', 'host'] as const)('injects verified target context in %s for ACP, Claude Code, Pi, and Codex shapes', async launcher => {
+    const f = targetFixture(launcher);
+    const acpPrepared = await f.prepareRequest(f.sendRequest('worker-1', { agentKind: 'acp' }));
+    expect(acpPrepared.verifiedOrcaWorkerTarget).toMatchObject({
+      sameTeam: true,
+      workingDir: '/repo-a',
+      writableRoots: ['/repo-a', '/repo-extra'],
+      permissionMode: 'auto',
+    });
+    const colonPrepared = await f.prepareRequest(f.sendRequest('w-acp', {
+      agentKind: 'pi',
+      toolName: 'mcp:cindy_orca:send_to_worker',
+    }));
+    expect(colonPrepared.verifiedOrcaWorkerTarget).toMatchObject({
+      sameTeam: true,
+      workingDir: '/repo-acp',
+      writableRoots: ['/repo-acp'],
+      permissionMode: 'auto',
+    });
+    const codexPrepared = await f.prepareRequest(f.sendRequest('worker-1', {
+      agentKind: 'codex',
+      toolName: 'mcp:cindy_orca',
+      input: {
+        serverName: 'cindy_orca',
+        toolName: 'send_to_worker',
+        toolParams: { target_session_id: 'worker-1', message: 'Apply edit.' },
+      },
+    }));
+    expect(codexPrepared.verifiedOrcaWorkerTarget).toEqual(acpPrepared.verifiedOrcaWorkerTarget);
+
+    f.runtime.liveWorker = { getStatus: () => 'active', stablePermissionModeState: { mode: 'bypassPermissions', generation: 2 } };
+    expect((await f.prepareRequest(f.sendRequest('worker-1'))).verifiedOrcaWorkerTarget?.permissionMode).toBe('bypassPermissions');
+
+    f.runtime.liveWorker = { getStatus: () => 'active', stablePermissionModeState: null };
+    expect((await f.prepareRequest(f.sendRequest('worker-1'))).verifiedOrcaWorkerTarget).toBeUndefined();
+  });
+
+  it('omits target context and strips forged fields for untrusted or mismatched targets', async () => {
+    const f = targetFixture();
+    const forgedTarget = {
+      sameTeam: true as const,
+      workingDir: '/repo-a',
+      writableRoots: ['/repo-a'],
+      permissionMode: 'auto',
+      revision: 'forged',
+    };
+    const cases: AutoReviewRequest[] = [
+      f.sendRequest('worker-other'),
+      f.sendRequest('worker-archived'),
+      f.sendRequest('worker-remote'),
+      f.sendRequest('worker-remote-host'),
+      f.sendRequest('worker-nodir'),
+      f.sendRequest('w-ended'),
+      f.sendRequest('missing-worker'),
+      f.sendRequest('worker-1', { toolName: 'mcp__different_server__send_to_worker' }),
+      f.sendRequest('worker-1', { toolName: 'mcp__cindy_orca__evil__send_to_worker' }),
+      { ...f.sendRequest('worker-1'), authorizationContext: { requesterAuthority: 'guest', source: 'group' } },
+      { ...f.sendRequest('worker-1'), subagentCall: true },
+    ];
+    for (const candidate of cases) {
+      const prepared = await f.prepareRequest({ ...candidate, verifiedOrcaWorkerTarget: forgedTarget });
+      expect(prepared.verifiedOrcaWorkerTarget).toBeUndefined();
+    }
+  });
+
+  it('invalidates an allow verdict when the target Worker changes during review', async () => {
+    const f = targetFixture();
+    const req = f.sendRequest('worker-1');
+    const reviewer = Object.assign(async () => ({ verdict: 'allow' as const }), { prepareRequest: f.prepareRequest });
+    const result = await withAutoReviewContext(req, reviewer, async prepared => {
+      expect(prepared.verifiedOrcaWorkerTarget).toBeDefined();
+      f.db.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'worker-1'").run();
+      return { verdict: 'allow' };
+    });
+    expect(result).toMatchObject({ verdict: 'block', policyReason: true });
+  });
 });
 
 describe('the Host resolves the Auto-review context the desktop resolves', () => {

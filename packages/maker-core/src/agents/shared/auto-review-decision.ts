@@ -268,6 +268,13 @@ export interface AutoReviewRequest {
     modelSourceConfirmed: true;
     revision: string;
   };
+  verifiedOrcaWorkerTarget?: {
+    sameTeam: true;
+    workingDir: string;
+    writableRoots: string[];
+    permissionMode: string;
+    revision: string;
+  };
   orcaLeadAuthorization?: {
     revision: string;
     revoked: boolean;
