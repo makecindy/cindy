@@ -31,6 +31,12 @@ export default {
     for (const row of await rows.all()) {
       const clipped = await row.evaluate(el => [...el.querySelectorAll('span')].some(span => span.scrollWidth > span.clientWidth + 1));
       assert.equal(clipped, false, 'wide card shows the full relative path');
+      const title = await row.getAttribute('title');
+      assert.ok(title?.startsWith('/workspace/'), `row title must be the fixture absolute path: ${title}`);
+      const relative = title.slice('/workspace/'.length);
+      const text = (await row.textContent()).replace(/\s+/g, ' ');
+      assert.ok(text.includes(relative),
+        `wide card must keep the full relative path (directory + filename), expected ${JSON.stringify(relative)} in ${JSON.stringify(text)}`);
     }
     await ui.capture('wide');
   },
