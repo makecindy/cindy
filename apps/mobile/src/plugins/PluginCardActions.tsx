@@ -894,7 +894,7 @@ function CardControls({
     </View>;
   }
   return (
-    <View style={onDismissShortcut ? styles.shortcutLayer : [styles.root, mail && !history && styles.mailCard]}>
+    <View style={onDismissShortcut ? undefined : [styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
         <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
@@ -942,18 +942,20 @@ function CardControls({
         />
       ) : null}
       {onDismissShortcut ? (!previewIntent && !confirm && !modelRequest ? (
-        <View style={styles.scrim}>
-          <View style={styles.dialog} accessibilityViewIsModal>
-            <Text style={styles.title}>{shortcutLabel}</Text>
-            {unknown || actionFailed || status !== 'online' ? (
-              <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
-            ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
-              <ActivityIndicator color={colors.textPrimary} />}
-            <Pressable accessibilityRole="button" style={styles.button} onPress={onDismissShortcut}>
-              <Text style={styles.label}>{t('plugins.cancel')}</Text>
-            </Pressable>
+        <Modal transparent visible={focused && foreground} onRequestClose={onDismissShortcut}>
+          <View style={styles.scrim}>
+            <View style={styles.dialog} accessibilityViewIsModal>
+              <Text style={styles.title}>{shortcutLabel}</Text>
+              {unknown || actionFailed || status !== 'online' ? (
+                <Text style={styles.note}>{t(unknown ? 'plugins.pageUnconfirmed' : 'plugins.actionFailed')}</Text>
+              ) : pluginNotice ? <Text style={styles.note}>{pluginNotice}</Text> :
+                <ActivityIndicator color={colors.textPrimary} />}
+              <Pressable accessibilityRole="button" style={styles.button} onPress={onDismissShortcut}>
+                <Text style={styles.label}>{t('plugins.cancel')}</Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
+        </Modal>
       ) : null) : <>
       {structuredCard ? (
         <PluginStructuredCard
@@ -1866,7 +1868,6 @@ const makeStyles = (c: ThemeColors) =>
       backgroundColor: c.surface,
     },
     danger: { color: c.destructive },
-    shortcutLayer: StyleSheet.absoluteFill,
     scrim: {
       flex: 1,
       alignItems: "center",

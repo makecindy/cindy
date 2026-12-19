@@ -1,12 +1,31 @@
 import type { PluginNativeIntent } from '@cindy/device-link';
 
 export const PREVIEW_FIXTURE_PLUGIN = 'qa-card-preview';
+const shortcutSession = 'ui-mock-my-questions';
+const unavailablePlugin = 'qa-unavailable-preview';
 let intent: PluginNativeIntent | undefined;
 let sequence = 0;
 export function pluginPreviewFixture(channel: string, args: unknown[]): unknown {
+  if (channel === 'maker:remote-resources:get' && process.env.EXPO_PUBLIC_CINDY_PLUGIN_DEMOS === '1') {
+    const { ref, query } = (args[0] ?? {}) as { ref?: { collectionId: string; id: string }; query?: string };
+    if (ref?.collectionId === 'plugin-results' && ref.id === shortcutSession && query === 'task-shortcuts') {
+      const shortcut = (id: string, label: string, icon: string, pluginId = PREVIEW_FIXTURE_PLUGIN) => ({
+        id, primitive: 'plugin-card-actions', fallbackMarkdown: '',
+        data: { pluginId, revision: '1', items: [{ id, label, disabled: false, taskShortcut: { icon } }] },
+      });
+      return { ref, revision: '1', display: { title: 'Preview QA' }, blocks: [
+        shortcut('wait', 'Pending preview', 'gamepad'),
+        shortcut('fail', 'Unavailable preview', 'panel', unavailablePlugin),
+        shortcut('canvas', 'Local canvas', 'globe'),
+      ] };
+    }
+  }
   if (channel !== 'maker:remote-resources:invoke') return undefined;
   const request = args[0] as { resourceRef?: { id: string }; collectionId?: string; actionId?: string; input?: Record<string, unknown> };
-  if (request.collectionId === 'plugin-results' && request.resourceRef?.id === JSON.stringify(['qa-preview', 'qa-preview-card'])) {
+  if (request.resourceRef?.id === unavailablePlugin) throw new Error('PREVIEW_UNAVAILABLE');
+  if (request.collectionId === 'plugin-results' && request.resourceRef?.id === JSON.stringify([shortcutSession, 'wait'])) return { effects: [] };
+  if (request.collectionId === 'plugin-results' && (request.resourceRef?.id === JSON.stringify(['qa-preview', 'qa-preview-card']) ||
+      request.resourceRef?.id === JSON.stringify([shortcutSession, 'canvas']))) {
     if (!['editor', 'canvas'].includes(request.actionId ?? '')) throw new Error('UNKNOWN_QA_ACTION');
     intent = { id: String(++sequence), pluginId: PREVIEW_FIXTURE_PLUGIN, ghostName: 'Preview QA', kind: 'preview',
       url: `http://localhost:1234/${request.actionId}/index.html${request.actionId === 'canvas' ? '?cindyView=immersive&cindyTitle=Play' : ''}` };
