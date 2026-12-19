@@ -14,6 +14,7 @@ import {
 } from '@/hooks/useLinkOpenPreference';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import { WebSearchEngineRow } from './WebSearchEngineRow';
 
 function LinkOpenPreferenceRow({ kind }: { kind: LinkOpenKind }) {
   const { t } = useTranslation();
@@ -59,6 +60,7 @@ export function LinkOpenSection() {
       <SettingsCard>
         <LinkOpenPreferenceRow kind="web" />
         <LinkOpenPreferenceRow kind="local" />
+        <WebSearchEngineRow />
       </SettingsCard>
     </SettingsSection>
   );

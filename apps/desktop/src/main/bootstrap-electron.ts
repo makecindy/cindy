@@ -1491,6 +1491,7 @@ import {
   registerAppearanceSettingsIpc,
   updatePersistedWindowZoom,
 } from './appearance-settings-ipc.js';
+import { registerWebSearchSettingsIpc } from './web-search-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { isOrcaTeamModeEnabled } from '../shared/orcaTeamMode.js';
@@ -4087,6 +4088,7 @@ registerBrowserBackendIpc();
 
 registerAppShortcutIpc();
 registerAppearanceSettingsIpc();
+registerWebSearchSettingsIpc();
 registerAccessibilitySupportIpc();
 registerLoginItemIpc();
 registerMenubarIpc(async () => {
