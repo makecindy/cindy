@@ -24,7 +24,12 @@ import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import {
+  HOST_MIGRATION_PROGRESS as migration,
+  HOST_WORKSPACE_MIGRATION_PROGRESS as workspaceMigration,
+  SKILLHUB_LOCAL_STATE_CHANGED,
+  SKILLHUB_PUBLISH_PROGRESS,
+} from '@cindy/maker-shared/host-channel-contract';
 import { HOST_GIT_WATCH_STREAM_HEADER, HOST_WINDOW_KEY_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
@@ -247,8 +252,11 @@ export function createHostServer(input) {
           return;
         }
       }
-      const migrationPath = url.pathname === migration.path || url.pathname === migration.bind;
-      if (migrationPath || request.headers[migration.header] !== undefined) {
+      const migrationPath = url.pathname === migration.path || url.pathname === migration.bind
+        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind;
+      const migrationHeader = request.headers[migration.header] !== undefined
+        || request.headers[workspaceMigration.header] !== undefined;
+      if (migrationPath || migrationHeader) {
         if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
           send(response, 403, { error: 'PERMISSION_DENIED' }); return;
         }

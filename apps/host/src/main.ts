@@ -1473,8 +1473,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
-  const opened = !startupSettled && realm && current()
-    ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
+  const opened = !startupSettled && (realm || localOwner) && current()
+    ? await migrationProgress.open({
+      owner: ownerId,
+      realm: localOwner ? null : realm,
+      generation,
+      userDataDir: dataDir,
+    }, current, openDb) : await openDb();
   ownerDatabaseEpoch++;
   const client = createDbClientForHandle({
     db: opened.db,
@@ -4956,7 +4961,9 @@ function projectAuthState() {
   const local = session.mode === 'local';
   return projectHostAuthState({ account, accountUser, owner: local ? session.dataOwnerId : runtime.owner,
     ...(local ? { mode: 'local' as const } : {}),
-    generation: session.generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
+    generation: session.generation, deviceId: currentDeviceId,
+    accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
+    unavailable: runtime.unavailable ?? null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -5277,6 +5284,7 @@ const loginFlow = createHostLoginFlow({
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
   completeLogin: (input) => accountSwitcher.adoptCompletedLogin(input),
+  restoredNotice: hostAssemblyContext.accountRestoredNotice.loginHook(),
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -6693,6 +6701,7 @@ const stop = () => {
   stopMemoryLog();
   authClosed = true;
   loginFlow.dispose();
+  hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   void finishHostShutdown(ownerBoundary, server, {
