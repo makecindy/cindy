@@ -36,6 +36,8 @@ import {
 } from "react";
 import {
   View,
+  Dimensions,
+  Platform,
   AppState,
   Pressable,
   Switch,
@@ -1134,12 +1136,20 @@ function AnswerRange({
       ),
     );
   };
+  const fractional = ![
+    range.min, range.max, range.step, range.value, richNumber(node, "default", range.min),
+  ].every(Number.isInteger);
+  const screen = fractional && Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const tabletFraction = screen !== null && Math.min(screen.width, screen.height) >= 600;
   return (
     <View
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={richString(node, "label")}
-      accessibilityValue={{ min: range.min, max: range.max, now: range.value }}
+      accessibilityValue={tabletFraction
+        ? { text: `${range.value}${richString(node, "suffix")}` }
+        : { min: range.min, max: range.max, now: range.value }}
+      accessibilityLiveRegion={tabletFraction ? "polite" : undefined}
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
       onAccessibilityAction={(event) =>
         onChange(
