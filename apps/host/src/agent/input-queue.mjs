@@ -593,7 +593,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery) => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery, dailyInput) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -602,7 +602,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery, dailyInput);
         assertCurrent();
         return rebuilt;
       },
@@ -955,6 +955,7 @@ export function createInputQueue(deps) {
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
         assertCurrent,
+        hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
         replay: async (id, ...args) => {
           const clientId = executor.recoveryGroupInputId(id);
           if (!clientId) return executor.replay(id, ...args);

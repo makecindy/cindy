@@ -14226,6 +14226,34 @@
     "archived": "Archiviert",
     "historyTitle": "Archivierter Verlauf",
     "historyEmpty": "Noch keine archivierten Aufgaben von Freunden.",
+    "library": {
+      "idle": "Archivieren nach inaktiven Tagen",
+      "time": "Ortszeit. Wird beim Öffnen des Verlaufs angewendet.",
+      "model": "Modell für die Auswertung",
+      "off": "Ohne KI",
+      "auxiliary": "Hilfsmodell",
+      "current": "Aktuelles Modell",
+      "ask": "Bis zu 40 Antworten senden · ggf. kostenpflichtig",
+      "toMemory": "In Erinnerung speichern",
+      "memory": "Erinnerungen verwalten",
+      "reviewNew": "Prüfen und neu starten",
+      "reviewArchive": "Prüfen und archivieren",
+      "title": "Unterhaltungen",
+      "new": "Neuer Chat",
+      "rename": "Umbenennen",
+      "archive": "Archivieren",
+      "restore": "Wiederherstellen",
+      "todo": "Offen",
+      "lesson": "Erkenntnisse",
+      "candidate": "Vorschlag",
+      "progress": "In Arbeit",
+      "done": "Erledigt",
+      "confirm": "Bestätigen",
+      "edit": "Bearbeiten",
+      "save": "Speichern",
+      "remove": "Löschen",
+      "hint": "Der Verlauf bleibt erhalten. Notizen bleiben auf diesem Computer. Nichts wird automatisch ausgeführt. Bitte bestätige vorgeschlagene Erkenntnisse."
+    },
     "historySearch": {
       "title": "Verlauf des Freundes durchsuchen",
       "description": "Durchsuche frühere Nachrichten, Hintergrundaufgaben und archivierte Einträge dieses Freundes.",
@@ -15430,6 +15458,11 @@
       "mcpLoadFailed": "Die MCP-Serverliste konnte nicht geladen werden.",
       "empty_mcp": "Es wurden keine eigenen MCP-Server hinzugefügt.",
       "empty_skill": "Keine Skills zur Auswahl verfügbar.",
+      "dailyFreshContext": {
+        "group": "Hauptchat",
+        "title": "Jeden Tag mit neuem Kontext beginnen",
+        "description": "Ist der Hauptchat frei, beginnt er bei deiner ersten Nachricht des Tages mit neuem Kontext. Es gilt die Ortszeit des Hauptcomputers. Verlauf, Erinnerungen und Projektaufgaben bleiben erhalten."
+      },
       "inputHandoff": {
         "title": "Eingabeübergabe",
         "description": "Wenn dieser Freund bei einer Anmeldung, einem Passwort oder einem Code ankommt, den er nicht selbst eingeben kann, kann er dich bitten, die Eingabe auf einem deiner Geräte zu übernehmen. Deine Eingaben werden niemals mit ihm geteilt."

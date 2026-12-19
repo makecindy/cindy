@@ -14225,6 +14225,34 @@
     "archived": "Archived",
     "historyTitle": "Archived history",
     "historyEmpty": "No archived buddy sessions yet.",
+    "library": {
+      "idle": "Archive after idle days",
+      "time": "Local time. Applied when you open history.",
+      "model": "Review model",
+      "off": "AI off",
+      "auxiliary": "System auxiliary model",
+      "current": "Current model",
+      "ask": "Send up to 40 replies · charges may apply",
+      "toMemory": "Save to memory",
+      "memory": "Manage memories",
+      "reviewNew": "Review and start new",
+      "reviewArchive": "Review and archive",
+      "title": "Conversations",
+      "new": "New chat",
+      "rename": "Rename",
+      "archive": "Archive",
+      "restore": "Restore",
+      "todo": "To-do",
+      "lesson": "Lessons",
+      "candidate": "Candidate",
+      "progress": "In progress",
+      "done": "Done",
+      "confirm": "Save lesson",
+      "edit": "Edit",
+      "save": "Save",
+      "remove": "Delete",
+      "hint": "Saved on this computer. Archiving keeps your history. To-dos never run automatically. Review lessons before saving."
+    },
     "historySearch": {
       "title": "Search buddy history",
       "description": "Search this buddy’s past messages, background tasks, and archived records.",
@@ -15429,6 +15457,11 @@
       "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
+      "dailyFreshContext": {
+        "group": "Main chat",
+        "title": "Start fresh each day",
+        "description": "Your first message of the day on the main computer’s local calendar starts a fresh context when the chat is idle. Chat history, memory and project sessions stay intact."
+      },
       "inputHandoff": {
         "title": "Input Handoff",
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."

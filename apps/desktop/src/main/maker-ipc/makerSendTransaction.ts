@@ -518,6 +518,7 @@ export interface MakerSendTransactionDeps {
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
+    dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1522,11 +1523,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         requestedSendOpts.persistUserMessage?.delivery !== 'steer' &&
         !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
         ? clientId : undefined;
+      const persisted = requestedSendOpts.persistUserMessage;
+      const dailyInput = freshInputClientId && createOpts && persisted && !cleanSafetyRebuildRequest
+        && !persisted.handoffRetryClientId && !persisted.sourcePlugin && !persisted.silentInput
+        && !persisted.botTaskCoordination && !persisted[FORWARDED_REQUEST_RECEIPT] && !persisted.recoveryCheckpoint
+        && (!sendOrigin || (sendOrigin as { kind?: unknown }).kind === 'desktop')
+        ? { signal: requestedSendOpts.signal } : undefined;
       try {
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume);
+        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume, dailyInput);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));

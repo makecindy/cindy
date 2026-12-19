@@ -14344,6 +14344,34 @@
     "archived": "Arquivadas",
     "historyTitle": "Histórico arquivado",
     "historyEmpty": "Ainda não há tarefas de amigos arquivadas.",
+    "library": {
+      "idle": "Arquivar após dias de inatividade",
+      "time": "Hora local. Aplicado ao abrir o histórico.",
+      "model": "Modelo de revisão",
+      "off": "Sem IA",
+      "auxiliary": "Modelo auxiliar",
+      "current": "Modelo atual",
+      "ask": "Enviar até 40 respostas · pode haver cobrança",
+      "toMemory": "Salvar na memória",
+      "memory": "Gerenciar memórias",
+      "reviewNew": "Revisar e criar",
+      "reviewArchive": "Revisar e arquivar",
+      "title": "Conversas",
+      "new": "Nova conversa",
+      "rename": "Renomear",
+      "archive": "Arquivar",
+      "restore": "Restaurar",
+      "todo": "Pendências",
+      "lesson": "Lições",
+      "candidate": "Sugestão",
+      "progress": "Em andamento",
+      "done": "Concluído",
+      "confirm": "Confirmar",
+      "edit": "Editar",
+      "save": "Salvar",
+      "remove": "Excluir",
+      "hint": "O histórico é preservado. As notas ficam neste computador e nada é executado automaticamente. Confirme as lições sugeridas."
+    },
     "historySearch": {
       "title": "Buscar no histórico do amigo",
       "description": "Busque mensagens anteriores, tarefas em segundo plano e registros arquivados deste amigo.",
@@ -15567,6 +15595,11 @@
       "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Nenhum servidor MCP personalizado foi adicionado.",
       "empty_skill": "Nenhuma Skill disponível para selecionar.",
+      "dailyFreshContext": {
+        "group": "Conversa principal",
+        "title": "Começar cada dia com um novo contexto",
+        "description": "Se a conversa estiver ociosa, sua primeira mensagem do dia inicia um novo contexto pela data local do computador principal. O histórico, a memória e as tarefas do projeto são preservados."
+      },
       "inputHandoff": {
         "title": "Entrada manual",
         "description": "Quando este amigo encontrar um login, senha ou código que não consegue digitar, ele poderá pedir que você o digite em qualquer um dos seus dispositivos. Os valores digitados nunca são compartilhados com ele."

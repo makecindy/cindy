@@ -14210,6 +14210,34 @@
     "archived": "Diarsipkan",
     "historyTitle": "Riwayat arsip",
     "historyEmpty": "Belum ada tugas Rekan yang diarsipkan.",
+    "library": {
+      "idle": "Arsipkan setelah hari tidak aktif",
+      "time": "Waktu lokal. Berlaku saat membuka riwayat.",
+      "model": "Model peninjauan",
+      "off": "Tanpa AI",
+      "auxiliary": "Model bantu",
+      "current": "Model saat ini",
+      "ask": "Kirim hingga 40 balasan · mungkin berbayar",
+      "toMemory": "Simpan ke memori",
+      "memory": "Kelola memori",
+      "reviewNew": "Tinjau dan buat baru",
+      "reviewArchive": "Tinjau dan arsipkan",
+      "title": "Percakapan",
+      "new": "Obrolan baru",
+      "rename": "Ganti nama",
+      "archive": "Arsipkan",
+      "restore": "Pulihkan",
+      "todo": "Daftar tugas",
+      "lesson": "Pelajaran",
+      "candidate": "Usulan",
+      "progress": "Berlangsung",
+      "done": "Selesai",
+      "confirm": "Konfirmasi",
+      "edit": "Edit",
+      "save": "Simpan",
+      "remove": "Hapus",
+      "hint": "Riwayat tetap tersimpan. Catatan hanya disimpan di komputer ini dan tidak dijalankan otomatis. Konfirmasi pelajaran yang diusulkan."
+    },
     "historySearch": {
       "title": "Cari riwayat Rekan",
       "description": "Cari pesan, tugas latar belakang, dan catatan arsip Rekan ini di masa lalu.",
@@ -15411,6 +15439,11 @@
       "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
+      "dailyFreshContext": {
+        "group": "Obrolan utama",
+        "title": "Mulai dengan konteks baru setiap hari",
+        "description": "Jika obrolan sedang tidak aktif, pesan pertama Anda setiap hari memulai konteks baru sesuai tanggal lokal komputer utama. Riwayat, memori, dan tugas proyek tetap tersimpan."
+      },
       "inputHandoff": {
         "title": "Serah terima input",
         "description": "Saat Rekan ini menemui info login, kata sandi, atau kode verifikasi yang harus kamu isi sendiri, ia boleh memintamu mengisinya di perangkat mana pun. Isianmu tidak diberikan kepadanya."

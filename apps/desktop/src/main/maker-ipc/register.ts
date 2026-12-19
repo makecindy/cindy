@@ -1039,6 +1039,7 @@ import {
   groupBotSettingsPatchSchema,
   readGroupBotSettingsEntry,
 } from './groupBotSettingsStore.js';
+import { dailyContextBoundarySql, type DailyContextBoundary } from './botDailyContextCore.js';
 import { restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
 import { persistPermissionModeWithoutRuntime } from './sessionPermissionPersistence.js';
@@ -7206,8 +7207,9 @@ export async function prepareUnhealthySessionForSend(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
+  dailyInput?: { signal?: AbortSignal },
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, dailyInput));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7215,6 +7217,7 @@ async function prepareSessionAccountsAndHistory(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
+  dailyInput?: { signal?: AbortSignal },
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7240,7 +7243,7 @@ async function prepareSessionAccountsAndHistory(
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
   const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
   return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
-    userInitiatedRecovery || !!freshInputClientId) ?? false);
+    userInitiatedRecovery || !!freshInputClientId, dailyInput) ?? false);
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -24796,6 +24799,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasExternalRecoveryOwner: (sessionId) =>
       isHeadlessGhostSetupTurn(sessionId) || !!bindingStore.findByTarget(sessionId),
     getSessionRow: readContextRecoverySession,
+    dailyContext: (sessionId, clearedAt, clientId) => {
+      const owner = getCurrentDbClientSnapshot();
+      const db = getDbClient();
+      const assertOwner = () => {
+        if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+      };
+      return {
+        readBoundary: async () => {
+          assertOwner();
+          const [boundary] = await db.query<DailyContextBoundary>(dailyContextBoundarySql, [sessionId, clearedAt ?? 0, clientId]);
+          assertOwner();
+          return boundary;
+        },
+        blocked: async () => {
+          const leased = await sessionTurnLeaseTracker.isTurnActive(sessionId);
+          assertOwner();
+          return leased || isSessionInTurn(sessionId) || hasPendingAgentInteractionForSession(sessionId)
+            || Array.from(pendingInteractionResolvers.values()).some(entry => entry.sessionId === sessionId)
+            || isSessionSharedTaskActive(sessionId);
+        },
+      };
+    },
     needsNativeSessionHandoff: (id, row) => {
       if (row.remoteHostId || row.agentDeviceId)
         return needsSubscriptionAccountHandoff(id, row, remoteBackgroundInvoke);

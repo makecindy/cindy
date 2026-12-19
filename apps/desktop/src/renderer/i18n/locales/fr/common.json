@@ -14344,6 +14344,34 @@
     "archived": "Archivées",
     "historyTitle": "Historique archivé",
     "historyEmpty": "Aucune tâche archivée d’ami pour l'instant.",
+    "library": {
+      "idle": "Archiver après ces jours d’inactivité",
+      "time": "Heure locale. Appliqué à l’ouverture de l’historique.",
+      "model": "Modèle de révision",
+      "off": "Sans IA",
+      "auxiliary": "Modèle auxiliaire",
+      "current": "Modèle actuel",
+      "ask": "Envoyer jusqu’à 40 réponses · frais possibles",
+      "toMemory": "Mémoriser",
+      "memory": "Gérer la mémoire",
+      "reviewNew": "Relire et créer",
+      "reviewArchive": "Relire et archiver",
+      "title": "Discussions",
+      "new": "Nouvelle discussion",
+      "rename": "Renommer",
+      "archive": "Archiver",
+      "restore": "Restaurer",
+      "todo": "À faire",
+      "lesson": "Leçons",
+      "candidate": "À confirmer",
+      "progress": "En cours",
+      "done": "Terminé",
+      "confirm": "Confirmer",
+      "edit": "Modifier",
+      "save": "Enregistrer",
+      "remove": "Supprimer",
+      "hint": "L’historique est conservé. Les notes restent sur cet ordinateur. Aucune action automatique. Confirmez les leçons proposées."
+    },
     "historySearch": {
       "title": "Rechercher dans l'historique de l’ami",
       "description": "Recherchez dans les messages passés, les tâches en arrière-plan et les archives de cet ami.",
@@ -15567,6 +15595,11 @@
       "mcpLoadFailed": "Impossible de charger la liste des serveurs MCP.",
       "empty_mcp": "Aucun serveur MCP personnalisé n'a été ajouté.",
       "empty_skill": "Aucun skill n'est disponible à la sélection.",
+      "dailyFreshContext": {
+        "group": "Discussion principale",
+        "title": "Commencer chaque jour avec un nouveau contexte",
+        "description": "Si la discussion est inactive, votre premier message du jour ouvre un nouveau contexte selon la date locale de l’ordinateur principal. L’historique, la mémoire et les tâches du projet sont conservés."
+      },
       "inputHandoff": {
         "title": "Saisie déléguée",
         "description": "Lorsque cet ami rencontre une connexion, un mot de passe ou un code qu'il ne peut pas saisir lui-même, il peut vous demander de le saisir sur l'un de vos appareils. Les valeurs saisies ne lui sont jamais communiquées."

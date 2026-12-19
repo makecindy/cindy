@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
-import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../shared/botDmThread.js';
+import { botDmThreadRouteKey, buddyChatRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../shared/botDmThread.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../maker-ipc/botWorkspaceRuntime.js';
@@ -46,12 +46,20 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   botId: string;
   rootSessionId: string;
   rootClientId: string;
+  independent?: boolean;
   caller?: { sessionId: string; clearedAt: number | null };
   summary?: string;
 }): Promise<EnsureBotDmThreadResult> {
   const { client, guard } = owner;
   const db = client.drizzle;
-  const routeKey = botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
+  const routeKey = input.independent ? buddyChatRouteKey(input.rootClientId) : botDmThreadRouteKey(input.rootSessionId, input.rootClientId);
+  if (input.independent) {
+    const [home] = await db.select({ id: botProfiles.id }).from(botProfiles).where(and(
+      eq(botProfiles.id, input.botId), eq(botProfiles.status, 'active'), isNull(botProfiles.hiddenAt),
+      eq(botProfiles.canonicalSessionId, input.rootSessionId),
+    )).limit(1);
+    if (!home) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴当前不可用' };
+  }
   const findExisting = async () => (await db
     .select({ sessionId: botSessionLinks.sessionId })
     .from(botSessionLinks)
@@ -79,14 +87,18 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   const rootUnavailable = { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: '原消息已不在私聊里' } as const;
   const conflictingSummary = { ok: false, errorCode: 'IDEMPOTENCY_CONFLICT',
     message: 'Idempotency key already used for a different summary' } as const;
-  const root = await readRoot();
-  if (!root && (existing || input.summary === undefined)) return rootUnavailable;
-  if (input.summary !== undefined && root && (root.role !== 'assistant' || root.content !== JSON.stringify(input.summary))) {
+  const root = input.independent ? undefined : await readRoot();
+  if (!input.independent && !root && (existing || input.summary === undefined)) return rootUnavailable;
+  if (!input.independent && input.summary !== undefined && root && (root.role !== 'assistant' || root.content !== JSON.stringify(input.summary))) {
     return conflictingSummary;
   }
   if (existing) {
     owner.assertCurrent();
     await owner.syncBotLanePermission(existing.sessionId);
+    if (input.independent) {
+      owner.assertDeliveryCurrent();
+      return { ok: true, sessionId: existing.sessionId, created: false };
+    }
     const stillVisible = (await findExisting())?.sessionId === existing.sessionId && await readRoot();
     owner.assertDeliveryCurrent();
     if (!stillVisible) return rootUnavailable;
@@ -117,7 +129,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
   const rootMessage = root;
-  const subject = input.summary ?? (rootMessage ? extractMessagePreview(rootMessage.content, rootMessage.role) ?? '' : '');
+  const subject = input.independent ? '' : input.summary ?? (rootMessage ? extractMessagePreview(rootMessage.content, rootMessage.role) ?? '' : '');
   const title = normalizeAutoTitle(subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
   const sessionId = resolveBusinessSessionId(undefined);
@@ -136,6 +148,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
         routeKey,
         rootSessionId: input.rootSessionId,
         rootClientId: input.rootClientId,
+        ...(input.independent ? { independent: true } : {}),
         ...(input.caller ? { caller: input.caller } : {}),
         ...(anchor ? { anchor } : {}),
         session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },

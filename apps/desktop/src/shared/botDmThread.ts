@@ -1,4 +1,10 @@
 export const BOT_DM_THREAD_ROUTE_PREFIX = 'dm-thread:';
+export const BUDDY_CHAT_PREFIX = 'buddy-chat:';
+
+export function buddyChatRouteKey(requestId: string): string {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId)) throw new Error('Invalid chat request id');
+  return BUDDY_CHAT_PREFIX + requestId;
+}
 
 const SESSION_PART = /^[^:\s]{1,128}$/;
 const CLIENT_PART = /^\S{1,256}$/;

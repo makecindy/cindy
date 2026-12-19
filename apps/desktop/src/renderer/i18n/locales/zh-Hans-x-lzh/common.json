@@ -14157,6 +14157,34 @@
     "archived": "已归档",
     "historyTitle": "封存旧录",
     "historyEmpty": "封存之匣尚空，同伴差事未入。",
+    "library": {
+      "idle": "闲置归档日数",
+      "time": "依本机时，届时阅旧录即归档。",
+      "model": "整理模型",
+      "off": "不用 AI",
+      "auxiliary": "系统辅助模型",
+      "current": "随当前模型",
+      "ask": "送至多四十答以理之，或计费",
+      "toMemory": "入同伴记忆",
+      "memory": "理同伴记忆",
+      "reviewNew": "理毕新建",
+      "reviewArchive": "理毕归档",
+      "title": "同伴问答",
+      "new": "另起一谈",
+      "rename": "更名",
+      "archive": "归档",
+      "restore": "出档",
+      "todo": "待办",
+      "lesson": "心得",
+      "candidate": "待定",
+      "progress": "进行中",
+      "done": "已毕",
+      "confirm": "确认留存",
+      "edit": "修订",
+      "save": "保存",
+      "remove": "删除",
+      "hint": "归档留原文。待办与心得仅存本机，不自行事。心得须经确认。"
+    },
     "historySearch": {
       "title": "寻同伴旧录",
       "description": "寻此同伴往昔之讯、背景差事与封存记录。",
@@ -15358,6 +15386,11 @@
       "mcpLoadFailed": "MCP 服务之目未能载入。",
       "empty_mcp": "尚未增自订 MCP 服务。",
       "empty_skill": "暂无可选之技艺。",
+      "dailyFreshContext": {
+        "group": "主谈",
+        "title": "逐日更始",
+        "description": "以主机之日为准，每日首讯至，主谈若闲，则另起新篇。旧录与长忆俱存，项目诸务如故。"
+      },
       "inputHandoff": {
         "title": "代书",
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"

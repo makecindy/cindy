@@ -2,7 +2,7 @@ import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
-import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
+import { BUDDY_CHAT_PREFIX, parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
 import { BOT_FAILURE_REASONS, isBotFailureAttentionWorthy, type BotFailureReason } from '../../../shared/botFailureReason.js';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
 import { type BotModelRoute, normalizeBotModelChain } from '../../../shared/botModelChain.js';
@@ -320,6 +320,7 @@ export async function readBotProfileProjection(
         ? { mcpServerNames: Object.fromEntries(Object.entries(config.mcpServerNames as Record<string, unknown>)
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
       memory: config.memory !== false,
+      ...(config.dailyFreshContext === true ? { dailyFreshContext: true } : {}),
       permissions: config.permissions === 'trusted' || config.permissions === 'auto' ? config.permissions : 'ask',
       ...(config.inputHandoff === false ? { inputHandoff: false } : {}),
       ...(config.allowSchedulerFollow === true ? { allowSchedulerFollow: true } : {}),
@@ -327,7 +328,7 @@ export async function readBotProfileProjection(
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);
-      if (!row || (link.role === 'thread' && row.status === 'active' && !activeTopics.has(row.id))) return [];
+      if (!row || (link.role === 'thread' && row.status === 'active' && !activeTopics.has(row.id) && !link.routeKey?.startsWith(BUDDY_CHAT_PREFIX))) return [];
       const groupId = link.role === 'group' ? parseBotGroupIdFromRouteKey(link.routeKey) : null;
       const threadRoot = link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey) : null;
       return [
@@ -353,6 +354,7 @@ export async function readBotProfileProjection(
           role: link.role,
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
+          ...(link.role === 'thread' && !link.archivedAt && link.routeKey?.startsWith(BUDDY_CHAT_PREFIX) ? { independentChat: true } : {}),
           ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)

@@ -52,6 +52,7 @@ export interface BotCapabilities {
   memory: boolean;
   permissions: 'ask' | 'auto' | 'trusted';
   inputHandoff?: boolean;
+  dailyFreshContext?: boolean;
   allowSchedulerFollow?: boolean;
   projectMode?: boolean;
 }
@@ -138,6 +139,8 @@ export interface BotSessionProjection {
   role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   groupId?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  independentChat?: boolean;
+  canArchiveChat?: boolean;
   threadLinkArchived?: boolean;
   profileVersion?: number;
   runtimeSnapshot?: {

@@ -344,6 +344,15 @@ function visibleHistoryScope(
     eq(messages.sessionId, sessionId),
     isNull(messages.rewindAt),
     session?.clearedAt == null ? undefined : gt(messages.createdAt, session.clearedAt),
+    session?.source === 'bot' && role !== 'authorization' ? sql`(${messages.createdAt}, ${messageRowid}) > (
+      SELECT coalesce(boundary.created_at, 0), coalesce(boundary.position, 0)
+      FROM (SELECT 1) LEFT JOIN (
+        SELECT created_at, rowid AS position FROM messages
+        WHERE session_id = ${sessionId} AND role = 'context_rebuild'
+          AND CASE WHEN json_valid(content) THEN json_extract(content, '$.reason') = 'daily-fresh' ELSE 0 END
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+      ) AS boundary ON 1
+    )` : undefined,
     role === 'authorization' && session?.source === 'side-chat' ? gte(messages.createdAt, session.createdAt) : undefined,
   );
 }

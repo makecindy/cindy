@@ -1310,7 +1310,9 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
           ? 'idle'
           : 'overflow';
   const label = t(
-    reason === 'timeout'
+    data?.reason === 'daily-fresh'
+      ? 'bots.capabilities.dailyFreshContext.title'
+      : reason === 'timeout'
       ? 'chat.systemCard.contextRebuild.labelTimeout'
       : reason === 'strip'
         ? 'chat.systemCard.contextRebuild.labelStrip'

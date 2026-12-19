@@ -1,3 +1,4 @@
+import { dailyContextBoundarySql, type DailyContextBoundary } from '../../../desktop/src/main/maker-ipc/botDailyContextCore.js';
 import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import {
@@ -75,6 +76,7 @@ export interface HostRecoveryPorts {
 }
 
 export interface HostRecoveryRuntimePorts {
+  hasPendingInteraction(id: string): boolean;
   replay: ReplayContextRecoveryPorts['sendToAgentAcceptedUnlocked'];
   assertCurrent(): void;
   drainHistories(): Promise<void>;
@@ -111,6 +113,18 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
   });
   return createContextOverflowRollover(explicitPorts<Parameters<typeof createContextOverflowRollover>[0]>({
     hasExternalRecoveryOwner: () => false,
+    dailyContext: (id, clearedAt, clientId) => ({
+      async readBoundary() {
+        runtime.assertCurrent();
+        const [row] = await getDbClient().query<DailyContextBoundary>(dailyContextBoundarySql, [id, clearedAt ?? 0, clientId]);
+        runtime.assertCurrent();
+        return row;
+      },
+      async blocked() {
+        runtime.assertCurrent();
+        return runtime.hasPendingInteraction(id) || isSessionSharedTaskActive(id);
+      },
+    }),
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     sendToSessionHint: undefined,
     needsNativeSessionHandoff: undefined,

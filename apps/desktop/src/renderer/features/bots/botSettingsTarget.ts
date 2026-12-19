@@ -45,7 +45,7 @@ export interface BotSettingsTarget {
   useModelDefaults(): BotModelDefaults;
   useHiddenVendors(): MakerVendor[];
   useRoster(): ReadonlyArray<{ id: string; name: string; status?: string }>;
-  memory: Bots['memory'];
+  memory: Pick<Bots['memory'], 'list' | 'read' | 'update' | 'delete'>;
   skills: Bots['skills'] | null;
   history: { search(body: { botId: string; query: string; limit: number }): Promise<ConversationSearchResponse> };
   capabilities: {

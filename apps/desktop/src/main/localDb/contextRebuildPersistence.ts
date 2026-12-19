@@ -20,6 +20,7 @@ export async function commitContextRebuildWithPorts(
       | 'model-window-switch'
       | 'pi-prompt-timeout'
       | 'native-session-recovery'
+      | 'daily-fresh'
       | 'idle-gap'
       | 'canonical-rotation';
     sourceUserClientId: string | null;
@@ -42,7 +43,7 @@ export async function commitContextRebuildWithPorts(
       handoff,
       handoffCoverage: meta.handoffCoverage,
       accountReplay: meta.accountReplay,
-      consumed: false,
+      consumed: meta.reason === 'daily-fresh',
       reason: meta.reason,
       sourceUserClientId: meta.sourceUserClientId,
       ...(meta.replacementRoute || meta.expectedSdkSessionId

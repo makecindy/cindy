@@ -5950,6 +5950,7 @@ interface ElectronAPI {
         sessionIds: string[], owner: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => Promise<{ dismissed: number; processed: string[]; failed: string[] }>;
       ackInterrupted: (id: string) => Promise<void>;
+      discardUnused: (id: string) => Promise<unknown>;
       // Stage 2 C2: fork 已迁到 electronAPI.maker.fork (走 maker:fork IPC)。
     };
     bots: {
@@ -6064,6 +6065,8 @@ interface ElectronAPI {
         delete: (botId: string, slug: string) => Promise<void>;
       };
       memory: {
+        review: (body: unknown) => Promise<string>;
+        lesson: (body: { botId: string; sessionId: string; messageId: string; body: string }) => Promise<void>;
         list: (
           botId: string,
           query?: string,
@@ -6319,7 +6322,7 @@ interface ElectronAPI {
       >;
       list: (
         sessionId: string,
-        opts?: { limit?: number; before?: string; beforeTs?: number },
+        opts?: { limit?: number; before?: string; beforeTs?: number; after?: string },
       ) => Promise<import('@/lib/ccAgent.types').Message[]>;
       navIndex: (
         sessionId: string,

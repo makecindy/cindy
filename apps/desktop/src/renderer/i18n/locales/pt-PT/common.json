@@ -14344,6 +14344,34 @@
     "archived": "Arquivadas",
     "historyTitle": "Histórico arquivado",
     "historyEmpty": "Ainda não há tarefas de amigos arquivadas.",
+    "library": {
+      "idle": "Arquivar após dias de inatividade",
+      "time": "Hora local. Aplica-se ao abrir o histórico.",
+      "model": "Modelo de revisão",
+      "off": "Sem IA",
+      "auxiliary": "Modelo auxiliar",
+      "current": "Modelo atual",
+      "ask": "Enviar até 40 respostas · pode ter custos",
+      "toMemory": "Guardar na memória",
+      "memory": "Gerir memórias",
+      "reviewNew": "Rever e criar",
+      "reviewArchive": "Rever e arquivar",
+      "title": "Conversas",
+      "new": "Nova conversa",
+      "rename": "Mudar nome",
+      "archive": "Arquivar",
+      "restore": "Restaurar",
+      "todo": "Pendentes",
+      "lesson": "Lições",
+      "candidate": "Sugestão",
+      "progress": "Em curso",
+      "done": "Concluído",
+      "confirm": "Confirmar",
+      "edit": "Editar",
+      "save": "Guardar",
+      "remove": "Eliminar",
+      "hint": "O histórico é preservado. As notas ficam neste computador e nada é executado automaticamente. Confirme as lições sugeridas."
+    },
     "historySearch": {
       "title": "Pesquisar histórico do amigo",
       "description": "Pesquise as mensagens anteriores, tarefas em segundo plano e registos arquivados deste amigo.",
@@ -15567,6 +15595,11 @@
       "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Não foram adicionados servidores MCP personalizados.",
       "empty_skill": "Não há Skills disponíveis para selecionar.",
+      "dailyFreshContext": {
+        "group": "Conversa principal",
+        "title": "Começar cada dia com um novo contexto",
+        "description": "Se a conversa estiver inativa, a sua primeira mensagem do dia inicia um novo contexto segundo a data local do computador principal. O histórico, a memória e as tarefas do projeto são preservados."
+      },
       "inputHandoff": {
         "title": "Introdução manual",
         "description": "Quando este amigo chegar a um início de sessão, palavra-passe ou código que não consiga introduzir, pode pedir-te que o introduzas num dos teus dispositivos. Os teus dados nunca são partilhados com ele."

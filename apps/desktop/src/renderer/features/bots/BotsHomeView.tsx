@@ -788,6 +788,7 @@ export function BotSettings({
               backRef={capabilityBackRef}
               leaveRef={capabilityLeaveRef}
               onInputHandoffChange={(allowed) => updateCapability('inputHandoff', allowed)}
+              onDailyFreshContextChange={isRemote ? undefined : (enabled) => updateCapability('dailyFreshContext', enabled)}
               bot={bot}
               capabilities={capabilities}
               skills={selectedSkills}

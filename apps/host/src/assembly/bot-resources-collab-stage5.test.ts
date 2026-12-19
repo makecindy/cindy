@@ -11,7 +11,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { createBotResourcesCollabBindings, type BotResourcesCollabPorts } from './bot-resources-collab-stage5.js';
 
-test('runs the seven sealed commands with the original account, window and database', async () => {
+test('runs the nine sealed commands with the original account, window and database', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'host-bot-resources-'));
   const owner = { dataOwnerId: 'A', ownerGeneration: 1 };
   let window: ReturnType<BotResourcesCollabPorts['trustedWindow']> = null;
@@ -33,7 +33,7 @@ test('runs the seven sealed commands with the original account, window and datab
       makerMemory: () => manager, trustedWindow: () => window, refreshCompanionResources() {}, log: logger,
       publish: event => pushes.push(event) });
     const invoke = async (key: string, ...args: unknown[]) => routes[key]!(args, ctx);
-    assert.equal(Object.keys(routes).length, 7);
+    assert.equal(Object.keys(routes).length, 9);
     for (const key of Object.keys(routes)) await assert.rejects(invoke(key), /PERMISSION_DENIED/);
     window = 'other';
     const readOwner = { dataOwnerId: 'A', generation: 1 };

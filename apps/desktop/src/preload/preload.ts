@@ -6645,6 +6645,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds, owner),
       ackInterrupted: (id: string): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:ack-interrupted', id),
+      discardUnused: (id: string): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:sessions:discard-unused', id),
     },
     bots: {
       projectRepository: (botId: string, retry: boolean): Promise<import('../shared/botProjectMode').BotProjectRepositoryStatus> =>
@@ -6782,6 +6784,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ipcRenderer.invoke('local-db:bots:skills:delete', botId, slug),
       },
       memory: {
+        review: (body: unknown): Promise<string> => ipcRenderer.invoke('local-db:bots:memory:review', body),
+        lesson: (body: { botId: string; sessionId: string; messageId: string; body: string }): Promise<void> =>
+          ipcRenderer.invoke('local-db:bots:memory:lesson', body),
         list: (botId: string, query?: string): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:memory:list', botId, query),
         read: (botId: string, filename: string): Promise<unknown> =>
@@ -6991,7 +6996,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:work-details', sessionId, ref, opts),
       list: (
         sessionId: string,
-        opts?: { limit?: number; before?: string; beforeTs?: number },
+        opts?: { limit?: number; before?: string; beforeTs?: number; after?: string },
       ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:list', sessionId, opts),
       navIndex: (
         sessionId: string,

@@ -1,3 +1,4 @@
+import { buddyChatRouteKey } from '../../../../shared/botDmThread.js';
 import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../botDmThreadAuthorityCore.js';
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
@@ -1705,7 +1706,8 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const routeKey = expectString(p.routeKey, 'routeKey');
   const rootSessionId = expectString(p.rootSessionId, 'rootSessionId');
   const rootClientId = expectString(p.rootClientId, 'rootClientId');
-  if (routeKey !== `dm-thread:${rootSessionId}:${rootClientId}`) throw new Error('Thread lane route key does not match its root');
+  const independent = p.independent === true;
+  if (routeKey !== (independent ? buddyChatRouteKey(rootClientId) : `dm-thread:${rootSessionId}:${rootClientId}`)) throw new Error('Thread lane route key does not match its root');
   const s = asRecord(p.session, 'session');
   const sessionId = expectString(s.id, 'session.id');
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
@@ -1745,7 +1747,12 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
         anchorCreated = anchor.changes === 1;
       }
     }
-    const root = db.prepare(`SELECT 1 FROM messages m
+    const root = independent ? db.prepare(`SELECT 1 FROM bot_profiles p
+      JOIN bot_session_links l ON l.bot_id = p.id AND l.session_id = p.canonical_session_id
+      JOIN sessions s ON s.id = l.session_id
+      WHERE p.id = ? AND p.canonical_session_id = ? AND p.hidden_at IS NULL
+        AND l.role = 'canonical' AND l.archived_at IS NULL
+        AND s.source = 'bot' AND s.status = 'active'`).get(botId, rootSessionId) : db.prepare(`SELECT 1 FROM messages m
       INNER JOIN bot_session_links l ON l.session_id = m.session_id
       INNER JOIN sessions s ON s.id = m.session_id
       WHERE m.session_id = ? AND m.client_id = ? AND ${botDmThreadAnchorVisibleSql('m')}
@@ -3044,11 +3051,14 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
         && Boolean(db.prepare(`SELECT id FROM sessions WHERE id = ? AND ${COMMITTED_SIDE_CHAT_WORKER_SQL}`).get(sessionId));
       assertSessionDeleteTarget({ ...existing, hasCommittedWorker }, payload.deleteTarget);
     }
-    if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
+    const unusedBotThread = payload.unusedOnly === true && existing.source === 'bot'
+      && Boolean(db.prepare("SELECT 1 FROM bot_session_links WHERE session_id = ? AND role = 'thread' AND route_key GLOB 'buddy-chat:*' AND archived_at IS NULL").get(sessionId));
+    if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId) && !unusedBotThread) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
         || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
+      if (unusedBotThread) db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'thread'").run(now, sessionId);
       db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }
     if (status === 'archived' || status === 'deleted') db.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, sessionId);

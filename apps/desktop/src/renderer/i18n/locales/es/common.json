@@ -14344,6 +14344,34 @@
     "archived": "Archivado",
     "historyTitle": "Historial archivado",
     "historyEmpty": "Aún no hay tareas archivadas del amigo.",
+    "library": {
+      "idle": "Archivar tras días sin actividad",
+      "time": "Hora local. Se aplica al abrir el historial.",
+      "model": "Modelo de revisión",
+      "off": "Sin IA",
+      "auxiliary": "Modelo auxiliar",
+      "current": "Modelo actual",
+      "ask": "Enviar hasta 40 respuestas · puede tener coste",
+      "toMemory": "Guardar en memoria",
+      "memory": "Gestionar recuerdos",
+      "reviewNew": "Revisar y crear",
+      "reviewArchive": "Revisar y archivar",
+      "title": "Conversaciones",
+      "new": "Nueva conversación",
+      "rename": "Renombrar",
+      "archive": "Archivar",
+      "restore": "Restaurar",
+      "todo": "Pendientes",
+      "lesson": "Lecciones",
+      "candidate": "Por confirmar",
+      "progress": "En curso",
+      "done": "Hecho",
+      "confirm": "Confirmar",
+      "edit": "Editar",
+      "save": "Guardar",
+      "remove": "Eliminar",
+      "hint": "Se conserva el historial. Las notas se guardan en este equipo. No se ejecutan automáticamente. Confirma las lecciones propuestas."
+    },
     "historySearch": {
       "title": "Buscar en el historial del amigo",
       "description": "Busca en los mensajes anteriores, las tareas en segundo plano y los registros archivados de este amigo.",
@@ -15567,6 +15595,11 @@
       "mcpLoadFailed": "No se pudo cargar la lista de servidores MCP.",
       "empty_mcp": "No se han agregado servidores MCP personalizados.",
       "empty_skill": "No hay habilidades disponibles para seleccionar.",
+      "dailyFreshContext": {
+        "group": "Chat principal",
+        "title": "Empezar cada día con un contexto nuevo",
+        "description": "Si el chat está inactivo, tu primer mensaje del día inicia un contexto nuevo según la fecha local del equipo principal. Se conservan el historial, la memoria y las tareas del proyecto."
+      },
       "inputHandoff": {
         "title": "Entrada manual",
         "description": "Cuando este amigo llegue a un inicio de sesión, una contraseña o un código que no pueda ingresar por sí mismo, puede pedirte que lo ingreses en cualquiera de tus dispositivos. Los datos que ingreses nunca se comparten con él."

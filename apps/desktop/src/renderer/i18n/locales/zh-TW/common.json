@@ -14157,6 +14157,34 @@
     "archived": "已歸檔",
     "historyTitle": "歸檔歷史",
     "historyEmpty": "還沒有歸檔的夥伴任務。",
+    "library": {
+      "idle": "閒置歸檔天數",
+      "time": "依本機時間，在指定時刻後開啟記錄時歸檔。",
+      "model": "整理模型",
+      "off": "停用 AI",
+      "auxiliary": "系統輔助模型",
+      "current": "跟隨目前模型",
+      "ask": "傳送最多 40 則回覆整理，可能收費",
+      "toMemory": "存入夥伴記憶",
+      "memory": "管理夥伴記憶",
+      "reviewNew": "整理後新建",
+      "reviewArchive": "整理後歸檔",
+      "title": "夥伴對話",
+      "new": "新增對話",
+      "rename": "重新命名",
+      "archive": "歸檔",
+      "restore": "取消歸檔",
+      "todo": "待辦",
+      "lesson": "經驗",
+      "candidate": "待確認",
+      "progress": "進行中",
+      "done": "完成",
+      "confirm": "確認儲存",
+      "edit": "編輯",
+      "save": "儲存",
+      "remove": "刪除",
+      "hint": "歸檔會保留原文。待辦與經驗只存於本機，不會自動執行。候選經驗由你確認。"
+    },
     "historySearch": {
       "title": "搜尋夥伴歷史",
       "description": "搜尋這個夥伴過去的訊息、背景任務與歸檔記錄。",
@@ -15358,6 +15386,11 @@
       "mcpLoadFailed": "無法載入 MCP 服務清單。",
       "empty_mcp": "尚未新增自訂 MCP 服務。",
       "empty_skill": "暫無可選的技能。",
+      "dailyFreshContext": {
+        "group": "主對話",
+        "title": "每天使用新上下文",
+        "description": "依主電腦的本機日期，每天你傳來第一則訊息時，閒置的主對話會從新上下文開始。保留對話記錄和長期記憶，不影響專案任務。"
+      },
       "inputHandoff": {
         "title": "代輸入",
         "description": "遇到需要你本人輸入的登入資訊、密碼或驗證碼時，允許這位夥伴請你在任意裝置上填寫。你填寫的內容不會交給它。"

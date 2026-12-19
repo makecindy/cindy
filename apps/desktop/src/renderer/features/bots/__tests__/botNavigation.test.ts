@@ -189,7 +189,7 @@ describe('Bot task route recovery', () => {
   it('passes the live Bot roster and the teammate identity into the shared task composer', () => {
     expect(source).toContain('botMentions={mentions}');
     expect(source).toContain('botIdentity={chatIdentity ?? gate.identity}');
-    expect(source).toContain('{ ...(identity ?? gateIdentity), canonicalChat }');
+    expect(source).toContain("{ ...(identity ?? gateIdentity), canonicalChat, localChatLibrary: gate.kind === 'ready' && gate.verified && !shadowed }");
     expect(source).toContain('botUnreadBoundaryAt={gate.unreadBoundaryAt}');
   });
 

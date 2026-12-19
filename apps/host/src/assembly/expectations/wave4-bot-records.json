@@ -1,8 +1,10 @@
 {
   "replyChannels": [
     "local-db:bots:memory:delete",
+    "local-db:bots:memory:lesson",
     "local-db:bots:memory:list",
     "local-db:bots:memory:read",
+    "local-db:bots:memory:review",
     "local-db:bots:memory:update",
     "local-db:bots:projects:set",
     "maker:collaboration-settings:reset",

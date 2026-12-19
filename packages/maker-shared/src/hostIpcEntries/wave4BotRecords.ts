@@ -19,10 +19,18 @@ const flag = { type: 'boolean' } as const;
 
 export const WAVE4_BOT_RECORDS_IPC: readonly HostIpcEntry[] = [
   { ...settings, channel: 'local-db:bots:memory:delete', params: [{ type: 'object', properties: identity }], result: { type: 'void' } },
+  { ...settings, channel: 'local-db:bots:memory:lesson', params: [{ type: 'object', properties: {
+    botId, sessionId: botId, messageId: botId, body: { ...text, nonBlank: true, maxLength: 280 },
+  } }], result: { type: 'void' } },
   { ...settings, channel: 'local-db:bots:memory:list', params: [text, { ...text, optional: true, nullable: true }], result: {
     type: 'array', items: { type: 'object', properties: { ...metadata, preview: text } },
   } },
   { ...settings, channel: 'local-db:bots:memory:read', params: [text, text], result: detail },
+  { ...settings, channel: 'local-db:bots:memory:review', params: [{ type: 'object', properties: {
+    botId, sessionId: botId, ids: { type: 'array', items: botId, maxItems: 40 },
+    mode: { ...text, enum: ['auxiliary', 'current', 'explicit'] },
+    provider: { ...text, optional: true }, model: { ...text, optional: true }, engine: { ...text, optional: true },
+  } }], result: text },
   { ...settings, channel: 'local-db:bots:memory:update', params: [{ type: 'object', properties: { ...identity, title: text, body: text } }], result: detail },
   { ...settings, channel: 'local-db:bots:projects:set', params: [botId, { ...text, nonBlank: true, maxLength: 64 }, flag],
     result: projects.result },
