@@ -144,7 +144,8 @@ function syncRelayScope(): void {
 interface AccountSyncWatermark {
   accountId: string;
   rosterSeq: number;
-  onAccount: ReadonlySet<string>;
+  completeRosterSeq: number;
+  onAccount: Map<string, number>;
   deviceSeq: Map<string, number>;
 }
 
@@ -153,7 +154,7 @@ let syncWatermark: AccountSyncWatermark | null = null;
 
 function watermarkForAccount(accountId: string): AccountSyncWatermark {
   if (!syncWatermark || syncWatermark.accountId !== accountId) {
-    syncWatermark = { accountId, rosterSeq: 0, onAccount: new Set(), deviceSeq: new Map() };
+    syncWatermark = { accountId, rosterSeq: 0, completeRosterSeq: 0, onAccount: new Map(), deviceSeq: new Map() };
   }
   return syncWatermark;
 }
@@ -264,6 +265,38 @@ function sameComputerList(
   return left.every((item, index) => item.id === right[index]?.id && item.name === right[index]?.name);
 }
 
+function reconcileUsageComputers(
+  watermark: AccountSyncWatermark,
+  live: UsageWidgetStore | null,
+  delta: UsageWidgetDelta,
+  partialDeviceIds: ReadonlySet<string> | null,
+): UsageWidgetStore['computers'] {
+  if (delta.rosterSeq < watermark.completeRosterSeq) return live?.computers ?? [];
+  const covered = (id: string) => (partialDeviceIds === null || partialDeviceIds.has(id))
+    && (watermark.onAccount.get(id) ?? 0) <= delta.rosterSeq;
+  const retained = live?.computers.filter(({ id }) => !covered(id)) ?? [];
+  const computers = [...delta.computers.filter(({ id }) => covered(id)), ...retained];
+  const onAccount = watermark.onAccount;
+  for (const { id } of retained) {
+    if (!onAccount.has(id)) onAccount.set(id, 0);
+  }
+  for (const id of Object.keys(live?.states ?? {})) {
+    if (!covered(id) && !onAccount.has(id)) onAccount.set(id, 0);
+  }
+  for (const id of onAccount.keys()) {
+    if (covered(id) && !delta.onAccount.has(id)) {
+      onAccount.delete(id);
+      watermark.deviceSeq.delete(id);
+    }
+  }
+  for (const id of delta.onAccount) {
+    if (covered(id)) onAccount.set(id, delta.rosterSeq);
+  }
+  if (partialDeviceIds === null) watermark.completeRosterSeq = delta.rosterSeq;
+  watermark.rosterSeq = Math.max(watermark.rosterSeq, delta.rosterSeq);
+  return computers;
+}
+
 function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: ReadonlySet<string> | null): {
   store: UsageWidgetStore;
   persisted: boolean;
@@ -271,33 +304,14 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
 } {
   const watermark = watermarkForAccount(delta.accountId);
   const live = usageWidgetStoreForAccount(readUsageWidgetStore(), delta.accountId);
-  const rosterIsFresh = delta.rosterSeq >= watermark.rosterSeq
-    && (partialDeviceIds === null || delta.onAccount.size > 0);
-  let computers = rosterIsFresh || !live ? delta.computers : live.computers;
-  if (rosterIsFresh) {
-    const onAccount = new Set(delta.onAccount);
-    if (partialDeviceIds && live) {
-      const missing = live.computers.filter(computer => !partialDeviceIds.has(computer.id));
-      computers = [...computers, ...missing];
-      for (const computer of missing) onAccount.add(computer.id);
-      for (const id of Object.keys(live.states)) {
-        if (!partialDeviceIds.has(id)) onAccount.add(id);
-      }
-    }
-    watermark.rosterSeq = delta.rosterSeq;
-    watermark.onAccount = onAccount;
-  }
+  const rosterIsFresh = delta.rosterSeq >= watermark.rosterSeq;
+  const computers = reconcileUsageComputers(watermark, live, delta, partialDeviceIds);
   const activeAccountDevices = watermark.onAccount;
 
   const states: Record<string, UsageWidgetState> = {};
   for (const [id, state] of Object.entries(live?.states ?? {})) {
-    if (!rosterIsFresh || activeAccountDevices.has(id)) {
+    if (activeAccountDevices.has(id)) {
       states[id] = state;
-    }
-  }
-  if (rosterIsFresh) {
-    for (const id of [...watermark.deviceSeq.keys()]) {
-      if (!activeAccountDevices.has(id)) watermark.deviceSeq.delete(id);
     }
   }
 
@@ -322,7 +336,7 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
     }
   }
 
-  let autoDeviceId = live?.autoDeviceId && (!rosterIsFresh || activeAccountDevices.has(live.autoDeviceId))
+  let autoDeviceId = live?.autoDeviceId && activeAccountDevices.has(live.autoDeviceId)
     ? live.autoDeviceId
     : null;
   const candidateAuto = delta.autoDeviceId && (delta.autoDeviceId in states) ? delta.autoDeviceId : null;

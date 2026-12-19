@@ -571,6 +571,34 @@ describe('refreshSelectedUsageWidgetStore', () => {
     expect(readUsageWidgetStore()?.states).toEqual({});
   });
 
+  it('applies verified removals around newer partial results without reverting the devices they reported', async () => {
+    clearUsageWidgetState();
+    const slowPeer = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const readDeviceList = vi.fn()
+      .mockResolvedValueOnce({ devices: [device('a')], accountDirectory: true })
+      .mockResolvedValueOnce({ devices: [device('b')], accountDirectory: true })
+      .mockResolvedValueOnce({
+        devices: [device('b', { online: false, name: 'Renamed' }), device('c')], partial: true,
+      });
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ ok: true, snapshot })
+      .mockReturnValueOnce(slowPeer.promise)
+      .mockResolvedValueOnce({ ok: true, snapshot });
+    const latest = { current: { readDeviceList, invoke, accountGeneration: 1, userId: 'user' } };
+    await refreshUsageWidgets(latest, 1, () => true);
+    const bridge = refreshUsageWidgets(latest, 1, () => true);
+    await Promise.resolve();
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'all', nowMs: () => 20 });
+    expect(readUsageWidgetStore()?.autoDeviceId).toBe('a');
+    slowPeer.reject(new Error('timeout'));
+    await bridge;
+    const store = readUsageWidgetStore();
+    expect(store?.computers).toEqual([{ id: 'b', name: 'Renamed' }, { id: 'c', name: 'c' }]);
+    expect(store?.states.a).toBeUndefined();
+    expect(store?.states.c?.receivedAtMs).toBe(20);
+    expect(store?.autoDeviceId).toBe('c');
+  });
+
   it('preserves a newer roster and snapshots when an earlier readDeviceList resolves late', async () => {
     clearUsageWidgetState();
     const olderDirGate = deferred<{ devices: DeviceView[] }>();
