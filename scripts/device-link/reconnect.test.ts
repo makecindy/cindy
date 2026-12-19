@@ -323,7 +323,16 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
       controllerName: "Desktop controller", protocolVersion: PROTOCOL_VERSION, appVersion: "0.0.0-test",
     });
     const before = data.executions.size;
-    relay.dropFrames(frame => !stalled.mock.calls.length && frame.src === 'desktop' && frame.kind === 'invoke');
+    let headRequest: string | undefined;
+    const lostAfterStall = new Set<string>();
+    relay.dropFrames(frame => {
+      if (frame.src !== 'desktop' || frame.kind !== 'invoke') return false;
+      headRequest ??= frame.id;
+      if (!stalled.mock.calls.length) return true;
+      if (frame.id === headRequest || lostAfterStall.has(frame.id!)) return false;
+      lostAfterStall.add(frame.id!);
+      return true;
+    });
     const reads = Promise.allSettled([
       invoke(desktop.client, "host", "device-link:subscribe", [{ topics: ['sessions'] }]),
       invoke(desktop.client, "host", "local-db:sessions:list"),

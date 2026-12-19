@@ -614,6 +614,7 @@ interface PendingReliableMessage {
   firstWireAt?: number;
   totalAttempts?: number;
   directAckWatch?: { since: number; checkedAt: number; reported: boolean };
+  writtenOnStalledPath?: boolean;
   lastBlockedBy?: 'link' | 'receive-window' | 'recovery-ack' | 'relay-budget' | 'relay-burst' | 'socket' | 'socket-budget' | 'pass-budget'
     | 'direct-buffer';
   path?: DeviceLinkPeerPath;
@@ -7137,10 +7138,11 @@ export class DeviceLinkClient {
       if (pending.envelope.id) {
         this.discardOutboundRouteAttemptsForId(src, pending.envelope.id);
       }
-      if (!delayed && pending.firstSentAt !== undefined && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
+      if (!delayed && !pending.writtenOnStalledPath && pending.firstSentAt !== undefined
+        && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
         rttSample = this.monotonicNow() - pending.firstSentAt;
       }
-      if (pending.firstSentAt !== undefined && pending.attempts >= 1) {
+      if (!pending.writtenOnStalledPath && pending.firstSentAt !== undefined && pending.attempts >= 1) {
         deliveryStartedAt = Math.min(deliveryStartedAt, pending.firstSentAt);
         deliveryBytes += pending.bytes;
         deliveryMaxAttempts = Math.max(deliveryMaxAttempts, pending.attempts);
@@ -7417,6 +7419,9 @@ export class DeviceLinkClient {
       if (!waiting) return;
       watch.reported = true;
       peer.directAckProbeAt = now;
+      for (const pending of peer.pending.values()) {
+        if (pending.sent) pending.writtenOnStalledPath = true;
+      }
       this.stallDiagnostics.record('send', { outcome: 'direct-ack-stall', dst: diagnosticRef(dst),
         seq: head.seq, attempts: head.attempts, idleMs: Math.round(now - watch.since), pending: peer.pending.size });
       socket.directStalled(dst);
@@ -8388,6 +8393,7 @@ function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.lastSentAt = 0;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
+  pending.writtenOnStalledPath = undefined;
 }
 
 function isReliableKind(kind: Envelope['kind']): kind is 'invoke' | 'invoke-result' | 'push' {
