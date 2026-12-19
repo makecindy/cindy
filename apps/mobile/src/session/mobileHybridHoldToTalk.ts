@@ -412,6 +412,14 @@ export function createMobileHybridHoldToTalkDriver(
       }
 
       if (!activeSession && startPromise) {
+        if (kind === 'interrupted') {
+          runSeq += 1;
+          permissionAbort?.abort();
+          permissionAbort = null;
+          resetRunState();
+          discardPendingPrewarm();
+          return { kind: 'cancelled' };
+        }
         const earlyOutcome = await startPromise.catch(() => null);
         if (runSeq !== seq) return { kind: 'cancelled' };
         if (earlyOutcome && !activeSession) {

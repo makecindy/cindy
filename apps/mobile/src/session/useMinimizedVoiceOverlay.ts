@@ -23,15 +23,21 @@ export interface MinimizedVoiceOverlay extends Transcript {
   send(): void;
 }
 
-export function useMinimizedVoiceOverlay() {
+export function useMinimizedVoiceOverlay(focused = true) {
   const [minimized, setMinimized] = useState<MinimizedVoiceOverlay | null>(null);
   const [keepCardOpen, setKeepCardOpen] = useState(false);
   const current = useRef<MinimizedVoiceOverlay | null>(null);
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const latest = useRef(EMPTY_VOICE_OVERLAY_UPDATE);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = minimized !== null;
   useEffect(() => {
     if (!active) return;
+    if (!focused) {
+      current.current?.interrupt();
+      return;
+    }
     const app = AppState.addEventListener('change', (state) => {
       if (state === 'background') current.current?.interrupt();
     });
@@ -45,7 +51,7 @@ export function useMinimizedVoiceOverlay() {
       app.remove();
       back.remove();
     };
-  }, [active]);
+  }, [active, focused]);
 
   const leave = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
@@ -59,6 +65,10 @@ export function useMinimizedVoiceOverlay() {
     limitSeconds: number,
   ) => {
     if (current.current) return;
+    if (!focusedRef.current) {
+      actions.interrupt();
+      return;
+    }
     const { settled, pending } = latest.current;
     current.current = { ...actions, limitSeconds, settled, pending };
     setMinimized(current.current);

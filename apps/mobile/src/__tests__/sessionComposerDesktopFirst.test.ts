@@ -92,6 +92,7 @@ describe('mobile session composer desktop-first surface', () => {
     for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
       const source = readTextLf(resolve(process.cwd(), path), 'utf8');
       expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toMatch(/useComposerHoldToTalk\(\{[\s\S]*?focused:\s*(?:screenFocused|isShareTargetFocused)/);
       expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
       expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
       expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
