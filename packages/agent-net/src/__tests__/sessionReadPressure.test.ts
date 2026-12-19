@@ -277,3 +277,45 @@ it.each([true, false])('isolates null-RTT and suspend detectors when the session
   expect(wake).toHaveBeenCalledTimes(replaced ? 0 : 1);
   links.stop();
 });
+
+it.each([true, false])('keeps a short restore deadline independent from a shared dial (dial first %s)', async dialFirst => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const connect = vi.fn(async () => true);
+  const links = new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    agentNetPeer: () => 'online', connectedAt: () => null, connect, path: () => 'relay',
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const done: string[] = [];
+    const dial = () => links.sessionWait('peer')!.then(() => done.push('dial'));
+    const restore = () => links.awaitSession('peer', 100).then(() => done.push('restore'));
+    const requests = dialFirst ? [dial(), restore()] : [restore(), dial()];
+    requests.push(dial());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toEqual(['restore']);
+    expect(connect).toHaveBeenCalledOnce();
+    links.handlers('peer');
+    await Promise.all(requests);
+    expect(done).toEqual(['restore', 'dial', 'dial']);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { links.stop(); }
+});
+
+it('coalesces ordinary route waits and releases every independent budget on stop', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const links = new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    connectedAt: () => 0, path: () => 'relay',
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const pending = links.sessionWait('peer');
+  const short = links.awaitSession('peer', 120);
+  const other = links.awaitSession('other', 250);
+  expect(pending).not.toBeNull();
+  expect(links.sessionWait('peer')).toBe(pending);
+  expect(short).not.toBe(pending);
+  links.stop();
+  await Promise.all([pending, short, other]);
+  expect(vi.getTimerCount()).toBe(0);
+});

@@ -58,6 +58,7 @@ export interface MobilePendingSendSource {
 }
 
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
+export type MobilePendingSendHoldAction = NonNullable<QueueRowPresentation['holdAction']>;
 
 export interface MobilePendingSendItem {
   type: 'pending_send';
@@ -73,6 +74,8 @@ export interface MobilePendingSendItem {
   timelineAnchor?: MobileOutboxDisplayItem['timelineAnchor'];
   dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
+  held?: true;
+  holdAction?: MobilePendingSendHoldAction;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
   fileCount: number;
@@ -449,7 +452,11 @@ export interface BuildPendingSendItemsInput {
   confirmedQueueClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
-  presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
+  presentationByClientId: ReadonlyMap<string, {
+    actions: MobilePendingSendActions;
+    hint: string | null;
+    holdAction?: MobilePendingSendHoldAction | null;
+  }>;
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
@@ -498,6 +505,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       ...(carryAnchor && (outboxMatch.historyAnchor || outboxMatch.timelineAnchor)
         ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
+      ...(phase === 'queued' && item.held === true ? { held: true as const } : {}),
+      ...(phase === 'queued' && presentation?.holdAction ? { holdAction: presentation.holdAction } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
       fileCount: attachments.fileCount,

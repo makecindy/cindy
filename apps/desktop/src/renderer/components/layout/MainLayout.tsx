@@ -513,6 +513,7 @@ function MainLayoutContent() {
   const rsbWindow = useRightSidebarWindowState();
   const rsbDetached = !isSecondaryWindow() && rsbWindow.loaded && rsbWindow.detached;
   const [rightSidebarAvailable, setRightSidebarAvailable] = useState(false);
+  const [companionVerificationPending, setCompanionVerificationPending] = useState(false);
   const [rightSidebarSessionId, setRightSidebarSessionId] = useState<string | null>(null);
   const [rightSidebarPartnerScope, setRightSidebarPartnerScope] = useState<boolean | undefined>(
     undefined,
@@ -899,7 +900,7 @@ function MainLayoutContent() {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -1004,7 +1005,9 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings-navigation') {
-        if (payload.orgImConnect === 'wecom') requestOrgImConnect('wecom');
+        if (payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk') {
+          requestOrgImConnect(payload.orgImConnect);
+        }
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
         return;
       }
@@ -1256,11 +1259,25 @@ function MainLayoutContent() {
     sessionId: rightSidebarSessionId,
     enabled: rsbWindow.loaded && !rsbDetached && !isSettingsRoute,
     onChatRoute: rightSidebarAvailable,
+    companionVerificationPending,
     remoteHostId: rightSidebarWorkdirInfo.remoteHostId,
     deviceLinkDeviceId: rightSidebarWorkdirInfo.deviceLinkDeviceId,
     subagentsAvailable: rightSidebarSubagentsAvailable,
   });
   const rightSidebarPaneAvailable = rightSidebarAvailable || globalRightViewAvailable;
+  const liveRightTabsWidthScope = resolveRightTabsWidthScope({
+    isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
+    isPartnerSession:
+      rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
+  });
+  const retainedRightTabsWidthScopeRef = useRef(liveRightTabsWidthScope);
+  if (rightSidebarSessionId !== null) {
+    retainedRightTabsWidthScopeRef.current = liveRightTabsWidthScope;
+  }
+  const rightTabsWidthScope =
+    companionVerificationPending && rightSidebarSessionId === null && rightSidebarPaneAvailable
+      ? retainedRightTabsWidthScopeRef.current
+      : liveRightTabsWidthScope;
   const showWindowsRightSidebarTrigger = rightSidebarPaneAvailable && rsbWindow.loaded;
   const rightSidebarOwnsRailChromeActions = resolveRightSidebarRailChromeActionsOwner({
     hasRailChromeActions,
@@ -1476,6 +1493,7 @@ function MainLayoutContent() {
       subagentsAvailable: rightSidebarSubagentsAvailable,
       isMac,
       onDetachTab: isSecondaryWindow() ? undefined : handleDetachRightSidebarTab,
+      setCompanionVerificationPending,
       sidebarCollapsed: isSidebarCollapsed,
       hasRailChromeActions,
     }),
@@ -2386,11 +2404,7 @@ function MainLayoutContent() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
-              rightTabsWidthScope={resolveRightTabsWidthScope({
-                isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
-                isPartnerSession:
-                  rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
-              })}
+              rightTabsWidthScope={rightTabsWidthScope}
               onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>

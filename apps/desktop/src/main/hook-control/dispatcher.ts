@@ -107,7 +107,7 @@ import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
 import { composeXPrompt } from './xPrompt.js';
 import type { HookRequestLedger, HookTerminalRecord } from './requestLedger.js';
-import { createBackgroundResults } from './backgroundResults.js';
+import { createBackgroundResults, type ResolveOfficialFeishuBackgroundTarget } from './backgroundResults.js';
 import { createXMediaRelay } from './xMediaRelay.js';
 
 export interface HookSessionRunner {
@@ -209,9 +209,9 @@ export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
-const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom']);
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk']);
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信',
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
 
 export interface HookDispatcherDeps {
@@ -264,6 +264,7 @@ export interface HookDispatcherDeps {
   resolveInteraction?: (interactionId: string, buttonId: string) => boolean;
   subscribeUiContinuation?: (listener: (sessionId: string, clientId: string) => void) => () => void;
   subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched', source?: ChannelTurnSource) => void) => () => void;
+  resolveFeishuBackgroundTarget?: ResolveOfficialFeishuBackgroundTarget;
   subscribeUiSessionIntervention?: (listener: (sessionId: string) => void) => () => void;
   subscribeUiTurnDispatching?: (
     listener: (sessionId: string, clientId: string) => void,
@@ -487,7 +488,7 @@ interface PendingTurnEnd {
 }
 
 function deriveLaneKind(externalKey: string): 'dm' | 'group' {
-  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp):/.test(externalKey) ? 'group' : 'dm';
+  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp|dingtalk:grp):/.test(externalKey) ? 'group' : 'dm';
 }
 
 interface PendingReopen {
@@ -842,11 +843,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   const uploads = new Map<string, AttachmentUpload>();
   const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
-    ? async (...args) => {
+    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
       return current(...args);
-    }
+    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
@@ -1438,6 +1439,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     allowed: (connectionId, dir) => accountActive && dirStillAllowed(connectionId, dir),
     sender: (connectionId) => accountActive && serverFeatures.get(connectionId)?.includes(HOOK_FEATURE_SESSION_RESULT)
       ? sendFns.get(connectionId) : undefined,
+    resolveFeishuTarget: deps.resolveFeishuBackgroundTarget
+      ? (connectionId, externalKey, sessionId, workingDir) => accountActive
+        ? deps.resolveFeishuBackgroundTarget!(connectionId, externalKey, sessionId, workingDir)
+        : Promise.resolve(null)
+      : undefined,
   });
   const unsubscribeBackgroundResults = deps.subscribeChannelTurn?.((sessionId, dir, phase, source) => {
     if (phase === 'starting') backgroundResults.start(sessionId, dir, source);
@@ -2695,7 +2701,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const titleText = payload.source?.userText?.trim() || legacyText;
     const context = payload.source?.teamName ||
       (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
-        payload.source?.im === 'discord' || payload.source?.im === 'wecom'
+        payload.source?.im === 'discord' || payload.source?.im === 'wecom' || payload.source?.im === 'dingtalk'
         ? payload.source.channelName : null);
     const title = buildHookSessionTitle(channel, titleText, context);
     return {
