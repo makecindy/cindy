@@ -171,6 +171,50 @@ function followsDriveLetter(text: string, index: number): boolean {
   return /(?:^|[^A-Za-z0-9_])[A-Za-z]:$/.test(text.slice(Math.max(0, index - 3), index));
 }
 
+const QUOTED_WORD_END = /[\s/;|&()<>*?[{]/;
+
+function quotedWordContinues(text: string, index: number, inBacktick = false): boolean {
+  let position = index;
+  while (text[position] === '\\' && /[\r\n]/.test(text[position + 1] ?? '')) position += 2;
+  const char = text[position];
+  if (char === undefined || (inBacktick && char === '\x60')) return false;
+  if (QUOTED_WORD_END.test(char)) return false;
+  return !/['"\\]/.test(char);
+}
+
+function matchingExpansionClose(text: string, open: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let position = open + 2; position < text.length; position += 1) {
+    const char = text[position];
+    if (char === '\\' && quote !== "'") { position += 1; continue; }
+    if (quote) { if (char === quote) quote = null; continue; }
+    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '$' && text[position + 1] === '{') { depth += 1; position += 1; continue; }
+    if (char === '}') {
+      if (depth === 0) return position;
+      depth -= 1;
+    }
+  }
+  return -1;
+}
+
+function closesParameterExpansion(text: string, index: number): boolean {
+  if (text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index);
+  while (open >= 0) {
+    if (matchingExpansionClose(text, open) === index) return true;
+    open = text.lastIndexOf('${', open - 1);
+  }
+  return false;
+}
+
+function parameterExpansionEnd(text: string, index: number): number {
+  let position = index;
+  while (closesParameterExpansion(text, position)) position += 1;
+  return position;
+}
+
 function separatorToken(value: string): string | undefined {
   return /\\\\|[\\/]/.exec(value)?.[0];
 }
@@ -948,6 +992,7 @@ export class ExecutorWorkspace {
       segmentStart: number;
       wordStart: number;
       escaped: boolean;
+      inBacktick: boolean;
       shellPayload: boolean;
       opaqueNested: boolean;
     };
@@ -1032,6 +1077,7 @@ export class ExecutorWorkspace {
           continue;
         }
         if (dialect === 'cmd' && char === '^' && state.quote === 'none') { state.escaped = true; continue; }
+        if (dialect === 'bash' && state.quote === 'none' && char === '\x60') state.inBacktick = !state.inBacktick;
         if (state.quote === 'none' && /[\s;|&()<>]/.test(char)) state.wordStart = i + 1;
         if (state.quote === 'none' && /[;|&(\n]/.test(char)) state.segmentStart = i + 1;
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
@@ -1092,6 +1138,7 @@ export class ExecutorWorkspace {
       segmentStart: 0,
       wordStart: 0,
       escaped: false,
+      inBacktick: false,
       shellPayload: false,
       opaqueNested: false,
     };
@@ -1113,6 +1160,7 @@ export class ExecutorWorkspace {
         segmentStart: 0,
         wordStart: 0,
         escaped: false,
+        inBacktick: false,
         shellPayload: false,
         opaqueNested: false,
       };
@@ -1141,13 +1189,31 @@ export class ExecutorWorkspace {
     };
     const isSafeNestedTarget = (value: string, allowSpaces: boolean): boolean =>
       (allowSpaces ? /^[\p{L}\p{N}_./: +-]+$/u : /^[\p{L}\p{N}_./:+-]+$/u).test(value);
+    const listSeparator = dialect === 'cmd' ? ';' : ':';
+    const pathListSeparatorAt = (text: string, index: number, start: number, state: ScannerState): boolean => {
+      if (text[index] !== listSeparator) return false;
+      if (inPathList(state.wordStart, start)) return true;
+      if (!(state.shellPayload || state.opaqueNested) || state.wordStart >= start) return false;
+      let wordStart = state.wordStart;
+      while (wordStart < start && /["']/.test(text[wordStart])) wordStart += 1;
+      return inPathList(wordStart, start);
+    };
+    const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
+      const afterExpansion = parameterExpansionEnd(text, nextIndex);
+      if (afterExpansion > nextIndex) {
+        if (pathListSeparatorAt(text, afterExpansion, start, state)) return true;
+        return !quotedWordContinues(text, afterExpansion);
+      }
+      return pathListSeparatorAt(text, nextIndex, start, state);
+    };
     const isNestedQuoteBoundary = (
       text: string,
       index: number,
       stateAtStart: ScannerState,
       aliasTo: string,
+      start: number,
     ): boolean => {
-      if (stateAtStart.quote === 'none' || stateAtStart.opaqueNested) return false;
+      if (stateAtStart.quote === 'none') return false;
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
       const isOuterBoundary = (nextIndex: number): boolean => {
@@ -1159,7 +1225,7 @@ export class ExecutorWorkspace {
           const ch = text[pos];
           if (inOuter) {
             if (inner === 'none') {
-              if (/[\s/;|&()<>$\x60*?[{]/.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
+              if (QUOTED_WORD_END.test(ch) || (ch === '\\' && /[$\x60]/.test(text[pos + 1] ?? ''))) return true;
               if (ch === outerClose) {
                 inOuter = false;
                 pos += 1;
@@ -1187,18 +1253,16 @@ export class ExecutorWorkspace {
         }
         return pos >= text.length && inner === 'none';
       };
-      if (stateAtStart.innerQuote === 'double' && char === '"') {
-        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
+      if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
+        if (nestedWordEnd(text, index + 1, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
-      if (stateAtStart.innerQuote === 'single' && char === "'") {
-        return isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
-      }
+      if (stateAtStart.opaqueNested) return false;
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
       }
       return false;
     };
-    const listSeparator = dialect === 'cmd' ? ';' : ':';
     const commandBoundary = (
       text: string,
       index: number,
@@ -1208,13 +1272,17 @@ export class ExecutorWorkspace {
       const char = text[index];
       if (char === undefined || char === '/' || char === '\\') return 'separator';
       const stateAtStart = contextAt(start);
-      const { quote: context } = contextAt(index, stateAtStart);
-      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) return 'separator';
+      const { quote: context, inBacktick } = contextAt(index, stateAtStart);
+      if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
+        const afterExpansion = parameterExpansionEnd(text, index + 1);
+        if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
+        return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
+      }
       if (dialect === 'cmd' && /[%!^]/.test(char)) return 'separator';
       if (dialect === 'bash' && context !== 'single' && /[$\x60]/.test(char)) return 'separator';
       if (char === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
       if (context !== 'none') {
-        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''))
+        return alias && isNestedQuoteBoundary(text, index, stateAtStart, alias.to.replace(/[\\/]+$/, ''), start)
           ? 'separator'
           : null;
       }

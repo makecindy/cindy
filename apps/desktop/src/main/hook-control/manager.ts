@@ -505,17 +505,24 @@ function connectionUpload(
   },
   maxBytes?: number,
 ) {
-  return createAttachmentUpload((requestId, frame) => new Promise(resolve => {
+  return createAttachmentUpload((requestId, frame, signal) => new Promise(resolve => {
     if (!current() || !transport.sendBinary?.(frame)) {
       resolve('failed');
       return;
     }
+    const abort = () => {
+      clearTimeout(timer);
+      pending.delete(requestId);
+      resolve('failed');
+    };
     const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
       pending.delete(requestId);
       resolve('retry');
     }, 30_000);
     timer.unref?.();
     pending.set(requestId, { isWrite: false, timer, resolve: response => {
+      signal?.removeEventListener('abort', abort);
       if (!response.ok) return resolve('failed');
       const ack = response.result;
       if (ack && typeof ack === 'object' && 'sha256' in ack && typeof ack.sha256 === 'string') {
@@ -523,6 +530,8 @@ function connectionUpload(
       }
       resolve('ok');
     } });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
   }), provider, maxBytes);
 }
 
