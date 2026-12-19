@@ -227,7 +227,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     }
   };
 
-  const waiting = switching.phase === 'waiting';
+  const waiting = focused && switching.phase === 'waiting';
   const roster = useTeammateRoster(true);
   const rosterRef = useRef(roster); rosterRef.current = roster;
   const openTeammate = useRef(navigation.openTeammate); openTeammate.current = navigation.openTeammate;
@@ -235,6 +235,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     const { state, arrived } = cloudSwitchTick(switchingRef.current, rosterRef.current.items, botId, Date.now(),
       row => rosterRef.current.isOnline(row.host));
     if (arrived) {
+      handedBack.current = true;
       switchingRef.current = { phase: 'idle' };
       setSwitching(switchingRef.current);
       void openTeammate.current(arrived, { replace: true, leaving: { botId, deviceId } });
@@ -248,7 +249,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     handedBack.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
   }
   useEffect(() => {
-    if (handedBack.current || switching.phase !== 'idle' || !currentHome) return;
+    if (!focused || handedBack.current || switching.phase !== 'idle' || !currentHome) return;
     const back = cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host));
     if (!back) return;
     handedBack.current = true;
@@ -398,7 +399,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     <View style={styles.banner} testID="cloudCompanion.banner">
       <Text style={styles.bannerTitle}>{homeOffline}</Text>
       {status ?? <Text style={styles.bannerCopy}>{t('devices.cloudCompanion.readOnlyNote')}</Text>}
-      {waiting ? null : <CompanionCardActions>
+      {switching.phase === 'waiting' ? null : <CompanionCardActions>
         {switching.phase === 'timeout' ? <CompanionCardButton label={t('devices.resources.retry')} testID="cloudCompanion.retryWait"
           onPress={() => setSwitching({ phase: 'waiting', target: switching.target, since: Date.now() })} /> : null}
         <CompanionCardButton destructive disabled={switching.phase === 'requesting' || deleting} label={t('devices.cloudCompanion.deleteAction')} testID="cloudCompanion.delete"
