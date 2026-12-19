@@ -10,7 +10,6 @@ export const HOOK_CONTROL_INVOKE = {
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
-  BIND_START: 'maker:hook-control:bind-start',
   BIND_REVOKE: 'maker:hook-control:bind-revoke',
   SHARED_PREFS_GET: 'maker:hook-control:shared-prefs-get',
   SHARED_PREFS_SET: 'maker:hook-control:shared-prefs-set',
@@ -42,7 +41,7 @@ export const HOOK_CONTROL_EVENT = {
 
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
-export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord';
+export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 
 export type NeutralHookProvider = Exclude<HookProvider, 'slack'>;
 
@@ -128,6 +127,10 @@ export const HOOK_BIND_REASON_SUPERSEDED = 'superseded';
 
 export const HOOK_BIND_REASON_APP_CHANGED = 'app_changed';
 
+export const HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED = 'wecom_bot_not_configured';
+
+export const HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED = 'dingtalk_bot_not_configured';
+
 export const HOOK_BIND_REASON_ALREADY_BOUND = 'already-bound';
 
 export interface HookTeamBindingView {
@@ -176,6 +179,8 @@ export interface SlackHookView {
   x: ProviderHookView;
   feishu: ProviderHookView;
   discord: ProviderHookView;
+  wecom: ProviderHookView;
+  dingtalk: ProviderHookView;
 }
 
 export const HOOK_WORKSPACE_ALIAS_RE =

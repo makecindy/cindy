@@ -7,7 +7,7 @@ import { COMPANION_LIVE_VERSION } from '@cindy/device-link';
 import { answerLocalAgentConfirmation, createLocalAgentSettingsCore } from '../../../desktop/src/main/local-agent/settingsCore.ts';
 import { WindowConfirmationBridge } from '../../../desktop/src/main/windowConfirmationBridge.ts';
 import { createLocalAgentServer } from '../../../desktop/src/main/local-agent/server.ts';
-import { createCompanionCloudCommandCore, mergeCompanionHere } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
+import { createCompanionCloudCommandCore } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
 import { createProviderModelRefreshCore } from '../../../desktop/src/main/maker-ipc/providerModelRefreshCore.ts';
 import { createProviderGroupCommandDispatch } from '../../../desktop/src/main/provider-group/commandDispatchCore.ts';
 import { createHostCompanionLiveReader, createHostLocalAgentConnectionsReader } from './profile-models-stage5.ts';
@@ -64,8 +64,6 @@ test('local grants persist visibility and bind revocation to the requesting wind
 test('shared provider-group, model and companion commands validate, dispatch and redact', async () => {
   const calls = [];
   const cloud = {
-    mergeCindy: async (...ids) => (calls.push(ids), { ok: true }),
-    mergeCindyHere: async (...ids) => (calls.push(ids), { ok: true }),
     setCloudSync: async (...args) => (calls.push(args), { ok: true }),
   };
   const models = createProviderModelRefreshCore({
@@ -81,10 +79,8 @@ test('shared provider-group, model and companion commands validate, dispatch and
   await models.autoRefresh('providers-open');
   assert.deepEqual(await models.rediscover('custom'), { ok: false, failure: { code: 'UNKNOWN' } });
   assert.deepEqual(await models.rediscover('anthropic'), { ok: true });
-  await companion.mergeCindy('a', ['a', 'b', 'b']);
-  await mergeCompanionHere({ control: () => cloud }, 'a', ['c', 'a']);
   await companion.setSync('a', false, { clearCloud: true });
-  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', ['b']], ['a', ['c']], ['a', false, { clearCloud: true }]]);
+  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', false, { clearCloud: true }]]);
 });
 
 test('Host companion history requires current admission through delivery', async () => {

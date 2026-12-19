@@ -10,8 +10,8 @@ import {
   useActiveThemeSignature,
 } from '@/components/branding/ThemeSignature';
 
-import heroPng from '@/assets/login/hero.png';
-import heroPng2x from '@/assets/login/hero@2x.png';
+import heroWebp from '@/assets/login/hero.webp';
+import heroWebp2x from '@/assets/login/hero@2x.webp';
 import heroMask from '@/assets/login/hero-mask.svg';
 import wordmarkPng from '@/assets/login/wordmark.png';
 import wordmarkPng2x from '@/assets/login/wordmark@2x.png';
@@ -182,8 +182,8 @@ export function LoginBrandStage() {
             onLoad={() => handleAssetSettled('hero')}
             onError={() => handleAssetSettled('hero')}
             className="pointer-events-none absolute select-none object-cover"
-            src={heroPng}
-            srcSet={`${heroPng} 1x, ${heroPng2x} 2x`}
+            src={heroWebp}
+            srcSet={`${heroWebp} 1x, ${heroWebp2x} 2x`}
             style={{
               left: HERO.x,
               top: HERO.y,

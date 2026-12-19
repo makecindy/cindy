@@ -190,7 +190,8 @@ describe('mobile Home connection feedback', () => {
       source.indexOf('const disconnectedDeviceIds = useMemo('),
       source.indexOf('const runningSessionIdsRaw = useMemo('),
     );
-    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).toContain('const connection = { network, status, getPresenceAvailability, revokedDevices };');
+    expect(disconnectedBlock).toContain('if (isHomeDeviceDisconnected(deviceId, connection)) ids.add(deviceId);');
     expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
     expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
   });
@@ -553,7 +554,8 @@ describe('mobile home desktop-first surface', () => {
     expect(vendorIconSource).toContain('Easing.inOut(Easing.ease)');
     expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;');
     expect(homeSource).not.toContain('useRemoteSessionStoreVersion();');
-    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(homeSource).toContain('remoteSessionStore.subscribeHomeStatus');
     expect(homeSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(homeSource).toContain('useRemoteMessageVersion(normalizedSearchQuery.length > 0)');
     expect(readSource('src/session/HomeSessionInfoMeta.tsx')).toContain('useMinuteNow();');
@@ -1189,6 +1191,15 @@ describe('Home list sync wiring', () => {
       .toBeLessThan(reseed.indexOf('void hydrateDeviceSessions(item.device, accountGeneration'));
   });
 
+  it('passes a memoized HomeListHeader element to SectionList instead of inline JSX', () => {
+    expect(source).toContain('const EMPTY_SHARED_ROWS: readonly SharedHomeRow[] = [];');
+    expect(source).toContain('const MemoHomeTeammatesSection = memo(HomeTeammatesSection);');
+    expect(source).toContain('export const HomeListHeader = memo(function HomeListHeader(');
+    expect(source).toContain('const listHeaderComponent = useMemo(');
+    expect(source).toContain('ListHeaderComponent={listHeaderComponent}');
+    expect(source).not.toContain('ListHeaderComponent={<>');
+  });
+
   it('clears freshness with the rest of the account-owned Home state', () => {
     const reset = source.slice(source.indexOf('useLayoutEffect(() => {\n    syncInFlightRef.current = null;'), source.indexOf('}, [accountGeneration]);'));
     expect(reset).toContain('homeListFreshnessRef.current.clear();');
@@ -1213,11 +1224,14 @@ describe('Home list sync wiring', () => {
     expect(revokedEnd).toBeGreaterThan(revokedStart);
     const publishBlock = source.slice(publishStart, revokedStart);
     expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('remoteSessionStore.batch(() => {');
     expect(publishBlock).toContain('if (policy.publishIdentity)');
     expect(publishBlock).toContain('if (policy.publishDirectory)');
-    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(publishBlock).toContain('setConversationSearchDeviceModels(deviceModels)');
+    const presenceStart = publishBlock.indexOf('useDeviceLinkPresenceBatchEffect(');
     expect(presenceStart).toBeGreaterThan(-1);
     const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect).toContain('deviceIdentityCacheReady');
     expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
       .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
     const revokedEffect = source.slice(revokedStart, revokedEnd);

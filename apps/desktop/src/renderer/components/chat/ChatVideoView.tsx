@@ -13,6 +13,8 @@ import {
 import { Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
+import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
+import { isRemoteMediaUrl, toRemoteMediaManualRetryUrl } from '../../../shared/remoteMediaUrl';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { VideoLightbox } from './VideoLightbox';
@@ -46,6 +48,9 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
   const [previewTime, setPreviewTime] = useState<number | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const displaySrc = useRemoteMediaUrl(src, sessionId);
+  const isRemote = isRemoteMediaUrl(displaySrc);
+  const remoteRetry = useRemoteMediaErrorRetry(displaySrc);
+  const isFailed = isRemote ? remoteRetry.errored : failedSrc === displaySrc;
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(
     videoRef,
     displaySrc,
@@ -83,10 +88,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
       document.removeEventListener('visibilitychange', onVisibility);
       video.pause();
     };
-  }, [displaySrc, failedSrc]);
+  }, [displaySrc, isFailed]);
 
   useEffect(() => {
-    if (failedSrc !== displaySrc) return;
+    if (isRemote || failedSrc !== displaySrc) return;
     const retry = () => setFailedSrc(null);
     window.addEventListener('online', retry);
     window.addEventListener('focus', retry);
@@ -94,7 +99,7 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
       window.removeEventListener('online', retry);
       window.removeEventListener('focus', retry);
     };
-  }, [displaySrc, failedSrc]);
+  }, [displaySrc, failedSrc, isRemote]);
 
   const canRevealInFolder =
     displaySrc.startsWith('xdt-video://') || displaySrc.startsWith('cindy-media://');
@@ -107,17 +112,21 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     setMenuPos(null);
   }
 
-  if (failedSrc === displaySrc) {
+  if (isFailed) {
     return (
       <VideoUnavailablePlaceholder
         filename={filename}
-        onRetry={() => setFailedSrc(null)}
+        onRetry={isRemote ? remoteRetry.retry : () => setFailedSrc(null)}
         onReveal={canRevealInFolder ? handleRevealInFolder : undefined}
       />
     );
   }
 
   const { style, className } = VARIANT_STYLES[variant];
+  const videoSrc =
+    isRemote && remoteRetry.manualRetryToken
+      ? toRemoteMediaManualRetryUrl(displaySrc, remoteRetry.manualRetryToken)
+      : displaySrc;
 
   async function handleCopyVideo(): Promise<void> {
     const res = await window.electronAPI.copyMediaToClipboard({ url: displaySrc });
@@ -145,7 +154,7 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
         <video
           key={displaySrc}
           ref={videoRef}
-          src={displaySrc}
+          src={videoSrc}
           aria-label={filename}
           tabIndex={0}
           preload="metadata"
@@ -154,7 +163,10 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
           playsInline
           style={style}
           className={cn(className, 'block', CHAT_FOCUS_CLASS)}
-          onError={() => setFailedSrc(displaySrc)}
+          onError={() => {
+            if (isRemote) remoteRetry.onLoadError();
+            else setFailedSrc(displaySrc);
+          }}
         />
       <div className="absolute right-2 top-2 flex rounded-full bg-[var(--surface-elevated)]">
           <PreviewButton label={t('chat.media.saveAs')} onClick={() => {

@@ -89,6 +89,7 @@ fi
 `;
 
 export const BUNDLED_NODE_VERSION = '22.13.0';
+export const NPM_RENAME_CONFLICT = 'ENOTEMPTY (rename): check for files in use in the remote runtime directory, then retry installation.';
 
 export const NODE_DIST_BASE_URL_DEFAULT = 'https://nodejs.org/dist';
 
@@ -394,8 +395,10 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     _LINK_TARGET="$(readlink "node_modules/.bin/claude" 2>/dev/null || echo '')"
     case "$_LINK_TARGET" in
       *.exe)
-        emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
-        rm -rf "node_modules/@anthropic-ai"
+        if dd if="node_modules/.bin/claude" bs=512 count=1 2>/dev/null | grep -q "claude native binary not installed"; then
+          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
+          rm -rf "node_modules/@anthropic-ai"
+        fi
         ;;
     esac
   fi
@@ -423,6 +426,15 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   NPM_LOG="$INSTALL_DIR/.npm-install-$$.log"
   "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
   NPM_EXIT=$?
+  if [ "$NPM_EXIT" -ne 0 ] && awk '
+    /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
+    /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
+    END { exit !(conflict && rename) }
+  ' "$NPM_LOG"; then
+    rm -f "$NPM_LOG"
+    emit "ERROR npm install failed (exit $NPM_EXIT): ${NPM_RENAME_CONFLICT}"
+    exit 4
+  fi
   head -200 "$NPM_LOG" | while IFS= read -r line; do
     emit "INSTALL_LOG $line"
   done

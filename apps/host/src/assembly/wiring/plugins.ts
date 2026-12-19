@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import type { WorktreesServices } from './worktrees.js';
 import type { createHostAgentHandoffPending } from '../../agent/handoff-pending.ts';
 import type { createHostGhostsIpcService } from '../../plugins/ghosts-ipc-service.js';
 import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
@@ -11,14 +13,34 @@ import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pl
 import { isCindyLearnSkillEnabled } from '../../../../desktop/src/main/skillhub/activationPreferences.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
+import type { PluginTransferReader } from '../../agent/wave4/plugin43/transfers.js';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { PluginNativeUiDocument } from '../../plugins/pluginNativeUiCore.js';
+
+const pluginTransferSlots = new WeakMap<object, { current?: PluginTransferReader }>();
+
+function transferSlotFor(services: object) {
+  let slot = pluginTransferSlots.get(services);
+  if (!slot) {
+    slot = {};
+    pluginTransferSlots.set(services, slot);
+  }
+  return slot;
+}
+
+export function setPluginTransferRoutes(services: object, transfers: PluginTransferReader | null): void {
+  transferSlotFor(services).current = transfers ?? undefined;
+}
 
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'runtime' | 'serverApi' | 'taskWriteAdmission'
-> {
+  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4' | 'captureDocument' | 'targetedConfirmations'
+>, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
   readonly layout: ReturnType<typeof hostRuntimeLayout>;
@@ -28,9 +50,59 @@ export interface PluginsServices extends Pick<SharedWiringServices,
   readonly skillhubMarketFetch: ReturnType<typeof createSkillhubMarketFetcher>;
 }
 
+export function pluginLifecycleEnvironment(ports: Pick<PluginsServices, 'plugins' | 'hostLog' | 'layout' | 'account' | 'accountUser'>) {
+  return () => {
+    const runtime = ports.plugins;
+    if (!runtime) return null;
+    return {
+      runtime, log: ports.hostLog, packaged: ports.layout.packaged,
+      seedRoots: () => ['official', 'xd'].map(kind => join(ports.layout.builtinGhostsDir, kind)),
+      provisionIdentity: () => {
+        const user = ports.account.authenticated ? ports.accountUser : null;
+        return user?.id === runtime.ownerId ? { userId: user.id, email: user.email } : null;
+      },
+    };
+  };
+}
+
+export type PluginUiServices = Pick<SharedWiringServices, 'captureDocument' | 'targetedConfirmations'> & Pick<WorktreesServices, 'plugins'>;
+
+function pluginUiUnavailable(): never {
+  return throwIpcError('PRECONDITION_FAILED', 'MCP_APP_VIEW_UNAVAILABLE');
+}
+
+export function createPluginUiSubscriber(s: PluginUiServices) {
+  return function subscribePluginUi(args: readonly unknown[], request: HostIpcHandlerContext) {
+    if (request.caller !== 'local' || !request.nativeHostInstance || !request.callerDocument ||
+        !request.registerReplyCheck || getDeviceLinkInvokeContext()) pluginUiUnavailable();
+    const runtime = s.plugins;
+    const broker = s.targetedConfirmations;
+    if (!runtime?.current() || !broker?.sendPluginUiToDocument) pluginUiUnavailable();
+    const scope = s.captureDocument(request) ?? pluginUiUnavailable();
+    const { registration } = scope;
+    if (registration.document !== request.callerDocument || !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
+    const document: PluginNativeUiDocument = {
+      key: registration, owner: registration.owner, signal: registration.signal,
+      assertCurrent() {
+        if (registration.signal.aborted || s.plugins !== runtime || !runtime.current() || s.targetedConfirmations !== broker ||
+            !broker.acceptsPluginUi(registration)) pluginUiUnavailable();
+      },
+      send: (epoch, updates) => broker.sendPluginUiToDocument(registration, { epoch, updates }),
+    };
+    scope.assertCurrent();
+    document.assertCurrent();
+    const body = args[0] as { epoch?: unknown; entries?: unknown } | null;
+    return runtime.nativeUi.subscribe(document, body?.epoch, body?.entries);
+  };
+}
+
 export function wirePlugins(ports: PluginsServices) {
+  const transferSlot = transferSlotFor(ports);
   return {
+    pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
+    captureCachedServerIconOperation: (request: Parameters<PluginsServices['captureWave4']>[0]) =>
+      ports.captureWave4(request)?.operation('accountMarket', 'plugin-market:cached-server-icon') ?? null,
     learn: {
       readOwnerStamp: ports.taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: ports.taskWriteAdmission.isOwnerBoundaryPending,
       profileHoldGeneration: ports.taskWriteAdmission.profileHoldGeneration,
@@ -54,7 +126,11 @@ export function wirePlugins(ports: PluginsServices) {
         if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
         return JSON.stringify([activeOwnerScopeKey(), ports.account.realm ?? resolveHostRegion(), user.id, user.orgId]);
       },
+      get transfers() {
+        return transferSlot.current;
+      },
     },
     getGhostsIpcService: () => ports.ghostsIpcService,
+    subscribePluginUi: createPluginUiSubscriber(ports),
   } satisfies Partial<HostAssemblySources>;
 }

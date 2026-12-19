@@ -873,13 +873,10 @@ describe('MessageStream send-window handoff wiring', () => {
     );
     expect(source).toContain('if (sessionId) requestFollowLatest(sessionId, followStartGeneration);');
     expect(source).toMatch(
-      /if \(sessionId\) requestFollowLatest\(sessionId, followStartGeneration\);\s*const accepted = await sendMessage\(/,
-    );
-    expect(source).toMatch(
-      /if \(sessionId\) requestFollowLatest\(sessionId, followStartGeneration\);\s*const accepted = await steerMessage\(/,
+      /if \(sessionId\) requestFollowLatest\(sessionId, followStartGeneration\);\s*const dispatch = deliveryMode === 'steer' \? steerMessage : sendMessage;\s*const accepted = await dispatch\(/,
     );
     expect(source).not.toMatch(
-      /const accepted = await sendMessage\([\s\S]{0,400}requestFollowLatest\(sessionId, followStartGeneration\)/,
+      /const accepted = await dispatch\([\s\S]{0,400}requestFollowLatest\(sessionId, followStartGeneration\)/,
     );
   });
 

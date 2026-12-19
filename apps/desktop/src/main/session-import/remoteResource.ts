@@ -5,8 +5,9 @@ import {
   RemoteResourceRegistryError,
   type RemoteResourceProvider,
 } from '../device-link/remoteResourceRegistry.js';
-import { cancelImport, importJob, latestImportJob, recoverInterruptedImports, startImport } from './executor.js';
+import { cancelImport, importJob, latestImportJob, beginImportRecovery, recoverInterruptedImports, startImport } from './executor.js';
 import { scanImportSources } from './scan.js';
+import { captureImportRequest } from './sessionImportOwnership.js';
 import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportSourceId } from './types.js';
 
 export const SESSION_IMPORT_COLLECTION = 'session-import';
@@ -75,7 +76,7 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
       const supportsExtended = request.client.primitives.includes(SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE);
       const id = request.ref.id;
       if (id === 'scan' || id === 'scan:force') {
-        void recoverInterruptedImports();
+        beginImportRecovery();
         const scan = await scanImportSources(id === 'scan:force');
         const visible = scan.candidates
           .filter((c) => !c.hidden && (supportsExtended || LEGACY_MOBILE_SOURCES.has(c.source)))
@@ -100,7 +101,9 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
         });
       }
       if (id.startsWith('job:')) {
+        const captured = captureImportRequest();
         await recoverInterruptedImports();
+        captured.preSend();
         const requestId = id.slice('job:'.length);
         const job = requestId === 'latest' ? latestImportJob() : importJob(requestId);
         const visibleJob = job && (supportsExtended || job.items.some((it) => LEGACY_MOBILE_SOURCES.has(it.source)))

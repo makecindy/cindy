@@ -1,9 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync, statSync } from 'node:fs';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
-  readSshConfigDetailed, redactSshSensitiveText, type HostConfig, type ReadSshConfigOptions, type RemoteHost,
+  readSshConfigDetailed, redactSshSensitiveText, type AgentUnavailableReason, type HostConfig,
+  type ReadSshConfigOptions, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
+import { formatSshAgentUnavailableMessage } from '../../../desktop/src/shared/sshAgentUnavailableMessage.js';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
   captureHostSshReplyIdentity, createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts,
@@ -43,10 +47,17 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   };
   const trust = createHostSshTrustStore(ports);
   const catalogProbe = new AsyncLocalStorage<boolean>();
+  const locale = new AsyncLocalStorage<SupportedLocale | undefined>();
   const log = (level: keyof PoolDeps['logger']): PoolDeps['logger']['info'] => (...args) => {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
   };
   const logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error') };
+  const hostI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const formatAgentUnavailableError = (reason?: AgentUnavailableReason) =>
+    formatSshAgentUnavailableMessage(
+      key => hostI18n.t(key, locale.getStore()),
+      reason,
+    );
   async function readTarget(id: string, observations?: Omit<ReadSshConfigOptions, 'managedConfigPath'>) {
     const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
       managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
@@ -111,6 +122,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
 
   const pool = new ConnectionPool({
     logger, hostKeys: trust, captureDialAdmission,
+    formatAgentUnavailableError,
     captureReconnectTarget: config => captureConfiguredTarget(config.id,
       () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed'), config),
     async requestPassphrase(config, signal) {
@@ -208,7 +220,9 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   return {
     get: (id: string) => pool.get(id),
     directory: {
+      configFiles: ports.configFiles,
       list: () => pool.list(),
+      onStatus: pool.onAnyStatus.bind(pool),
       hydrate: (configs: HostConfig[], check: () => void) => pool.hydrate(configs, check),
       reloadTrust: () => trust.reload(),
       pinned: async (alias: string) => (await trust.get(alias)) !== null,
@@ -221,8 +235,8 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       check();
       if (connectionFieldsChanged(config, current)) throw targetChanged();
     },
-    async connect(id: string, requestSignal?: AbortSignal) {
-      return (await open(id, true, requestSignal)).snapshot();
+    async connect(id: string, requestSignal?: AbortSignal, requestLocale?: SupportedLocale) {
+      return locale.run(requestLocale, async () => (await open(id, true, requestSignal)).snapshot());
     },
     async connectForCatalog(id: string, signal?: AbortSignal) {
       const assertAdmitted = captureDialAdmission();

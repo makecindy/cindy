@@ -1,6 +1,8 @@
+import { marketOperation, marketRequestOptions, refreshMarketCredential } from './stage5MarketCatalogCore.js';
 import {
   assertPluginListOrganizationNamespace,
   CINDY_CLIENT_VERSION_HEADER,
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   parseGetPluginResponse,
   parseListPluginsResponse,
   parsePluginDownloadResponse,
@@ -61,7 +63,7 @@ import {
   type PluginMarketRateLimitHooks,
 } from './rateLimit.js';
 
-export interface PluginReviewRequestContext { token: string | null; assertCurrent(): void }
+export interface PluginReviewRequestContext { token: string | null; currentToken?(): string | null; assertCurrent(): void }
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -170,7 +172,9 @@ export class PluginMarketApi {
   ): Promise<T> {
     const hooks = this.activeRateLimitHooks();
     if (!hooks) {
-      return this.fetcher<T>(apiPath, options);
+      const response = await this.fetcher<T>(apiPath, options);
+      marketOperation()?.check();
+      return response;
     }
     let lastHopBaseUrl: string | undefined;
     let observedRetryAt: number | undefined;
@@ -183,6 +187,7 @@ export class PluginMarketApi {
         hooks.beforeHop?.(resolvedBaseUrl);
       },
       onRetryAfter: (retryAt, servedBaseUrl) => {
+        marketOperation()?.check();
         observedRetryAt = retryAt;
         observedBaseUrl = servedBaseUrl;
         options.onRetryAfter?.(retryAt, servedBaseUrl);
@@ -190,8 +195,11 @@ export class PluginMarketApi {
       },
     };
     try {
-      return await this.fetcher<T>(apiPath, wrappedOptions);
+      const response = await this.fetcher<T>(apiPath, wrappedOptions);
+      marketOperation()?.check();
+      return response;
     } catch (error) {
+      marketOperation()?.check();
       const info = extractPluginMarketRateLimitInfo(error);
       if (!info.suppressedByCooldown && (info.isRateLimited || observedRetryAt !== undefined)) {
         const servedBaseUrl = info.servedBaseUrl ?? observedBaseUrl ?? lastHopBaseUrl ?? this.getBaseUrl();
@@ -252,19 +260,33 @@ export class PluginMarketApi {
 
   private requestOptions(): Omit<ApiFetchOptions, 'baseUrl'> {
     return {
-      cache: 'no-store',
+      ...marketRequestOptions(), cache: 'no-store',
       headers: { [CINDY_CLIENT_VERSION_HEADER]: this.getClientVersion(),
         'x-cindy-plugin-migrations': 'simulator-id-v1' },
       timeoutMs: PLUGIN_MARKET_API_TIMEOUT_MS,
     };
   }
 
-  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext, body?: PutMyPluginReview): Promise<unknown> {
+  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext & { dispatched?(): void }, body?: PutMyPluginReview): Promise<unknown> {
     context.assertCurrent();
-    const response = await this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
-      ...this.requestOptions(), method, token: context.token, skipAutoRefresh: true, skipSessionInvalidation: true,
-      bodyFactory: () => { context.assertCurrent(); return body; },
+    const request = (token: string | null) => this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
+      ...this.requestOptions(), method, token, skipAutoRefresh: true, skipSessionInvalidation: true,
+      allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'TOKEN_EXPIRED'],
+      beforeDispatch: () => { context.assertCurrent(); context.dispatched?.(); },
+      bodyFactory: () => { context.assertCurrent(); context.dispatched?.(); return body; },
     });
+    let response: unknown;
+    try { response = await request(context.token); }
+    catch (error) {
+      context.assertCurrent();
+      if (!marketOperation() || method !== 'GET' || !context.token || httpStatus(error) !== 401 ||
+          (error as { code?: string }).code !== 'TOKEN_EXPIRED') throw error;
+      if (!context.currentToken || !(await refreshMarketCredential(context.assertCurrent, async () => false)))
+        throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in again to read reviews');
+      const token = context.currentToken();
+      if (!token) throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in again to read reviews');
+      response = await request(token);
+    }
     context.assertCurrent();
     return response;
   }
@@ -278,7 +300,21 @@ export class PluginMarketApi {
     return parseMyPluginReview(await this.reviewRequest(pluginId, '/mine', 'GET', context));
   }
   async putMyReview(pluginId: string, input: PutMyPluginReview, context: PluginReviewRequestContext) {
-    return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', context, parsePutMyPluginReview(input)));
+    const draft = parsePutMyPluginReview(input);
+    let admitted = false;
+    const guarded = { ...context, assertCurrent: () => context.assertCurrent(), dispatched() { admitted = true; } };
+    try {
+      return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', guarded, draft));
+    } catch (error) {
+      context.assertCurrent();
+      if (!admitted || httpStatus(error)) throw error;
+      const { review } = await this.myReview(pluginId, context);
+      if (!review || review.version !== draft.installedVersion || review.text !== draft.text ||
+          review.stars !== draft.stars || review.anonymous !== draft.anonymous) throw error;
+      const { summary } = await this.reviews(pluginId, null, context);
+      context.assertCurrent();
+      return { review, summary };
+    }
   }
   async deleteMyReview(pluginId: string, context: PluginReviewRequestContext): Promise<void> {
     await this.reviewRequest(pluginId, '/mine', 'DELETE', context);
@@ -519,9 +555,14 @@ export class PluginMarketApi {
       this.requestOptions(),
     );
     const { plugin } = parseGetPluginResponse(response, this.objectUrlOptions());
-    if (!options?.includeUpdates) return plugin;
+    const manifestWhenToUse = plugin.currentRelease.manifest.whenToUse
+      ?.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+      .trim();
+    const whenToUse = plugin.whenToUse ?? manifestWhenToUse;
+    const detail = whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { ...plugin, whenToUse } : plugin;
+    if (!options?.includeUpdates) return detail;
     const { updates } = response as { updates?: unknown };
-    return { ...plugin, updates: parsePluginUpdates(updates) };
+    return { ...detail, updates: parsePluginUpdates(updates) };
   }
 
   async download(

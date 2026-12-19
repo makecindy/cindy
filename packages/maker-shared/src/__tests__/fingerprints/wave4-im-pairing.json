@@ -1,0 +1,8 @@
+{
+  "botImConnection:list-adoptable": "e0208a635b74b3b1",
+  "maker:hook-control:cancel-pending-bind": "e1c3eccea850f0b9",
+  "maker:hook-control:provider-bind-cancel": "2bbba71466d70384",
+  "maker:hook-control:provider-bind-select": "de949ca6a5f3cda8",
+  "maker:hook-control:provider-bind-start": "908340adcf6f7155",
+  "maker:hook-control:telegram-groups-list": "28fc039f7ce95dbf"
+}

@@ -26,13 +26,18 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'> & { sourceName?: string },
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'belowReserve') {
+    return typeof entry.reservePercent === 'number' && entry.reservePercent > 0
+      ? t('modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t('modelGroups.why.belowReserve');
+  }
   if (entry.why === 'expiring') {
     return left !== null && reset
       ? t('modelGroups.why.expiringQuota', { left, reset })

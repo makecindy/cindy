@@ -233,6 +233,20 @@ test('SSH directory: Darwin accepts HFS+ and APFS filesystem types', t => {
   }
 });
 
+test('SSH directory: Darwin checks type 28 against the system volume once per verification', t => {
+  const chain = [{ path: '/dir' }, { path: '/' }];
+  let systemType = 28n;
+  let reads = 0;
+  t.mock.method(fs, 'statfsSync', file => {
+    if (file === '/') reads++;
+    return { type: file === '/' ? systemType : 28n };
+  });
+  assert.equal(directoryChainsAreLocal([chain, chain], 'darwin'), true);
+  assert.equal(reads, 3);
+  systemType = 26n;
+  assert.equal(directoryChainsAreLocal([chain], 'darwin'), false);
+});
+
 test('SSH directory: Linux mount evidence distinguishes filesystem names and subdirectory mounts', t => {
   let mountType = 'ext4';
   let mountRoot = '/';
@@ -272,7 +286,7 @@ test('SSH directory: one asynchronous Windows volume query per operation and non
     assert.equal(options.timeout, 5000);
     finish = callback;
   });
-  const pending = prepareWindowsVolumeCheck(chains);
+  const pending = prepareWindowsVolumeCheck(chains, { preferPowerShell: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(query.mock.callCount(), 1);
   finish(null, result);
@@ -284,11 +298,26 @@ test('SSH directory: one asynchronous Windows volume query per operation and non
   assert.equal(query.mock.callCount(), 1);
   for (const [error, output] of [[new Error('timeout'), ''], [null, 'C: 12345678\nD: 00000002'],
     [null, 'C: FEDCBA98'], [null, 'unknown']]) {
-    const next = prepareWindowsVolumeCheck(chains);
+    const next = prepareWindowsVolumeCheck(chains, { preferPowerShell: true });
     finish(error, output);
     await assert.rejects(next);
   }
   assert.equal(query.mock.callCount(), 5);
+});
+
+test('SSH directory: native Windows volume query verifies local drive without spawning PowerShell', { skip: process.platform !== 'win32' }, async t => {
+  const driveRoot = path.parse(process.cwd()).root;
+  const stat = fs.statSync(driveRoot, { bigint: true });
+  const root = { path: driveRoot, dev: stat.dev, ino: stat.ino };
+  const chains = [[root]];
+  const execFileMock = t.mock.method(childProcess, 'execFile', () => assert.fail('Unexpected PowerShell fallback'));
+  const execFileSyncMock = t.mock.method(childProcess, 'execFileSync', () => assert.fail('Unexpected synchronous query'));
+  const verify = await prepareWindowsVolumeCheck(chains);
+  assert.equal(verify(chains), true);
+  assert.equal(verify([[{ ...root, dev: stat.dev + 1n }]]), false);
+  assert.equal(execFileMock.mock.callCount(), 0);
+  assert.equal(execFileSyncMock.mock.callCount(), 0);
+  await assert.rejects(prepareWindowsVolumeCheck([[{ ...root, dev: stat.dev + 1n }]]), /Unverified volume serial/);
 });
 
 test('SSH directory: one OS account serializes independent SSH homes and profiles across processes', async t => {

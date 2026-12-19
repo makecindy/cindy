@@ -3,12 +3,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
+import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
+import { loadSsh2 } from './loadSsh2.js';
 
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
+import { dialTimeoutError } from './dialTimeout.js';
 
 export interface RemoteHostDeps {
   logger: {
@@ -100,6 +102,8 @@ export interface ExecStreamOpts {
   pty?: boolean;
   env?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  beforeDispatch?(): void;
 }
 
 export const DEFAULT_REMOTE_FORWARD_PORT_BASE = 17893;
@@ -110,6 +114,7 @@ export interface RemoteForwardSpec {
   localPort: number;
   preferredRemotePort?: number;
   exactRemotePort?: boolean;
+  admission?: { assertCurrent(): void; signal: AbortSignal };
   onRearmed?: (remotePort: number) => void;
 }
 
@@ -665,6 +670,7 @@ export class RemoteHost {
   }
 
   async execStream(cmd: string, opts?: ExecStreamOpts): Promise<ExecStreamHandle> {
+    opts?.signal?.throwIfAborted();
     const client = this.requireReady();
     return await new Promise<ExecStreamHandle>((resolve, reject) => {
       const execOpts: { pty?: boolean | object; env?: Record<string, string> } = {};
@@ -673,27 +679,33 @@ export class RemoteHost {
 
       let settled = false;
       let timer: NodeJS.Timeout | undefined;
-      const cleanup = (): void => {
-        if (timer) { clearTimeout(timer); timer = undefined; }
+      const complete = () => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(timer);
+        opts?.signal?.removeEventListener('abort', abort);
+        return true;
       };
+      const fail = (error: unknown) => { if (complete()) reject(error); };
+      const abort = () => fail(opts?.signal?.reason);
       if (opts?.timeoutMs && opts.timeoutMs > 0) {
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error(`execStream setup timed out after ${opts.timeoutMs}ms`));
-        }, opts.timeoutMs);
+        timer = setTimeout(() => fail(new Error(`execStream setup timed out after ${opts.timeoutMs}ms`)), opts.timeoutMs);
         timer.unref?.();
       }
-      client.exec(cmd, execOpts, (err, channel) => {
-        if (settled) {
-          try { channel?.close(); } catch { }
-          return;
-        }
-        settled = true;
-        cleanup();
-        if (err) return reject(err);
-        resolve(wrapChannel(channel));
-      });
+      try {
+        opts?.signal?.addEventListener('abort', abort, { once: true });
+        opts?.beforeDispatch?.();
+        opts?.signal?.throwIfAborted();
+        client.exec(cmd, execOpts, (err, channel) => {
+          if (!complete()) {
+            if (opts?.signal?.aborted) { try { channel?.signal('TERM'); } catch { } }
+            try { channel?.close(); } catch { }
+            return;
+          }
+          if (err) return reject(err);
+          resolve(wrapChannel(channel));
+        });
+      } catch (error) { fail(error); }
     });
   }
 
@@ -720,9 +732,11 @@ export class RemoteHost {
     if (spec.exactRemotePort && spec.preferredRemotePort === undefined) {
       throw new Error('ensureRemoteForward: exactRemotePort requires preferredRemotePort');
     }
+    spec.admission?.assertCurrent();
     const key = forwardKey(spec);
     const existing = this.forwards.get(key);
     if (existing) {
+      if (existing.spec.admission !== spec.admission) throw new Error('SSH forward belongs to a different operation');
       if (!existing.armed && this.status === 'ready') {
         await this.armWithStaleRetry(existing);
       }
@@ -740,7 +754,11 @@ export class RemoteHost {
     };
     this.forwards.set(key, record);
     if (this.status === 'ready') {
-      await this.armWithStaleRetry(record);
+      try { await this.armWithStaleRetry(record); }
+      catch (error) {
+        if (spec.admission) await this.closeForwardRecord(key, record);
+        throw error;
+      }
     }
     return this.forwardHandle(key, record);
   }
@@ -802,7 +820,8 @@ export class RemoteHost {
   }
 
   private async closeForwardRecord(key: string, record: ForwardRecord): Promise<void> {
-    if (!this.forwards.delete(key)) return;
+    if (this.forwards.get(key) !== record) return;
+    this.forwards.delete(key);
     record.armed = false;
     if (this.status === 'ready' && this.client) {
       await new Promise<void>((resolve) => {
@@ -840,6 +859,7 @@ export class RemoteHost {
     }
     const errors: string[] = [];
     for (const port of candidates) {
+      record.spec.admission?.assertCurrent();
       const bound = await new Promise<number | null>((resolve) => {
         let settled = false;
         const timer = setTimeout(() => {
@@ -1013,8 +1033,13 @@ export class RemoteHost {
       return;
     }
     const rec = record;
+    try { rec.spec.admission?.assertCurrent(); } catch { reject(); return; }
     const channel = accept();
     const sock = net.connect({ host: rec.spec.localHost, port: rec.spec.localPort });
+
+    const retired = () => { sock.destroy(); channel.destroy(); };
+    rec.spec.admission?.signal.addEventListener('abort', retired, { once: true });
+    sock.once('close', () => rec.spec.admission?.signal.removeEventListener('abort', retired));
 
     sock.on('error', (err) => {
       rec.localErrorCount += 1;
@@ -1281,6 +1306,7 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let ssh2: typeof import('ssh2');
     let assertReconnectCurrent: (() => void) | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
@@ -1295,6 +1321,8 @@ export class RemoteHost {
         if (!isCurrentAttempt()) throw cancelledError();
         return passphrase ?? null;
       } : undefined);
+      if (!isCurrentAttempt()) throw cancelledError();
+      ssh2 = await loadSsh2();
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1319,10 +1347,12 @@ export class RemoteHost {
       attemptConfig.hostKeyAlias,
     );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
-    const client = new Client();
+    const client = new ssh2.Client();
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;
+    let tcpConnected = false;
+    let handshakeCompleted = false;
     const canVerify = () => {
       if (!isCurrentAttempt() || this.client !== client) return false;
       if (accepted) return true;
@@ -1390,6 +1420,13 @@ export class RemoteHost {
       };
 
       const onError = (err: Error, refusedBeforeDial = false) => {
+        const dialTimeout = dialTimeoutError({
+          cause: err,
+          tcpConnected,
+          handshakeCompleted,
+          host: attemptConfig.hostname,
+          port: attemptConfig.port,
+        });
         handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
@@ -1421,15 +1458,22 @@ export class RemoteHost {
             ? agentError.message
             : this.lastAuthFailure
               ? formatAuthFailureHint(this.lastAuthFailure)
-              : err.message;
+              : dialTimeout
+                ? dialTimeout.message
+                : err.message;
         this.client = null;
         this.setStatus('failed');
-        this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
+        this.log.warn('ssh connect failed', {
+          id: this.id,
+          error: err.message,
+          ...(dialTimeout ? { dialStage: dialTimeout.code } : {}),
+          ...connectFailureHint(err),
+        });
         if (refusedBeforeDial) {
           reject(err);
           return;
         }
-        const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
+        const rejectErr = agentError ?? this.hostKeyRejection() ?? dialTimeout ?? new Error(this.lastError);
         (rejectErr as Error & { cause?: unknown }).cause = err;
         reject(rejectErr);
       };
@@ -1456,7 +1500,11 @@ export class RemoteHost {
         this.handlePostReadyClose();
       };
 
+      client.on('connect', () => {
+        tcpConnected = true;
+      });
       client.on('handshake', () => {
+        handshakeCompleted = true;
         if (!settled && isCurrentAttempt()) this.setStatus('authenticating');
       });
       client.on('ready', onReady);

@@ -76,7 +76,8 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: '/usr/local/bin/node',
     });
     expect(mac.unitPath).toBe('/Users/tester/Library/LaunchAgents/app.cindy.remote-daemon.plist');
-    expect(mac.content).toContain('<key>KeepAlive</key>');
+    expect(mac.content).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/);
+    expect(mac.content).toMatch(/<key>ThrottleInterval<\/key>\s*<integer>60<\/integer>/);
     expect(mac.content).toContain('/remote-daemon/state/supervisor.mjs');
 
     const linux = buildPlatformServiceSpec({
@@ -97,6 +98,13 @@ describe('remote-daemon paths and install boundaries', () => {
       nodeExecutable: 'C:\\Program Files\\nodejs\\node.exe',
     });
     expect(win.content).toContain('Register-ScheduledTask');
+    const state = "C:\\Users\\O''Connor\\AppData\\Local\\CindyGlobal\\remote-daemon\\state";
+    expect(win.content).toContain(`New-ScheduledTaskAction -Execute '${state}\\cindy-remote-launcher-v2.exe'`);
+    expect(win.content).toContain(`$current.Execute -eq '${state}\\cindy-remote-launcher.exe' -and $current.Arguments -eq $action.Arguments`);
+    expect(win.content).toContain("$current.Execute -eq 'C:\\Program Files\\nodejs\\node.exe' -and $current.Arguments -eq");
+    expect(win.content).toContain('-Argument \'"C:\\Program Files\\nodejs\\node.exe" ');
+    expect(win.content).toContain('-LogonType Interactive -RunLevel Limited');
+    expect(win.content).toContain('-RestartCount 999');
     expect(win.content).toContain("O''Connor");
     expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');

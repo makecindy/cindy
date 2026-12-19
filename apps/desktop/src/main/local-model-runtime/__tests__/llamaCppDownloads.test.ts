@@ -6,7 +6,9 @@ import path from 'node:path';
 import {
   allowedDownloadUrl,
   downloadLlamaCppAsset as transferAsset,
+  isCompatibleCudaVersion,
   pickLlamaCppRelease,
+  resolveLlamaCppRelease,
   selectGgufShards,
   resolveHfRepository as resolveRepository,
 } from '../llamaCppDownloads.js';
@@ -289,6 +291,239 @@ describe('managed llama.cpp downloads', () => {
     expect(() => pickLlamaCppRelease(releases, 'linux', 's390x')).toThrow('UNSUPPORTED');
     releases[1]!.assets[0]!.digest = '';
     expect(() => pickLlamaCppRelease(releases, 'darwin', 'arm64')).toThrow('RELEASE_UNAVAILABLE');
+  });
+  it('allows cudart companion URLs on ggml-org/llama.cpp while rejecting traversal and non-llama names', () => {
+    expect(
+      allowedDownloadUrl(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-13.5-arm64.zip',
+        'github',
+      ),
+    ).toBe(true);
+    expect(
+      allowedDownloadUrl(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-b13171-bin-win-cuda-13.5-arm64.zip',
+        'github',
+      ),
+    ).toBe(true);
+    expect(
+      allowedDownloadUrl(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-..zip',
+        'github',
+      ),
+    ).toBe(false);
+    expect(
+      allowedDownloadUrl(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b13171/other-bin.zip',
+        'github',
+      ),
+    ).toBe(false);
+  });
+  it('checks CUDA driver compatibility across major and minor versions', () => {
+    expect(isCompatibleCudaVersion({ major: 13, minor: 4 }, { major: 13, minor: 5 })).toBe(true);
+    expect(isCompatibleCudaVersion({ major: 13, minor: 5 }, { major: 13, minor: 5 })).toBe(true);
+    expect(isCompatibleCudaVersion({ major: 13, minor: 4 }, { major: 12, minor: 4 })).toBe(true);
+    expect(isCompatibleCudaVersion({ major: 12, minor: 0 }, { major: 12, minor: 4 })).toBe(true);
+    expect(isCompatibleCudaVersion({ major: 12, minor: 6 }, { major: 13, minor: 5 })).toBe(false);
+    expect(isCompatibleCudaVersion({ major: 10, minor: 1 }, { major: 10, minor: 2 })).toBe(false);
+    expect(isCompatibleCudaVersion({ major: 0, minor: 0 }, { major: 13, minor: 5 })).toBe(false);
+  });
+  it('selects Windows ARM64 CUDA with cudart, falls back to Vulkan then CPU, and keeps other targets unchanged', () => {
+    const githubAsset = (tag: string, name: string, size: number) => ({
+      name,
+      browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${name}`,
+      digest: `sha256:${'b'.repeat(64)}`,
+      size,
+    });
+    const fullRelease = (tag: string) => ({
+      tag_name: tag,
+      assets: [
+        githubAsset(tag, `llama-${tag}-bin-win-cuda-13.5-arm64.zip`, 223_212_747),
+        githubAsset(tag, 'cudart-llama-bin-win-cuda-13.5-arm64.zip', 278_821_062),
+        githubAsset(tag, `llama-${tag}-bin-win-vulkan-arm64.zip`, 26_506_542),
+        githubAsset(tag, `llama-${tag}-bin-win-cpu-arm64.zip`, 13_681_975),
+        githubAsset(tag, `llama-${tag}-bin-win-cuda-13.5-x64.zip`, 236_039_904),
+        githubAsset(tag, 'cudart-llama-bin-win-cuda-13.5-x64.zip', 426_314_199),
+        githubAsset(tag, `llama-${tag}-bin-win-vulkan-x64.zip`, 39_010_051),
+        githubAsset(tag, `llama-${tag}-bin-win-cpu-x64.zip`, 25_741_203),
+      ],
+    });
+    const cudaPick = pickLlamaCppRelease([fullRelease('b13171')], 'win32', 'arm64', {
+      cuda: { major: 13, minor: 4 },
+      vulkan: true,
+    });
+    expect(cudaPick).toMatchObject({
+      version: 'b13171',
+      name: 'llama-b13171-bin-win-cuda-13.5-arm64.zip',
+      backend: 'cuda',
+      companions: [
+        expect.objectContaining({
+          name: 'cudart-llama-bin-win-cuda-13.5-arm64.zip',
+          size: 278_821_062,
+        }),
+      ],
+    });
+
+    const olderDriverPick = pickLlamaCppRelease([fullRelease('b13171')], 'win32', 'arm64', {
+      cuda: { major: 12, minor: 6 },
+      vulkan: true,
+    });
+    expect(olderDriverPick).toMatchObject({
+      version: 'b13171',
+      name: 'llama-b13171-bin-win-vulkan-arm64.zip',
+      backend: 'vulkan',
+    });
+    expect(olderDriverPick.companions).toBeUndefined();
+
+    const missingCudartRelease = {
+      tag_name: 'b13171',
+      assets: [
+        githubAsset('b13171', 'llama-b13171-bin-win-cuda-13.5-arm64.zip', 223_212_747),
+        githubAsset('b13171', 'llama-b13171-bin-win-vulkan-arm64.zip', 26_506_542),
+        githubAsset('b13171', 'llama-b13171-bin-win-cpu-arm64.zip', 13_681_975),
+      ],
+    };
+    expect(
+      pickLlamaCppRelease([missingCudartRelease], 'win32', 'arm64', {
+        cuda: { major: 13, minor: 4 },
+        vulkan: true,
+      }),
+    ).toMatchObject({ name: 'llama-b13171-bin-win-vulkan-arm64.zip', backend: 'vulkan' });
+
+    expect(
+      pickLlamaCppRelease([fullRelease('b13171')], 'win32', 'arm64', {
+        cuda: null,
+        vulkan: true,
+      }),
+    ).toMatchObject({ name: 'llama-b13171-bin-win-vulkan-arm64.zip', backend: 'vulkan' });
+
+    expect(
+      pickLlamaCppRelease([fullRelease('b13171')], 'win32', 'arm64', {
+        cuda: null,
+        vulkan: false,
+      }),
+    ).toMatchObject({ name: 'llama-b13171-bin-win-cpu-arm64.zip', backend: 'cpu' });
+
+    const partialNewest = {
+      tag_name: 'b13172',
+      assets: [githubAsset('b13172', 'llama-b13172-bin-win-cpu-arm64.zip', 13_681_975)],
+    };
+    expect(
+      pickLlamaCppRelease([partialNewest, fullRelease('b13171')], 'win32', 'arm64', {
+        cuda: { major: 13, minor: 4 },
+        vulkan: true,
+      }),
+    ).toMatchObject({
+      version: 'b13171',
+      name: 'llama-b13171-bin-win-cuda-13.5-arm64.zip',
+      backend: 'cuda',
+    });
+
+    expect(
+      pickLlamaCppRelease([partialNewest], 'win32', 'arm64', {
+        cuda: { major: 13, minor: 4 },
+        vulkan: true,
+      }),
+    ).toMatchObject({
+      version: 'b13172',
+      name: 'llama-b13172-bin-win-cpu-arm64.zip',
+      backend: 'cpu',
+    });
+
+    const multiCuda = {
+      tag_name: 'b13175',
+      assets: [
+        githubAsset('b13175', 'llama-b13175-bin-win-cuda-12.4-arm64.zip', 200_000_000),
+        githubAsset('b13175', 'cudart-llama-bin-win-cuda-12.4-arm64.zip', 250_000_000),
+        githubAsset('b13175', 'llama-b13175-bin-win-cuda-13.5-arm64.zip', 223_212_747),
+        githubAsset('b13175', 'cudart-llama-bin-win-cuda-13.5-arm64.zip', 278_821_062),
+      ],
+    };
+    expect(
+      pickLlamaCppRelease([multiCuda], 'win32', 'arm64', {
+        cuda: { major: 13, minor: 4 },
+        vulkan: true,
+      }).name,
+    ).toBe('llama-b13175-bin-win-cuda-13.5-arm64.zip');
+    expect(
+      pickLlamaCppRelease([multiCuda], 'win32', 'arm64', {
+        cuda: { major: 12, minor: 6 },
+        vulkan: true,
+      }).name,
+    ).toBe('llama-b13175-bin-win-cuda-12.4-arm64.zip');
+
+    expect(
+      pickLlamaCppRelease([fullRelease('b13171')], 'win32', 'x64', {
+        cuda: { major: 13, minor: 4 },
+        vulkan: true,
+      }).name,
+    ).toBe('llama-b13171-bin-win-cpu-x64.zip');
+  });
+  it('resolves Windows ARM64 GPU releases via probeAcceleration and falls back to CPU on probe failure', async () => {
+    const payload = [
+      {
+        tag_name: 'b13171',
+        assets: [
+          {
+            name: 'llama-b13171-bin-win-cuda-13.5-arm64.zip',
+            browser_download_url:
+              'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-13.5-arm64.zip',
+            digest: `sha256:${'c'.repeat(64)}`,
+            size: 200,
+          },
+          {
+            name: 'cudart-llama-bin-win-cuda-13.5-arm64.zip',
+            browser_download_url:
+              'https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-13.5-arm64.zip',
+            digest: `sha256:${'d'.repeat(64)}`,
+            size: 300,
+          },
+          {
+            name: 'llama-b13171-bin-win-cpu-arm64.zip',
+            browser_download_url:
+              'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-arm64.zip',
+            digest: `sha256:${'e'.repeat(64)}`,
+            size: 100,
+          },
+          {
+            name: 'llama-b13171-bin-win-cpu-x64.zip',
+            browser_download_url:
+              'https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip',
+            digest: `sha256:${'f'.repeat(64)}`,
+            size: 120,
+          },
+        ],
+      },
+    ];
+    const fetchMock = vi.fn(async () => Response.json(payload));
+    const probeOk = vi.fn(async () => ({ cuda: { major: 13, minor: 4 }, vulkan: true }));
+    const resolved = await resolveLlamaCppRelease(
+      new AbortController().signal,
+      { ...ports, fetch: fetchMock, probeAcceleration: probeOk },
+      { platform: 'win32', arch: 'arm64' },
+    );
+    expect(probeOk).toHaveBeenCalledOnce();
+    expect(resolved.name).toBe('llama-b13171-bin-win-cuda-13.5-arm64.zip');
+    expect(resolved.companions?.[0]?.name).toBe('cudart-llama-bin-win-cuda-13.5-arm64.zip');
+
+    const probeFail = vi.fn(async () => {
+      throw new Error('probe failed');
+    });
+    const fallback = await resolveLlamaCppRelease(
+      new AbortController().signal,
+      { ...ports, fetch: fetchMock, probeAcceleration: probeFail },
+      { platform: 'win32', arch: 'arm64' },
+    );
+    expect(fallback.name).toBe('llama-b13171-bin-win-cpu-arm64.zip');
+    expect(fallback.backend).toBe('cpu');
+
+    const probeUnused = vi.fn(async () => ({ cuda: { major: 13, minor: 4 }, vulkan: true }));
+    const x64 = await resolveLlamaCppRelease(
+      new AbortController().signal,
+      { ...ports, fetch: fetchMock, probeAcceleration: probeUnused },
+      { platform: 'win32', arch: 'x64' },
+    );
+    expect(probeUnused).not.toHaveBeenCalled();
+    expect(x64.name).toBe('llama-b13171-bin-win-cpu-x64.zip');
   });
   it('downloads every shard and rejects an incomplete set before downloading anything', () => {
     const files = [1, 2].map((n) => ({

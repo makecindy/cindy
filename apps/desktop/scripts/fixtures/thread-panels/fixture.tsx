@@ -47,6 +47,10 @@ const mentionRoot = { ...root, authorKind: 'user' as const, isSelf: false, autho
 const mentionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '我这边确认没问题，随时可以开始。' },
 ];
+const quoteReplies = [
+  { ...root, id: 'first', sequence: 2, threadRootId: root.id, content: '桌面版今天可以试用。' },
+  { ...root, id: 'second', sequence: 3, threadRootId: root.id, content: '手机版也已准备好，周五开放试用。' },
+];
 const report = '| 日期 | 站点 | 访问量 | 下载点击 | 访客 |\n| --- | --- | --- | --- | --- |\n| `2026-10-28` | `shop-cindy` | 4388 | 1048 | 759 |\n| `2026-10-29` | `shop-cindy` | 3621 | 639 | 466 |';
 const reportName = '2026-10-29-Cindy双站逐日来源明细-完整报表.csv';
 const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来源明细，可用 Excel 打开。', attachments: [
@@ -78,12 +82,12 @@ function Scenario({ kind }: { kind: string }) {
     <div className="min-w-0 flex-1 p-4">
       <button type="button" aria-pressed={wallpaperEnabled} data-ui-page-control
         onClick={() => setWallpaperEnabled(enabled => !enabled)}>Wallpaper</button>
-      {kind === 'group-cache-pending' && closed ?
+      {closed && (kind === 'group-cache-pending' || kind.startsWith('group-quote')) ?
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', members: kind === 'group-member-mention' ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' ? mentionRoot : root] } as unknown as BotGroupDetail}
+      group={{ id: 'fixture-group', chatMode: kind === 'group-quote-topic' ? 'topic' : 'standard', members: kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
       rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
@@ -111,13 +115,14 @@ void mountPage({
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        reactorsPage: async () => ({ ok: true, reactors: [] }),
         readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
           messageId, listed: true, eligibleCount: 1, readCount: 1,
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;

@@ -41,7 +41,20 @@ export function createProviderModelRefreshCore(deps: ProviderModelRefreshPorts, 
     return { ok: true, providerId };
   }
 
-  async function autoRefresh(trigger: unknown): Promise<ProviderModelAutoRefreshResult> {
+  async function autoRefresh(
+    trigger: unknown,
+    options?: { remote?: boolean },
+  ): Promise<ProviderModelAutoRefreshResult> {
+    if (options?.remote) {
+      if (trigger !== 'model-selector-open') {
+        throwIpcError(
+          'INVALID_PARAMS',
+          "trigger must be 'model-selector-open' for remote auto-refresh",
+        );
+      }
+      void Promise.resolve(deps.requestModelsAutoRefresh(trigger)).catch(() => undefined);
+      return { ok: true };
+    }
     if (!isProviderModelAutoRefreshRendererTrigger(trigger)) {
       throwIpcError(
         'INVALID_PARAMS',

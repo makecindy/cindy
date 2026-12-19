@@ -325,31 +325,29 @@ export function buildHomeDisplayPullDownActions(input: {
       : []),
   ];
 
-  const showTeammateTasks = state.teammateFilter === "all" || Array.isArray(state.teammateFilter);
+  const teammateValue = state.teammateFilter === "none"
+    ? t(`${MENU}.summaryNone`)
+    : Array.isArray(state.teammateFilter) && state.teammateFilter.length > 0
+      ? t(`${MENU}.filterSelectedTeammates`, { count: state.teammateFilter.length })
+      : t(`${MENU}.filterAnySource`);
+
   const filter = submenu(
     "filter",
     t(`${MENU}.filterHeading`),
     narrowFilterCount > 0 ? t(`${MENU}.filterSummaryActive`, { count: narrowFilterCount }) : t(`${MENU}.summaryNone`),
     "line.3.horizontal.decrease.circle",
     [
-      section("filter.teammateVisibility", [
-        checkable("filter.showTeammates", t(`${MENU}.showTeammateTasks`), showTeammateTasks),
-        ...(showTeammateTasks
-          ? [submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`),
-              state.teammateFilter === "all" ? t(`${MENU}.filterAnySource`)
-                : t(`${MENU}.filterSelectedTeammates`, { count: (state.teammateFilter as readonly string[]).length }), "person.2", [
-              section("filter.teammates.allGroup", [
-                checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), state.teammateFilter === "all"),
-              ]),
-              ...(teammateRows.length > 0 ? [section("filter.teammates.list", teammateRows)] : []),
-            ])]
-          : []),
-      ]),
       submenu("filter.projects", t(`${MENU}.filterProjectsHeading`), projectValue, "folder", [
         section("filter.projects.allGroup", [
           checkable("filter.projects.all", t(`${MENU}.filterAllProjects`), state.projectFilter === "all"),
         ]),
         section("filter.projects.list", projectRows),
+      ]),
+      submenu("filter.teammates", t(`${MENU}.filterTeammatesHeading`), teammateValue, "person.2", [
+        section("filter.teammates.allGroup", [
+          checkable("filter.teammates.all", t(`${MENU}.filterAnySource`), state.teammateFilter === "all"),
+        ]),
+        ...(teammateRows.length > 0 ? [section("filter.teammates.list", teammateRows)] : []),
       ]),
       ...((plugins.length || pluginFilter !== "all") ? [submenu("filter.plugins", t("mcpApps.sessionSource"),
         Array.isArray(pluginFilter) ? selectedPlugins.map(source => source.name).join(" · ") : t(`mcpApps.sessionSource_${pluginFilter}`),
@@ -385,6 +383,7 @@ export function buildHomeDisplayPullDownActions(input: {
     state.hideAutomations ? t(`${MENU}.hideOptions.automations`) : null,
     state.hideIm ? t(`${MENU}.hideOptions.im`) : null,
     state.hideTaskCreated ? t(`${MENU}.hideOptions.taskCreated`) : null,
+    state.teammateFilter === "none" ? t(`${MENU}.hideOptions.teammates`) : null,
   ].filter(Boolean).join(t(`${MENU}.summarySeparator`)) || t(`${MENU}.summaryNone`);
 
   const hide = submenu(
@@ -396,6 +395,7 @@ export function buildHomeDisplayPullDownActions(input: {
       checkable("hide.automations", t(`${MENU}.hideOptions.automations`), state.hideAutomations === true, true),
       checkable("hide.im", t(`${MENU}.hideOptions.im`), state.hideIm === true, true),
       checkable("hide.taskCreated", t(`${MENU}.hideOptions.taskCreated`), state.hideTaskCreated === true, true),
+      checkable("hide.teammates", t(`${MENU}.hideOptions.teammates`), state.teammateFilter === "none", true),
     ],
   );
 
@@ -480,9 +480,7 @@ export function homeDisplayActionPatch(
   if (id === "hide.automations") return { hideAutomations: !state.hideAutomations };
   if (id === "hide.im") return { hideIm: !state.hideIm };
   if (id === "hide.taskCreated") return { hideTaskCreated: !state.hideTaskCreated };
-  if (id === "filter.showTeammates") {
-    return { teammateFilter: (state.teammateFilter === "all" || Array.isArray(state.teammateFilter)) ? "none" : "all" };
-  }
+  if (id === "hide.teammates") return { teammateFilter: state.teammateFilter === "none" ? "all" : "none" };
   if (id === "filter.reset") return {
     projectFilter: "all",
     ...(Array.isArray(state.teammateFilter) ? { teammateFilter: "all" } : {}),

@@ -124,6 +124,31 @@ function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
 
+it('remembers hiding empty projects independently without changing pin order', () => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  localStorage.setItem('cc-agent.sidebar.filter.hideEmptyProjects', 'true');
+  const view = renderFilter();
+  expect(view.result.current.hideEmptyProjects).toBe(true);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(view.result.current.hideEmptyProjects).toBe(false);
+  act(() => view.result.current.setHideEmptyProjects!(true));
+  act(() => mode.result.current.setMode('tasks'));
+  act(() => view.result.current.setHideEmptyProjects!(false));
+  view.unmount();
+
+  const reopened = renderFilter();
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.resetContentFilters());
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.setHideEmptyProjects!(false));
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  expect(mutatePinnedOrder).not.toHaveBeenCalled();
+  act(() => mode.result.current.setMode('tasks'));
+});
+
 it('restores separate sidebar filters across mode switches, resets and remounts', () => {
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));
@@ -136,7 +161,7 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
     view.result.current.setHideAutomations(true);
   });
   const ordinary = { projects: ['local:/ordinary'], creators: ['teammate-a'], vendor: ['pi'], lastActivity: '30d', hideAutomations: true };
-  const defaults = { projects: 'all', creators: 'none', vendor: 'all', lastActivity: 'all', hideAutomations: false };
+  const defaults = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
   const resetButStillHiding = { ...defaults, hideAutomations: true };
   act(() => mode.result.current.setMode('inbox'));
   expect(view.result.current).toMatchObject(defaults);
@@ -157,9 +182,9 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
   act(() => mode.result.current.setMode('inbox'));
   expect(reopened.result.current).toMatchObject(inbox);
   act(() => reopened.result.current.resetContentFilters());
-  expect(reopened.result.current).toMatchObject(resetButStillHiding);
+  expect(reopened.result.current).toMatchObject({ ...resetButStillHiding, creators: 'none' });
   act(() => mode.result.current.setMode('tasks'));
-  expect(reopened.result.current).toMatchObject({ ...resetButStillHiding, creators: 'all' });
+  expect(reopened.result.current).toMatchObject(resetButStillHiding);
 });
 
 it.each(['tasks', 'inbox'] as const)('cleans each mode independently when starting in %s', (initialMode) => {

@@ -139,6 +139,7 @@ export interface ProvisionalRemoteSessionParams {
   workDir: string;
   args: DeviceLinkCreateArgs;
   nowIso: string;
+  modelGroupBinding?: Session['modelGroupBinding'];
 }
 
 export function buildProvisionalRemoteSession(p: ProvisionalRemoteSessionParams): Session {
@@ -165,6 +166,7 @@ export function buildProvisionalRemoteSession(p: ProvisionalRemoteSessionParams)
     status: 'active',
     agentKind: (p.args.agentKind === 'claude-code' ? 'cc' : p.args.agentKind) as Session['agentKind'],
     ...(p.args.agentDeviceId ? { agentDeviceId: p.args.agentDeviceId } : {}),
+    ...(p.modelGroupBinding ? { modelGroupBinding: p.modelGroupBinding } : {}),
     extraDirs: p.args.extraDirs ?? [],
     writableDirs: p.args.writableDirs ?? [],
     createdAt: p.nowIso,

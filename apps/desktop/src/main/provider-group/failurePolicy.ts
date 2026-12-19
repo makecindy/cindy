@@ -1,6 +1,10 @@
-import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { AcpActionRequiredError, AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
+  isAcpSourceUnavailableError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -31,8 +35,10 @@ export type ProviderGroupFailureDecision =
 
 export type ProviderGroupStayReason =
   | 'no-signal'
+  | 'action-required'
   | 'context'
   | 'invalid-request'
+  | 'session-login-mismatch'
   | 'policy'
   | 'tool-loop'
   | 'user'
@@ -89,7 +95,7 @@ export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroup
 }
 
 const REMOTE_AGENT_LOST_REASON = 'remote_agent_lost';
-const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
+export const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
 
 const CONNECTION_LOST_CODES = new Set(['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_EXPIRED', 'REMOTE_AGENT_NOT_FOUND']);
 const CONNECTION_CHECK_CODES = new Set([
@@ -135,6 +141,7 @@ const SUBSCRIPTION_ACCOUNT_TRANSIENT_CODES = new Set([
 ]);
 
 const STAY_REASONS: ReadonlyMap<string, ProviderGroupStayReason> = new Map([
+  [CLAUDE_SESSION_LOGIN_MISMATCH_REASON, 'session-login-mismatch'],
   ['context-overflow', 'context'],
   ['codex_history_oversized', 'context'],
   ['output-limit', 'context'],
@@ -187,6 +194,9 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
+    if (error instanceof AcpActionRequiredError || error.cause instanceof AcpActionRequiredError) {
+      return { reason: ACP_ACTION_REQUIRED_REASON };
+    }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
     const detail = error as Error & InterruptedTurnErrorSignals;
@@ -221,6 +231,7 @@ export function decideProviderGroupFailure(
   phase: ProviderGroupFailurePhase,
 ): ProviderGroupFailureDecision {
   if (!signals) return { action: 'stay', why: 'no-signal' };
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
   const message = typeof signals.message === 'string' ? signals.message : '';
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (!message && !reason && !signals.sdkError && signals.errorStatus === undefined
@@ -228,9 +239,11 @@ export function decideProviderGroupFailure(
     return { action: 'stay', why: 'no-signal' };
   }
 
+  if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
+  if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
   if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
   if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;
@@ -253,7 +266,7 @@ export function decideProviderGroupFailure(
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (
@@ -311,13 +324,14 @@ export function describeProviderGroupFailure(
   signals: InterruptedTurnErrorSignals | null | undefined,
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
-  const message = typeof signals?.message === 'string' ? signals.message : '';
+  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && typeof signals?.message === 'string'
+    ? errorCodeOf(signals.message) : null;
   return {
     action: decision.action,
     ...(decision.action === 'switch'
       ? { cause: decision.cause, ...(decision.connection ? { connection: decision.connection } : {}), cool: decision.cool }
       : { why: decision.why }),
-    ...(errorCodeOf(message) ? { code: errorCodeOf(message) } : {}),
+    ...(code ? { code } : {}),
     ...(signals?.reason ? { reason: signals.reason } : {}),
     ...(signals?.sdkError ? { sdkError: signals.sdkError } : {}),
     ...(signals?.errorStatus !== undefined ? { errorStatus: signals.errorStatus } : {}),

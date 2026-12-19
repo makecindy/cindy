@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
 import { localizeAgentError } from '@/session/agentErrorI18n';
 import {
@@ -13,6 +14,13 @@ beforeAll(async () => {
 });
 
 describe('mobile chatErrorExplain & provider attribution', () => {
+  it('shows the mobile language variant with the plugin name instead of interpreting HTTP status in the text', () => {
+    expect(localizeAgentError('acp-action-required', null, 'HTTP 529. Contact your administrator.', undefined, undefined, {
+      pluginEngineName: 'Example Worker',
+      actionRequired: { userMessages: { zh: '请联系管理员关联组织。' }, action: 'open-plugin-settings' },
+    })).toBe('Example Worker：请联系管理员关联组织。');
+  });
+
   it('resolves external provider names while keeping Cindy AI (xd) generic', () => {
     expect(resolveMobileExternalProviderName({ providerId: 'anthropic' })).toBe('Anthropic');
     expect(resolveMobileExternalProviderName({ providerId: 'openai' })).toBe('OpenAI');
@@ -29,6 +37,11 @@ describe('mobile chatErrorExplain & provider attribution', () => {
         .toMatchObject({ title: '为什么提示配额或余额不足' });
     }
     expect(isMobileQuotaExhaustedError('processed 402 rows')).toBe(false);
+  });
+
+  it('explains both the original refusal and the unavailable Claude Code fallback', () => {
+    expect(localizeAgentError('provider-safety-refusal', null, CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE))
+      .toBe('安全策略拦截了原模型的回复。Claude Code 自动重试时，供应商无法提供备用模型。');
   });
 
   it('builds localized summaries and explanations across all 7 external/model error categories and failedSamplingAttempt', () => {

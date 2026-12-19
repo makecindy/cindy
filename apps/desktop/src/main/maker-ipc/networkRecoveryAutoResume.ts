@@ -1,3 +1,5 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -8,6 +10,7 @@ import {
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
+import { recordSendDiagnostic, sendDiagnosticRef } from '../remote-agent/sendDiagnostics.js';
 
 export const NETWORK_RECOVERY_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -27,6 +30,7 @@ export const NETWORK_RECOVERY_STAGGER_STEP_MS = 1_500;
 export const NETWORK_RECOVERY_STAGGER_MAX_MS = 30_000;
 
 const RECENT_CONNECTIVITY_GRACE_MS = 5_000;
+const REMOTE_DEVICE_PROBE_VALID_MS = NETWORK_RECOVERY_STAGGER_MAX_MS + RECENT_CONNECTIVITY_GRACE_MS;
 
 export interface NetworkRecoveryBudget {
   firstFailedAt: number;
@@ -76,7 +80,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (signals.toolLoop || signals.outputLimit) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -120,7 +124,13 @@ export function classifyNetworkRecoveryReason(
     code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||
     reason === 'remote_agent_lost' ||
     reason === 'remote_agent_closed' ||
-    REMOTE_DEVICE_UNREACHABLE_RE.test(message)
+    reason === REMOTE_RUN_ENDED_REASON ||
+    REMOTE_DEVICE_UNREACHABLE_RE.test(message) ||
+    ((code === 'LAZY_CREATE_FAILED' ||
+      code === 'REHYDRATE_FAILED' ||
+      reason === 'LAZY_CREATE_FAILED' ||
+      reason === 'REHYDRATE_FAILED') &&
+      /\bno link-accept\b/i.test(message))
   ) {
     return 'remote-device';
   }
@@ -193,13 +203,23 @@ interface PendingNetworkWait {
   sleepHeld?: boolean;
   wakingTimer: unknown | null;
   firing: boolean;
+  needsFreshPeerProbe?: boolean;
 }
 
 type SessionAttemptTrack = NetworkRecoveryBudget;
 
+interface RemoteDeviceProbeSample {
+  epoch: number;
+  failureStep: number;
+  online?: boolean;
+  validUntil: number;
+}
+
 export interface NetworkRecoveryAutoResumeDeps {
   observeSleepDecision?: ObserveSleepDecision;
   sleepGate?: SleepWorkGate;
+  remoteWakeGate?: SleepWorkGate;
+  isEndedRemoteRun?(sessionId: string, token: number): boolean;
   isLocalSleepExecution?(sessionId: string, token: number): boolean;
   now(): number;
   random(): number;
@@ -211,6 +231,10 @@ export interface NetworkRecoveryAutoResumeDeps {
   isLocallyOffline?(): boolean;
   probeConnectivity(): Promise<boolean>;
   isRemoteDeviceReachable?(agentDeviceId: string): boolean;
+  remoteDeviceProbe?: {
+    authorizationEpoch(sessionId: string, token: number, peer: string): number | null;
+    probe(peer: string): Promise<boolean>;
+  };
   arm(
     sessionId: string,
     token: number,
@@ -248,9 +272,11 @@ export class NetworkRecoveryAutoResume {
   private probeDueAt: number | null = null;
   private probeInFlight = false;
   private probeStep = 0;
+  private outboundProbeGeneration = 0;
   private probeRequestedDuringFlight = false;
   private lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
   private recoveryProbeSample: { result: Promise<boolean>; validUntil: number } | null = null;
+  private readonly remoteDeviceProbeSamples = new Map<string, RemoteDeviceProbeSample>();
   private disposed = false;
 
   constructor(private readonly deps: NetworkRecoveryAutoResumeDeps) {}
@@ -404,6 +430,8 @@ export class NetworkRecoveryAutoResume {
       expiresAt: input.expiresAt,
       onlineAttempts: input.onlineAttempts,
       sleepHeld: input.sleepHeld,
+      needsFreshPeerProbe: this.deps.remoteWakeGate?.isHeld() === true
+        && this.deps.isEndedRemoteRun?.(sessionId, input.token),
       wakingTimer: null,
       firing: false,
     });
@@ -417,6 +445,9 @@ export class NetworkRecoveryAutoResume {
     });
     if (input.sleepHeld) this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     else this.ensureProbeScheduled();
+    recordSendDiagnostic('network recovery armed', input.reason, () => ({
+      source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
+    }), sendDiagnosticRef(`${sessionId}:${input.token}`));
     return true;
   }
 
@@ -453,6 +484,8 @@ export class NetworkRecoveryAutoResume {
       expiresAt: entry.expiresAt,
       onlineAttempts: entry.onlineAttempts,
       sleepHeld: entry.sleepHeld,
+      needsFreshPeerProbe: this.deps.remoteWakeGate?.isHeld() === true
+        && this.deps.isEndedRemoteRun?.(sessionId, token),
       wakingTimer: null,
       firing: false,
     });
@@ -463,11 +496,14 @@ export class NetworkRecoveryAutoResume {
       onlineAttempts: entry.onlineAttempts,
     });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    recordSendDiagnostic('network recovery armed', entry.reason, () => ({
+      source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
+    }), sendDiagnosticRef(`${sessionId}:${token}`));
     return true;
   }
 
   notifySleepHeld(): void {
-    if (this.disposed || !this.deps.sleepGate?.isHeld()) return;
+    if (this.disposed) return;
     const held = [...this.waits].filter(([sessionId, wait]) => this.isWaitHeld(sessionId, wait));
     if (held.length === 0) return;
     if (held.length === this.waits.size) {
@@ -477,19 +513,50 @@ export class NetworkRecoveryAutoResume {
       this.probeTimer = null;
       this.probeDueAt = null;
     }
-    for (const [, wait] of held) {
+    for (const [sessionId, wait] of held) {
+      if (this.deps.isEndedRemoteRun?.(sessionId, wait.token) && wait.agentDeviceId) {
+        wait.needsFreshPeerProbe = true;
+        const peer = this.resolveRemoteDevicePeer(wait.agentDeviceId);
+        if (peer) this.remoteDeviceProbeSamples.delete(peer);
+      }
       if (wait.wakingTimer !== null) this.deps.clearTimer(wait.wakingTimer);
       wait.wakingTimer = null;
     }
     this.deps.observeSleepDecision?.('would-defer', { source: 'sleep', waitingCount: held.length });
   }
 
+  notifyRemoteWake(): void {
+    let waiting = false;
+    for (const [sessionId, wait] of this.waits) {
+      if (!this.deps.isEndedRemoteRun?.(sessionId, wait.token)) continue;
+      waiting = true;
+      if (wait.needsFreshPeerProbe && wait.agentDeviceId) {
+        const peer = this.resolveRemoteDevicePeer(wait.agentDeviceId);
+        if (peer) this.remoteDeviceProbeSamples.delete(peer);
+      }
+    }
+    if (waiting) this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+  }
+
+  canContinueEndedRun(sessionId: string, token: number): boolean {
+    const wait = this.waits.get(sessionId);
+    return wait?.token === token && !this.isWaitHeld(sessionId, wait)
+      && this.isRemoteDeviceReachable(sessionId, wait);
+  }
+
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
     if (this.disposed) return;
+    this.outboundProbeGeneration += 1;
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
     this.recoveryProbeSample = null;
     this.probeStep = 0;
+    for (const sample of this.remoteDeviceProbeSamples.values()) this.resetRemoteDeviceProbeBackoff(sample);
     if (this.waits.size === 0) return;
+    for (const wait of this.waits.values()) {
+      if (wait.wakingTimer === null || !this.needsOutboundProbe(wait)) continue;
+      this.deps.clearTimer(wait.wakingTimer);
+      wait.wakingTimer = null;
+    }
     if (source === 'system-resume') {
       this.deps.observeSleepDecision?.('would-defer', { source, waitingCount: this.waits.size });
     }
@@ -500,6 +567,8 @@ export class NetworkRecoveryAutoResume {
 
   notifyRemoteDeviceOnline(agentDeviceId: string): void {
     if (this.disposed || !agentDeviceId || this.waits.size === 0) return;
+    const sample = this.remoteDeviceProbeSamples.get(agentDeviceId);
+    if (sample) this.resetRemoteDeviceProbeBackoff(sample);
     let matched = false;
     for (const wait of this.waits.values()) {
       if (wait.reason === 'remote-device' && (!wait.agentDeviceId || this.resolveRemoteDevicePeer(wait.agentDeviceId) === agentDeviceId)) {
@@ -516,9 +585,55 @@ export class NetworkRecoveryAutoResume {
     return this.deps.resolveRemoteDevicePeer ? this.deps.resolveRemoteDevicePeer(agentDeviceId) : agentDeviceId;
   }
 
-  private isRemoteDeviceReachable(agentDeviceId: string): boolean {
-    const peer = this.resolveRemoteDevicePeer(agentDeviceId);
-    return peer !== null && this.deps.isRemoteDeviceReachable?.(peer) === true;
+  private resetRemoteDeviceProbeBackoff(sample: RemoteDeviceProbeSample): void {
+    sample.failureStep = 0;
+    if (sample.online === false) sample.validUntil = 0;
+  }
+
+  private isRemoteDeviceReachable(sessionId: string, wait: PendingNetworkWait, allowProbe = false): boolean {
+    const observe = (outcome: 'directory-unavailable' | 'target-unreachable' | 'ready'): boolean => {
+      recordSendDiagnostic('network recovery check', outcome, () => ({
+        outcome, source: allowProbe ? 'scheduled-check' : 'before-continue',
+        attempt: wait.onlineAttempts + 1,
+      }), sendDiagnosticRef(`${sessionId}:${wait.token}`));
+      return outcome === 'ready';
+    };
+    const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;
+    if (!peer) return observe('directory-unavailable');
+    if ((!wait.needsFreshPeerProbe || !this.deps.remoteDeviceProbe)
+      && this.deps.isRemoteDeviceReachable?.(peer) === true) return observe('ready');
+    const probe = this.deps.remoteDeviceProbe;
+    if (!probe) return observe('target-unreachable');
+    const epoch = probe.authorizationEpoch(sessionId, wait.token, peer);
+    if (epoch === null) return observe('target-unreachable');
+
+    const now = this.deps.now();
+    const cached = this.remoteDeviceProbeSamples.get(peer);
+    if (cached?.validUntil === Number.POSITIVE_INFINITY) return observe('target-unreachable');
+    const previous = cached?.epoch === epoch ? cached : undefined;
+    if (previous && previous.validUntil > now) return observe(previous.online === true ? 'ready' : 'target-unreachable');
+    if (allowProbe) {
+      const sample: RemoteDeviceProbeSample = {
+        epoch, failureStep: previous?.failureStep ?? 0, validUntil: Number.POSITIVE_INFINITY,
+      };
+      this.remoteDeviceProbeSamples.set(peer, sample);
+      void probe.probe(peer).catch(() => false).then(online => {
+        if (this.remoteDeviceProbeSamples.get(peer) !== sample) return;
+        if (this.waits.size === 0) {
+          this.remoteDeviceProbeSamples.delete(peer);
+          return;
+        }
+        sample.online = online;
+        const delay = online ? REMOTE_DEVICE_PROBE_VALID_MS : NETWORK_RECOVERY_PROBE_BACKOFF_MS[sample.failureStep];
+        sample.validUntil = this.deps.now() + delay;
+        sample.failureStep = online ? 0 : Math.min(sample.failureStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
+        if (online && this.waits.size > 0) {
+          this.deps.log('network-recovery remote device probe succeeded', { agentDeviceId: peer });
+          this.scheduleProbeIn(0);
+        }
+      });
+    }
+    return observe('target-unreachable');
   }
 
   notifyConnectivityConfirmed(): void {
@@ -556,13 +671,19 @@ export class NetworkRecoveryAutoResume {
     return sample.result;
   }
 
+  private needsOutboundProbe(wait: PendingNetworkWait): boolean {
+    return !wait.sleepHeld && (wait.reason !== 'remote-device' || !wait.agentDeviceId || !this.deps.isRemoteDeviceReachable);
+  }
+
   private isWaitHeld(sessionId: string, wait: PendingNetworkWait): boolean {
+    if (this.deps.remoteWakeGate && this.deps.isEndedRemoteRun?.(sessionId, wait.token)) {
+      return this.deps.remoteWakeGate.isHeld();
+    }
     return this.deps.sleepGate?.isHeld() === true &&
       (this.deps.isLocalSleepExecution?.(sessionId, wait.token) ?? wait.reason !== 'remote-device');
   }
 
   private hasRunnableWaits(): boolean {
-    if (!this.deps.sleepGate?.isHeld()) return this.waits.size > 0;
     return [...this.waits].some(([sessionId, wait]) => !this.isWaitHeld(sessionId, wait));
   }
 
@@ -623,6 +744,13 @@ export class NetworkRecoveryAutoResume {
         }
       }
       if (this.disposed || this.waits.size === 0) return;
+      if (this.remoteDeviceProbeSamples.size > 0) {
+        const waitingPeers = new Set([...this.waits.values()].map(wait =>
+          wait.agentDeviceId && this.resolveRemoteDevicePeer(wait.agentDeviceId)));
+        for (const [peer, sample] of this.remoteDeviceProbeSamples) {
+          if (sample.online !== undefined && !waitingPeers.has(peer)) this.remoteDeviceProbeSamples.delete(peer);
+        }
+      }
 
       const readyToWake: Array<{ sessionId: string; wait: PendingNetworkWait; countAsOnlineAttempt: boolean }> = [];
       let needsNetworkProbe = false;
@@ -630,28 +758,23 @@ export class NetworkRecoveryAutoResume {
         if (wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) continue;
         if (wait.sleepHeld) {
           readyToWake.push({ sessionId, wait, countAsOnlineAttempt: false });
-        } else if (wait.reason === 'remote-device') {
-          if (wait.agentDeviceId && this.deps.isRemoteDeviceReachable) {
-            if (this.isRemoteDeviceReachable(wait.agentDeviceId)) {
-              readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
-            }
-          } else {
-            needsNetworkProbe = true;
-          }
-        } else {
+        } else if (this.needsOutboundProbe(wait)) {
           needsNetworkProbe = true;
+        } else if (this.isRemoteDeviceReachable(sessionId, wait, true)) {
+          readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
         }
       }
 
       if (needsNetworkProbe) {
         const online = await this.probeWaitingConnectivity();
         if (this.disposed) return;
+        recordSendDiagnostic('network recovery check', online ? 'network-online' : 'network-offline', () => ({
+          source: 'general-connectivity', outcome: online ? 'network-online' : 'network-offline',
+        }));
         if (online) {
           for (const [sessionId, wait] of this.waits) {
-            if (wait.wakingTimer !== null || wait.firing || wait.sleepHeld || this.isWaitHeld(sessionId, wait)) continue;
-            if (wait.reason === 'network' || !wait.agentDeviceId || !this.deps.isRemoteDeviceReachable) {
-              readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
-            }
+            if (wait.wakingTimer !== null || wait.firing || this.isWaitHeld(sessionId, wait)) continue;
+            if (this.needsOutboundProbe(wait)) readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
           }
         }
       }
@@ -695,6 +818,7 @@ export class NetworkRecoveryAutoResume {
     }
 
     const generation = this.generations.get(sessionId);
+    const outboundProbeGeneration = this.outboundProbeGeneration;
     wait.firing = true;
     try {
       if (!(await (wait.sleepHeld ? this.deps.isEligible(sessionId, token, true) : this.deps.isEligible(sessionId, token)))) {
@@ -708,8 +832,12 @@ export class NetworkRecoveryAutoResume {
       }
 
       if (this.isWaitHeld(sessionId, wait)) return;
+      if (this.needsOutboundProbe(wait) && outboundProbeGeneration !== this.outboundProbeGeneration) {
+        this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+        return;
+      }
       if (wait.reason === 'remote-device' && wait.agentDeviceId && this.deps.isRemoteDeviceReachable &&
-        !this.isRemoteDeviceReachable(wait.agentDeviceId)) return;
+        !this.isRemoteDeviceReachable(sessionId, wait)) return;
 
       const nextAttempt = countAsOnlineAttempt ? wait.onlineAttempts + 1 : wait.onlineAttempts;
       if (countAsOnlineAttempt) {
@@ -790,6 +918,7 @@ export class NetworkRecoveryAutoResume {
     this.probeDueAt = null;
     this.probeStep = 0;
     this.recoveryProbeSample = null;
+    this.remoteDeviceProbeSamples.clear();
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
   }
 
@@ -806,6 +935,11 @@ export class NetworkRecoveryAutoResume {
       existing.wakingTimer = null;
     }
     this.waits.delete(sessionId);
+    if (this.waits.size === 0) {
+      for (const [peer, sample] of this.remoteDeviceProbeSamples) {
+        if (sample.online !== undefined) this.remoteDeviceProbeSamples.delete(peer);
+      }
+    }
     if (this.waits.size === 0 && this.probeTimer !== null) {
       this.deps.clearTimer(this.probeTimer);
       this.probeTimer = null;

@@ -15,6 +15,7 @@ import {
   buildDesktopDevVerdictFromFailure,
   buildDesktopDevVerdictFromWhoami,
   desktopRestartArgvConflictMessage,
+  MOCK_KEYCHAIN_ARG,
   normalizeDesktopRestartArgv,
   UI_MOCK_ARG,
   printDesktopDevVerdict,
@@ -1531,6 +1532,23 @@ function launchInSystemTerminal(mode, startupArgs) {
   return null;
 }
 
+export function buildDesktopDevStartupArgs({
+  argv = [],
+  rootDir: targetRoot = rootDir,
+  endpointManifestFile,
+  handoffProfile,
+  handoffId,
+} = {}) {
+  const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
+    ? [`--endpoints-file=${path.resolve(targetRoot, endpointManifestFile)}`]
+    : [];
+  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  if (argv.includes(MOCK_KEYCHAIN_ARG) && !startupArgs.includes(MOCK_KEYCHAIN_ARG)) {
+    startupArgs.push(MOCK_KEYCHAIN_ARG);
+  }
+  return startupArgs;
+}
+
 function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath, detachTerminal = false) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
@@ -1837,6 +1855,13 @@ async function main() {
     isolatedAuthAuthorizedByRestart = true;
     console.log('==> Isolated auth: this sandbox will NOT share codex OAuth credentials with ~/.codex.');
   }
+  if (startupConfig && argv.includes(MOCK_KEYCHAIN_ARG) && !hasIsolationIntent(argv, process.env)) {
+    exitWithFailure(
+      'STARTUP_FAILED',
+      '--use-mock-keychain requires --isolated: shared userData must not use the mock keychain',
+      ['==> --use-mock-keychain requires --isolated: 共享 userData 不能使用 mock keychain'],
+    );
+  }
   const checkoutPaths = repositoryWorktreePaths();
   const belongsToThisCheckout = (proc) => commandBelongsToCheckout(proc.command, rootDir, checkoutPaths);
   if (handoffProfile) {
@@ -2067,10 +2092,13 @@ async function main() {
       isolationName: process.env.XDT_ISOLATED_NAME || '',
     });
   }
-  const startupArgs = argv.some((arg) => arg === '--endpoints-file' || arg.startsWith('--endpoints-file='))
-    ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
-    : [];
-  if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
+  const startupArgs = buildDesktopDevStartupArgs({
+    argv,
+    rootDir,
+    endpointManifestFile: startupConfig?.endpointManifestFile,
+    handoffProfile,
+    handoffId,
+  });
   const terminalLogPath = startDesktopDev(
     mode,
     reuseTerminal,

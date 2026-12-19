@@ -1,4 +1,5 @@
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -102,10 +103,13 @@ export function createHostCompanionStart(ports: {
       .where(eq(sessions.id, id)).limit(1);
     if (!row || (!row.botId && row.source !== 'bot')) return null;
     const botId = row.botId;
+    const privateTopic = row.role === 'thread'
+      ? await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]) : null;
+    const privateTopicReady = !!privateTopic && privateTopic.botId === botId;
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
+        || (!groupAccess && (!(isHostRunnableCompanionLane(row) || privateTopicReady) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

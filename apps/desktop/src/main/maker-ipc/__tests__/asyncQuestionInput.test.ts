@@ -2,8 +2,16 @@ import {
   persistAskUserQuestionAttachments,
   sanitizeAskUserDecisionForBroadcast,
 } from '../askUserQuestionAttachments';
-import { channelQuestionAnswerOrigin, hasChannelQuestionRoute, hasTelegramQuestionRoute, telegramQuestionOrigin, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
-import { stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
+import {
+  channelQuestionAnswerOrigin,
+  guestImQuestionOrigin,
+  hasChannelQuestionRoute,
+  hasTelegramQuestionRoute,
+  inheritTelegramQuestionRetry,
+  telegramQuestionAnswerOrigin,
+  telegramQuestionOrigin,
+} from '../telegramQuestionReply';
+import { queuedDeviceInputOrigin, stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
 import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
@@ -32,12 +40,12 @@ function harness() {
     steerControlInput: vi.fn(async () => 'not-attempted'),
     enqueue: vi.fn(), resume: vi.fn(),
   };
-  const build = vi.fn(async (params: unknown) => params);
+  const build = vi.fn(async (params: { message: string }) => ({ ...params, text: params.message }));
   const noteAsyncQuestionReplyClientId = vi.fn();
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    stampOrigin: item => item, noteAsyncQuestionReplyClientId,
+    noteAsyncQuestionReplyClientId,
   });
   return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
@@ -83,7 +91,7 @@ it('keeps the protective pause of an ACK-uncertain steer when another answer is 
 
 it.each(['restore', 'build'])('does not override a newer Stop during %s', async (stage) => {
   const h = harness(); h.pause();
-  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return params; });
+  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return { ...params, text: params.message }; });
   else h.coordinator.ensureQueueRestored.mockImplementation(async () => { h.stop(); });
   await expect(h.run()).rejects.toThrow('Question session changed');
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
@@ -115,11 +123,30 @@ it.each(['telegram', 'feishu'])('queues late %s answers with host-only provenanc
   await h.run('Answer', origin);
   expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
   const item = h.coordinator.enqueue.mock.calls[0][1];
+  expect(queuedDeviceInputOrigin(item)).toBe('unknown');
   const queuedOrigin = telegramQuestionAnswerOrigin(item);
   expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
   expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(channel === 'telegram');
+  expect(item.channelGuestInput).toBeUndefined();
   expect(telegramQuestionAnswerOrigin({ ...item, text: 'unrelated' })).toBeUndefined();
   expect(telegramQuestionAnswerOrigin(JSON.parse(JSON.stringify(item)))).toBeUndefined();
+});
+
+it.each(['telegram-guest', 'other-im-guest'] as const)('marks %s async question answers as non-account-scoped, blocks steering unrelated turns, and preserves taint across retry', async kind => {
+  const h = harness();
+  const origin = kind === 'telegram-guest'
+    ? telegramQuestionOrigin(() => {}, undefined, { guest: true })
+    : guestImQuestionOrigin();
+  await h.run('Guest answer', origin);
+  expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
+  const item = h.coordinator.enqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(item.channelGuestInput).toBe(true);
+  const queuedOrigin = telegramQuestionAnswerOrigin(item);
+  expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
+  expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(kind === 'telegram-guest');
+  const retry = { ...item, clientId: 'retry-1', channelGuestInput: undefined } as unknown as AgentInputQueuedMessage;
+  inheritTelegramQuestionRetry(item, retry);
+  expect(retry.channelGuestInput).toBe(true);
 });
 
 it('forwards question image attachments as files with attachment-aware clientId digest', async () => {
