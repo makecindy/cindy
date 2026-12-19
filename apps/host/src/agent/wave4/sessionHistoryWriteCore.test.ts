@@ -214,7 +214,7 @@ async function fixture(t: TestContext, mode: 'live' | 'cold' = 'cold') {
     }
   };
   return {
-    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, lease,
+    f, state, maker, executor, original, repo, events, change, rewound, ctx, writes, reads, lease,
     navigate: (request?: object) => writes('maker:navigate-session-tree', ['source', 'entry', { summarize: true }], call(request)),
     tree: () => reads('maker:get-session-tree', ['source'], call()),
     rewind: (options: object = { allowFileRestore: false }, request?: object) =>
@@ -318,6 +318,7 @@ function requests(f: Awaited<ReturnType<typeof fixture>>) {
       write: (channel: 'rewind' | 'navigate', id = 'source') => channel === 'rewind'
         ? f.writes('maker:rewind:commit', [id, 'q', { allowFileRestore: false }], call)
         : f.writes('maker:navigate-session-tree', [id, 'entry', { summarize: true }], call),
+      readTree: (id = 'source') => f.reads('maker:get-session-tree', [id], call),
     };
   };
 }
@@ -341,6 +342,82 @@ for (const action of ['rewind', 'navigate'] as const) for (const window of ['sam
     assert.equal(a.delivered(), false);
   });
 }
+
+test('real document cleanup after validated navigate and recovery tree read allows subsequent navigation, while short-circuited tree cleanup keeps RESULT_UNKNOWN', async t => {
+  const f = await fixture(t, 'live');
+  const open = requests(f);
+  const first = open('original');
+  assert.deepEqual(await first.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(first.delivered(), true);
+  first.finish();
+  assert.equal(first.call.signal.aborted, true);
+
+  const second = open('original');
+  assert.deepEqual(await second.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(second.delivered(), true);
+  second.finish();
+  assert.equal(f.state.navigations, 2);
+
+  f.state.afterDispatch = () => f.change('hold');
+  const failed = open('original');
+  await assert.rejects(failed.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  failed.finish();
+  f.state.held = false;
+  f.state.afterDispatch = () => {};
+
+  const shortCircuitedTree = open('original');
+  assert.deepEqual(await shortCircuitedTree.readTree(), tree);
+  shortCircuitedTree.deauthorize();
+  assert.equal(shortCircuitedTree.delivered(), false);
+  shortCircuitedTree.finish();
+  const stillBlocked = open('original');
+  await assert.rejects(stillBlocked.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  stillBlocked.finish();
+  assert.equal(f.state.navigations, 3);
+
+  const deliveredTree = open('original');
+  assert.deepEqual(await deliveredTree.readTree(), tree);
+  assert.equal(deliveredTree.delivered(), true);
+  deliveredTree.finish();
+  assert.equal(deliveredTree.call.signal.aborted, true);
+  const recovered = open('original');
+  assert.deepEqual(await recovered.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(recovered.delivered(), true);
+  recovered.finish();
+  assert.equal(f.state.navigations, 4);
+
+  const navDeauthBeforeFinal = open('original');
+  assert.deepEqual(await navDeauthBeforeFinal.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(navDeauthBeforeFinal.delivered(), true);
+  navDeauthBeforeFinal.deauthorize();
+  assert.equal(navDeauthBeforeFinal.delivered(), false);
+  navDeauthBeforeFinal.finish();
+  const blockedAfterNavDeauth = open('original');
+  await assert.rejects(blockedAfterNavDeauth.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  blockedAfterNavDeauth.finish();
+  assert.equal(f.state.navigations, 5);
+
+  const treeDeauthBeforeFinal = open('original');
+  assert.deepEqual(await treeDeauthBeforeFinal.readTree(), tree);
+  assert.equal(treeDeauthBeforeFinal.delivered(), true);
+  treeDeauthBeforeFinal.deauthorize();
+  assert.equal(treeDeauthBeforeFinal.delivered(), false);
+  treeDeauthBeforeFinal.finish();
+  const stillBlockedAfterTreeDeauth = open('original');
+  await assert.rejects(stillBlockedAfterTreeDeauth.write('navigate'), { code: 'RESULT_UNKNOWN' });
+  stillBlockedAfterTreeDeauth.finish();
+  assert.equal(f.state.navigations, 5);
+
+  const finalTree = open('original');
+  assert.deepEqual(await finalTree.readTree(), tree);
+  assert.equal(finalTree.delivered(), true);
+  finalTree.finish();
+  const finalNav = open('original');
+  assert.deepEqual(await finalNav.write('navigate'), { tree, draftText: 'draft', cancelled: false });
+  assert.equal(finalNav.delivered(), true);
+  finalNav.finish();
+  assert.equal(f.state.navigations, 6);
+});
 
 for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['finish', 'deauthorize'] as const) {
   test(action + ' is refused after its own request ends by ' + revoke + ' even while a newer request from that window is live', async t => {
