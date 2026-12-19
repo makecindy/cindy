@@ -438,6 +438,11 @@ export class NativeMediaClient {
     this.sendLine({ op: 'channel-reply', lease, reply });
   }
 
+  async retire(lease: string, beforeSend: () => void): Promise<void> {
+    if (!this.isRunning || await this.request<boolean>({ op: 'stop', lease }, 5_000, beforeSend) !== true)
+      throw new Error('DESKTOP_VIDEO_STOPPED');
+  }
+
   async stop(lease?: string): Promise<void> {
     if (!this.isRunning) return;
     await this.request<boolean>({ op: 'stop', ...(lease ? { lease } : {}) }, 5_000).catch(() => {});

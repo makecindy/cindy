@@ -143,6 +143,10 @@ final class RTCPeerConnection {
   func close() { closes += 1; connectionState = .closed }
 }
 
+private extension RemoteDesktopReceiver {
+  var pendingDeadline: Timer? { timer }
+}
+
 @main
 struct ReceiverTests {
   static func drain(_ seconds: Double = 0.02) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
@@ -172,7 +176,42 @@ struct ReceiverTests {
       "iceServers": [["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"]],
     ]))
     assert(RTCPeerConnectionFactory.latestConfig!.iceTransportPolicy == .relay)
+    let delays = [1000.0, 3000.0, 8000.0]
+    var used = 1
+    assert(relayBridge.retryDelay(reason: "connect-timeout", delays: delays, retries: &used) == 3)
+    assert(used == 2)
     relayBridge.stop()
+    let probe = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
+    probe.receive(message(probe, "iceConfig", ["relayAfterDirect": true]))
+    used = 1
+    assert(probe.retryDelay(reason: "host", delays: delays, retries: &used) == 3)
+    assert(probe.retryDelay(reason: "connect-timeout", delays: delays, retries: &used) == 1)
+    assert(used == 1)
+    probe.stop()
+    let (direct, directPeer) = start()
+    direct.receive(message(direct, "iceConfig", ["relayAfterDirect": true]))
+    assert(direct.retryDelay(reason: "connect-timeout", delays: delays, retries: &used) == nil)
+    var directFailure: String?
+    direct.emit = { if $0["type"] as? String == "fallback" { directFailure = $0["reason"] as? String } }
+    direct.receive(message(direct, "answer", ["sdp": "answer", "directConnectMs": NSNumber(value: 4000)]))
+    assert(direct.pendingDeadline == nil)
+    directPeer.answerCallback?(nil); drain()
+    assert((3...4).contains(direct.pendingDeadline!.fireDate.timeIntervalSinceNow))
+    direct.pendingDeadline?.fire()
+    assert(directFailure == "connect-timeout" && directPeer.closes == 1)
+    let (lateConfig, latePeer) = start()
+    lateConfig.receive(message(lateConfig, "answer", ["sdp": "answer", "relayAfterDirect": true]))
+    latePeer.answerCallback?(nil); drain()
+    assert(lateConfig.retryDelay(reason: "connect-timeout", delays: delays, retries: &used) == 1)
+    lateConfig.stop()
+    let (relay, relayPeer) = start()
+    relay.receive(message(relay, "answer", ["sdp": "answer"]))
+    relayPeer.answerCallback?(nil); drain()
+    assert((14...15).contains(relay.pendingDeadline!.fireDate.timeIntervalSinceNow))
+    relayPeer.connectionState = .connected
+    relay.peerConnection(relayPeer, didChange: RTCPeerConnectionState.connected); drain()
+    assert(relay.pendingDeadline?.isValid != true && relayPeer.closes == 0)
+    relay.stop()
     let (old, oldPeer) = start()
     assert(oldPeer.transceivers[.video]!.codecPreferences.map { "\($0.name)\($0.parameters["packetization-mode"] ?? "")" }
       == ["H2641", "H2640", "VP8", "rtx", "VP9", "red"])
@@ -241,6 +280,18 @@ struct ReceiverTests {
     slowConfig.receive(message(slowConfig, "iceConfig"))
     assert(RTCPeerConnectionFactory.latest !== beforeConfig)
     slowConfig.stop()
+
+    for relay in [true, false] {
+      let expired = RemoteDesktopReceiver(epoch: "late", audio: false, trickle: true, net: [:])
+      expired.begin(fallbackServers: [])
+      expired.pendingDeadline?.fire()
+      expired.receive(message(expired, "answer", ["sdp": "answer", "retryRelay": relay]))
+      RTCPeerConnectionFactory.latest.answerCallback?(nil); drain()
+      var consumed = 1
+      let wait = expired.retryDelay(reason: "connect-timeout", delays: delays, retries: &consumed)
+      assert(wait == (relay ? 3 : nil))
+      expired.stop()
+    }
 
     let (frames, framePeer) = start()
     let transceiver = RTCRtpTransceiver()

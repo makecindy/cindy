@@ -2781,12 +2781,12 @@ describe("remote desktop controls", () => {
           '[data-testid="remoteDesktop.connectionRouteControl"] button',
         ),
       );
-    expect(routeButtons()).toHaveLength(3);
+    expect(routeButtons()).toHaveLength(4);
     fixture.apiFetch.mockClear();
     fixture.post.mockClear();
     fixture.invoke.mockClear();
 
-    await act(async () => routeButtons()[2]!.click());
+    await act(async () => routeButtons()[3]!.click());
     expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
       "relay",
     );
@@ -2825,7 +2825,7 @@ describe("remote desktop controls", () => {
     fixture.apiFetch.mockClear();
     fixture.post.mockClear();
     fixture.invoke.mockClear();
-    await act(async () => routeButtons()[1]!.click());
+    await act(async () => routeButtons()[2]!.click());
     expect(await AsyncStorage.getItem("cindy.mobile.remote-desktop.route.v1.computer")).toBe(
       "direct",
     );
@@ -2857,6 +2857,244 @@ describe("remote desktop controls", () => {
     return (requests().findLast((r) => r.op === "offer") as { iceRoute?: string } | undefined)
       ?.iceRoute;
   };
+
+  const routeKey = "cindy.mobile.remote-desktop.route.v1.computer";
+  const connectWithRoute = async (route: "preferDirect" | "direct", native = false, supported = true) => {
+    fixture.trickleIce = fixture.iceRegion = true;
+    fixture.iceTransportPolicy = supported;
+    fixture.nativeMedia = native;
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{
+        urls: ["turn:sg.example.test:3478?transport=udp", "turn:sg.example.test:3478?transport=tcp"],
+        username: "unit",
+        credential: "placeholder",
+      }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [{ region: "sg", indexes: [0], iceTransportPolicy: "all" }],
+    });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "offer") return { sdp: "answer" };
+      if (request.op === "frame") return { jpeg: "a".repeat(4000) };
+      return original(...args);
+    });
+    await AsyncStorage.setItem(routeKey, route);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+  };
+
+  const routeButtons = () => host.querySelectorAll<HTMLButtonElement>(
+    '[data-testid="remoteDesktop.connectionRouteControl"] button',
+  );
+
+  it.each([false, true])("isolates a previous relay attempt during a route change (answer pending=%s)", async (pending) => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("initial")).toBe("direct");
+    await viewerMessage({ type: "streaming", attemptId: "initial" });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    await act(async () => routeButtons()[3]!.click());
+    const original = fixture.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (pending && request.op === "offer" && request.attemptId === "old")
+        return new Promise((resolve) => { finish = () => resolve({ sdp: "answer" }); });
+      return original(...args);
+    });
+    expect(await offerRoute("old")).toBe("relay");
+    await act(async () => routeButtons()[1]!.click());
+    if (pending) await act(async () => finish());
+    const answer = sent().findLast((m) => m.type === "answer" && m.attemptId === "old");
+    expect(answer).toMatchObject({ sdp: "answer" });
+    expect(answer).not.toHaveProperty("directConnectMs");
+    await viewerMessage({ type: "ice", attemptId: "old", exchangeId: 1, candidates: [], after: 0 });
+    await viewerMessage({ type: "fallback", attemptId: "old", reason: "transport" });
+    expect(await offerRoute("fresh")).toBe("direct");
+    expect(sent().findLast((m) => m.type === "answer")).toMatchObject({
+      attemptId: "fresh", directConnectMs: 4000,
+    });
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+  });
+
+  it("blocks stored direct-only video on legacy hosts until Auto is explicitly selected", async () => {
+    await connectWithRoute("direct", false, false);
+    await offerRoute("legacy");
+    expect(requests().some((r) => r.op === "offer")).toBe(false);
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    expect(sent().findLast((m) => m.type === "fallback")).toMatchObject({
+      attemptId: "legacy", retry: false,
+    });
+    expect(host.textContent).toContain("remoteDesktop.directUnsupported");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("direct");
+    await act(async () => button("switchToAuto").click());
+    expect(await offerRoute("auto")).toBeUndefined();
+    expect(requests().findLast((r) => r.op === "offer")).toMatchObject({ attemptId: "auto" });
+    expect(fixture.apiFetch).toHaveBeenCalledOnce();
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(host.textContent).not.toContain("remoteDesktop.directUnsupported");
+  });
+
+  it("makes the effective Auto route explicit and disables direct choices on legacy hosts", async () => {
+    await connectWithRoute("preferDirect", false, false);
+    expect(await offerRoute("legacy")).toBeUndefined();
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceServers: [{ urls: expect.arrayContaining(["turn:sg.example.test:3478?transport=tcp"]) }],
+    });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    expect([...routeButtons()].map((b) => b.disabled)).toEqual([false, true, true, false]);
+    expect(host.textContent).toContain("remoteDesktop.directLegacyHint");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+  });
+
+  it.each([false, true])("moves preferred direct video to a relay on the same lease (native=%s)", async (native) => {
+    fixture.linkReading = { path: "relay", transport: "udp", rttMs: 26 };
+    await connectWithRoute("preferDirect", native);
+    const emit = (data: object) => native ? act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) } });
+    }) : viewerMessage(data);
+    const latest = (type: string) => (native
+      ? fixture.nativeReceive.mock.calls.map(([message]) => message as Record<string, any>)
+      : sent()).findLast((message) => message.type === type);
+    const start = async (attemptId: string) => {
+      await emit({ type: "iceConfig", attemptId });
+      await emit({ type: "offer", attemptId, sdp: "offer" });
+      return requests().findLast((request) => request.op === "offer");
+    };
+    expect(await start("initial")).toMatchObject({ iceRoute: "direct" });
+    expect(latest("answer")).toMatchObject({ directConnectMs: 4000 });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(sent().findLast((m) => m.type === "networkStatus")?.text).toContain("remoteDesktop.screenshotRelay");
+    await emit({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(sent().findLast((m) => m.type === "networkStatus")?.text).toContain("remoteDesktop.screenshotRelay");
+    expect(await start("backup")).toMatchObject({ iceRoute: "relay", iceRegion: "sg" });
+    expect(latest("iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{ urls: ["turn:sg.example.test:3478?transport=udp"] }],
+    });
+    expect(latest("answer")).not.toHaveProperty("directConnectMs");
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+    await emit({ type: "streaming", attemptId: "backup" });
+    await emit({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("shows screenshots while rebuilding an active native video route", async () => {
+    await connectWithRoute("preferDirect", true);
+    const emit = (type: string) => act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({
+        type, epoch: "lease", attemptId: "initial", sdp: "offer",
+      }) } });
+    });
+    await emit("iceConfig");
+    await emit("offer");
+    await emit("streaming");
+    expect(sent().findLast((m) => m.type === "nativeVideo")).toMatchObject({ active: true });
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    await act(async () => routeButtons()[3]!.click());
+    expect(sent().findLast((m) => m.type === "nativeVideo")).toMatchObject({ active: false });
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("probes direct again on a new lease after returning from a relayed session", async () => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("initial")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "initial", reason: "connect-timeout" });
+    expect(await offerRoute("relay")).toBe("relay");
+    await viewerMessage({ type: "streaming", attemptId: "relay" });
+    await act(async () => {
+      AppState.currentState = "background";
+      fixture.appState!("background");
+    });
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await act(async () => {
+      AppState.currentState = "active";
+      fixture.appState!("active");
+    });
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    expect(await offerRoute("returned")).toBe("direct");
+  });
+
+  it("restores all relay transports after an unsuccessful UDP attempt", async () => {
+    await connectWithRoute("preferDirect");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "transport" });
+    expect(await offerRoute("two")).toBe("relay");
+    await viewerMessage({ type: "fallback", attemptId: "two", reason: "connect-timeout" });
+    expect(await offerRoute("three")).toBe("relay");
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{
+        urls: ["turn:sg.example.test:3478?transport=udp", "turn:sg.example.test:3478?transport=tcp"],
+      }],
+    });
+  });
+
+  it("keeps a TCP-only relay when UDP is unavailable", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{
+        urls: ["turns:edge.example.test:5349?transport=tcp"],
+        username: "unit",
+        credential: "placeholder",
+      }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await connect();
+    act(() => button("operations").click());
+    act(() => button("displaySettings").click());
+    const prefer = host.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.connectionRouteControl"] button',
+    )[1]!;
+    await act(async () => prefer.click());
+    expect(await AsyncStorage.getItem(routeKey)).toBe("preferDirect");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "connect-timeout" });
+    expect(await offerRoute("two")).toBe("relay");
+    expect(sent().findLast((m) => m.type === "iceConfig")).toMatchObject({
+      iceTransportPolicy: "relay",
+      iceServers: [{ urls: ["turns:edge.example.test:5349?transport=tcp"] }],
+    });
+  });
+
+  it("honors stored direct-only, then switches to Auto without a second direct probe or lease", async () => {
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connectWithRoute("direct");
+    expect(await offerRoute("one")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "one", reason: "connect-timeout" });
+    expect(host.textContent).toContain("remoteDesktop.directFailed");
+    expect(await offerRoute("two")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "two", reason: "connect-timeout" });
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+    expect(await AsyncStorage.getItem(routeKey)).toBe("direct");
+    await act(async () => button("switchToAuto").click());
+    expect(sent().filter((m) => m.type === "videoSettings")).toHaveLength(1);
+    expect(await AsyncStorage.getItem(routeKey)).toBeNull();
+    expect(await offerRoute("three")).toBeUndefined();
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+    expect(sent().findLast((m) => m.type === "answer")).not.toHaveProperty("directConnectMs");
+    await viewerMessage({ type: "streaming", attemptId: "three" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().some((r) => r.op === "stop")).toBe(false);
+  });
+
+  it("does not diagnose capture waits or stale attempts as a direct failure", async () => {
+    await connectWithRoute("direct");
+    expect(await offerRoute("current")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "old", reason: "connect-timeout" });
+    await viewerMessage({ type: "fallback", attemptId: "current", reason: "capture-pending" });
+    expect(host.textContent).not.toContain("remoteDesktop.directFailed");
+    expect(fixture.apiFetch).not.toHaveBeenCalled();
+  });
 
   it("tries direct video first while the device link is direct and lets the service choose after it fails", async () => {
     fixture.trickleIce = fixture.iceTransportPolicy = true;
@@ -3526,7 +3764,7 @@ describe("remote desktop controls", () => {
   it("renders connectionRoute selector and surfaces the no-TURN hint in relay mode", () => {
     const onConnectionRoute = vi.fn();
     const renderRoute = (
-      connectionRoute: "auto" | "direct" | "relay",
+      connectionRoute: "auto" | "preferDirect" | "direct" | "relay",
       turnAvailable: boolean | null,
     ) => {
       act(() =>
@@ -3561,9 +3799,18 @@ describe("remote desktop controls", () => {
         '[data-testid="remoteDesktop.connectionRouteControl"] button',
       ),
     );
-    expect(routeButtons).toHaveLength(3);
-    act(() => routeButtons[2]!.click());
+    expect(routeButtons.map((item) => item.textContent)).toEqual([
+      "remoteDesktop.routeAuto", "remoteDesktop.routePreferDirect",
+      "remoteDesktop.routeDirect", "remoteDesktop.routeRelay",
+    ]);
+    act(() => routeButtons[3]!.click());
     expect(onConnectionRoute).toHaveBeenCalledExactlyOnceWith("relay");
+    act(() => routeButtons[1]!.click());
+    expect(onConnectionRoute).toHaveBeenLastCalledWith("preferDirect");
+    renderRoute("preferDirect", null);
+    expect(host.textContent).toContain("remoteDesktop.routePreferDirectHint");
+    renderRoute("direct", null);
+    expect(host.textContent).toContain("remoteDesktop.routeDirectHint");
     renderRoute("relay", false);
     expect(host.textContent).toContain(
       "remoteDesktop.connectionRouteRelayUnavailable",

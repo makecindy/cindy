@@ -2392,6 +2392,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     retries = 0,
     exchangeId = 0;
   let configPending = false;
+  let relayAfterDirect = false;
   let videoPresented = false,
     videoFrameCallback = null,
     videoPaintCallback = null;
@@ -2533,12 +2534,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function failRtc(reason, canRetry = true) {
     const failedAttempt = attemptId;
+    const switchingToRelay = relayAfterDirect &&
+      ["connect-timeout", "transport", "disconnected", "candidates"].includes(reason);
+    relayAfterDirect = false;
     release();
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
     const capturePending = reason === "capture-pending";
+    if (switchingToRelay) retries = 0;
     const maxRetries =
-      reason === "connect-timeout" && !lastAttemptHadTurn
+      reason === "connect-timeout" && !useRelayRetries
         ? Math.min(1, net.retryMs.length)
         : net.retryMs.length;
     if (canRetry && epoch && (capturePending || retries < maxRetries)) {
@@ -2667,6 +2672,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function receiveAnswer(message) {
     if (!pc || message.attemptId !== attemptId) return;
+    if (!config.desktop && message.relayAfterDirect === true) relayAfterDirect = true;
+    if (useRelayRetries === null) useRelayRetries = message.retryRelay === true;
     const rtc = pc,
       g = generation;
     try {
@@ -2682,10 +2689,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       if (g !== generation) return;
       clearTimeout(deadlineTimer);
+      const connectMs = !config.desktop && Number.isFinite(message.directConnectMs)
+        ? Math.min(net.connectMs, Math.max(1000, message.directConnectMs))
+        : net.connectMs;
       deadlineTimer = setTimeout(() => {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
-      }, net.connectMs);
+      }, connectMs);
       if (hostFirst) {
         if (localCandidates.some((c) => / typ host(?: |$)/i.test(c.candidate))) {
           hostFirst.remoteHost = /^a=candidate:.* typ host(?: |$)/im.test(message.sdp);
@@ -2705,6 +2715,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function connect() {
     closeRtc();
+    relayAfterDirect = false;
     const g = generation;
     attemptId = String(g);
     if (!window.RTCPeerConnection) {
@@ -2716,7 +2727,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       () => {
         if (g === generation && configPending) {
           configPending = false;
-          void startRtc(g, iceServers);
+          void startRtc(g, iceServers, undefined, true);
         }
       },
       (net.iceConfigMs ?? 8000) + (net.iceConfigBridgeMs ?? 500),
@@ -2725,6 +2736,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   async function receiveIceConfig(message) {
     if (!epoch || !configPending || message.attemptId !== attemptId) return;
+    relayAfterDirect = !config.desktop && message.relayAfterDirect === true;
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
@@ -2747,7 +2759,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
     return /^fe[89ab][0-9a-f]:/.test(address);
   }
-  let lastAttemptHadTurn = true;
+  let useRelayRetries = true;
   function serversIncludeTurn(servers) {
     if (!Array.isArray(servers)) return false;
     return servers.some((entry) => {
@@ -2759,8 +2771,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return urls.some((u) => typeof u === "string" && /^turns?:/.test(u));
     });
   }
-  async function startRtc(g, servers, transportPolicy) {
-    lastAttemptHadTurn = serversIncludeTurn(servers);
+  async function startRtc(g, servers, transportPolicy, configTimedOut = false) {
+    useRelayRetries = serversIncludeTurn(servers) || (!config.desktop && configTimedOut ? null : false);
     try {
       const rtc = new RTCPeerConnection({
         iceServers: servers,

@@ -23,6 +23,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
   private var stopped = false
+  private var relayAfterDirect = false
+  private var retryRelay = false
   private var audio = false
   private var trickle: Bool
   private let net: [String: Any]
@@ -144,18 +146,24 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           message["attemptId"] as? String == attempt else { return }
     switch message["type"] as? String {
     case "iceConfig":
+      if peer == nil { relayAfterDirect = message["relayAfterDirect"] as? Bool == true }
       let servers = message["iceServers"] as? [[String: Any]] ?? []
       let policy = message["iceTransportPolicy"] as? String
       diagnose(peer == nil ? "config-received" : "config-late-ignored", serverSummary(servers))
       start(servers: servers, source: "bridge", transportPolicy: policy)
     case "answer":
       guard let peer, let sdp = message["sdp"] as? String, sdp.utf8.count <= 64_000 else { return }
+      if message["relayAfterDirect"] as? Bool == true { relayAfterDirect = true }
+      retryRelay = retryRelay && message["retryRelay"] as? Bool == true
+      let connectLimit = seconds("connectMs", 15_000)
+      let directMs = message["directConnectMs"] as? Double
+      let connectDeadline = directMs.map { min(connectLimit, max(1, $0 / 1000)) } ?? connectLimit
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
         DispatchQueue.main.async {
           guard let self, !self.stopped else { return }
           guard error == nil else { self.fail("answer"); return }
           self.diagnose("answer-applied")
-          self.deadline(self.seconds("connectMs", 15_000), "connect-timeout")
+          self.deadline(connectDeadline, "connect-timeout")
           self.exchangeUntil = Date().addingTimeInterval(self.seconds("exchangeMs", 30_000))
           self.pollIce()
         }
@@ -183,6 +191,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                          credential: server["credential"] as? String)
     }
     configuredTurnCount = serverSummary(servers)["turnUrlCount"] as? Int ?? 0
+    retryRelay = source == "native-deadline"
     diagnose("config-applied", [
       "source": source,
       "serverCount": config.iceServers.count,
@@ -361,6 +370,16 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           let data = try? JSONSerialization.data(withJSONObject: envelope),
           data.count <= 32_768 else { return false }
     return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+  }
+  func retryDelay(reason: String?, delays: [Double], retries: inout Int) -> Double? {
+    if relayAfterDirect && ["connect-timeout", "transport", "disconnected", "candidates"].contains(reason ?? "") {
+      retries = 0
+    }
+    let limit = reason == "connect-timeout" && configuredTurnCount == 0 && !retryRelay ? min(1, delays.count) : delays.count
+    guard retries < limit else { return nil }
+    let delay = delays[retries]
+    retries += 1
+    return delay / 1000
   }
   private func fail(_ reason: String, retry: Bool = true) {
     diagnose("failed", ["reason": reason])
