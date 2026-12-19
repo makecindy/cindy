@@ -11,7 +11,6 @@ afterEach(() => {
   process.argv = originalArgv;
   if (originalParentPort) Object.defineProperty(process, 'parentPort', originalParentPort);
   else Reflect.deleteProperty(process, 'parentPort');
-  vi.resetModules();
   runNodeRuntimeWorker.mockReset();
 });
 
@@ -21,6 +20,8 @@ describe('plugin child arguments', () => {
     Object.defineProperty(process, 'parentPort', { configurable: true, value: parentPort });
     process.argv = ['electron', 'worker', 'plugin.js', GHOST_NODE_CHILD_MODE_FLAG, argument];
 
+    // reset-modules: re-execute the worker entry with each plugin argument
+    vi.resetModules();
     await import('../nodeRuntimeWorkerProcess.desktop.js');
 
     expect(runNodeRuntimeWorker).toHaveBeenCalledWith(parentPort, 'plugin.js', [GHOST_NODE_CHILD_MODE_FLAG, argument]);
