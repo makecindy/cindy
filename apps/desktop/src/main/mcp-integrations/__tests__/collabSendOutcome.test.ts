@@ -57,6 +57,7 @@ const mockState = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: {
     getPath: () => mockState.userDataDir,
+    getAppPath: () => process.cwd(),
   },
 }));
 
