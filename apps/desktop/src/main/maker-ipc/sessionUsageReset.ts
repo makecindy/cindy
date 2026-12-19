@@ -3,6 +3,7 @@ import { effectiveSourceIdForModel, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } f
 import type { AccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 
 export interface SessionUsageRoute {
@@ -20,6 +21,7 @@ export interface SessionUsageResetDeps {
   scopeKey(): string;
   localFamilyOf(agent: AgentKind, providerId: string | null): NativeSubscriptionAuth | null;
   readRemoteProviders(deviceId: string): Promise<ProviderView[]>;
+  readLocalPlanLimit?(route: SessionUsageRoute): Promise<AccountUsageLimit | undefined>;
   readLocalLimit(route: SessionUsageRoute, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null | undefined>;
   readRemoteLimit(route: SessionUsageRoute & { providerId: string; agentDeviceId: string }, family: NativeSubscriptionAuth): Promise<AccountUsageLimit | null>;
   readPoolReset?(route: SessionUsageRoute & { providerId: string | null }, family: NativeSubscriptionAuth): Promise<number | null>;
@@ -77,6 +79,15 @@ export async function resolveSessionUsageReset(
       }
     }
   } else {
+    if (providerId && deps.readLocalPlanLimit && signals.usageResetAt === undefined) {
+      try {
+        const plan = await deps.readLocalPlanLimit({ ...route, providerId });
+        if (!isCurrent()) return null;
+        if (plan?.limited && plan.resetAtMs !== null) return plan.resetAtMs;
+      } catch (error) {
+        deps.unavailable(error);
+      }
+    }
     family = deps.localFamilyOf(route.agentKind, providerId);
   }
   if (!family || scope !== deps.scopeKey()) return null;
