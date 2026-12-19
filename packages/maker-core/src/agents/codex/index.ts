@@ -9436,15 +9436,16 @@ assertRouteCurrent();
         msSinceLastEvent: msSinceLast,
       });
       if (turnId) terminalErroredTurnIds.add(turnId);
+      const reconnectDetails = {
+        ...(reconnectStallAttempt && {
+          reconnectAttempt: reconnectStallAttempt.attempt,
+          reconnectMaxAttempts: reconnectStallAttempt.maxAttempts,
+        }),
+        pendingToolCount: pendingToolItemIds.size,
+      };
       const timeoutData = {
         reason: timeoutReason,
-        ...(timeoutReason === 'codex_reconnect_stalled' ? {
-          ...(reconnectStallAttempt && {
-            reconnectAttempt: reconnectStallAttempt.attempt,
-            reconnectMaxAttempts: reconnectStallAttempt.maxAttempts,
-          }),
-          pendingToolCount: pendingToolItemIds.size,
-        } : {}),
+        ...(timeoutReason === 'codex_reconnect_stalled' ? reconnectDetails : {}),
         ...(opts?.errorStatus !== undefined ? { errorStatus: opts.errorStatus } : {}),
         ...(opts?.codexErrorInfo ? { codexErrorInfo: opts.codexErrorInfo } : {}),
         message: opts?.message ??
@@ -9475,6 +9476,7 @@ assertRouteCurrent();
             type: 'error',
             data: {
               ...timeoutData,
+              ...(settled && isCapacityStall && idleMs === CODEX_CAPACITY_STALL_TIMEOUT_MS ? reconnectDetails : {}),
               ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
               ...(unsettledUsage ? { usage: unsettledUsage } : {}),
             },

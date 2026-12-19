@@ -2318,6 +2318,7 @@ export function createMakerHookSessionRunner(
         }
 
         let sameSourceRetryAttempt = 0;
+        let sameSourceRetryLimit: number | undefined;
         let totalOverloadAttempts = startupFallbackAttempts;
         let hadAnyOutput = false;
         let forceContinuation = false;
@@ -2378,9 +2379,11 @@ export function createMakerHookSessionRunner(
             : [false, false, false];
           const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
             ? decideChannelFallbackRecovery({
+                channel: req.source?.im,
                 errorData: errData,
                 errorReason: errReason,
                 sameSourceAttempt: sameSourceRetryAttempt,
+                maxSameSourceAttempts: sameSourceRetryLimit,
                 totalAttempt: totalOverloadAttempts,
                 hasOutput: hadAnyOutput,
                 hasRecoverableSessionContext:
@@ -2451,6 +2454,7 @@ export function createMakerHookSessionRunner(
               return await failTerminally();
             }
             sameSourceRetryAttempt = 0;
+            sameSourceRetryLimit = undefined;
             sourceSwitch = fallbackResult.sourceSwitch;
             if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
               sharedPresenter.ensureProgressTicker();
@@ -2458,6 +2462,7 @@ export function createMakerHookSessionRunner(
             }
           } else {
             sameSourceRetryAttempt = recovery.attempt;
+            if (recovery.supplementalRetry) sameSourceRetryLimit = recovery.maxAttempts;
             if (recovery.firstBeatCatalog === true) firstBeatCatalogRecovery = true;
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxAttempts;
@@ -2491,10 +2496,10 @@ export function createMakerHookSessionRunner(
               }, 200);
               poll.unref?.();
             });
-            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+            if (req.isCancelRequested?.() || req.cancelSignal?.aborted || !accountStillCurrent()) {
               notifyTurnTerminalOnce();
               return fail(
-                req.isCancelRequested?.()
+                req.isCancelRequested?.() || req.cancelSignal?.aborted
                   ? imText('imBot.text.hook.run.cancelledBeforeRun')
                   : (err instanceof Error ? err.message : String(err)),
                 '',

@@ -35483,6 +35483,9 @@ describe('CodexAgent reconnect-stall watchdog', () => {
           reason: 'upstream-overload',
           codexErrorInfo: 'serverOverloaded',
           isTerminal: true,
+          reconnectAttempt: 2,
+          reconnectMaxAttempts: 5,
+          pendingToolCount: 0,
         }),
       }));
       await handle.close();

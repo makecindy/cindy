@@ -7134,6 +7134,56 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     const BOT_ID = 'bot-1';
     const USER_ID = 'ou_user';
 
+    it.each(['recover', 'terminal-only', 'missed-progress'])('limits a stalled Feishu reconnect to one retry on the same card: %s', async result => {
+      vi.useFakeTimers();
+      try {
+        const harness = setupSession(async () => ({ accepted: true }));
+        const replace = vi.fn();
+        mocks.feishuIm.startStreamingText.mockResolvedValue({
+          messageId: 'stream-reconnect', append: vi.fn(), replace, finalize: vi.fn(), close: vi.fn(),
+        });
+        const onTurnComplete = vi.fn();
+        runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+        await runner.runAgentTurn({
+          botContextId: BOT_ID, userId: USER_ID, text: '查进度', attachments: [],
+          userMessageId: 'msg-reconnect', onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        if (result !== 'missed-progress') {
+          harness.emit({ type: 'error', data: {
+            message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
+          } });
+        }
+        harness.emit({ type: 'error', data: {
+          message: 'Selected model is at capacity.', reason: 'upstream-overload',
+          codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
+          reconnectAttempt: 1, reconnectMaxAttempts: 5, pendingToolCount: 0,
+        } });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(onTurnComplete).not.toHaveBeenCalled();
+        expect(harness.send).toHaveBeenCalledTimes(2);
+        expect(harness.send.mock.calls[1]?.[0]).toEqual(harness.send.mock.calls[0]?.[0]);
+        expect(replace.mock.calls.at(-1)?.[0]).toContain('模型繁忙，Cindy 会自动重试一次，无需重发。');
+        if (result !== 'recover') {
+          harness.emit({ type: 'error', data: {
+            message: 'Selected model is at capacity.', reason: 'upstream-overload',
+            codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
+          } });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(harness.send).toHaveBeenCalledTimes(2);
+        } else {
+          harness.emit({ type: 'text', data: { text: '完成', isFinal: true } });
+          harness.emit({ type: 'done', data: {} });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledTimes(1);
+        expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('retries with account switch and continuation prompt after mid-turn upstream-overload', async () => {
       vi.useFakeTimers();
       try {

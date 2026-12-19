@@ -100,6 +100,49 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toEqual({ action: 'stop' });
   });
 
+  it.each([true, false])('uses the Feishu terminal reconnect details even if progress was missed (notice=%s)', hadInTurnOverloadRetry => {
+    const errorData = {
+      reason: UPSTREAM_OVERLOAD_REASON, codexErrorInfo: 'serverOverloaded',
+      isTerminal: true, willRetry: false, pendingToolCount: 0,
+      reconnectAttempt: 1, reconnectMaxAttempts: 5,
+    };
+    const input = {
+      channel: 'feishu', errorData, sameSourceAttempt: 0, hasOutput: false,
+      hadInTurnOverloadRetry, canSwitchAccount: false,
+    };
+    expect(decideChannelFallbackRecovery(input)).toMatchObject({
+      action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: false, supplementalRetry: true,
+    });
+    for (const override of [
+      { pendingToolCount: 1 }, { pendingToolCount: undefined }, { reconnectAttempt: 5 },
+      { reconnectAttempt: 0 }, { reconnectMaxAttempts: undefined }, { willRetry: true },
+      { reconnectAttempt: 1.5 }, { reconnectAttempt: undefined, reconnectMaxAttempts: undefined },
+      { isTerminal: false }, { reconnectAttempt: 6 }, { codexErrorInfo: undefined },
+    ]) {
+      expect(decideChannelFallbackRecovery({ ...input, errorData: { ...errorData, ...override } })).toEqual({ action: 'stop' });
+    }
+    expect(decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 1 })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, channel: 'telegram', hadInTurnOverloadRetry: true })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, modelGroupAutoSwitch: true }).action).toBe('switch-model-group');
+    unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
+    expect(decideChannelFallbackRecovery(input)).toEqual({ action: 'stop' });
+  });
+
+  it('keeps ordinary overload retries separate from a Feishu reconnect', () => {
+    const input = {
+      channel: 'feishu', sameSourceAttempt: 0, hasOutput: false,
+      hadInTurnOverloadRetry: false, canSwitchAccount: false,
+      errorData: { reason: UPSTREAM_OVERLOAD_REASON, codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false },
+    };
+    const ordinary = { action: 'retry-same-source', maxAttempts: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS };
+    expect(decideChannelFallbackRecovery(input)).toMatchObject(ordinary);
+    const errorData = { ...input.errorData, reconnectAttempt: 1, reconnectMaxAttempts: 5, pendingToolCount: 0 };
+    expect(decideChannelFallbackRecovery({ ...input, errorData, channel: 'telegram' })).toMatchObject(ordinary);
+    expect(decideChannelFallbackRecovery({ ...input, errorData, hasOutput: true })).toMatchObject({
+      ...ordinary, forceContinuation: true,
+    });
+  });
+
   it('switches immediately at 0ms for single-account Smart Routing when zero-output in-turn retries are exhausted', () => {
     const err = { reason: UPSTREAM_OVERLOAD_REASON, message: 'Selected model is at capacity.' };
     expect(
