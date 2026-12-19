@@ -23,6 +23,23 @@ const markdown = [
   ...Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 段：用于检查长文档在预览窗里的滚动与留白。`),
 ].join('\n\n');
 
+const htmlMarkdown = [
+  '# HTML 正文核对',
+  '<div>容器正文<span>与嵌套文字</span></div>',
+  '<details><summary>展开标题</summary><div><p>第一段正文</p><p>第二段正文<br>换行内容</p></div></details>',
+  '<table><tr><th>名称</th><th>数量</th></tr><tr><td>苹果</td><td>2</td></tr></table>',
+  '<div>cindy://session/abc /tmp/review.txt</div>',
+  '[普通链接](https://example.com/document)',
+  '**普通 Markdown** 仍然显示。',
+  '```html\n<div><script>literal_code()</script></div>\n```',
+  '<div id="html-injection" style="color:red" onclick="window.__htmlExecuted=true">安全正文' +
+    '<script>window.__htmlExecuted=true</script><style>body{display:none}</style>' +
+    '<iframe src="https://html-safety.invalid/frame"></iframe>' +
+    '<object data="https://html-safety.invalid/object">object_payload</object>' +
+    '<img src="https://html-safety.invalid/image" onerror="window.__htmlExecuted=true">' +
+    '<a href="javascript:window.__htmlExecuted=true">链接标签正文</a></div>',
+].join('\n\n');
+
 function sampleImage() {
   const canvas = document.createElement('canvas');
   canvas.width = 1600;
@@ -60,7 +77,10 @@ function Conversation() {
   );
 }
 
-function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'cindy-package' }) {
+function Fixture({ kind, initialLine }: {
+  kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'cindy-package';
+  initialLine?: number;
+}) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
   const remote = kind === 'stale';
@@ -77,7 +97,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
       {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
       {open && kind === 'cindy-package' && <FileLightbox filePath={CINDY_PACKAGE} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
-        <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
+        <TextLightbox filePath={MARKDOWN} initialLine={initialLine} onClose={() => setOpen(false)} />
       )}
       {open && kind === 'changed' && (
         <TextLightbox
@@ -98,7 +118,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
 
 mountPage({
   route: '/',
-  host: () => ({
+  host: (ctx) => ({
     platform: 'win32',
     openSystemPreview: async () => true,
     fileBrowser: {
@@ -117,7 +137,12 @@ mountPage({
       }),
       onEvent: subscription('file-browser'),
     },
-    readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
+    readTextFilePreview: async () => {
+      const content = typeof ctx.data.document === 'string'
+        ? ctx.data.document
+        : ctx.case === 'html-content' ? htmlMarkdown : markdown;
+      return { success: true, data: content, size: content.length };
+    },
     showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
     cindyFiles: { open: async (filePath: string) => {
@@ -133,8 +158,10 @@ mountPage({
   }),
   render: (ctx) => (
     <Fixture
-      kind={ctx.case === 'markdown' || ctx.case === 'image' || ctx.case === 'changed'
-        || ctx.case === 'stale' || ctx.case === 'cindy-package' ? ctx.case : 'sheet'}
+      kind={ctx.case.startsWith('html-') ? 'markdown'
+        : ctx.case === 'markdown' || ctx.case === 'image' || ctx.case === 'changed'
+          || ctx.case === 'stale' || ctx.case === 'cindy-package' ? ctx.case : 'sheet'}
+      initialLine={typeof ctx.data.initialLine === 'number' ? ctx.data.initialLine : undefined}
     />
   ),
 });
