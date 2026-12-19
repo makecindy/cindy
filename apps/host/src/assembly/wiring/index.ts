@@ -23,6 +23,7 @@ import { wireWave4BotRecords, type Wave4BotRecordsServices } from './wave4-bot-r
 import { wireWave4CloudWindows, type Wave4CloudWindowsServices } from './wave4-cloud-windows.js';
 import { wireWave4Credentials, type Wave4CredentialsServices } from './wave4-credentials.js';
 import { wireWave4DeviceOps, type Wave4DeviceOpsServices } from './wave4-device-ops.js';
+import { wireWave4DeviceTraffic, type Wave4DeviceTrafficServices } from './wave4-device-traffic.js';
 import { wireWave4GroupRooms, type Wave4GroupRoomsServices } from './wave4-group-rooms.js';
 import { wireWave4ImPairing, type Wave4ImPairingServices } from './wave4-im-pairing.js';
 import { wireWave4ImRegional, type Wave4ImRegionalServices } from './wave4-im-regional.js';
@@ -67,6 +68,7 @@ type HostWiringServices =
   & Wave4CloudWindowsServices
   & Wave4CredentialsServices
   & Wave4DeviceOpsServices
+  & Wave4DeviceTrafficServices
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
@@ -110,6 +112,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4CloudWindows(ports),
     ...wireWave4Credentials(ports),
     ...wireWave4DeviceOps(ports),
+    ...wireWave4DeviceTraffic(ports),
     ...wireWave4GroupRooms(ports),
     ...wireWave4ImPairing(ports),
     ...wireWave4ImRegional(ports),
