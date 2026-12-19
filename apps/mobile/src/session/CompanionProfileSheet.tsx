@@ -254,6 +254,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const [error, setError] = useState(false);
   const [conflict, setConflict] = useState<{ page: string; next: CompanionProfileData } | null>(null);
   const [nameTakenOnSave, setNameTakenOnSave] = useState(false);
+  const [acceptedProfilePreview, setAcceptedProfilePreview] = useState<{ scope: symbol; values: ProfileValues } | null>(null);
   const [receipt, setReceipt] = useState<RemoteText | null>(null);
   const [confirmation, setConfirmation] = useState<ProfilePanel | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -264,9 +265,13 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const resourceBinding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${i18n.language}`;
   const lastResourceBindingRef = useRef(resourceBinding);
   const binding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${visible}`;
+  const profileLifecycle = useMemo(() => Symbol(), [binding, resourceBinding, props.initialPage]);
+  const currentProfileLifecycle = useRef<symbol | null>(profileLifecycle);
   current.current = binding;
-  useEffect(() => () => { current.current = ''; }, []);
+  currentProfileLifecycle.current = profileLifecycle;
+  useEffect(() => () => { current.current = ''; currentProfileLifecycle.current = null; }, []);
   const panel = page === 'editor' ? editor?.panels.find(item => item.id === editorPanel) : data?.panels.find(item => item.id === page);
+  const profilePreview = visible && page === 'profile' && acceptedProfilePreview?.scope === profileLifecycle ? acceptedProfilePreview.values : null;
   const hostModelGroups = data?.panels.find(item => item.id === 'models')?.modelGroups;
   const dirty = editing && (modelSelection || profileFormDirty(panel ? { ...panel, values: draftBase.current } : undefined, values));
   const unsupportedModelSelection = page === 'models' && modelSelection && panel?.acceptsModelSelection !== true
@@ -300,7 +305,10 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         const draft = draftScope.current;
         if (next && draft.dirty && draft.page !== 'editor' && next.resource.revision !== draft.base?.resource.revision) {
           setConflict({ page: draft.page, next });
-        } else setData(next);
+        } else {
+          setData(next);
+          if (next) setAcceptedProfilePreview(null);
+        }
       }
     } catch {
       if (current.current === started && generation.current === sequence) setError(true);
@@ -328,6 +336,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     setDeleted(false);
     setError(false);
     setNameTakenOnSave(false);
+    setAcceptedProfilePreview(null);
     setEditing(false);
     setBusy(false);
     return () => { generation.current++; };
@@ -385,11 +394,15 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (target.action.confirmation && !confirmed) { setConfirmation(target); return false; }
     inFlight.current = true; generation.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
     const started = binding;
+    const profileWriteScope = Platform.OS === 'android' && visible && page === 'profile' && target.id === 'profile' && editing ? profileLifecycle : null;
+    const isCurrentWrite = () => current.current === started && (profileWriteScope === null || currentProfileLifecycle.current === profileWriteScope);
+    let confirmationReadSequence: number | null = null;
+    const isLatestConfirmingRead = () => confirmationReadSequence === null || generation.current === confirmationReadSequence;
     let rereadAfterConflict = false;
     let deletionAccepted = false;
     const releaseDeletion = target.id === 'delete' ? props.beginDeletion?.() : undefined;
     try {
-      const deleteInput = target.id === 'delete'
+      const deleteInput: ProfileValues = target.id === 'delete'
         ? target.action.fields?.some(field => field.id === 'keepLocalProject')
           ? { keepLocalProject: values.keepLocalProject === true }
           : target.action.fields?.some(field => field.id === 'confirmName')
@@ -404,9 +417,14 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         collectionId, resourceRef: page === 'editor' ? editor!.resource.ref : resource.ref, actionId: target.action.id,
         input: deleteInput,
       }, i18n.language);
-      if (current.current !== started) return false;
+      if (!isCurrentWrite()) return false;
       const toast = response.effects.find(effect => effect.kind === 'toast');
       if (toast?.kind === 'toast') setReceipt(toast.message);
+      if (profileWriteScope !== null) {
+        confirmationReadSequence = ++generation.current;
+        setConflict(current => current?.page === 'profile' ? null : current);
+        setAcceptedProfilePreview({ scope: profileWriteScope, values: { ...target.values, ...deleteInput } });
+      }
       setConfirmation(null); setEditing(false); setModelSelection(false);
       if (target.id === 'delete') {
         deletionAccepted = true;
@@ -438,13 +456,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       }
       try {
         const next = await read();
-        if (current.current !== started) return false;
+        if (!isCurrentWrite()) return false;
+        if (!isLatestConfirmingRead()) return true;
         putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
         setData(next); setValues(next?.panels.find(item => item.id === target.id)?.values ?? {});
-      } catch { setError(true); }
+        if (next) setAcceptedProfilePreview(null);
+      } catch {
+        if (profileWriteScope !== null && !isCurrentWrite()) return false;
+        if (isCurrentWrite() && isLatestConfirmingRead()) setError(true);
+      }
       return true;
     } catch (cause) {
-      if (current.current === started) {
+      if (isCurrentWrite()) {
         const message = cause instanceof Error ? cause.message : String(cause);
         setConfirmation(null);
         if (target.id === 'delete') {
@@ -461,7 +484,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     } finally {
       inFlight.current = false;
       if (!deletionAccepted) releaseDeletion?.();
-      if (current.current === started) {
+      if (isCurrentWrite()) {
         setBusy(false);
         if (rereadAfterConflict) void (page === 'editor' ? retryEditor() : refresh());
       }
@@ -665,7 +688,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     disabled: blocked || !online || !dirty || conflict?.page === page, onPress: () => void submit(target) }} />;
   const formPanel = (target: ProfilePanel | undefined) => target?.action ? <>
     {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? noteText(target.text) : null}
-    <CompanionProfileForm panel={target} values={editing ? values : target.values} onChange={changeValues} disabled={busy || !online || !!target.action.disabled} />
+    <CompanionProfileForm panel={target} values={editing ? values : profilePreview ?? target.values} onChange={changeValues}
+      disabled={busy || !online || !!target.action.disabled || profilePreview !== null} />
     {headerSavePanel !== target ? save(target, !!target.action.disabled) : null}
   </> : target?.text ? <Text selectable style={styles.body}>{target.text}</Text> : !data && online ? spinner : note('hostUpgrade');
   const actionRow = (item: ProfilePanel, onPress: () => void, destructive = false) => <ContextSheetRow key={item.id} icon={null} disabled={busy || !online}
@@ -730,7 +754,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)} testID="companionProfile">
     <View style={styles.content}>
       {!online ? note('offline') : null}
-      {error ? <View accessibilityRole="alert">{note(nameTakenOnSave ? 'nameTaken' : 'readFailed')}<MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: busy || !online, onPress: retry }} />
+      {(error || (profilePreview !== null && !busy)) ? <View accessibilityRole="alert">{profilePreview ? noteText(t('devices.list.syncFailed')) : note(nameTakenOnSave ? 'nameTaken' : 'readFailed')}<MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: busy || !online, onPress: retry }} />
         {dirty ? <MainWindowActionButton action={{ label: t('devices.companions.automation.discard'), tone: 'danger', disabled: busy, onPress: () => discardDraft(false) }} /> : null}
       </View> : null}
       {conflict?.page === page ? <View accessibilityRole="alert">{note('changed')}<MainWindowActionButton action={{ label: t('devices.companionProfile.discardAndReload'), tone: 'danger', disabled: busy, onPress: () => discardDraft(true) }} /></View> : null}
