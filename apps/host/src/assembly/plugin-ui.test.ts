@@ -1,0 +1,477 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { chromium } from 'playwright-core';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
+import { createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
+import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
+import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
+import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
+import { createEventHub } from '../events.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostGhostManager } from '../plugins-installed.js';
+import { createHostPluginRuntime } from '../plugins/runtime.js';
+import { createHostServer } from '../server.mjs';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAssemblyContext } from './context.js';
+import { pluginUiFamily } from './plugin-ui.js';
+import { createPluginUiSubscriber } from './wiring/plugins.js';
+
+const CHANNEL = 'plugin-ui:native-interest';
+const entries = HOST_IPC_FAMILIES['plugin-ui']!;
+const lifetime = 'internal:document-lifetime';
+const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
+
+type Frame = { epoch: string; updates: Array<{ key: string; revision: number; state: Record<string, unknown> }> };
+type Reply = { status: number; body: { result?: { updates: Frame['updates'] }; error?: { code?: string; message?: string } } };
+
+function launchPair() {
+  const parent = Object.assign(new EventEmitter(), {
+    connected: true, env: { CINDY_HOST_WINDOW_IPC: '1' },
+    send(packet: object) { parent.emit('packet', packet); },
+  });
+  return parent as unknown as NodeJS.Process;
+}
+
+async function pairedKey(instanceId: string) {
+  const host = launchPair();
+  const desktop = launchPair();
+  desktop.once('packet', packet => host.emit('message', packet));
+  host.once('packet', () => announceHostWindowKey({ instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() }, desktop));
+  return receiveHostWindowKey(instanceId, host);
+}
+
+function installPageSubstitute(t: TestContext, onDeliver: (message: unknown) => void) {
+  const pages: Array<{ send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown> }> = [];
+  const waiters: Array<() => void> = [];
+  t.mock.method(chromium, 'launch', async () => {
+    const browser = {
+      once() {}, isConnected: () => true, async close() {},
+      async newContext() {
+        return {
+          once() {}, on() {}, route() {}, routeWebSocket() {}, browser: () => browser, async close() {},
+          async newPage() {
+            let loadUrl = '';
+            let closed = false;
+            let scripts = 0;
+            let binding: ((source: unknown, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
+            const frame = { url: () => loadUrl };
+            const page = {
+              on() {}, route() {}, isClosed: () => closed, mainFrame: () => frame,
+              async close() { closed = true; },
+              async exposeBinding(_name: string, fn: NonNullable<typeof binding>) { binding = fn; },
+              async goto(url: string) { loadUrl = url; },
+              async addScriptTag() { if (++scripts === 2) { pages.push(page); for (const wake of waiters.splice(0)) wake(); } },
+              async evaluateHandle() {
+                return { async evaluate(_deliver: unknown, message: unknown) { onDeliver(message); return true; } };
+              },
+              send(kind: 'ping' | 'send', payload?: unknown) { return binding!({ page, frame }, kind, payload); },
+            };
+            return page;
+          },
+        };
+      },
+    };
+    return browser;
+  });
+  return {
+    count: () => pages.length,
+    async page(count = 1) {
+      while (pages.length < count) await new Promise<void>(resolve => waiters.push(resolve));
+      return pages.at(-1)!;
+    },
+  };
+}
+
+async function createFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-native-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  await fs.mkdir(profile, { recursive: true });
+  const ownerId = 'plugin-ui-owner';
+  configureAppDataDir(path.join(root, 'app-data'));
+  configureHostOwner({ userDataDir: profile, ownerId });
+  commitVolatileAppSession('cloud', ownerId, true);
+  configureGhostSnapshotProcess(createSnapshotProcess);
+  const db = new Database(path.join(profile, 'plugin-ui.sqlite'));
+  db.exec(`CREATE TABLE ghost_cards (call_id TEXT PRIMARY KEY, ghost_id TEXT, session_id TEXT, html TEXT, height INTEGER, v INTEGER, updated_at INTEGER);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT);`);
+  const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(dbClient, ownerId);
+  t.after(() => { clearCurrentDbClient(dbClient); db.close(); });
+
+  const manager = createHostGhostManager({ userDataDir: profile, ownerId });
+  t.after(() => manager.disposeNotificationIndex());
+  const archive = (version: string) => writeTestCindyPackage(path.join(root, `ui-${version}.cindy`), {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'ui-plugin', name: 'UI Plugin', kind: 'chip', version,
+    entry: 'main.js', launch: 'resident', panel: { html: 'panel.html' },
+    tools: [{ name: 'apply', description: 'Apply', parameters: { type: 'object' } }],
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://view', file: 'ui/view.html' }], tools: {} },
+      host: {
+        views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }],
+        contributions: [
+          { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' },
+          { id: 'header', title: 'Header', position: 'session.header', kind: 'status' },
+          { id: 'body', title: 'Body', position: 'message.body', view: 'body' },
+        ],
+      },
+    },
+  }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>', 'ui/view.html': '<p>view</p>' });
+  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
+  const id = installedGhostStoragePart(installed.ghost);
+
+  const state = { held: false };
+  const delivered: unknown[] = [];
+  let bridge: ReturnType<typeof createGhostPageBridge> | undefined;
+  const pages = installPageSubstitute(context, message => { delivered.push(message); bridge?.deliver(message); });
+  const eventHub = createEventHub();
+  const assertWritable = () => { if (state.held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP: plugin ui fixture hold'); };
+  const runtime = await createHostPluginRuntime({
+    profileDir: profile, ownerId, manager, log: silentLog, isProfileHeld: () => state.held, assertWritable,
+    assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
+    credentials: { read: () => null, write() {}, remove: () => true },
+    getLoginEmail: () => null, getSession: () => undefined,
+    requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
+    invalidateFileConfirmations() {},
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+    publish(event: unknown) { eventHub.publish(event as never); },
+  } as never);
+  t.after(() => runtime.close());
+  let page!: Awaited<ReturnType<typeof pages.page>>;
+  async function attachPage() {
+    const next = pages.count() + 1;
+    await runtime.reconcile();
+    const current = await pages.page(next);
+    page = current;
+    bridge = createGhostPageBridge({
+      ping: () => current.send('ping') as never,
+      send: payload => current.send('send', payload),
+    });
+  }
+  await attachPage();
+
+  const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
+  const lease = { assertCurrent() { if (state.held) throw new Error('held'); } };
+  const services = {
+    plugins: runtime,
+    targetedConfirmations: confirmations,
+    captureDocument: (request: never) => state.held ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
+  };
+  const sources = { subscribePluginUi: createPluginUiSubscriber(services as never) };
+  const instanceId = 'plugin-ui-fixture';
+  const ipcRoute = createHostIpcRoute({
+    entries, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    bindings: pluginUiFamily.bind(createHostAssemblyContext(sources as never)),
+  });
+  const token = randomUUID();
+  const server = createHostServer({
+    token, instanceId, ipcRoute, events: eventHub, isOwnerReady: () => true,
+    nativeWindowPublicKey: await pairedKey(instanceId), readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    connectController(caller: string, send: (event: unknown) => boolean) {
+      const disconnect = confirmations.connect(caller, send as never);
+      const register = disconnect.registerDocument;
+      return Object.assign(disconnect, {
+        registerDocument: (doc: string, deliver: (event: unknown) => boolean) => {
+          const stamp = getActiveDataOwnerPushStamp();
+          return stamp.dataOwnerId ? register(doc, stamp, deliver as never) : null;
+        },
+      });
+    },
+  } as never);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  async function openWindow(role: 'main' | 'secondary', options: { pluginUi?: boolean; unproven?: boolean } = {}) {
+    const owner = getActiveDataOwnerPushStamp();
+    const stream = { instance: instanceId, owner, id: randomUUID(), signal: new AbortController().signal };
+    const headers = {
+      authorization: `Bearer ${token}`, 'x-cindy-host-instance': instanceId, [MODEL_CONNECTION_HEADER]: stream.id,
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+    };
+    const frame = { parent: null, isDestroyed: () => false, send() {}, url: `file:///index.html${role === 'secondary' ? '?secondaryWindow=1' : ''}` };
+    const sender = { mainFrame: frame, isDestroyed: () => false };
+    const win = { webContents: sender, isDestroyed: () => false };
+    const roles = createHostWindowRoles({
+      main: () => role === 'main' ? win : null, fromSender: () => win, secondary: () => role === 'secondary',
+      trusted: (candidate: unknown) => candidate === win, shell: (address: string) => address === 'file:///index.html',
+    } as never);
+    const received: Frame[] = [];
+    let docId = '';
+    let documentCurrent = true;
+    const relay = createHostPluginUiWindowRelay<typeof win>({
+      readStream: () => stream, readOwner: getActiveDataOwnerPushStamp,
+      findDocumentWindow: doc => documentCurrent && doc === docId ? win : undefined,
+      isTrustedWindow: (candidate): candidate is typeof win => candidate === win,
+      isWindowDestroyed: () => false,
+      sendToWindow: (_win, channel, payload) => { assert.equal(channel, 'plugin-ui:state'); received.push(payload as Frame); },
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const ready = Promise.withResolvers<void>();
+    const events = startHostEventStream({
+      confirmations: true, pluginUi: options.pluginUi ?? true,
+      wallpaperProgress: { owner: getActiveDataOwnerPushStamp, connection: () => stream, onReady: port => roles.ready(port) },
+      open: (query, signal) => fetch(`${baseUrl}/events${query}`, { headers, signal }),
+      onError: ready.reject,
+      onEvent(event) {
+        if (event.type !== 'plugin_ui_state') return;
+        frames.push(event);
+        relay(event as never);
+      },
+      onState(s) { if (s.status === 'connected') ready.resolve(); },
+    });
+    t.after(() => events.stop());
+    await ready.promise;
+    const born = Date.now();
+    const ts = born.toString(16).padStart(12, '0');
+    docId = `${ts.slice(0, 8)}-${ts.slice(8)}-7${randomUUID().slice(15)}`;
+    const docAbort = new AbortController();
+    roles.capture({ sender, senderFrame: frame } as never, { id: docId, abort: docAbort });
+    const proof = roles.open(docId, docAbort.signal, stream as never, { ...owner, canEnterApp: true }, born, () => true);
+    async function post(channel: string, body: object, document = docId, extra: Record<string, string> = {}): Promise<Reply> {
+      const entry = entries.find(item => item.channel === channel);
+      const response = await fetch(`${baseUrl}/api/ipc/${encodeURIComponent(channel)}`, {
+        method: 'POST',
+        headers: { ...headers, [HOST_IPC_CALLER_DOCUMENT_HEADER]: document, 'content-type': 'application/json',
+          ...(entry ? { 'x-cindy-ipc-contract': hostIpcFingerprint(entry) } : {}), ...extra },
+        body: JSON.stringify({ ...body, owner }),
+      });
+      return { status: response.status, body: await response.json() as Reply['body'] };
+    }
+    const opened = await post(lifetime, { operation: 'open', born, ...(options.unproven ? {} : { windowBinding: proof?.metadata }) });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    const ticket = opened.body.result as unknown as string;
+    return {
+      get docId() { return docId; },
+      received,
+      frames,
+      subscribe: (epoch: string, interests: unknown[], document?: string, extra?: Record<string, string>) =>
+        post(CHANNEL, { args: [{ epoch, entries: interests }], documentTicket: ticket }, document, extra),
+      retire: () => post(lifetime, { operation: 'retire', ticket }),
+      disconnect: () => events.stop(),
+      leaveDocument() { documentCurrent = false; },
+    };
+  }
+
+  const settle = async () => {
+    for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+  async function until(check: () => boolean, label: string) {
+    for (let i = 0; i < 200 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(check(), label);
+  }
+
+  return {
+    id, manager, runtime, state, delivered, archive, attachPage,
+    get bridge() { return bridge!; },
+    openWindow, settle, until,
+    raw: (payload: unknown) => page.send('send', payload),
+  };
+}
+
+test('a subscribed original window receives only its own control state through the Host page bridge and event stream', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const b = await f.openWindow('secondary');
+  const statusA = { instanceId: f.id, id: 'status', sessionId: 'sess-a' };
+  const statusB = { instanceId: f.id, id: 'status', sessionId: 'sess-b' };
+  const header = { instanceId: f.id, id: 'header', sessionId: null };
+
+  assert.deepEqual(await f.bridge.api.ping(), { ok: true, id: f.id }, 'with no subscriber the Host ping reports no consumers');
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('status', () => ({ title: 'idle' }), { sessionId: 'sess-a' }),
+    { ok: true, observed: false });
+
+  const subA = await a.subscribe('1', [statusA, header]);
+  assert.equal(subA.status, 200, JSON.stringify(subA.body));
+  assert.deepEqual(subA.body.result, { updates: [] });
+  const subB = await b.subscribe('1', [statusB, header]);
+  assert.equal(subB.status, 200, JSON.stringify(subB.body));
+  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), 'ui-consumers reached the page');
+  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), true);
+  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-c' }), false);
+
+  const pinged = await f.bridge.api.ping() as { nativeUiConsumers?: unknown[] };
+  assert.deepEqual(pinged.nativeUiConsumers?.map(entry => JSON.stringify(entry)).sort(),
+    [header, statusA, statusB].map(entry => JSON.stringify({ ...entry })).sort(), 'the Host ping carries the live demand');
+  const capabilities = await f.raw({ type: 'host-request', kind: 'capabilities' }) as { surfaces?: { nativeUi?: unknown } };
+  assert.equal(capabilities.surfaces?.nativeUi, true);
+
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('status', () => ({ title: 'A ready' }), { sessionId: 'sess-a' }),
+    { ok: true, observed: true });
+  await f.until(() => a.received.length === 1, 'window A received its update');
+  await f.settle();
+  assert.equal(a.received[0]!.epoch, '1');
+  assert.deepEqual(a.received[0]!.updates.map(update => update.state), [{ title: 'A ready' }]);
+  assert.equal(b.received.length, 0, 'a different target never reaches the other window');
+  assert.equal(b.frames.length, 0, 'the other window stream carries no foreign frame');
+
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('header', () => ({ value: 'shared' })), { ok: true, observed: true });
+  await f.until(() => a.received.length === 2 && b.received.length === 1, 'both windows observing the same target receive it');
+  assert.deepEqual(b.received[0]!.updates.map(update => update.state), [{ value: 'shared' }]);
+
+  const batch = await f.raw({ type: 'ui-state-update', updates: [
+    { id: 'status', target: { sessionId: 'sess-b' }, state: { title: 'B ready' } },
+    { id: 'status', target: { sessionId: 'sess-c' }, state: { title: 'nobody' } },
+    { id: 'body', state: { title: 'body' } },
+  ] });
+  assert.deepEqual(batch, { ok: true, observed: [true, false, false] }, 'each batch item reports its own observation');
+  await f.until(() => b.received.length === 2, 'window B received its batch item');
+  await f.settle();
+  assert.equal(a.received.length, 2);
+
+  const resubscribed = await a.subscribe('2', [statusA, header]);
+  assert.deepEqual(resubscribed.body.result?.updates.map(update => update.state).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+    [{ title: 'A ready' }, { value: 'shared' }], 'a resubscription replays the retained state for the same authority');
+  const stale = await a.subscribe('2', [statusA]);
+  assert.notEqual(stale.status, 200);
+  assert.match(JSON.stringify(stale.body), /MCP_APP_STALE_INTEREST/);
+  const malformed = await a.subscribe('01', [statusA]);
+  assert.notEqual(malformed.status, 200);
+
+  const forged = await a.subscribe('3', [statusB], b.docId);
+  assert.notEqual(forged.status, 200, 'a request may not claim another window document');
+  await f.bridge.api.ui.updateContribution('status', () => ({ title: 'B again' }), { sessionId: 'sess-b' });
+  await f.until(() => b.received.length === 3, 'window B still receives after the forged attempt');
+  await f.settle();
+  assert.equal(a.received.some(frame => frame.updates.some(update => update.state.title === 'B again')), false);
+
+  const web = await a.subscribe('4', [statusB], undefined, { origin: 'https://remote.invalid' });
+  assert.notEqual(web.status, 200, 'a non-native caller cannot subscribe for a window');
+
+  const dropped = await a.subscribe('5', [header]);
+  assert.equal(dropped.status, 200);
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', target: { sessionId: 'sess-a' }, state: { title: 'gone' } }] }),
+    { ok: true, observed: [false] }, 'an unsubscribed target is no longer observed');
+  await f.settle();
+  assert.equal(a.received.some(frame => frame.updates.some(update => update.state.title === 'gone')), false);
+  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the page learned the narrowed demand');
+});
+
+test('undeclared, body-only and disabled contributions are never subscribed or observed', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const sub = await a.subscribe('1', [
+    { instanceId: f.id, id: 'missing', sessionId: null },
+    { instanceId: f.id, id: 'body', sessionId: null },
+    { instanceId: 'other-plugin', id: 'status', sessionId: null },
+    { instanceId: f.id, id: 'status', sessionId: null },
+  ]);
+  assert.equal(sub.status, 200, JSON.stringify(sub.body));
+  const pinged = await f.bridge.api.ping() as { nativeUiConsumers?: unknown[] };
+  assert.deepEqual(pinged.nativeUiConsumers, [{ instanceId: f.id, id: 'status', sessionId: null }]);
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [
+    { id: 'missing', state: { title: 'x' } }, { id: 'body', state: { title: 'x' } }, { id: 'status', state: { title: 'ok' } },
+  ] }), { ok: true, observed: [false, false, true] });
+  await f.until(() => a.received.length === 1, 'only the declared control state arrives');
+  await assert.rejects(f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 7 } }] }), /MCP_APP_INVALID_CONTROL_STATE/);
+
+  await f.runtime.setEnabled(f.id, false, ghostInstallApprovalToken(f.runtime.getGhostReadOnly(f.id)!.approval));
+  const disabled = await a.subscribe('2', [{ instanceId: f.id, id: 'status', sessionId: null }]);
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(disabled.body.result, { updates: [] }, 'a disabled plugin replays nothing');
+  await f.settle();
+  assert.equal(a.received.length, 1, 'nothing reaches the window after the plugin is disabled');
+});
+
+test('an install generation, account generation, hold, reload and disconnect each retire the old subscription', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const status = { instanceId: f.id, id: 'status', sessionId: null };
+  assert.equal((await a.subscribe('1', [status])).status, 200);
+  await f.bridge.api.ping();
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'v1' } }] }), { ok: true, observed: [true] });
+  await f.until(() => a.received.length === 1, 'v1 arrives');
+
+  f.state.held = true;
+  await assert.rejects(f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'held' } }] }), /HOST_PROFILE_IN_USE_BY_DESKTOP|PLUGIN_PAGE_UNAVAILABLE/);
+  const heldSubscribe = await a.subscribe('2', [status]);
+  assert.notEqual(heldSubscribe.status, 200, 'no subscription is accepted while the profile is held');
+  f.state.held = false;
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'after hold' } }] }), { ok: true, observed: [true] });
+  await f.until(() => a.received.length === 2, 'the original subscription survives a released hold');
+
+  const before = ghostInstallApprovalToken(f.runtime.getGhostReadOnly(f.id)!.approval);
+  const updated = await f.manager.update(await f.archive('1.0.1'), { namespace: 'local', uiCapabilityApproved: true, expectedInstalledApproval: before } as never);
+  assert.ok('ghost' in updated, JSON.stringify(updated));
+  assert.notEqual(ghostInstallApprovalToken(f.runtime.getGhostReadOnly(f.id)!.approval), before);
+  await assert.rejects(f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'old page' } }] }), /PLUGIN_PAGE_UNAVAILABLE/,
+    'the page of the previous install generation cannot publish');
+  await f.attachPage();
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'stale generation' } }] }),
+    { ok: true, observed: [false] }, 'the previous install generation no longer authorises the window subscription');
+  assert.equal((await f.bridge.api.ping() as { nativeUiConsumers?: unknown }).nativeUiConsumers, undefined);
+  const regenerated = await a.subscribe('3', [status]);
+  assert.equal(regenerated.status, 200);
+  assert.deepEqual(regenerated.body.result, { updates: [] }, 'state from the previous generation is not replayed');
+
+  const reloadedOld = a.docId;
+  a.leaveDocument();
+  await a.retire();
+  await f.settle();
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'after reload' } }] }), { ok: true, observed: [false] },
+    'a retired document stops observing immediately');
+  assert.equal(a.received.some(frame => frame.updates.some(update => update.state.title === 'after reload')), false);
+  const late = await a.subscribe('4', [status], reloadedOld);
+  assert.notEqual(late.status, 200, 'a late request from the retired document is refused');
+
+  const c = await f.openWindow('main');
+  assert.equal((await c.subscribe('1', [status])).status, 200);
+  c.disconnect();
+  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: null }), 'the disconnected document demand is withdrawn');
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'after disconnect' } }] }), { ok: true, observed: [false] },
+    'a disconnected stream releases its document subscription');
+
+  const d = await f.openWindow('main');
+  assert.equal((await d.subscribe('1', [status])).status, 200, 'a reconnected window subscribes again');
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'reconnected' } }] }), { ok: true, observed: [true] });
+  await f.until(() => d.received.length === 1, 'the reconnected window receives');
+
+  commitVolatileAppSession('cloud', 'plugin-ui-owner', true);
+  assert.deepEqual(await f.raw({ type: 'ui-state-update', updates: [{ id: 'status', state: { title: 'next generation' } }] }).catch(() => ({ ok: true, observed: [false] })),
+    { ok: true, observed: [false] }, 'an account generation change retires the window subscription');
+  await f.settle();
+  assert.equal(d.received.length, 1);
+});
+
+test('a window stream that did not negotiate plugin UI frames cannot subscribe', async t => {
+  const f = await createFixture(t);
+  const legacy = await f.openWindow('main', { pluginUi: false });
+  const refused = await legacy.subscribe('1', [{ instanceId: f.id, id: 'status', sessionId: null }]);
+  assert.notEqual(refused.status, 200, JSON.stringify(refused.body));
+  const pinged = await f.bridge.api.ping() as { nativeUiConsumers?: unknown[] };
+  assert.equal(pinged.nativeUiConsumers, undefined, 'no demand reaches the page from an unnegotiated window');
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('status', () => ({ title: 'x' })), { ok: true, observed: false });
+  assert.equal(f.delivered.some(message => (message as { type?: string })?.type === 'ui-consumers'), false);
+
+  const unproven = await f.openWindow('main', { unproven: true });
+  const claimed = await unproven.subscribe('1', [{ instanceId: f.id, id: 'status', sessionId: null }]);
+  assert.notEqual(claimed.status, 200, 'a document without a proven original window cannot subscribe');
+  assert.equal(f.delivered.some(message => (message as { type?: string })?.type === 'ui-consumers'), false);
+});

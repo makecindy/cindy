@@ -577,6 +577,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
+import { HOST_PLUGIN_UI_ALIAS, PLUGIN_UI_NATIVE_INTEREST, PLUGIN_UI_STATE_CHANNEL, createHostPluginUiReplay, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -1963,6 +1964,19 @@ function installHostClientMode(): boolean {
     },
   });
   const dismissAllPluginConfirmations = () => hostPluginConfirmations.dismissAll();
+  const relayPluginUiState = createHostPluginUiWindowRelay<BrowserWindow>({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    findDocumentWindow: documentId => BrowserWindow.getAllWindows().find(win => {
+      if (!isTrustedAppRendererWindow(win)) return false;
+      const doc = capturePickerDocument?.(win.webContents);
+      return Boolean(doc && !doc.signal.aborted && doc.id === documentId);
+    }),
+    isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
+    isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
+    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+  });
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2107,8 +2121,19 @@ function installHostClientMode(): boolean {
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   attachConsentWriter();
+  const pluginUiReplay = createHostPluginUiReplay<Electron.WebContents>({
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    currentDocument: sender => sender.isDestroyed() ? undefined : capturePickerDocument?.(sender),
+    invoke: (args, document) => {
+      const entry = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST);
+      return entry ? ipcProxy.invoke(entry, args, document) : Promise.reject(new Error('MCP_APP_UNSUPPORTED'));
+    },
+    send: (sender, payload) => { if (!sender.isDestroyed()) sender.send(PLUGIN_UI_STATE_CHANNEL, payload); },
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
+    aliases: [{ ...HOST_PLUGIN_UI_ALIAS, forward: pluginUiReplay.forward }],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -2617,6 +2642,7 @@ function installHostClientMode(): boolean {
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
+      if (stream) pluginUiReplay.reconnected();
     },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
@@ -2680,6 +2706,7 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
         if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
