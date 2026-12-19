@@ -84,8 +84,8 @@ vi.mock('react-native', async () => {
     }),
   };
 });
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style }: any) =>
-  <div data-host data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
+vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style, importantForAccessibility }: any) =>
+  <div data-host data-a11y={importantForAccessibility} data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
 const roots: ReturnType<typeof createRoot>[] = [];
 it('carries current task, search, companion and group selection into the resident host', async () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
@@ -319,6 +319,9 @@ it.each([{ homeSegments: [] }, { homeSegments: ['index'] }, { homeSegments: ['de
   expect(detailSelect).toHaveBeenCalledOnce(); expect(homeSelect).not.toHaveBeenCalled();
   state.segments = homeSegments; state.anchorWidth = 1000;
   render(false);
+  act(() => (host.querySelector('[data-select]') as HTMLButtonElement).click());
+  expect(homeSelect).toHaveBeenCalledOnce();
+  expect(detailSelect).toHaveBeenCalledOnce();
   expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('box-none');
   expect(host.querySelector('[data-select]')?.textContent).toBe('240');
   expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
@@ -517,4 +520,81 @@ it('keeps the new drawer entry when an older retained owner unmounts later', () 
   expect(host.querySelector('[data-select]')).toBe(list);
   act(() => (list as HTMLButtonElement).click());
   expect(nextSelect).toHaveBeenCalledOnce(); expect(oldSelect).not.toHaveBeenCalled();
+});
+
+it.each(['blur', 'fold'] as const)('parks the old Android sidebar after %s until the next task has measured', (transition) => {
+  state.platform = 'android';
+  state.segments = ['sessions', '[sessionId]'];
+  state.stableNativeRefs = true;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const previous = vi.fn(), current = vi.fn();
+  function Sidebar({ focused, onSelect }: { focused: boolean; onSelect(): void }) {
+    const { enabled } = useResidentHomeList(true);
+    return enabled ? <ResidentHomeList focused={focused} top={80} left={0} right={0}>
+      <ListProbe onSelect={onSelect} />
+    </ResidentHomeList> : null;
+  }
+  const render = (width: number, task: 'a' | 'b') => {
+    state.width = width;
+    act(() => root.render(<ResidentHomeListProvider>
+      {(task === 'a' || transition === 'blur') && <Sidebar key="a" focused={task === 'a'} onSelect={previous} />}
+      {task === 'b' && <Sidebar key="b" focused onSelect={current} />}
+    </ResidentHomeListProvider>));
+  };
+  render(1000, 'a');
+  act(() => (host.querySelector('[data-scroll]') as HTMLButtonElement).click());
+  const row = host.querySelector('[data-select]') as HTMLButtonElement;
+  const list = host.querySelector('[data-host]')!;
+  expect(list.getAttribute('data-pointer')).toBe('box-none');
+  state.deferMeasure = true;
+  render(1000, 'a');
+  const late = state.measurements.splice(0);
+  expect(late.length).toBeGreaterThan(0);
+  if (transition === 'fold') render(430, 'a');
+  render(1000, 'b');
+  expect(list.getAttribute('data-pointer')).toBe('none');
+  expect(list.getAttribute('data-opacity')).toBe('0');
+  expect(list.getAttribute('data-a11y')).toBe('no-hide-descendants');
+  expect(host.querySelector('[data-subscriptions]')?.getAttribute('data-subscriptions')).toBe('false');
+  act(() => { while (state.measurements.length) state.measurements.shift()!(); });
+  expect(list.getAttribute('data-pointer')).toBe('box-none');
+  expect(list.getAttribute('data-a11y')).toBe('auto');
+  expect(host.querySelector('[data-subscriptions]')?.getAttribute('data-subscriptions')).toBe('true');
+  act(() => row.click());
+  expect(current).toHaveBeenCalledOnce();
+  act(() => {
+    for (const measure of late) measure();
+    while (state.measurements.length) state.measurements.shift()!();
+  });
+  expect(host.querySelector('[data-select]')).toBe(row);
+  expect(row.textContent).toBe('240');
+  expect(state.mounts).toBe(1);
+  act(() => row.click());
+  expect(current).toHaveBeenCalledTimes(2);
+  expect(previous).not.toHaveBeenCalled();
+});
+
+it('keeps the Android phone home scroll position on returning from a single-pane task', () => {
+  state.width = state.anchorWidth = 430;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const select = vi.fn();
+  const render = (home: boolean) => {
+    state.segments = home ? [] : ['sessions', '[sessionId]'];
+    act(() => root.render(<ResidentHomeListProvider>
+      <ResidentHomeList focused={home} top={80} left={0} right={0}>
+        <ListProbe onSelect={select} />
+      </ResidentHomeList>
+    </ResidentHomeListProvider>));
+  };
+  render(true);
+  act(() => (host.querySelector('[data-scroll]') as HTMLButtonElement).click());
+  const row = host.querySelector('[data-select]') as HTMLButtonElement;
+  render(false);
+  expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
+  render(true);
+  expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('box-none');
+  expect(host.querySelector('[data-select]')).toBe(row);
+  expect(row.textContent).toBe('240');
+  act(() => row.click());
+  expect(select).toHaveBeenCalledOnce();
 });
