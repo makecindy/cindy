@@ -402,12 +402,12 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await removeBotProfileFolder(
             ownerRootAtEntry,
             request.botId,
             deps.userDataDir(),
-            ...(assertCurrent ? [assertCurrent] as const : []),
+            assertOwnerUnchanged,
           );
         } catch (cause) {
           log.warn('remove bot profile folder failed', {
@@ -417,7 +417,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           if (retainedProjectDir) {
             const changedDirs = await registerRetainedBotProject({
               oldProjectDir: projectDir,
@@ -436,7 +436,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await deps.removeWallpaper(request.botId);
         } catch (cause) {
           log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
@@ -445,7 +445,9 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         const result = lifecycleResult(request.botId, 'delete', 'deleted', {
           sessions: sessionIds.length + unlinkedProjectSessionIds.length,
         }, [...preparationWarnings, ...closed.warnings]);
-        await notifyLifecycleChanged(request.botId, 'delete');
+        if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeAtEntry) {
+          await notifyLifecycleChanged(request.botId, 'delete');
+        }
         return result;
       };
       return deletion.keepLocalProject

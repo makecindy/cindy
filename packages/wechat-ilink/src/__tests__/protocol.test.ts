@@ -537,6 +537,17 @@ describe("iLink HTTP boundary", () => {
         ],
       },
     });
+
+    const video = await transport.uploadMedia(
+      { peerId: "peer", bytes, fileName: "clip.mp4", kind: "video", durationMs: 51750 },
+      signal(),
+    );
+    await transport.sendMedia(
+      { peerId: "peer", contextToken: "context", clientId: "video-id", uploaded: video },
+      signal(),
+    );
+    expect(JSON.parse(String(calls.at(-1)?.init?.body)).msg.item_list[0].video_item)
+      .toMatchObject({ play_length: 51750, video_size: video.ref.encryptedByteLength });
   });
 
   it("maps stale credentials and malformed message lists to stable errors", async () => {

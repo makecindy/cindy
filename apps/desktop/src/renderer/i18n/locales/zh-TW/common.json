@@ -1459,11 +1459,24 @@
       "checkFailed": "無法確認電腦狀態，請檢查這台電腦的網路連線。",
       "checkInterrupted": "暫時無法確認電腦狀態，再次查看時會自動重新檢查。",
       "unresponsive": "這台電腦暫時沒有回應，恢復後會自動重新檢查。",
-      "screenRecordingRequired": "請在遠端 Mac 的系統設定 → 隱私權與安全性中，為 Cindy 啟用螢幕錄製權限。如果系統要求，請重新開啟 Cindy。",
+      "screenRecordingRequired": "在受控的 Mac 上，為遠端桌面指引中顯示的 App 開啟螢幕錄製。若系統提示，請重新打開該 App。",
       "noDisplay": "這台電腦沒有可用的顯示器。"
     },
     "viewer": {
       "displayPanel": "影音",
+      "fileDropHere": "拖曳至此，儲存到本機下載資料夾",
+      "fileTransfer": "正在傳輸檔案…",
+      "fileCopied": "已複製到本機，可在資料夾內貼上",
+      "filePasted": "已傳送到遠端，請檢查貼上位置",
+      "fileDownloaded": "已儲存至本機下載資料夾",
+      "fileFailed": "檔案傳輸失敗，請檢查選取項目與權限後重試",
+      "filePausedDirect": "傳輸已暫停，請在 10 分鐘內恢復直連並繼續",
+      "filePaused": "傳輸已暫停，可在 10 分鐘內繼續",
+      "fileResume": "繼續傳輸",
+      "fileDropSaved": "已儲存到遠端目標資料夾",
+      "fileTargetFailed": "請拖到 Finder 或檔案總管中的資料夾、空白處或桌面",
+      "fileSpace": "接收端磁碟空間不足",
+      "fileTooLarge": "中繼或舊版每批最多 1 GiB、2048 項。請分批傳輸，或更新兩端後直接連線。",
       "clipboardPanel": "剪貼簿",
       "securityPanel": "安全",
       "controlGroup": "遠端操作",
@@ -1556,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上的開發版缺少簽名設定。請在 Mac 上設定簽名並重新啟動 Cindy，然後重試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證失敗，請重新輸入。",
     "credentialIdentityChanged": "無法確認電腦身分，不會向未經驗證的裝置傳送密碼。",
-    "credentialAccessibilityRequired": "請在被控 Mac 上檢查執行中的這份 Cindy 是否有控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "在受控的 Mac 上，確認遠端桌面指引中顯示的 App 有鍵盤與滑鼠控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "暫時無法安全解鎖這台 Mac。請在鎖定畫面選取你的帳號後重新連線；若仍失敗，請在電腦上手動解鎖。",
     "disconnecting": "正在中斷連線…",
     "loadingDisplayModes": "正在讀取解析度…",
@@ -1589,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
-    "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
+    "standbyIntro": "遠端桌面是獨立 App，與 Cindy 不共用權限。請在這台 Mac 上授權。",
+    "standbyScreenPurpose": "用來遠端檢視這台 Mac 的螢幕。",
+    "standbyControlPurpose": "在「輔助使用」中允許遠端操作鍵盤和滑鼠。",
+    "standbyFullControl": "需要控制整台 Mac。如果只允許部分 App，遠端鍵盤和滑鼠將無法使用。",
+    "standbyDragHint": "在系統設定中找到「{{app}}」並授權。如果列表中沒有，按住浮動視窗中有框線的 App，拖入列表再授權。",
+    "standbyAutoCheck": "授權後會自動檢查。",
+    "standbySteps": "查看詳細步驟",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
+    "listedAs": "在系統設定中找",
+    "revealInFinder": "在 Finder 中顯示",
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
@@ -8699,6 +8720,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -19136,6 +19158,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "piRetryContextUnavailable": "這則訊息未送出。Pi 無法確認重試未完成的回覆所需的上下文空間。請壓縮目前任務，或在新任務中繼續。",
       "claudeSessionLoginMismatch": "目前的登入身分無法繼續這個 Claude Code 任務。請切回建立任務時的帳號或 API 金鑰，或建立新任務。",
       "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
@@ -25308,6 +25331,7 @@
       "doneOrca": "已一併匯入 {{count}} 個協同 Worker",
       "conflictTitle": "該任務已存在",
       "conflictBody": "本機已存在相同標識的任務（此前匯入過，或原任務就在本機）。重新匯入將覆蓋已有任務，替換為此分享包中的內容。",
+      "conflictBodyReplaceUnavailable": "本機已存在相同標識的任務。目前裝置暫不支援覆蓋已有任務，已有任務保持不變。",
       "conflictOverwrite": "覆蓋匯入",
       "conflictCancel": "取消",
       "failed": "匯入失敗"
@@ -27523,6 +27547,37 @@
       },
       "start": "開始",
       "next": "接下來"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "把另一台電腦上的 Cindy 搬過來",

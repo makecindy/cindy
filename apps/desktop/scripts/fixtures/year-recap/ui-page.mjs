@@ -64,6 +64,15 @@ export default {
       await (await key('vinyl')).click();
       await ready();
       await ui.capture('album');
+      await chapter(3).click();
+      assert.equal(await chapter(3).getAttribute('aria-current'), 'step');
+      await dialog.getByRole('button', { name: await ui.t('titleBar.close'), exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('button[aria-haspopup="dialog"]').click();
+      await ready();
+      assert.equal(await chapter(1).getAttribute('aria-current'), 'step');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
       return;
     }
     if (ui.case === 'three-days' || ui.case === 'dates-only') {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "discordBot:check-session-auth",
+  "row": "| `discordBot:check-session-auth` | invoke | contract | — | 0 | `im/discord/sessionAuth.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

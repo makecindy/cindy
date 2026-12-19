@@ -103,11 +103,8 @@ export async function resetTaskSubscriptionBinding(
     const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
     if (!restoreLegacy) return restoreTask;
     return async () => {
-      try {
-        await restoreTask();
-      } finally {
-        await restoreLegacy();
-      }
+      await restoreTask();
+      await restoreLegacy();
     };
   } catch (error) {
     await restoreTask().catch(onRollbackError ?? (() => {}));

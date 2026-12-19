@@ -1471,11 +1471,24 @@
       "checkFailed": "Status komputer tidak bisa dipastikan. Periksa koneksi jaringan komputer ini.",
       "checkInterrupted": "Status komputer belum bisa dipastikan. Akan diperiksa lagi otomatis saat kamu melihatnya nanti.",
       "unresponsive": "Komputer ini belum merespons. Akan diperiksa lagi otomatis setelah pulih.",
-      "screenRecordingRequired": "Di Mac jarak jauh, buka Pengaturan Sistem → Privasi & Keamanan dan izinkan Rekam Layar untuk Cindy. Buka lagi Cindy jika diminta.",
+      "screenRecordingRequired": "Di Mac jarak jauh, izinkan perekaman layar untuk app yang disebutkan di panduan desktop jarak jauh. Buka kembali app tersebut jika diminta.",
       "noDisplay": "Tidak ada monitor yang tersedia di komputer ini."
     },
     "viewer": {
       "displayPanel": "Tampilan & suara",
+      "fileDropHere": "Lepaskan di sini untuk menyimpan ke Unduhan lokal",
+      "fileTransfer": "Mentransfer file…",
+      "fileCopied": "Disalin ke komputer ini. Tempel di folder.",
+      "filePasted": "Dikirim ke komputer jarak jauh. Periksa lokasi tempel.",
+      "fileDownloaded": "Disimpan di Unduhan lokal",
+      "fileFailed": "Transfer gagal. Periksa pilihan dan izin, lalu coba lagi.",
+      "filePausedDirect": "Dijeda. Pulihkan koneksi langsung dan lanjutkan dalam 10 menit.",
+      "filePaused": "Transfer dijeda. Lanjutkan dalam 10 menit",
+      "fileResume": "Lanjutkan",
+      "fileDropSaved": "Disimpan di folder jarak jauh",
+      "fileTargetFailed": "Letakkan di folder atau area kosong di Finder, File Explorer, atau desktop",
+      "fileSpace": "Ruang disk komputer penerima tidak cukup",
+      "fileTooLarge": "Batas per batch melalui relai atau versi lama adalah 1 GiB dan 2048 item. Kirim dalam batch lebih kecil atau perbarui kedua perangkat dan hubungkan langsung.",
       "clipboardPanel": "Clipboard",
       "securityPanel": "Keamanan",
       "controlGroup": "Kontrol jarak jauh",
@@ -1569,7 +1582,7 @@
     "credentialSigningRequired": "Build pengembangan di Mac tidak punya konfigurasi tanda tangan. Konfigurasikan tanda tangan di Mac dan mulai ulang Cindy, lalu coba lagi.",
     "credentialPasswordRejected": "Kata sandi login Mac tidak diterima. Masukkan lagi.",
     "credentialIdentityChanged": "Identitas komputer tidak bisa dipastikan. Kata sandi tidak dikirim ke perangkat yang belum terverifikasi.",
-    "credentialAccessibilityRequired": "Izinkan Cindy di Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas di Mac, lalu sambungkan lagi.",
+    "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka System & App Protection Override. Di versi sebelumnya, buka Aksesibilitas.",
     "credentialUnlockUnavailable": "Kunci Mac ini belum bisa dibuka dengan aman. Pilih akunmu di layar kunci lalu sambungkan lagi; jika masih gagal, buka kunci secara manual di komputer.",
     "disconnecting": "Memutuskan sambungan…",
     "loadingDisplayModes": "Memuat resolusi…",
@@ -1602,8 +1615,16 @@
     },
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
-    "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
+    "standbyIntro": "Desktop jarak jauh adalah app terpisah dengan izin tersendiri. Beri app ini akses di Mac ini meskipun Cindy sudah memiliki akses.",
+    "standbyScreenPurpose": "Memungkinkan Anda melihat layar Mac ini dari jarak jauh.",
+    "standbyControlPurpose": "Izinkan penggunaan papan ketik dan tetikus jarak jauh di Aksesibilitas.",
+    "standbyFullControl": "Perlu akses untuk mengontrol seluruh Mac. Jika hanya app tertentu yang diizinkan, macOS memblokir input jarak jauh.",
+    "standbyDragHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada dalam daftar, seret app berbingkai dari jendela mengambang ke daftar, lalu beri izin.",
+    "standbyAutoCheck": "Cindy memeriksa izin secara otomatis.",
+    "standbySteps": "Lihat langkah terperinci",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
+    "listedAs": "Di Pengaturan Sistem, cari",
+    "revealInFinder": "Tampilkan di Finder",
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
@@ -8746,6 +8767,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
@@ -19221,6 +19243,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "piRetryContextUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat memastikan ruang konteks yang cukup untuk mencoba lagi respons yang belum selesai. Padatkan tugas atau lanjutkan di tugas baru.",
       "claudeSessionLoginMismatch": "Claude Code tidak dapat melanjutkan tugas ini dengan login saat ini. Gunakan akun atau kunci API semula, atau mulai tugas baru.",
       "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia.",
       "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
@@ -25409,6 +25432,7 @@
       "doneOrca": "Ikut diimpor {{count}} Worker kolaborasi",
       "conflictTitle": "Tugas ini sudah ada",
       "conflictBody": "Sudah ada tugas dengan identifier sama di perangkat ini (pernah diimpor, atau tugas aslinya memang di sini). Mengimpor lagi akan menimpa tugas yang ada dengan isi paket berbagi ini.",
+      "conflictBodyReplaceUnavailable": "Sudah ada tugas dengan identifier sama di perangkat ini. Menimpa tugas belum tersedia di perangkat ini, jadi tugas yang ada tetap tidak berubah.",
       "conflictOverwrite": "Timpa dan impor",
       "conflictCancel": "Batal",
       "failed": "Impor gagal"
@@ -27636,6 +27660,37 @@
       },
       "start": "Mulai",
       "next": "Berikutnya"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Bawa Cindy dari komputer lain ke sini",
