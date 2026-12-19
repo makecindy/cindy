@@ -277,7 +277,7 @@ export function MobileVoiceCallHost() {
         isQuestionPending: () =>
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),
         getQuestionTarget: () =>
-          mobileVoiceCallStore.getQuestionTarget(target.deviceId, target.sessionId),
+          isCarPlay ? null : mobileVoiceCallStore.getQuestionTarget(target.deviceId, target.sessionId),
       });
       const waitPreviousEnd = pendingEndRef.current;
       controllerRef.current = controller;
