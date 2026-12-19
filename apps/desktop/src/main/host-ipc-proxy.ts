@@ -9,6 +9,7 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySel
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
 import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
+import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
@@ -1348,6 +1349,10 @@ export function registerHostIpcProxies(input: {
       if (entry.channel === 'cindy-files:open') {
         return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
           ticket => input.proxy.invoke(entry, [{ ticket }], document));
+      }
+      if (entry.channel === 'ghosts:library-pick-location') {
+        return invokeHostLibraryPickWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
+          (ghostId, ticket) => input.proxy.invoke(entry, [ghostId, { ticket }], document));
       }
       if (entry.channel === 'setup-migration:first-run-guide' || entry.channel === 'setup-migration:preview') {
         return invokeSetupWindow(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
