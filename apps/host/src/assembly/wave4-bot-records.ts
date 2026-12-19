@@ -99,8 +99,8 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
   return (args, request) => {
     const input = args[0];
     const action = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined;
-    if (action === 'restart' || action === 'delete')
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Restarting or deleting a companion is not available on this computer yet');
+    if (action === 'delete')
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Deleting a companion is not available on this computer yet');
     const writer = ctx.botRecordsWriter;
     const unavailable = (): never => throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion lifecycle step unavailable');
     const ownerStamp = { ...request.owner };
@@ -110,7 +110,8 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       stopTask: (id, check) => writer.lifecycle.stopTask(id, check),
       closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
       withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
-      restartRuntime: unavailable, tasksChanged: unavailable, detachConnections: unavailable, clearAssignments: unavailable,
+      restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
+      tasksChanged: unavailable, detachConnections: unavailable, clearAssignments: unavailable,
       prepareImportDeletion: unavailable, retireCompanion: unavailable, deleteProjectSchedules: unavailable,
       finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
       broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: lifecycleChanged, payload, ownerStamp }),

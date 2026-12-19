@@ -1,3 +1,4 @@
+import { restartHostCompanion } from '../../agent/m8/companionRestart.js';
 import type { SharedWiringServices } from './services.js';
 
 type Memory = NonNullable<SharedWiringServices['agentGraph']>['maker']['makerMemory'];
@@ -15,6 +16,12 @@ export function wireWave4BotRecords(ports: Wave4BotRecordsServices) {
     lifecycle: {
       stopTask: (id: string, check: () => void) => ports.inputQueue.stopCompanion(id, check),
       closeTask: (id: string) => ports.inputQueue.closeRuntime(id),
+      restart: (id: string, check: () => void) => restartHostCompanion({
+        isTurnRunning: session => ports.inputQueue.isTurnRunning(session),
+        isTurnRecovering: session => ports.inputQueue.isTurnRecovering(session),
+        hasPendingQueuedWork: session => ports.inputQueue.hasPendingQueuedWork(session),
+        rebuildCompanionContext: (session, assertCurrent) => ports.inputQueue.rebuildCompanionContext(session, assertCurrent),
+      }, id, check),
       withTaskInputSuspended: <T>(ids: string[], work: () => Promise<T>): Promise<T> =>
         ports.inputQueue.withTaskInputSuspended(ids, work),
     },

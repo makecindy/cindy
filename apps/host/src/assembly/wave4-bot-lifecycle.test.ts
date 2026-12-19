@@ -41,7 +41,9 @@ async function lifecycle(context: TestContext) {
   const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global'), source = path.join(root, 'retired');
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(source);
-  const state = { held: false, generation: 0, onStop: undefined as undefined | (() => void) };
+  const state = { held: false, generation: 0, onStop: undefined as undefined | (() => void),
+    onRebuild: undefined as undefined | (() => unknown) };
+  const busy = { running: false, recovering: false, pending: false, rebuild: 'rebuilt' };
   const occupancy = await admitHostProfile(profile, root, { target: profile, importSource: source,
     assertCurrent() {}, verifyRetirement: async profile => ({
       profile, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused',
@@ -74,12 +76,28 @@ async function lifecycle(context: TestContext) {
   const authority = { readOwnerStamp: readOwner, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     assertWritable: () => lease.assertCurrent(), profileHoldGeneration: () => state.generation };
   const queue: string[] = [];
+  let rebuilding = 0, peak = 0;
   const published: Array<Record<string, unknown>> = [];
   const inputQueue = {
     refreshCompanionResources() {},
     async stopCompanion(id: string, check: () => void) { check(); queue.push('stop:' + id); state.onStop?.(); },
     async closeRuntime(id: string) { queue.push('close:' + id); },
     withTaskInputSuspended: <T>(ids: string[], work: () => Promise<T>) => { queue.push('suspend:' + ids.join()); return work(); },
+    isTurnRunning: () => busy.running,
+    isTurnRecovering: () => busy.recovering,
+    hasPendingQueuedWork: () => busy.pending,
+    async rebuildCompanionContext(id: string, check: () => void) {
+      check();
+      if (busy.rebuild !== 'rebuilt') return busy.rebuild;
+      queue.push('rebuild:' + id);
+      peak = Math.max(peak, ++rebuilding);
+      try {
+        await state.onRebuild?.();
+        check();
+        queue.push('rebuilt:' + id);
+        return 'rebuilt';
+      } finally { rebuilding -= 1; }
+    },
   };
   assert.ok(HOST_FAMILY_ASSEMBLY.includes(wave4BotRecordsFamily));
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
@@ -129,7 +147,8 @@ async function lifecycle(context: TestContext) {
   const ticket: string = lifetime.body.result;
   const status = () => db.prepare("SELECT status FROM bot_profiles WHERE id='example'").pluck().get();
   const events = () => db.prepare("SELECT event_type FROM bot_lifecycle_events WHERE bot_id='example' ORDER BY created_at, rowid").pluck().all();
-  return { state, queue, published, owner, workspace, status, events, release: occupancy.release,
+  const setStatus = (value: string) => db.prepare("UPDATE bot_profiles SET status=? WHERE id='example'").run(value);
+  return { state, busy, queue, published, owner, workspace, status, setStatus, events, release: occupancy.release, peak: () => peak,
     act: (request: object) => act(request, ticket),
     retire: async () => assert.equal((await send('internal:document-lifetime', { operation: 'retire', ticket })).status, 200) };
 }
@@ -158,13 +177,11 @@ test('pausing and resuming a companion on the Host stops its task and tells only
     { type: 'companion_roster_changed', ownerStamp: f.owner }]);
 });
 
-test('restart and delete are refused before touching the companion', async t => {
+test('delete is refused before touching the companion', async t => {
   const f = await lifecycle(t);
-  for (const action of ['restart', 'delete']) {
-    const refused = await f.act({ botId: 'example', action, confirmName: 'Example' });
-    assert.notEqual(refused.status, 200);
-    assert.equal(refused.body.error?.code, 'UNSUPPORTED_CAPABILITY', JSON.stringify(refused.body));
-  }
+  const refused = await f.act({ botId: 'example', action: 'delete', confirmName: 'Example' });
+  assert.notEqual(refused.status, 200);
+  assert.equal(refused.body.error?.code, 'UNSUPPORTED_CAPABILITY', JSON.stringify(refused.body));
   assert.equal(f.status(), 'active');
   assert.deepEqual(f.events(), []);
   assert.deepEqual(f.queue, []);
@@ -192,4 +209,77 @@ test('a pause without the original window or writer changes nothing it has not a
   assert.equal(f.status(), 'paused');
   assert.deepEqual(f.events(), ['pause-requested']);
   assert.deepEqual(f.published, []);
+});
+
+const restart = { botId: 'example', action: 'restart' };
+
+test('restarting a companion rebuilds only its original session once and tells only the owner windows', async t => {
+  const f = await lifecycle(t);
+  f.setStatus('error');
+  const restarted = await f.act(restart);
+  assert.equal(restarted.status, 200, JSON.stringify(restarted.body));
+  assert.deepEqual(restarted.body.result, { botId: 'example', action: 'restart', status: 'active',
+    affected: { sessions: 1, routes: 0, automations: 0, delegations: 0, deliveries: 0, worktrees: 0 } });
+  assert.equal(f.status(), 'active');
+  assert.deepEqual(f.queue, ['rebuild:canonical', 'rebuilt:canonical'], 'the queue is never stopped, cleared or closed');
+  const changed = { type: 'plugin_push', channel: 'maker:bot-lifecycle:changed', ownerStamp: f.owner };
+  assert.deepEqual(f.published, [{ ...changed, payload: { botId: 'example', action: 'restart' } },
+    { type: 'companion_roster_changed', ownerStamp: f.owner }]);
+  assert.equal(requiresNativeOwnerEvent(f.published[0]!), true);
+});
+
+test('a busy companion keeps its work and queued messages and is never reported as restarted', async t => {
+  const f = await lifecycle(t);
+  f.setStatus('error');
+  for (const flag of ['running', 'recovering', 'pending'] as const) {
+    f.busy[flag] = true;
+    const refused = await f.act(restart);
+    assert.equal(refused.body.error?.code, 'PRECONDITION_FAILED', flag + ': ' + JSON.stringify(refused.body));
+    f.busy[flag] = false;
+  }
+  f.busy.rebuild = 'busy';
+  const raced = await f.act(restart);
+  assert.equal(raced.body.error?.code, 'PRECONDITION_FAILED', JSON.stringify(raced.body));
+  assert.equal(f.status(), 'error');
+  assert.deepEqual(f.events(), []);
+  assert.deepEqual(f.queue, []);
+  assert.deepEqual(f.published, []);
+});
+
+test('a restart that loses its writer, Host generation or window while rebuilding never reports success', async t => {
+  const f = await lifecycle(t);
+  f.setStatus('error');
+  const losses: Array<[string, () => unknown]> = [
+    ['hold', () => { f.state.held = true; }],
+    ['generation', () => { f.state.generation++; }],
+    ['window', () => f.retire()],
+  ];
+  for (const [label, lose] of losses) {
+    f.state.onRebuild = lose;
+    const result = await f.act(restart);
+    assert.notEqual(result.status, 200, label + ': ' + JSON.stringify(result.body));
+    f.state.onRebuild = undefined;
+    f.state.held = false;
+  }
+  assert.deepEqual(f.queue, ['rebuild:canonical', 'rebuild:canonical', 'rebuild:canonical'], 'no rebuild commits after the loss');
+  assert.equal(f.status(), 'error');
+  assert.deepEqual(f.events(), []);
+  assert.deepEqual(f.published, []);
+});
+
+test('two restarts at once never rebuild together and each rebuilds the original session once', async t => {
+  const f = await lifecycle(t);
+  const gate = Promise.withResolvers<void>();
+  f.state.onRebuild = () => { f.state.onRebuild = undefined; return gate.promise; };
+  const first = f.act(restart);
+  const second = f.act(restart);
+  // real-wait: give a second restart that skipped the companion lock time to start its own rebuild
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(f.queue, ['rebuild:canonical']);
+  gate.resolve();
+  const results = await Promise.all([first, second]);
+  for (const result of results) assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(f.queue, ['rebuild:canonical', 'rebuilt:canonical', 'rebuild:canonical', 'rebuilt:canonical']);
+  assert.equal(f.peak(), 1);
+  assert.equal(f.status(), 'active');
 });
