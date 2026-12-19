@@ -18,6 +18,7 @@ import {
   createXaiModelInputRecoveryRule,
   createXaiModelInputSanitizeTransform,
   createAnthropicEffortCompatibilityRule,
+  rewriteAdaptiveAnthropicThinkingBody,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
   sanitizeXaiModelInputFromBody,
@@ -202,7 +203,32 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
   const configured = provider?.source === 'user' && !route.transformRequestBody
     ? configuredCustomModelId(provider, wireModel) : null;
   const forward = withCopilotModelForwardHeaders(route, routing, ctx) ?? route;
-  return configured ? { ...forward, transformRequestBody: rewriteRequestBodyModel(configured) } : forward;
+  const transformRequestBody = composeRequestBodyTransforms([
+    forward.transformRequestBody,
+    configured ? rewriteRequestBodyModel(configured) : null,
+    provider?.source === 'user' && routing?.wireProtocol === 'anthropic-messages'
+      ? (body) => ({ body: rewriteAdaptiveAnthropicThinkingBody(body) ?? body })
+      : null,
+  ]);
+  if (transformRequestBody === null) return forward;
+  return { ...forward, transformRequestBody };
+}
+
+function composeRequestBodyTransforms(
+  transforms: Array<NonNullable<RoutingDecision['transformRequestBody']> | null | undefined>,
+): NonNullable<RoutingDecision['transformRequestBody']> | null {
+  const active = transforms.filter((transform): transform is NonNullable<RoutingDecision['transformRequestBody']> => transform != null);
+  if (active.length === 0) return null;
+  return async (body, ctx) => {
+    let current = body;
+    let contentType: string | undefined;
+    for (const transform of active) {
+      const next = await transform(current, ctx);
+      current = next.body;
+      if (next.contentType !== undefined) contentType = next.contentType;
+    }
+    return { body: current, ...(contentType !== undefined ? { contentType } : {}) };
+  };
 }
 
 function setClaudeProxyGatewayKeyReader(fn: () => string | null): void {
