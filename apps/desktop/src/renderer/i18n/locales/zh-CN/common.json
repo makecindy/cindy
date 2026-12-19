@@ -9506,6 +9506,10 @@
           "label": "刷新页面",
           "description": "重新加载内置浏览器当前页面"
         },
+        "browser-toggle-comment": {
+          "label": "切换页面评论模式",
+          "description": "在内置浏览器中开启或退出页面评论模式"
+        },
         "cycle-permission-mode": {
           "label": "切换权限模式",
           "description": "输入框聚焦时循环切换任务的权限模式"

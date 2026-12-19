@@ -9512,6 +9512,10 @@
           "label": "重新整理頁面",
           "description": "重新載入內建瀏覽器當前頁面"
         },
+        "browser-toggle-comment": {
+          "label": "切換頁面評論模式",
+          "description": "在內建瀏覽器中開啟或退出頁面評論模式"
+        },
         "cycle-permission-mode": {
           "label": "切換權限模式",
           "description": "輸入框聚焦時循環切換任務的權限模式"

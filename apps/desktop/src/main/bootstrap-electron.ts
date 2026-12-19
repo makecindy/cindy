@@ -3847,7 +3847,13 @@ if (!app.isPackaged) {
   app.commandLine.appendSwitch('remote-debugging-port', cdpPort);
 }
 
-installWebviewHardener();
+installWebviewHardener((host, guest) => {
+  const win = BrowserWindow.fromWebContents(host);
+  if (!win || (win !== mainWindowRef && !isSecondaryAppWindow(win))) return false;
+  const registry = getRsbBrowserBridge();
+  const tab = registry.findByWebContentsId(guest.id);
+  return Boolean(tab && registry.getWebContentsByTabId(tab.tabId) === guest);
+});
 
 setLoginCaptchaOriginResolver(() => {
   const origins = new Set<string>();

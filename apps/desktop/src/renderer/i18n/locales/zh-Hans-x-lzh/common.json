@@ -9512,6 +9512,10 @@
           "label": "重载页面",
           "description": "重载内置浏览器当前之页"
         },
+        "browser-toggle-comment": {
+          "label": "切换页面评点",
+          "description": "于内置浏览器启闭页面评点之态"
+        },
         "cycle-permission-mode": {
           "label": "轮换权柄之式",
           "description": "输入框聚焦时，轮换差事之权柄模式"

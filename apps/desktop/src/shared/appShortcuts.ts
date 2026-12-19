@@ -81,6 +81,7 @@ export const APP_SHORTCUT_IDS = [
   'browser-back',
   'browser-forward',
   'browser-reload',
+  'browser-toggle-comment',
   'away-guard',
   'switch-session-1',
   'switch-session-2',
@@ -679,6 +680,15 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     descriptionKey: 'settings.shortcuts.items.browser-reload.description',
     rebindable: true,
     getDefaultCombos: (platform) => [modCombo('KeyR', platform), combo('F5')],
+  },
+  {
+    id: 'browser-toggle-comment',
+    scope: 'browser',
+    group: 'browser',
+    labelKey: 'settings.shortcuts.items.browser-toggle-comment.label',
+    descriptionKey: 'settings.shortcuts.items.browser-toggle-comment.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
   },
 
   ...SWITCH_SESSION_SHORTCUT_IDS.map(

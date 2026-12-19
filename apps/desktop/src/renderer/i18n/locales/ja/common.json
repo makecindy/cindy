@@ -9512,6 +9512,10 @@
           "label": "ページを再読み込み",
           "description": "内蔵ブラウザの現在のページを再読み込みします"
         },
+        "browser-toggle-comment": {
+          "label": "ページのコメントモードを切り替え",
+          "description": "内蔵ブラウザのコメントモードをオンまたはオフにします"
+        },
         "cycle-permission-mode": {
           "label": "権限モードを切り替え",
           "description": "入力欄にフォーカスがあるときにタスクの権限モードを順に切り替えます"

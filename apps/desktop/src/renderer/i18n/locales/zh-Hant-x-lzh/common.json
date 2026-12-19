@@ -9512,6 +9512,10 @@
           "label": "重載頁面",
           "description": "重載內建瀏覽器當前之頁"
         },
+        "browser-toggle-comment": {
+          "label": "切換頁面評點",
+          "description": "於內建瀏覽器啟閉頁面評點之態"
+        },
         "cycle-permission-mode": {
           "label": "輪換權柄之式",
           "description": "輸入框聚焦時，輪換差事之權柄模式"

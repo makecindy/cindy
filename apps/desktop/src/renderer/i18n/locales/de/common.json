@@ -9574,6 +9574,10 @@
           "label": "Seite neu laden",
           "description": "Aktuelle Seite im integrierten Browser neu laden"
         },
+        "browser-toggle-comment": {
+          "label": "Seitenkommentare umschalten",
+          "description": "Kommentarmodus im integrierten Browser ein- oder ausschalten"
+        },
         "cycle-permission-mode": {
           "label": "Berechtigungsmodus wechseln",
           "description": "Berechtigungsmodus der Aufgabe bei fokussiertem Eingabefeld wechseln"

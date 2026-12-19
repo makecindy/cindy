@@ -214,6 +214,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const backShortcut = useAppShortcutDisplay('browser-back');
     const forwardShortcut = useAppShortcutDisplay('browser-forward');
     const reloadShortcut = useAppShortcutDisplay('browser-reload');
+    const commentShortcut = useAppShortcutDisplay('browser-toggle-comment');
     const focusUrlShortcut = useAppShortcutDisplay('browser-focus-url');
 
     return (
@@ -309,6 +310,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
             icon={MessageSquarePlus}
             active={commentActive}
             onClick={onToggleComment}
+            tooltipShortcut={commentShortcut}
             tooltip={
               commentActive
                 ? t('rightSidebar.browser.exitCommentMode')

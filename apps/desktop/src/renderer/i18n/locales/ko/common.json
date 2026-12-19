@@ -9512,6 +9512,10 @@
           "label": "페이지 새로 고침",
           "description": "내장 브라우저의 현재 페이지를 다시 불러옵니다"
         },
+        "browser-toggle-comment": {
+          "label": "페이지 코멘트 모드 전환",
+          "description": "내장 브라우저에서 코멘트 모드를 켜거나 끕니다"
+        },
         "cycle-permission-mode": {
           "label": "권한 모드 전환",
           "description": "입력창에 포커스가 있을 때 작업 권한 모드를 순서대로 전환합니다"

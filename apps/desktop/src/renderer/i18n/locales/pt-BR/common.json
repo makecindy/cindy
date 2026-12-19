@@ -9669,6 +9669,10 @@
           "label": "Recarregar página",
           "description": "Recarregar a página atual no navegador integrado"
         },
+        "browser-toggle-comment": {
+          "label": "Alternar modo de comentários",
+          "description": "Ativar ou desativar o modo de comentários no navegador integrado"
+        },
         "cycle-permission-mode": {
           "label": "Alternar modo de permissão",
           "description": "Alternar o modo de permissão da tarefa com o campo de mensagem em foco"

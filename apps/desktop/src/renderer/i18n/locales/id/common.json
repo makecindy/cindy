@@ -9559,6 +9559,10 @@
           "label": "Muat ulang halaman",
           "description": "Muat ulang halaman saat ini di browser bawaan"
         },
+        "browser-toggle-comment": {
+          "label": "Alihkan mode komentar halaman",
+          "description": "Aktifkan atau nonaktifkan mode komentar di browser bawaan"
+        },
         "cycle-permission-mode": {
           "label": "Ganti mode izin bergantian",
           "description": "Ganti mode izin tugas secara bergantian saat kolom input difokuskan"
