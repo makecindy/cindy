@@ -13,6 +13,11 @@ import {
   readDbSlimmingReceipt,
   type DbSlimmingReceiptRecord,
 } from './dbSlimmingReceiptJournalCore.js';
+import {
+  createMaintenanceDirectoryGrantStore,
+  currentMaintenancePickerContext,
+  type MaintenanceDirectoryGrantStore,
+} from './maintenanceDirectoryGrantCore.js';
 import { DB_SLIMMING_MAINTENANCE_BOT_ID, MANAGED_MAINTENANCE_TOKEN_PREFIX } from './maintenanceReceiptKindsCore.js';
 
 type Ticket = Parameters<DatabaseScanExecutor['relaunch']>[0];
@@ -58,6 +63,7 @@ export function createDbMaintenanceExecutor(options: DbMaintenanceExecutorOption
   const pid = options.pid ?? process.pid;
   let held: { readonly key: string; readonly handle: PreparedDrain } | undefined;
   let handed: { readonly key: string; readonly receiptId: string } | undefined;
+  let pickers: MaintenanceDirectoryGrantStore | undefined;
 
   function releaseHeld(): void {
     const prior = held;
@@ -139,8 +145,34 @@ export function createDbMaintenanceExecutor(options: DbMaintenanceExecutorOption
 
   const executor: DbMaintenanceExecutor = {
     current,
-    async selectDirectory() {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Choosing a backup folder from the original window is unavailable');
+    async selectDirectory(ticket, scope) {
+      const picker = currentMaintenancePickerContext();
+      if (!picker) throwIpcError('UNSUPPORTED_CAPABILITY', 'Choosing a backup folder needs the original window');
+      if (!sameStamp(ticket)) refuse('Database maintenance owner changed before choosing a backup folder');
+      pickers ??= createMaintenanceDirectoryGrantStore({
+        profileDir: profile,
+        ownerId: options.ownerId,
+        ownerGeneration: options.ownerGeneration,
+        scopeKey: randomUUID(),
+      });
+      const assertCurrent = () => {
+        scope.assertCurrent();
+        if (!sameStamp(ticket)) refuse('Database maintenance owner changed while choosing a backup folder');
+      };
+      const picked = await pickers.chooseViaPlatformBridge({
+        purpose: 'database-backup',
+        ctx: picker.ctx,
+        document: scope,
+        assertCurrent,
+      });
+      assertCurrent();
+      if (picked.cancelled) return { ...ticket, registration: scope.registration, directory: null };
+      picked.assertBridgeCurrent();
+      return {
+        ...ticket,
+        registration: scope.registration,
+        directory: { path: picked.directory.canonicalPath, identity: picked.directory.maintenanceIdentity },
+      };
     },
     async drainPrevious(ticket, signal, check) {
       check();

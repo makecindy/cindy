@@ -1,6 +1,7 @@
 {
   "replyChannels": [
     "local-db:maintenance:cancel-startup",
+    "local-db:maintenance:choose-backup-directory",
     "local-db:maintenance:scan",
     "local-db:maintenance:schedule"
   ]

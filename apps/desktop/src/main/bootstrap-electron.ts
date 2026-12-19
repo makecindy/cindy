@@ -1724,6 +1724,7 @@ import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import {
   createMaintenanceWindowPickerBridge,
   isMaintenanceDirectoryPickerChannel,
+  maintenanceDirectoryPickerPurpose,
 } from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
@@ -2212,7 +2213,9 @@ function installHostClientMode(): boolean {
     isMainShellUrl: isMainShellWindowUrl,
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
-    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+    resolveTitle: purpose => purpose === 'database-backup'
+      ? t('settings.about.storage.dbSlimmingBackupDirectoryDialogTitle')
+      : t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2270,7 +2273,7 @@ function installHostClientMode(): boolean {
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
           ipcProxy.invoke(entry, args, document),
-        );
+        maintenanceDirectoryPickerPurpose(entry.channel));
       }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {

@@ -175,6 +175,10 @@ export function createHostDatabaseMaintenanceRuntime(ports: HostDatabaseMaintena
         if (!concurrent) scheduling.delete(slot);
       }
     },
+    async chooseBackupDirectory(ctx: HostIpcHandlerContext) {
+      const slot = ensureSlot();
+      return slot.grants.chooseBackupDirectory(ctx);
+    },
     async cancelStartup(ctx: HostIpcHandlerContext) {
       const ownerId = ports.authority.readOwnerStamp().dataOwnerId;
       if (ownerId && ports.startup?.active(ownerId)) {

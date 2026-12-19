@@ -62,6 +62,15 @@ const scheduleInput = {
   },
 } as const;
 
+const backupDirectorySelection = {
+  type: 'object',
+  properties: {
+    selected: flag,
+    grantId: { ...text, nonBlank: true, maxLength: 128, optional: true },
+    displayPath: { ...text, nonBlank: true, maxLength: 4096, optional: true },
+  },
+} as const;
+
 export const DATABASE_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   {
     ...write,
@@ -69,6 +78,13 @@ export const DATABASE_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
     timeoutMs: 60_000,
     params: [],
     result: { type: 'object', properties: { cancelled: flag } },
+  },
+  {
+    ...write,
+    channel: 'local-db:maintenance:choose-backup-directory',
+    timeoutMs: 300_000,
+    params: [],
+    result: backupDirectorySelection,
   },
   {
     ...read,

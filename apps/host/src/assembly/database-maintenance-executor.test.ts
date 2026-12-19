@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { WebSocket } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
@@ -16,6 +19,7 @@ import { readDesktopProcessIdentity } from '../../../desktop/src/main/desktopPro
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbMaintenanceCommands } from '../../../desktop/src/main/localDb/ipc/maintenance.js';
+import { createMaintenanceWindowPickerBridge } from '../../../desktop/src/main/localDb/maintenanceWindowPickerAdapterCore.js';
 import { readDbSlimmingRequest, readDbSlimmingResult } from '../../../desktop/src/main/localDb/maintenanceStore.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
@@ -32,6 +36,7 @@ import { createMaintenanceDrain } from '../maintenance-drain.js';
 import { createMaintenanceEvidenceStore, type MaintenanceMachine } from '../maintenance-exit-proof.js';
 import { createMaintenanceSpawn, type BoundReceipt } from '../maintenance-launch.js';
 import { prepareTreeObservation, publishObservedExit } from '../maintenance-observer.js';
+import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createD4ProfileOccupancy, startD4WindowIpcServer } from '../test-support/d4-window-fixture.js';
 import { createInProcessMaintenanceSupervisor } from '../test-support/in-process-maintenance-supervisor.js';
@@ -49,6 +54,8 @@ const childExecArgv = () => process.env.CINDY_TEST_SLOW_FS === '1'
 const SCAN = 'local-db:maintenance:scan';
 const SCHEDULE = 'local-db:maintenance:schedule';
 const CANCEL_STARTUP = 'local-db:maintenance:cancel-startup';
+const CHOOSE = 'local-db:maintenance:choose-backup-directory';
+const SHELL = 'app://cindy/index.html';
 const OWNER = 'owner-db-exec';
 const dbKind = resolveMaintenanceReceiptKind(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID)!;
 
@@ -79,7 +86,84 @@ function waitExit(child: ChildProcess) {
   return once(child, 'exit').then(() => undefined);
 }
 
-async function setup(context: TestContext) {
+function startDesktopPicker(t: TestContext) {
+  const picker = {
+    pick: null as string | null,
+    titles: [] as string[],
+    ownerShift: 0,
+    oldDesktop: false,
+    gate: undefined as Promise<void> | undefined,
+    entered: undefined as (() => void) | undefined,
+  };
+  const frame = { parent: null, url: SHELL, isDestroyed: () => false };
+  const sender = { mainFrame: frame, isDestroyed: () => false };
+  const main = { id: 7, webContents: sender, isDestroyed: () => false };
+  const desktop = createMaintenanceWindowPickerBridge<typeof main>({
+    readOwner: () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration + picker.ownerShift } : null;
+    },
+    isBoundaryPending: () => false,
+    resolveMainWindow: () => main,
+    isSecondaryWindow: () => false,
+    isTrustedWindow: () => true,
+    isMainShellUrl: url => url === SHELL,
+    windowFromSender: value => (value === sender ? main : null),
+    async showOpenDialog(_window, options) {
+      picker.titles.push(options.title);
+      picker.entered?.();
+      await picker.gate;
+      return picker.pick === null ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [picker.pick] };
+    },
+    resolveTitle: purpose => `title:${purpose}`,
+  });
+  const platform = createPlatformClientBridge({ ownerId: OWNER, assertCurrent() {} });
+  t.after(() => platform.close());
+  async function connect(endpoint: { baseUrl: string; token: string; instanceId: string }) {
+    const socket = new WebSocket(endpoint.baseUrl.replace(/^http:/, 'ws:') + '/control/platform/socket', {
+      headers: { authorization: `Bearer ${endpoint.token}`, 'x-cindy-host-instance': endpoint.instanceId },
+    });
+    const rpc = createHostPlatformRpc(socket, {
+      assertCurrent() {},
+      async execute(value: unknown, signal?: AbortSignal) {
+        const op = value as { method?: unknown; purpose?: unknown };
+        if (op?.method === 'identity') return { pid: process.pid, id: 'desktop', protocol: 1 };
+        if (op?.method === 'ready' || op?.method === 'freeze' || op?.method === 'resume') return true;
+        if (op?.method !== 'maintenance.chooseDirectory') throw Error('PLATFORM_OPERATION_INVALID');
+        if (picker.oldDesktop && op.purpose !== 'workspace-migration') throwIpcError('INVALID_PARAMS', 'Invalid maintenance directory picker request');
+        const stamp = getActiveDataOwnerPushStamp();
+        return desktop.handlePlatformRequest(op, { ownerId: OWNER, ownerGeneration: stamp.ownerGeneration }, signal ?? new AbortController().signal);
+      },
+    });
+    t.after(() => rpc.close());
+    await platform.call({ method: 'ready' });
+  }
+  function choose(window: { documentId: string; invoke: <T>(channel: string, args: unknown[]) => Promise<{ status: number; body: { ok: boolean; result?: T; error?: { code: string } } }> }, document = new AbortController()) {
+    return desktop.withDocumentWindow(
+      { sender, senderFrame: frame },
+      { id: window.documentId, signal: document.signal },
+      () => window.invoke<{ selected: boolean; grantId?: string; displayPath?: string }>(CHOOSE, []),
+      'database-backup',
+    );
+  }
+  function latch() {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    picker.entered = entered.resolve;
+    picker.gate = release.promise;
+    return {
+      entered: entered.promise,
+      release() {
+        picker.entered = undefined;
+        picker.gate = undefined;
+        release.resolve();
+      },
+    };
+  }
+  return { picker, platform, connect, choose, latch };
+}
+
+async function setup(context: TestContext, options: { picker?: boolean } = {}) {
   const state = { held: null as string | null, holdGeneration: 0, refuseNext: false, refuseReply: false, approve: true };
   const { t, root, profile, lease } = await createD4ProfileOccupancy(context, 'db-maint-exec-', () => Boolean(state.held));
   const evidenceDir = path.join(root, 'evidence');
@@ -145,6 +229,7 @@ async function setup(context: TestContext) {
   };
   t.after(closeDatabase);
 
+  const desktopPicker = options.picker ? startDesktopPicker(t) : undefined;
   const profileHolds = createProfileHoldNotifier();
   const writeAdmission = createHostWriteAdmission(() => state.held, () => false);
   const authority = {
@@ -165,7 +250,11 @@ async function setup(context: TestContext) {
     profileHoldGeneration: () => state.holdGeneration,
     assertWritable: () => writeAdmission.assertWritable(),
     subscribeInvalidation: listener => profileHolds.subscribe(listener),
-    serverHooks: { ...runtime.serverHooks(), readOwnerStamp: getActiveDataOwnerPushStamp },
+    serverHooks: {
+      ...runtime.serverHooks(),
+      readOwnerStamp: getActiveDataOwnerPushStamp,
+      ...(desktopPicker ? { platformClient: () => desktopPicker.platform } : {}),
+    },
     extraSources: ({ captureDocument, confirmations }) => {
       const wired = wireDatabaseMaintenance({
         admission: lease,
@@ -200,18 +289,24 @@ async function setup(context: TestContext) {
     },
   });
   endpoint = { baseUrl: server.baseUrl, token: server.token };
+  await desktopPicker?.connect({ baseUrl: server.baseUrl, token: server.token, instanceId });
   const window = await server.openWindow({ approve: () => state.approve });
 
-  async function scan() {
-    const reply = await window.invoke<{ scanId: string; messageCount: number }>(SCAN, [{ archiveAgeMonths: 1, includeActiveTasks: false }]);
+  async function scan(target = window, includeActiveTasks = false) {
+    const reply = await target.invoke<{ scanId: string; messageCount: number }>(SCAN, [{ archiveAgeMonths: 1, includeActiveTasks }]);
     assert.equal(reply.status, 200, JSON.stringify(reply.body));
     return reply.body.result!;
   }
 
-  async function scheduleOnce(scanId: string, options: { refuseReply?: boolean } = {}) {
+  async function scheduleOnce(scanId: string, options: { refuseReply?: boolean; backupEnabled?: boolean; backupDirectoryGrantId?: string } = {}) {
     state.refuseNext = options.refuseReply === true;
+    const input = {
+      scanId,
+      backupEnabled: options.backupEnabled ?? options.backupDirectoryGrantId !== undefined,
+      ...(options.backupDirectoryGrantId !== undefined ? { backupDirectoryGrantId: options.backupDirectoryGrantId } : {}),
+    };
     try {
-      return await window.invoke<{ scheduled: boolean }>(SCHEDULE, [{ scanId, backupEnabled: false }]);
+      return await window.invoke<{ scheduled: boolean }>(SCHEDULE, [input]);
     } finally {
       state.refuseNext = false;
       state.refuseReply = false;
@@ -219,7 +314,7 @@ async function setup(context: TestContext) {
   }
 
   return {
-    profile, root, evidenceDir, machine, store, observation, supervisor, runtime, drain, state, window,
+    profile, root, evidenceDir, machine, store, observation, supervisor, runtime, drain, state, window, server, desktopPicker,
     scan, scheduleOnce, closeDatabase,
     get stops() { return stops; },
     stopped: stopped.promise,
@@ -251,6 +346,51 @@ async function runSuccessor(
 
 function readOutcome(file: string) {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as { ok: boolean; message?: string; messages?: number };
+}
+
+async function runVerifiedSuccessor(h: Awaited<ReturnType<typeof setup>>, children: ChildProcess[], receiptId: string) {
+  const registration = h.supervisor.registeredReceipt(receiptId);
+  assert.ok(registration);
+  h.observation.receive({ sequence: 1, type: 'exited', member: 0 });
+  h.observation.receive({ sequence: 2, type: 'sealed' });
+  await publishObservedExit(h.store, registration.target, h.machine, registration.stamp, h.observation, {
+    verifyEndpointRevoked: async () => true,
+  });
+  const boundFile = path.join(h.root, 'successor-bound.json');
+  const bound: BoundReceipt[] = [];
+  let successorResult = '';
+  const spawn = createMaintenanceSpawn({
+    store: h.store,
+    ownerRoot: ownerScopedPath(h.profile, OWNER),
+    machine: h.machine,
+    prior: [registration],
+    hasExited: async () => true,
+    ownerGeneration: () => registration.target.ownerGeneration + 1,
+    waitForEndpointRevocation: async () => true,
+    onObservedHost() {},
+    onBound(receipt) {
+      bound.push(receipt);
+      fs.writeFileSync(boundFile, JSON.stringify(bound), 'utf8');
+    },
+    async armAtCreatorGate(_cmd, _args, _opts, observing) {
+      const launched = await runSuccessor(h, children, observing.observerId, boundFile);
+      successorResult = launched.resultFile;
+      const childIdentity = await readDesktopProcessIdentity(launched.child.pid!);
+      assert.ok(childIdentity);
+      return {
+        child: launched.child,
+        tree: {
+          observerId: observing.observerId,
+          rootMember: 0,
+          host: { pid: launched.child.pid!, startedAtMs: childIdentity.startedAtMs, executablePath: childIdentity.executablePath, instanceId: launched.instanceId },
+        },
+      };
+    },
+  });
+  const successor = await spawn(process.execPath, [], {}, { profile: h.profile, timeoutMs: 30_000, inspect: async () => null });
+  assert.ok(successor.child);
+  await waitExit(successor.child);
+  return { registration, boundFile, bound, outcome: readOutcome(successorResult) };
 }
 
 test('the original window confirms, a refused reply never stops the Host, its retry restarts once, and only the verified successor runs the cleanup once', { timeout: 90_000 }, async (context) => {
@@ -308,48 +448,7 @@ test('the original window confirms, a refused reply never stops the Host, its re
     { ok: true, messages: 5, request: scanId, journal: 'scheduled' },
   );
 
-  const registration = h.supervisor.registeredReceipt(scanId);
-  assert.ok(registration);
-  h.observation.receive({ sequence: 1, type: 'exited', member: 0 });
-  h.observation.receive({ sequence: 2, type: 'sealed' });
-  await publishObservedExit(h.store, registration.target, h.machine, registration.stamp, h.observation, {
-    verifyEndpointRevoked: async () => true,
-  });
-  const boundFile = path.join(h.root, 'successor-bound.json');
-  const bound: BoundReceipt[] = [];
-  let successorResult = '';
-  const spawn = createMaintenanceSpawn({
-    store: h.store,
-    ownerRoot: ownerScopedPath(h.profile, OWNER),
-    machine: h.machine,
-    prior: [registration],
-    hasExited: async () => true,
-    ownerGeneration: () => registration.target.ownerGeneration + 1,
-    waitForEndpointRevocation: async () => true,
-    onObservedHost() {},
-    onBound(receipt) {
-      bound.push(receipt);
-      fs.writeFileSync(boundFile, JSON.stringify(bound), 'utf8');
-    },
-    async armAtCreatorGate(_cmd, _args, _opts, observing) {
-      const launched = await runSuccessor(h, children, observing.observerId, boundFile);
-      successorResult = launched.resultFile;
-      const childIdentity = await readDesktopProcessIdentity(launched.child.pid!);
-      assert.ok(childIdentity);
-      return {
-        child: launched.child,
-        tree: {
-          observerId: observing.observerId,
-          rootMember: 0,
-          host: { pid: launched.child.pid!, startedAtMs: childIdentity.startedAtMs, executablePath: childIdentity.executablePath, instanceId: launched.instanceId },
-        },
-      };
-    },
-  });
-  const successor = await spawn(process.execPath, [], {}, { profile: h.profile, timeoutMs: 30_000, inspect: async () => null });
-  assert.ok(successor.child);
-  await waitExit(successor.child);
-  const outcome = readOutcome(successorResult);
+  const { registration, boundFile, bound, outcome } = await runVerifiedSuccessor(h, children, scanId);
   assert.equal(outcome.ok, true, outcome.message);
   assert.deepEqual(
     { messages: outcome.messages, bound: bound.map(item => item.target.receipt.receiptId), request: readDbSlimmingRequest(h.profile), journal: journalPhase(h.profile, scanId) },
@@ -375,4 +474,134 @@ test('the original window confirms, a refused reply never stops the Host, its re
     { ok: true, messages: 1, journal: 'completed' },
   );
   assert.deepEqual(await dbKind.classifyOnDisk({ profileDir: h.profile, target, registrarToken: undefined }), completed);
+});
+
+function backupFiles(directory: string) {
+  return fs.readdirSync(directory).filter(name => !name.startsWith('.'));
+}
+
+function countBackupMessages(file: string) {
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    return (db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number }).count;
+  } finally {
+    db.close();
+  }
+}
+
+test('the original window picks a custom backup folder through the Host, refusals never clean or fall back to no backup, and the verified successor backs up into that folder once', { timeout: 90_000 }, async (context) => {
+  const h = await setup(context, { picker: true });
+  const picker = h.desktopPicker!;
+  const children: ChildProcess[] = [];
+  context.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      await waitExit(child);
+    }
+  });
+  const chosen = path.join(h.root, 'chosen-backups');
+  fs.mkdirSync(chosen, { mode: 0o700 });
+  const untouched = () => ({ request: readDbSlimmingRequest(h.profile), registered: h.supervisor.registeredReceiptIds(), stops: h.stops, drainClosed: h.drain.closed });
+  const clean = { request: null, registered: [], stops: 0, drainClosed: false };
+
+  picker.picker.pick = null;
+  const cancelled = await picker.choose(h.window);
+  assert.deepEqual({ status: cancelled.status, result: cancelled.body.result, titles: picker.picker.titles }, { status: 200, result: { selected: false }, titles: ['title:database-backup'] });
+
+  picker.picker.pick = chosen;
+  const lateDocument = new AbortController();
+  const late = picker.latch();
+  const lateReply = picker.choose(h.window, lateDocument);
+  await late.entered;
+  lateDocument.abort();
+  late.release();
+  const lateResult = await lateReply;
+  assert.equal(lateResult.body.ok, false, JSON.stringify(lateResult.body));
+
+  const switching = picker.latch();
+  const switchedReply = picker.choose(h.window);
+  await switching.entered;
+  picker.picker.ownerShift = 1;
+  switching.release();
+  const switched = await switchedReply;
+  picker.picker.ownerShift = 0;
+  assert.equal(switched.body.ok, false, JSON.stringify(switched.body));
+
+  picker.picker.oldDesktop = true;
+  const legacy = await picker.choose(h.window);
+  picker.picker.oldDesktop = false;
+  assert.deepEqual({ status: legacy.status, code: legacy.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(untouched(), clean);
+
+  const replacedGrant = await picker.choose(h.window);
+  assert.equal(replacedGrant.status, 200, JSON.stringify(replacedGrant.body));
+  assert.deepEqual({ selected: replacedGrant.body.result?.selected, displayPath: replacedGrant.body.result?.displayPath }, { selected: true, displayPath: fs.realpathSync.native(chosen) });
+  const first = await h.scan(h.window, true);
+  const other = await h.server.openWindow({ approve: () => true });
+  const otherScan = await h.scan(other, true);
+  const otherWindow = await other.invoke(SCHEDULE, [{ scanId: otherScan.scanId, backupEnabled: true, backupDirectoryGrantId: replacedGrant.body.result!.grantId }]);
+  assert.equal(otherWindow.body.ok, false, JSON.stringify(otherWindow.body));
+  const foreign = await h.scheduleOnce(first.scanId, { backupDirectoryGrantId: randomUUID() });
+  assert.equal(foreign.body.ok, false, JSON.stringify(foreign.body));
+  assert.deepEqual(untouched(), clean);
+
+  fs.renameSync(chosen, chosen + '-moved');
+  fs.mkdirSync(chosen, { mode: 0o700 });
+  const replaced = await h.scheduleOnce(first.scanId, { backupDirectoryGrantId: replacedGrant.body.result!.grantId });
+  assert.deepEqual({ status: replaced.status, code: replaced.body.error?.code }, { status: 409, code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(untouched(), clean);
+  assert.deepEqual(backupFiles(chosen), []);
+
+  const granted = await picker.choose(h.window);
+  assert.equal(granted.status, 200, JSON.stringify(granted.body));
+  const grantId = granted.body.result!.grantId!;
+  const { scanId } = await h.scan(h.window, true);
+  const refused = await h.scheduleOnce(scanId, { refuseReply: true, backupDirectoryGrantId: grantId });
+  await h.supervisor.commitSettled();
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  const published = readDbSlimmingRequest(h.profile);
+  assert.deepEqual(
+    { id: published?.id, backupEnabled: published?.backupEnabled, backupDirectory: published?.backupDirectory, identity: typeof published?.backupDirectoryIdentity, stops: h.stops, commits: h.supervisor.commits },
+    { id: scanId, backupEnabled: true, backupDirectory: fs.realpathSync.native(chosen), identity: 'string', stops: 0, commits: [] },
+  );
+
+  const withoutBackup = await h.scheduleOnce(scanId, { backupEnabled: false });
+  assert.equal(withoutBackup.body.ok, false, JSON.stringify(withoutBackup.body));
+  assert.deepEqual({ request: readDbSlimmingRequest(h.profile), stops: h.stops }, { request: published, stops: 0 });
+
+  const retried = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  await h.stopped;
+  await h.supervisor.commitSettled();
+  const reused = await h.scheduleOnce(scanId, { backupDirectoryGrantId: grantId });
+  assert.notEqual(reused.status, 200);
+  assert.deepEqual({ commits: h.supervisor.commits, stops: h.stops, titles: picker.picker.titles.length }, { commits: [scanId], stops: 1, titles: 5 });
+
+  await h.closeDatabase();
+  const { outcome } = await runVerifiedSuccessor(h, children, scanId);
+  assert.equal(outcome.ok, true, outcome.message);
+  const backups = backupFiles(chosen);
+  assert.equal(backups.length, 1, JSON.stringify(backups));
+  assert.deepEqual(
+    { messages: outcome.messages, backupMessages: countBackupMessages(path.join(chosen, backups[0]!)), moved: backupFiles(chosen + '-moved'), request: readDbSlimmingRequest(h.profile), journal: journalPhase(h.profile, scanId) },
+    { messages: 1, backupMessages: 5, moved: [], request: null, journal: 'completed' },
+  );
+});
+
+test('a backup without a chosen folder still schedules into the default location', { timeout: 60_000 }, async (context) => {
+  const h = await setup(context, { picker: true });
+  const { scanId } = await h.scan();
+  const refused = await h.scheduleOnce(scanId, { refuseReply: true, backupEnabled: true });
+  await h.supervisor.commitSettled();
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  const request = readDbSlimmingRequest(h.profile);
+  assert.deepEqual(
+    { id: request?.id, backupEnabled: request?.backupEnabled, backupDirectory: request?.backupDirectory, identity: request?.backupDirectoryIdentity, picks: h.desktopPicker!.picker.titles.length },
+    { id: scanId, backupEnabled: true, backupDirectory: undefined, identity: undefined, picks: 0 },
+  );
+  const retried = await h.scheduleOnce(scanId, { backupEnabled: true });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  await h.stopped;
+  await h.supervisor.commitSettled();
+  assert.deepEqual({ commits: h.supervisor.commits, stops: h.stops }, { commits: [scanId], stops: 1 });
 });

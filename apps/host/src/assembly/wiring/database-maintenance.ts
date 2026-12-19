@@ -4,6 +4,7 @@ import { createMainI18n } from '../../../../desktop/src/main/i18n.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbSlimmingScheduleResult } from '../../../../desktop/src/shared/localDbMaintenance.js';
 import { createHostDatabaseMaintenanceRuntime } from '../../agent/wave4/databaseMaintenanceCore.js';
+import { withMaintenancePickerContext } from '../../agent/wave4/maintenanceDirectoryGrantCore.js';
 import { createDbMaintenanceExecutor } from '../../agent/wave4/dbMaintenanceExecutorCore.js';
 import type { DbMaintenanceStartup } from '../../agent/wave4/dbMaintenanceStartupCore.js';
 import type { HostMaintenanceBridge } from '../../agent/wave4/hostMaintenanceBootstrapCore.js';
@@ -118,6 +119,11 @@ export function wireDatabaseMaintenance(ports: DatabaseMaintenanceServices) {
     async databaseMaintenanceCancelStartup(request: HostIpcHandlerContext) {
       localSessionOnly();
       return ensureRuntime().cancelStartup(request);
+    },
+    async databaseMaintenanceChooseBackupDirectory(request: HostIpcHandlerContext) {
+      localSessionOnly();
+      const live = ensureRuntime();
+      return withMaintenancePickerContext({ ctx: request }, () => live.chooseBackupDirectory(request));
     },
   };
 }

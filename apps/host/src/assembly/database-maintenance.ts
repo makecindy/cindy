@@ -1,4 +1,4 @@
-import type { DbSlimmingScanResult, DbSlimmingStartupCancelResult } from '../../../desktop/src/shared/localDbMaintenance.js';
+import type { DbSlimmingBackupDirectorySelection, DbSlimmingScanResult, DbSlimmingStartupCancelResult } from '../../../desktop/src/shared/localDbMaintenance.js';
 import type { ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
@@ -9,17 +9,20 @@ declare module './family-ports.js' {
     readonly databaseMaintenanceScan: ReturnType<typeof wireDatabaseMaintenance>['databaseMaintenanceScan'];
     readonly databaseMaintenanceSchedule: ReturnType<typeof wireDatabaseMaintenance>['databaseMaintenanceSchedule'];
     readonly databaseMaintenanceCancelStartup: ReturnType<typeof wireDatabaseMaintenance>['databaseMaintenanceCancelStartup'];
+    readonly databaseMaintenanceChooseBackupDirectory: ReturnType<typeof wireDatabaseMaintenance>['databaseMaintenanceChooseBackupDirectory'];
   }
 }
 
 const scan = 'local-db:maintenance:scan';
 const schedule = 'local-db:maintenance:schedule';
 const cancelStartup = 'local-db:maintenance:cancel-startup';
+const chooseBackupDirectory = 'local-db:maintenance:choose-backup-directory';
 
 export const databaseMaintenanceAssembly = {
   family: 'database-maintenance',
-  ports: { databaseMaintenanceScan: 'lazy', databaseMaintenanceSchedule: 'lazy', databaseMaintenanceCancelStartup: 'lazy' },
-  replyChannels: [scan, schedule, cancelStartup],
+  ports: { databaseMaintenanceScan: 'lazy', databaseMaintenanceSchedule: 'lazy', databaseMaintenanceCancelStartup: 'lazy',
+    databaseMaintenanceChooseBackupDirectory: 'lazy' },
+  replyChannels: [scan, schedule, cancelStartup, chooseBackupDirectory],
   replyScope: ctx => captureReplyIdentity(ctx.ownerId, ctx.profileHoldGeneration),
   resultFields: {
     [scan]: {
@@ -43,10 +46,14 @@ export const databaseMaintenanceAssembly = {
     },
     [schedule]: { result: { scheduled: 'required' } },
     [cancelStartup]: { result: { cancelled: 'required' } satisfies ResultFields<DbSlimmingStartupCancelResult> },
+    [chooseBackupDirectory]: {
+      result: { selected: 'required', grantId: 'optional', displayPath: 'optional' } satisfies ResultFields<DbSlimmingBackupDirectorySelection>,
+    },
   },
   bind: ctx => ({
     [scan]: ([input], request) => ctx.databaseMaintenanceScan(input, request),
     [schedule]: ([input], request) => ctx.databaseMaintenanceSchedule(input, request),
     [cancelStartup]: (_args, request) => ctx.databaseMaintenanceCancelStartup(request),
+    [chooseBackupDirectory]: (_args, request) => ctx.databaseMaintenanceChooseBackupDirectory(request),
   }),
 } satisfies HostFamilyAssembly;
