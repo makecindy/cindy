@@ -16,6 +16,8 @@ export type HelpTabId =
   | 'im-bot'
   | 'about'
   | 'ghosts'
+  | 'builtin-tools'
+  | 'computer-use'
   | 'remote-control';
 
 export type HelpAction = { kind: 'settings-tab'; tab: HelpTabId } | { kind: 'none' };
