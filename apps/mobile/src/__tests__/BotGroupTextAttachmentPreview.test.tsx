@@ -17,6 +17,11 @@ import {
 
 const downloadState = vi.hoisted(() => ({ text: '', tooLargeCount: 0, failedCount: 0 }));
 const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
+const nativePreview = vi.hoisted(() => ({
+  platform: 'android' as 'android' | 'ios',
+  screen: { width: 400, height: 800 },
+  window: { width: 400, height: 800 },
+}));
 
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
@@ -84,9 +89,20 @@ vi.mock('react-native', async () => {
   }, children);
   return {
     Alert: { alert: vi.fn() },
-    Platform: { OS: 'android' },
+    Platform: { get OS() { return nativePreview.platform; } },
+    Dimensions: { get: (kind: string) => kind === 'screen' ? nativePreview.screen : nativePreview.window },
     ScrollView: render('div'),
-    TextInput: render('input'),
+    TextInput: ({ value, onChangeText, onSubmitEditing, submitBehavior, autoFocus }: any) => React.createElement('input', {
+      value,
+      autoFocus,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.currentTarget.value),
+      onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+        const field = event.currentTarget;
+        if (event.key !== 'Enter' || field !== document.activeElement || !onSubmitEditing) return;
+        onSubmitEditing({ nativeEvent: { text: field.value } });
+        if (submitBehavior !== 'submit') field.blur();
+      },
+    }),
     ActivityIndicator: render('span'),
     FlatList: React.forwardRef((props: any, ref) => {
       React.useImperativeHandle(ref, () => ({ scrollToIndex: nativeList.scrollToIndex }));
@@ -116,6 +132,10 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  nativePreview.platform = 'android';
+  nativePreview.screen = { width: 400, height: 800 };
+  nativePreview.window = { ...nativePreview.screen };
+  nativeList.scrollToIndex.mockClear();
   downloadState.text = '';
   downloadState.tooLargeCount = 0;
   downloadState.failedCount = 0;
@@ -147,7 +167,7 @@ function makeAttachment(id: string, name: string, url: string): BotGroupAttachme
   return { id, name, category: 'file', mimeType: 'application/octet-stream', size: 32, path: null, url };
 }
 
-async function renderPreview(kind: 'html' | 'markdown' | 'json', fileName: string, text: string, urls: string | readonly string[] = 'https://files.example.test/' + fileName) {
+async function renderPreview(kind: 'html' | 'markdown' | 'json' | 'text', fileName: string, text: string, urls: string | readonly string[] = 'https://files.example.test/' + fileName) {
   downloadState.text = text;
   const resolvedUrls = typeof urls === 'string' ? [urls] : [...urls];
   let resolveIndex = 0;
@@ -292,6 +312,38 @@ describe('BotGroupTextAttachmentPreview', () => {
     });
     await act(async () => (container.querySelector('[aria-label="message.attachmentPreview.next"]') as HTMLButtonElement).click());
     expect(nativeList.scrollToIndex).toHaveBeenLastCalledWith({ index: 9999, viewPosition: 0.3, animated: false });
+  });
+
+  it.each([
+    { device: 'Android tablet in split screen', platform: 'android', tablet: true },
+    { device: 'Android phone', platform: 'android', tablet: false },
+    { device: 'iOS tablet', platform: 'ios', tablet: true },
+  ] as const)('preserves expected focus across successive Enter searches on $device', async ({ platform, tablet }) => {
+    nativePreview.platform = platform;
+    if (tablet) {
+      nativePreview.screen = { width: 1200, height: 800 };
+      nativePreview.window = { width: 540, height: 415 };
+    }
+    const { container } = await renderPreview('text', 'notes.txt', 'needle first\nskip\nneedle second\nskip\nneedle third');
+    act(() => (container.querySelector('[aria-label="message.attachmentPreview.find"]') as HTMLButtonElement).click());
+    const field = container.querySelector('input')!;
+    act(() => {
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'needle');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const pressEnter = () => act(() => {
+      (document.activeElement ?? field).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    pressEnter();
+    expect(nativeList.scrollToIndex).toHaveBeenLastCalledWith({ index: 2, viewPosition: 0.3, animated: false });
+    expect(field.value).toBe('needle');
+    const keepFocus = tablet && platform === 'android';
+    expect(document.activeElement === field).toBe(keepFocus);
+
+    pressEnter();
+    expect(nativeList.scrollToIndex.mock.calls.map(([call]) => call.index)).toEqual(keepFocus ? [2, 4] : [2]);
   });
 
   it('shows an explicit empty state for an empty text attachment', async () => {

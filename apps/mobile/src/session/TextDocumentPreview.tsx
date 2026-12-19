@@ -1,6 +1,6 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useMemo, useRef, useState } from "react";
-import { Alert, ScrollView, View } from "react-native";
+import { Alert, Dimensions, Platform, ScrollView, View } from "react-native";
 import {
   Copy,
   Search,
@@ -28,6 +28,8 @@ export function TextDocumentPreview({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [find, setFind] = useState(false);
+  const screen = find && Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const keepFindFocusOnSubmit = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState(0);
   const [wrap, setWrap] = useState(true);
@@ -170,6 +172,7 @@ export function TextDocumentPreview({
               minHeight: 48,
             }}
             onSubmitEditing={() => jump(match + 1)}
+            submitBehavior={keepFindFocusOnSubmit ? "submit" : undefined}
           />
           <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
             {hits.length ? match + 1 : 0}/{hits.length}
