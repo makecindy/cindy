@@ -798,4 +798,37 @@ describe('cached Home display order', () => {
     const restored = await getCachedHomeListSnapshot(USER_ID);
     expect(restored[0]?.sessions[0]?.title).toBe('Flushed');
   });
+
+  it('finds a cached session without consuming the splash-prefetched snapshot for Home', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      cacheHomeListSnapshot,
+      clearCachedHomeListSnapshot,
+      findCachedHomeSession,
+      getCachedHomeListState,
+      prefetchCachedHomeListState,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('s-a', 'dev-a', { title: 'Task A' }),
+      makeSession('s-b', 'dev-b', { title: 'Task B' }),
+    ]);
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem');
+    try {
+      prefetchCachedHomeListState(USER_ID);
+      const match = await findCachedHomeSession(USER_ID, 's-b');
+      expect(match).toMatchObject({
+        deviceId: 'dev-b',
+        deviceName: '电脑 dev-b',
+        session: { id: 's-b', title: 'Task B' },
+      });
+      expect(await findCachedHomeSession(USER_ID, 'missing-id')).toBeNull();
+      expect(await findCachedHomeSession('', 's-b')).toBeNull();
+      const restored = await getCachedHomeListState(USER_ID);
+      expect(restored.devices.map((d) => d.deviceId)).toEqual(['dev-a', 'dev-b']);
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
 });
