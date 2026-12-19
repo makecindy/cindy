@@ -1563,6 +1563,8 @@
     "privacyScreen": "Ecrã de privacidade durante a ligação",
     "privacyScreenHint": "Cobre o ecrã deste computador durante o controlo remoto. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
+    "windowsPrivacyScreenHint": "Oculta todos os ecrãs do computador remoto antes da ligação. Prima Esc duas vezes no computador remoto para desligar.",
+    "windowsPrivacyActive": "O ecrã de privacidade está ativo. Prima Esc duas vezes no computador remoto para desligar.",
     "privacyStarting": "A ativar o ecrã de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todos os ecrãs. A ligação foi interrompida. Verifique a versão e as permissões do computador remoto.",
     "privacyStartUnsupported": "Este computador ainda não suporta ativar o ecrã de privacidade antes da ligação. Ligação interrompida.",
@@ -8872,6 +8874,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para ser atualizado online. Reinstale uma vez na consola web para ativar as atualizações online. A reinstalação apaga o disco do sistema.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",
@@ -20791,6 +20794,10 @@
       "providerGroupMemberPaused": "O computador atribuído a esta tarefa está em pausa no grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
       "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
       "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está em pausa ou deixou de estar disponível no grupo de computadores. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupModelCoolingUntil": "O modelo {{model}} está num período de espera no grupo de computadores até {{resetAt}}. Muda de modelo ou tenta novamente quando terminar.",
+      "providerGroupModelCooling": "O modelo {{model}} está num período de espera no grupo de computadores. Muda de modelo ou tenta novamente quando terminar.",
+      "providerGroupCoolingUntil": "Os computadores do grupo de computadores estão num período de espera até {{resetAt}}. Muda de modelo ou tenta novamente quando terminar.",
+      "providerGroupCooling": "Os computadores do grupo de computadores estão num período de espera. Muda de modelo ou tenta novamente quando terminar.",
       "legacy": "A conta de subscrição atribuída a esta tarefa não está disponível. Verifica o início de sessão e a utilização no computador que executa a tarefa ou escolhe outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {
@@ -25760,6 +25767,7 @@
       "doneOrca": "Também foram importados {{count}} Workers de colaboração",
       "conflictTitle": "Esta tarefa já existe",
       "conflictBody": "Já existe uma tarefa com o mesmo identificador neste dispositivo (foi importada anteriormente ou teve origem aqui). Importar novamente substituirá a tarefa existente pelo conteúdo deste ficheiro de partilha.",
+      "conflictBodyReplaceUnavailable": "Já existe uma tarefa com o mesmo identificador neste dispositivo. Substituí-la ainda não está disponível neste dispositivo, pelo que a tarefa existente permanece inalterada.",
       "conflictOverwrite": "Substituir e importar",
       "conflictCancel": "Cancelar",
       "failed": "Falha na importação"

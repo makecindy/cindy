@@ -1271,6 +1271,7 @@ import {
 } from '../maker-host/pi-package-mutation-grant.js';
 import { onCodexAutoResetRestored, readXaiSubscriptionUsageSnapshotForDeviceLink, readClaudeSubscriptionUsageSnapshotForDeviceLink, readCodexAccountUsageSnapshotWithWebRefresh, readCodexRateLimitsForHost } from './usage.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
+import { prepareMoveContinuation } from '../task-migration/arrivalDispatchCore.js';
 import { assertTaskAcceptsInput, movedTaskRejection } from '../task-migration/moveFence.js';
 import { applyPersistedCindyMakeMarker } from './cindyMakeSessionStart.js';
 import { createLocalRouteAdmission } from './localRouteAdmission.js';
@@ -1317,6 +1318,7 @@ import {
   AcceptedCallbackDispatchCancelled,
   runAcceptedCallback,
 } from './acceptedCallbackRunner.js';
+import { desktopCompanionReceiver } from './companionLiveDeviceCore.js';
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { refreshCodexMcpEnvironment } from './codexMcpRefresh.js';
 
@@ -17284,12 +17286,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   taskMoveContinuation = (sessionId, clientId, message) =>
     runOutsideDeviceLinkInvokeContext(() => runTaskActionRequest(async () => {
-      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const assertDispatchCurrent = await prepareMoveContinuation(() => inputCoordinator.ensureQueueRestored(sessionId));
       const result = await sendToSessionInternal({
         targetSessionId: sessionId,
         message,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
         clientId,
+        assertDispatchCurrent,
         forceQueue: true,
         inheritTargetPlanMode: true,
         resumeWithStoredPermissionMode: true,
@@ -19897,7 +19900,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
   });
-  makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, (_event, raw: unknown) => companionHost.serveRemote(raw));
+  const liveReader = desktopCompanionReceiver(companionHost.serveRemote);
+  if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
     list: guard => {

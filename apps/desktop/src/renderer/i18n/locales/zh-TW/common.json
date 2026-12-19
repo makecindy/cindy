@@ -1533,6 +1533,8 @@
     "privacyScreen": "連線時開啟隱私畫面",
     "privacyScreenHint": "遠端控制時遮住這台電腦的螢幕。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
+    "windowsPrivacyScreenHint": "連線前先遮住被控電腦的所有螢幕。在被控電腦上連按兩次 Esc 即可中斷連線。",
+    "windowsPrivacyActive": "隱私螢幕已開啟。在被控電腦上連按兩次 Esc 即可中斷連線。",
     "privacyStarting": "正在開啟隱私畫面",
     "privacyStartFailed": "無法確認所有螢幕都已遮蔽，已停止連線。請檢查遠端電腦的版本和權限。",
     "privacyStartUnsupported": "目前電腦端暫不支援連線前自動開啟隱私畫面，已停止連線。",
@@ -8720,6 +8722,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -20462,6 +20465,10 @@
       "providerGroupMemberPaused": "此任務分配的電腦已在所屬電腦組中暫停分配，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
       "providerGroupMemberRemoved": "此任務分配的電腦已從所屬電腦組中移出，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
       "providerGroupMemberUnavailable": "此任務分配的電腦在所屬電腦組中已暫停分配或不再可用。請檢查對應電腦組設定，或選擇其他模型來源。",
+      "providerGroupModelCoolingUntil": "電腦組中模型 {{model}} 正在冷卻，預計於 {{resetAt}} 結束。可先切換模型，或等冷卻結束後重試。",
+      "providerGroupModelCooling": "電腦組中模型 {{model}} 正在冷卻。可先切換模型，或等冷卻結束後重試。",
+      "providerGroupCoolingUntil": "電腦組中的電腦正在冷卻，預計於 {{resetAt}} 結束。可先切換模型，或等冷卻結束後重試。",
+      "providerGroupCooling": "電腦組中的電腦正在冷卻。可先切換模型，或等冷卻結束後重試。",
       "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
     },
     "forkRecovery": {
@@ -25330,6 +25337,7 @@
       "doneOrca": "已一併匯入 {{count}} 個協同 Worker",
       "conflictTitle": "該任務已存在",
       "conflictBody": "本機已存在相同標識的任務（此前匯入過，或原任務就在本機）。重新匯入將覆蓋已有任務，替換為此分享包中的內容。",
+      "conflictBodyReplaceUnavailable": "本機已存在相同標識的任務。目前裝置暫不支援覆蓋已有任務，已有任務保持不變。",
       "conflictOverwrite": "覆蓋匯入",
       "conflictCancel": "取消",
       "failed": "匯入失敗"

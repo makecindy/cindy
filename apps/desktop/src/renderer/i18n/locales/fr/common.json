@@ -1563,6 +1563,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
+    "windowsPrivacyScreenHint": "Masque tous les écrans de l’ordinateur distant avant la connexion. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
+    "windowsPrivacyActive": "L’écran de confidentialité est activé. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
     "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
@@ -8872,6 +8874,7 @@
           "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
           "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
           "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
+          "reasonHostOutdated": "Le service d’arrière-plan de Cindy sur cet hôte cloud est trop ancien pour être mis à jour en ligne. Réinstallez-le une fois depuis la console web pour activer les mises à jour en ligne. La réinstallation efface le disque système.",
           "outcomeUpdated": "Mis à jour vers {{version}}.",
           "outcomeAlreadyCurrent": "Déjà à jour.",
           "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
@@ -20791,6 +20794,10 @@
       "providerGroupMemberPaused": "L’ordinateur affecté à cette tâche est en pause dans son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberRemoved": "L’ordinateur affecté à cette tâche a été retiré de son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberUnavailable": "L’ordinateur affecté à cette tâche est en pause ou n’est plus disponible dans son groupe d’ordinateurs. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
+      "providerGroupModelCoolingUntil": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupModelCooling": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCoolingUntil": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCooling": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause. Changez de modèle ou réessayez à la fin du délai.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
     },
     "forkRecovery": {
@@ -25760,6 +25767,7 @@
       "doneOrca": "{{count}} Workers de collaboration également importés",
       "conflictTitle": "Cette tâche existe déjà",
       "conflictBody": "Une tâche portant le même identifiant existe déjà sur cet appareil (elle a déjà été importée ou elle provient d'ici). Importer à nouveau écrasera la tâche existante avec le contenu de ce fichier de partage.",
+      "conflictBodyReplaceUnavailable": "Une tâche portant le même identifiant existe déjà sur cet appareil. L'écrasement n'est pas encore disponible sur cet appareil, la tâche existante reste donc inchangée.",
       "conflictOverwrite": "Écraser et importer",
       "conflictCancel": "Annuler",
       "failed": "Échec de l'import"

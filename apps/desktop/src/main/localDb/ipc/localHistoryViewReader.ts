@@ -25,6 +25,7 @@ import {
 import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
+import { measureTraceOperation } from '../../performance-trace/measure';
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -70,12 +71,9 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       void recoverGeneratedImagesForHistory(sid).catch(() => undefined);
     }
 
-    if (!skipImport) await ports.importBeforeList?.(
-      sid,
-      {
-        deviceLinkFirstPage: !before && beforeTs == null && !after,
-      },
-    );
+    const importBeforeList = ports.importBeforeList;
+    if (!skipImport && importBeforeList) await measureTraceOperation('local-db:messages:import', () =>
+      importBeforeList(sid, { deviceLinkFirstPage: !before && beforeTs == null && !after }));
 
     let beforeCursor: { createdAt: number; rowid: number } | null = null;
     let afterCursor: { createdAt: number; rowid: number } | null = null;
@@ -150,7 +148,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
     let cursor: SQL | undefined;
     while (rows.length < limit) {
       const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
-      const batch = await read(batchLimit, cursor);
+      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit, cursor));
       for (const row of batch) {
         if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
           const message = messageToCamel(row);
@@ -171,11 +169,12 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
         and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
     }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
-    const restored = ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, orderedRows) : orderedRows;
-    const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), {
-      clearedAtMs,
-      contiguousWindow: true,
-    });
+    const restoreImages = ports.restoreTaskImages;
+    const restored = restoreImages
+      ? await measureTraceOperation('local-db:messages:images', () => restoreImages(imageDbClient, orderedRows))
+      : orderedRows;
+    const listed = await measureTraceOperation('local-db:messages:costs', () =>
+      hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid), { clearedAtMs, contiguousWindow: true }));
     if (!outline) return listed;
     const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
     return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));

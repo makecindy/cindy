@@ -1,3 +1,4 @@
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, FolderOpen, MousePointer2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -40,15 +41,15 @@ export function RemoteDesktopPermissions() {
   }, []);
   useEffect(() => {
     mounted.current = true;
-    void refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, 1500);
-    window.addEventListener('focus', refresh);
+    const onFocus = () => {
+      if (isWindowShown()) void refresh();
+    };
+    const stopPolling = startVisibleInterval(refresh, 1500, { immediate: true, triggerOnResume: true });
+    window.addEventListener('focus', onFocus);
     return () => {
       mounted.current = false;
-      clearInterval(timer);
-      window.removeEventListener('focus', refresh);
+      stopPolling();
+      window.removeEventListener('focus', onFocus);
     };
   }, [refresh]);
 

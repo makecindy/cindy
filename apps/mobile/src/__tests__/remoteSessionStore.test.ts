@@ -1,3 +1,4 @@
+import { clearComposerDraft, saveComposerDraft } from '@/session/composerDraftStore';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
@@ -6958,18 +6959,29 @@ describe('任务消息内存治理', () => {
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(121);
   });
 
-  it('reclaims only idle message windows under memory pressure, retaining visible, running and unsent work', () => {
-    const ids = ['visible', 'busy', 'unsent', 'idle'];
+  it('reclaims only idle message windows under memory pressure, retaining visible, running, interactive, draft and unsent work', () => {
+    const ids = ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued', 'local', 'idle'];
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', ids.map(id => session(id)));
     remoteSessionStore.enterSessionMessageDetail('visible');
     remoteSessionStore.setSessionRunning('busy', true);
+    remoteSessionStore.setPendingInteractions('interactive', [pending('plan_review', 'review')]);
+    remoteSessionStore.setInputProjection('queued', projection('queued'));
+    saveComposerDraft('draft', 'not sent');
     const work = remoteSessionStore.acquireSessionMessageWork('unsent', true);
     try {
       for (const id of ids) remoteSessionStore.setMessages(id, manyMessages(id, 10));
+      const local = { ...message('local-only', 'local'), id: '', role: 'user' as const };
+      remoteSessionStore.setMessages('local', [local]);
       expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
-      expect(ids.map(id => remoteSessionStore.getMessages(id).length)).toEqual([10, 10, 10, 0]);
+      expect(remoteSessionStore.getMessages('idle')).toHaveLength(0);
+      expect(remoteSessionStore.getMessages('local')).toEqual([local]);
+      expect(remoteSessionStore.getInputProjection('queued').pendingQueue[0]?.clientId).toBe('q-1');
+      for (const id of ['visible', 'busy', 'interactive', 'draft', 'unsent', 'queued']) {
+        expect(remoteSessionStore.getMessages(id), id).toHaveLength(10);
+      }
       expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(0);
     } finally {
+      clearComposerDraft('draft');
       work.release();
     }
   });
