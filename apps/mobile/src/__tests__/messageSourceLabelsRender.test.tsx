@@ -2891,3 +2891,121 @@ it('stops active read-aloud for a message when its action bar hides during strea
     host.remove();
   }
 });
+
+describe('mobile model source switch card', () => {
+  const sourceError = '[MODEL_SELECTION_UNAVAILABLE] The source model is unavailable.';
+  const pendingInfo = { error: sourceError, attempt: 1, maxAttempts: 3, sessionTotal: 1, recoveryAction: 'switch-source' };
+  const switchInfo = {
+    ...pendingInfo,
+    agentSwitch: { from: 'Fixture source', to: 'Fixture destination', cause: 'unavailable' },
+  };
+  const continuation = (outcome?: 'succeeded' | 'failed') => msg('switch-resume', '', {
+    autoResume: true, autoResumeInfo: switchInfo, ...(outcome ? { autoResumeOutcome: outcome } : {}),
+  });
+  const switchCard = (host: HTMLElement) =>
+    host.querySelector<HTMLElement>('[data-testid="message.systemCard.auto-resume"]')!;
+
+  it.each([
+    ['android', 'pending'],
+    ['android', 'dispatched'],
+    ['android', 'succeeded'],
+    ['android', 'failed'],
+    ['ios', 'dispatched'],
+  ] as const)('on %s shows the confirmed source switch without the prior error when %s', (platform, phase) => {
+    const originalPlatform = Platform.OS;
+    Platform.OS = platform;
+    const live = phase === 'pending' || phase === 'dispatched';
+    const messages = phase === 'pending'
+      ? [msg('original-turn', 'Fixture prompt', null)]
+      : [continuation(live ? undefined : phase)];
+    const items = buildMobileMessageRenderItems(messages, {
+      isSessionStreaming: live,
+      ...(phase === 'pending' ? { autoResumePending: switchInfo, sessionId: 's' } : {}),
+    });
+    const { host, unmount } = mount([], {
+      items,
+      isSessionStreaming: live,
+      makerTurnRunning: live,
+      continuationInFlightProjectionCapability: 'supported',
+      continuationTurnClientId: phase === 'dispatched' ? 'switch-resume' : null,
+    });
+    try {
+      const card = switchCard(host);
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain('Fixture source');
+      expect(card.textContent).toContain('Fixture destination');
+      expect(card.textContent).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      const header = card.querySelector<HTMLElement>('[aria-label*="Fixture destination"]')!;
+      expect(header.getAttribute('aria-label')).toContain('Fixture source');
+      expect(header.getAttribute('aria-label')).not.toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      expect(header.getAttribute('aria-disabled')).toBe('true');
+      act(() => header.click());
+      expect(card.textContent).not.toContain(sourceError);
+    } finally {
+      unmount();
+      Platform.OS = originalPlatform;
+    }
+  });
+
+  it.each([sourceError, '403 Forbidden: fixture destination rejected its current model'])(
+    'diagnoses a separate destination error, even if its words match the source: %s',
+    destinationError => {
+      const onDiagnoseError = vi.fn();
+      const { host, unmount } = mount([continuation('failed'), {
+        ...msg('destination-error', JSON.stringify({
+          message: destinationError, isTerminal: true, errorInstanceId: 'fixture-destination-error',
+        }), null),
+        role: 'error',
+      }], { onDiagnoseError });
+      try {
+        const detail = [...host.querySelectorAll<HTMLElement>('div')].find(node =>
+          node.textContent === i18n.t('session.tail.showErrorDetails') && node.onclick,
+        )!;
+        expect(switchCard(host).contains(detail)).toBe(false);
+        act(() => detail.click());
+        const diagnose = host.querySelector<HTMLElement>('[data-testid="agentError.diagnose"]')!;
+        expect(switchCard(host).contains(diagnose)).toBe(false);
+        act(() => diagnose.click());
+        expect(onDiagnoseError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ details: destinationError }));
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it('keeps an unconfirmed source switch reason expandable', () => {
+    const items = buildMobileMessageRenderItems([msg('before-switch', 'Fixture prompt', null)], {
+      autoResumePending: pendingInfo, isSessionStreaming: true, sessionId: 's',
+    });
+    const { host, unmount } = mount([], { items, isSessionStreaming: true });
+    try {
+      const card = switchCard(host);
+      const header = card.querySelector<HTMLElement>('[aria-label]')!;
+      expect(header.getAttribute('aria-label')).not.toContain('Fixture destination');
+      expect(header.getAttribute('aria-disabled')).toBeNull();
+      act(() => header.click());
+      expect(card.textContent).toContain(sourceError);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps an ordinary non-switch interruption in the summary and spoken label', () => {
+    const message = msg('ordinary-resume', '', {
+      autoResume: true,
+      autoResumeInfo: { error: sourceError, attempt: 1, maxAttempts: 3, sessionTotal: 1 },
+      autoResumeOutcome: 'failed',
+    });
+    const { host, unmount } = mount([message]);
+    try {
+      const card = switchCard(host);
+      const header = card.querySelector<HTMLElement>('[aria-label]')!;
+      expect(card.textContent).toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      expect(header.getAttribute('aria-label')).toContain('[MODEL_SELECTION_UNAVAILABLE]');
+      act(() => header.click());
+      expect(card.textContent).toContain(sourceError);
+    } finally {
+      unmount();
+    }
+  });
+});
