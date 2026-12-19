@@ -23,6 +23,7 @@ import {
 } from '../shared/secondaryWindow.js';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
+import { createVoiceInputBridge } from './voiceInputBridge';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
@@ -140,6 +141,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
+  voiceInput: createVoiceInputBridge(),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
   onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
