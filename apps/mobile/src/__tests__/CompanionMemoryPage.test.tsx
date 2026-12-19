@@ -194,6 +194,58 @@ it('reconciles a lost save acknowledgement by reading instead of replaying', asy
   expect(h.state.view).toBe('detail'); expect(container.textContent).toContain('Oat latte.');
 });
 
+it.each(['android', 'ios'])('keeps acknowledged edits out of the next memory patch after a failed refresh on %s', async platform => {
+  await openEditor(platform);
+  const read = h.read.getMockImplementation()!;
+  h.read.mockImplementationOnce(read).mockRejectedValueOnce(new Error('refresh failed'));
+  await type('Content', 'Oat latte.');
+  await click('companionMemory.done');
+  expect(memories[0].body).toBe('Oat latte.');
+  expect(container.textContent).toContain('Memory saved');
+  expect(shown('memoryLoadFailed')).toBe(true);
+  expect(shown('Black, no sugar.')).toBe(false);
+
+  let finish!: () => void;
+  h.read.mockImplementationOnce((...args) => new Promise(resolve => { finish = () => resolve(read(...args)); }));
+  await click('retry');
+  expect(shown('memoryEdit')).toBe(false);
+  expect(shown('Delete Memory')).toBe(false);
+  await act(async () => finish()); await settle();
+  expect(h.perform).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain('Oat latte.');
+  await click('companionMemory.edit');
+  await type('Title', 'Morning coffee');
+  await click('companionMemory.done');
+  expect(h.perform.mock.calls).toEqual([['entry', { body: 'Oat latte.' }], ['entry', { title: 'Morning coffee' }]]);
+  expect(memories[0]).toMatchObject({ title: 'Morning coffee', body: 'Oat latte.' });
+});
+
+it('does not replay a confirmed conflict resolution when its detail refresh fails', async () => {
+  await openEditor('android');
+  await type('Content', 'Oat latte.');
+  teammateWrites('user_coffee', 'Espresso');
+  await click('memoryDone');
+  h.read.mockImplementationOnce(h.read.getMockImplementation()!).mockRejectedValueOnce(new Error('refresh failed'));
+  await click('memoryKeepMine');
+  expect(h.state.dirty).toBe(false);
+  await click('memoryDone');
+  expect(shown('memoryLoadFailed')).toBe(true);
+  await click('retry');
+  expect(h.perform).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain('Oat latte.');
+});
+
+it('does not expose stale actions if the saved memory disappears before refresh', async () => {
+  await openEditor('android');
+  h.read.mockImplementationOnce(h.read.getMockImplementation()!).mockRejectedValueOnce(new Error('[NOT_FOUND]'));
+  await type('Title', 'Morning coffee');
+  await click('memoryDone');
+  expect(shown('memoryMissing')).toBe(true);
+  expect(shown('memoryEdit')).toBe(false);
+  expect(shown('Delete Memory')).toBe(false);
+  expect(h.perform).toHaveBeenCalledOnce();
+});
+
 it('keeps the draft after an ordinary failure and steps back through edit, detail and list', async () => {
   await openEditor('android');
   h.invoke.mockRejectedValueOnce(new Error('[INTERNAL] remote resource provider failed'));
