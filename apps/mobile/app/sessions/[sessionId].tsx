@@ -556,6 +556,7 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
+import { MinimizedVoiceToolbar, MinimizedVoiceTranscript, type VoiceDraftSnapshot } from '@/session/MinimizedVoiceComposer';
 import {
   useComposerHoldToTalk,
   type ComposerHoldToTalkOptions,
@@ -3784,7 +3785,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         || snapshot.initialReply !== getPendingCompanionReplyQuote(companionReplyQuoteScope(deviceId, sessionId))
         || !composerDocumentsEqual(snapshot.initialDocument, composerDocumentRef.current),
     );
-    if (!merged.insertion) return;
+    if (!merged.insertion) {
+      if (merged.shouldSend) {
+        void sendLatestRef.current?.({ documentOverride: composerDocumentRef.current });
+      } else if (action.type === 'edit') {
+        const isCurrent = () => holdToTalkDraftSnapshotRef.current === snapshot
+          && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
+        if (isCurrent()) openForEdit?.(isCurrent);
+        requestAnimationFrame(() => { if (isCurrent()) composerInputRef.current?.focus(); });
+      }
+      return;
+    }
     const mergedDocument = replaceComposerTextRange(
       composerDocumentRef.current,
       merged.selection.start,
@@ -15284,6 +15295,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 renderControls={renderComposerControls}
                 onHoldToTalkStart={handleHoldToTalkStart}
                 onHoldToTalkAction={handleHoldToTalkAction}
+                voiceDraftSnapshotRef={holdToTalkDraftSnapshotRef}
                 onHoldToTalkActiveChange={handleHoldToTalkActiveChange}
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
@@ -16079,6 +16091,7 @@ interface SessionComposerInputProps {
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
   onHoldToTalkStart: () => void;
+  voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
   onHoldToTalkAction: SessionVoiceActionHandler;
   onHoldToTalkActiveChange: (active: boolean) => void;
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
@@ -16095,7 +16108,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, onHoldToTalkActiveChange, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -16229,7 +16242,9 @@ function SessionComposerInput({
     || permissionSheetOpen
     || voiceStartPending
     || voiceIsBusy
-    || composerVoiceHoldActive;
+    || composerVoiceHoldActive
+    || holdToTalk.minimized !== null
+    || (holdToTalk.keepCardOpen && draft.length > 0);
   const recommendationPresentation = usePromptRecommendationVisibility(sessionId, draft, composerCardActive, keyboardState.visible);
   const visibleRecommendation = promptRecommendation && recommendationPresentation.visible
     && !composerQuoteCount && !attachmentCount && !pendingUploadCount
@@ -16273,9 +16288,10 @@ function SessionComposerInput({
     );
   }, [composerChromeHeight, nativeShellLayout.composerMaxHeight]);
   const handleComposerSnapToAuto = useCallback(() => {
+    holdToTalk.closeCard();
     setComposerVoiceHoldArmed(false);
     composerInputRef.current?.blur();
-  }, []);
+  }, [holdToTalk.closeCard]);
   const handleGrabberTouchActiveChange = useCallback((active: boolean) => {
     onDragActiveChange(active);
     composerScrollViewRef.current?.setNativeProps({
@@ -16291,7 +16307,7 @@ function SessionComposerInput({
     && composerShellHasScrollableContent;
   const composerResize = useComposerResize({
     autoMaxContentHeight: composerInputMaxContentHeight,
-    bodyDragEnabled: canUseComposer && (composerCardActive ? !composerShellScrolls : !composerLayout.input.disabled),
+    bodyDragEnabled: holdToTalk.minimized === null && canUseComposer && (composerCardActive ? !composerShellScrolls : !composerLayout.input.disabled),
     onDragOpenChange: handleComposerDragOpenChange,
     onDragOpenCommit: handleComposerDragOpenCommit,
     collapsed: !composerCardActive,
@@ -16586,6 +16602,7 @@ function SessionComposerInput({
                             }}
                             onChangeDocument={applyRichComposerChange}
                             onFocus={() => {
+                              holdToTalk.closeCard();
                               setComposerFocused(true);
                               composerPillOpen.finishOpening();
                             }}
@@ -16607,6 +16624,9 @@ function SessionComposerInput({
                             }}
                           />
                         }
+                        recordingContent={holdToTalk.minimized ? (
+                          <MinimizedVoiceTranscript recording={holdToTalk.minimized} draft={draft} snapshot={voiceDraftSnapshotRef.current} />
+                        ) : null}
                         inputOverlay={renderComposerInputOverlay()}
                         holdToTalk={holdToTalk.element}
                         inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
@@ -16622,6 +16642,7 @@ function SessionComposerInput({
                         onChangeText={setComposerDraft}
                         onContentSizeChange={handleComposerInputContentSizeChange}
                         onFocus={() => {
+                          holdToTalk.closeCard();
                           setComposerFocused(true);
                           handleComposerInputPressIn();
                         }}
@@ -16634,7 +16655,9 @@ function SessionComposerInput({
                         scrollEnabled={composerInputScrollEnabled}
                         selectionColor={colors.inputCaret}
                         testID="session.composerInputRow"
-                        toolbar={controls.toolbar}
+                        toolbar={holdToTalk.minimized
+                          ? <MinimizedVoiceToolbar recording={holdToTalk.minimized} draft={draft} />
+                          : controls.toolbar}
                         trailing={composerCardActive ? null : controls.trailing}
                         value={draft}
                         voicePlacement={composerVoicePlacement}
