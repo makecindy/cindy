@@ -21,7 +21,7 @@ export const TH_CLASS =
 export const TD_CLASS =
   'whitespace-nowrap border-b border-[var(--border-default)] py-2 pl-3 text-right text-13 tabular-nums';
 
-export const FIRST_COL_CLASS = 'w-full max-w-0 pl-0';
+export const FIRST_COL_CLASS = 'w-full min-w-32 max-w-0 overflow-hidden pl-0';
 
 export function Swatch({ color }: { color: string }): React.JSX.Element {
   return <span className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: color }} />;
@@ -82,7 +82,7 @@ export function UsageAgentTable({
           />
         ))}
       </div>
-      <table className="w-full border-collapse">
+      <table className="w-full min-w-[520px] border-collapse">
         <thead>
           <tr>
             <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>
@@ -149,7 +149,7 @@ export function UsageModelTable({
   const { t } = useTranslation();
 
   return (
-    <table className="w-full border-collapse">
+    <table className="w-full min-w-[720px] border-collapse">
       <thead>
         <tr>
           <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>
@@ -172,6 +172,7 @@ export function UsageModelTable({
         {rows.map((row) => {
           const rank = usageRankOf(colorOrder, row.key);
           const color = usageHistoryModelColor(rank, colorOrder.length);
+          const sourceLabel = engineLabel(row, t);
           return (
             <tr key={row.key}>
               <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
@@ -180,13 +181,15 @@ export function UsageModelTable({
                   <span className="truncate font-medium" title={row.model}>
                     {row.modelLabel ?? formatModelShort(row.model)}
                   </span>
-                  <Badge tone="outline">
+                </span>
+                <span className="mt-1 block pl-4">
+                  <Badge tone="outline" className="max-w-full" title={sourceLabel}>
                     {row.agentKind === 'acp' && <Swatch color={usageHistoryAgentColor(row.agentKind, row.providerId)} />}
-                    {engineLabel(row, t)}
+                    <span className="truncate">{sourceLabel}</span>
                   </Badge>
                 </span>
                 {row.agentKind === 'acp' && (
-                  <div className="mt-1 text-12 text-[var(--text-secondary)]">
+                  <div className="mt-1 whitespace-normal text-12 text-[var(--text-secondary)]">
                     {row.estimate
                       ? [t('usageHistory.referenceValue'), formatTurnCostMoney(row.estimate),
                           row.acpMissingPrice && t('usageHistory.partialEstimate')].filter(Boolean).join(' ')
