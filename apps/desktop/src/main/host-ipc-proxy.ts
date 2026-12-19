@@ -1,6 +1,7 @@
 import { invokeQuotaProxy, isQuotaChannel } from './host-window-adapters/providerQuotaProxyCore.js';
 import { invokeVaultWindow, type VaultConnection, type VaultWindow } from './vaultWindowCore.js';
 import { createPrivacyDispatch } from './privacyConsentCore.js';
+import { deviceLinkSettingsObservation, openSettingsObservation, type DesktopControlCommits } from './device-link/settingsObservationClientCore.js';
 import { stripWindowMetadata, nativeWindowPublicKeySpki, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
@@ -88,6 +89,7 @@ export interface HostIpcProxyDeps {
   readonly preconditionMessage?: () => string;
   readonly applyAuthState: (state: unknown) => void;
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
+  readonly settingsObservation?: { commits(): DesktopControlCommits | null };
 }
 
 interface CallerScope {
@@ -129,6 +131,7 @@ export interface HostIpcProxy {
     approve(channel: string, request: string, step: string): Promise<void>;
   }>;
   openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
+  nativeSettingsObservation?(document: string): Promise<{ epoch: string } | undefined>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
@@ -296,6 +299,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
   };
   const documentLeases = new Map<string, DocumentLease>();
+  const nativeObservations = new Map<string, Promise<{ epoch: string } | undefined>>();
+  function observeNativeSettings(id: string, signal: AbortSignal, stream: string) {
+    const source = deps.settingsObservation;
+    const key = id + '\0' + stream;
+    if (!source || signal.aborted || nativeObservations.has(key)) return;
+    let commits: DesktopControlCommits | null = null;
+    try { commits = source.commits(); } catch {}
+    if (!commits) return;
+    const opening = Promise.resolve().then(() => openSettingsObservation(proxy, commits, { id, signal }, () => {
+      signal.throwIfAborted();
+      if (deps.isOwnerBoundaryPending?.()) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+    })).then(observation => ({ epoch: observation.epoch }), error => {
+      if (nativeObservations.get(key) === opening) nativeObservations.delete(key);
+      deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      return undefined;
+    });
+    nativeObservations.set(key, opening);
+    signal.addEventListener('abort', () => { if (nativeObservations.get(key) === opening) nativeObservations.delete(key); }, { once: true });
+  }
   const connectedLeases = new Map<string, DocumentLease>();
   const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
   const captureWireOpened = new WeakSet<AbortSignal>();
@@ -440,6 +462,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
+      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream.id);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
@@ -916,7 +939,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     boundaryPending: () => !!deps.isOwnerBoundaryPending?.(),
     owner: () => { const owner = deps.readOwner(); return owner.canEnterApp ? owner : null; },
   });
-  return {
+  const proxy: HostIpcProxy = {
+    async nativeSettingsObservation(document) {
+      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, opening]) => opening);
+      return pending.length ? pending[pending.length - 1] : undefined;
+    },
     captureWindow: deps.windows?.capture,
     captureVaultConnection() {
       const generation = connectionGeneration;
@@ -1264,7 +1291,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       waitingForAcceptedWork.clear();
     },
   };
+  return proxy;
 }
+
+export const DESKTOP_MAIN_PROCESS_CHANNELS: ReadonlySet<string> = new Set([deviceLinkSettingsObservation.channel]);
 
 type RawHandle = (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
 type RawOn = (channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void) => void;
@@ -1361,7 +1391,7 @@ export function registerHostIpcProxies(input: {
   const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
-    if (input.nativeControls?.includes(entry)) continue;
+    if (input.nativeControls?.includes(entry) || DESKTOP_MAIN_PROCESS_CHANNELS.has(entry.channel)) continue;
     const admit = input.admit[entry.sender];
     if (entry.ipcKind === 'event') {
       input.ipcMain.removeAllListeners?.(entry.channel);

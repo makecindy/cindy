@@ -2,6 +2,7 @@ export { families as accountRestoredNotice } from './account-restored-notice.js'
 export { families as accountsCompanions } from './accounts-companions.js';
 export { families as catalogsCredentials } from './catalogs-credentials.js';
 export { families as databaseMaintenance } from './database-maintenance.js';
+export { families as deviceLinkSettingsObservation } from './device-link-settings-observation.js';
 export { families as devicesOrca } from './devices-orca.js';
 export { families as imConnections } from './im-connections.js';
 export { families as im } from './im.js';

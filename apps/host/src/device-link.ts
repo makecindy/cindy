@@ -316,6 +316,10 @@ export interface HostDeviceLinkPorts {
   dispatchHistoryQuery?: DispatchHistoryQuery;
   settingsAuthority?: HostDeviceLinkSettingsAuthority;
   revocationEvidence?(): DeviceLinkRevocationEvidence | undefined;
+  desktopSettings?(store: ReturnType<typeof createDeviceLinkSettingsStore>, closeEpochs: () => DeviceLinkCloseEpochs): {
+    store: ReturnType<typeof createDeviceLinkSettingsStore>;
+    settings: Pick<ReturnType<typeof createDesktopOwnedSettings>, 'capture' | 'assertCurrent'>;
+  };
   receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
@@ -467,7 +471,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
   let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
-  const committedSettings = desktopOwnsSettings
+  const observedSettings = desktopOwnsSettings ? deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs) : undefined;
+  const committedSettings = observedSettings ? { store: observedSettings.store, ...observedSettings.settings } : desktopOwnsSettings
     ? createDesktopOwnedSettings(settingsStore, {
       profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
       evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
