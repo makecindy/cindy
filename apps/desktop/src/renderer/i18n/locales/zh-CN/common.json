@@ -20469,6 +20469,10 @@
       "providerGroupMemberPaused": "此任务分配的电脑已在所属电脑组中暂停分配，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
       "providerGroupMemberRemoved": "此任务分配的电脑已从所属电脑组中移出，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
       "providerGroupMemberUnavailable": "此任务分配的电脑在所属电脑组中已暂停分配或不再可用。请检查对应电脑组设置，或选择其他模型来源。",
+      "providerGroupModelCoolingUntil": "电脑组中模型 {{model}} 正在冷却，预计于 {{resetAt}} 结束。可先切换模型，或等冷却结束后重试。",
+      "providerGroupModelCooling": "电脑组中模型 {{model}} 正在冷却。可先切换模型，或等冷却结束后重试。",
+      "providerGroupCoolingUntil": "电脑组中的电脑正在冷却，预计于 {{resetAt}} 结束。可先切换模型，或等冷却结束后重试。",
+      "providerGroupCooling": "电脑组中的电脑正在冷却。可先切换模型，或等冷却结束后重试。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
     },
     "forkRecovery": {

@@ -13,6 +13,7 @@ import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
+import { observeAndroidHistoryPressure } from './androidHistoryPressure';
 import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
@@ -109,8 +110,10 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       return remoteSessionStore.releaseIdleMessageCaches();
     };
     const monitor = createHistoryPressureMonitor(release);
+    const pressure = observeAndroidHistoryPressure(monitor.trim);
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = (state: string | null | undefined) => {
+      pressure?.sync(state);
       setForeground(state === 'active');
       if (state !== 'active') {
         clearInterval(timer);
@@ -123,7 +126,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
     const subscription = AppState.addEventListener('change', sync);
     const warning = AppState.addEventListener('memoryWarning', release);
     sync(AppState.currentState);
-    return () => { clearInterval(timer); subscription.remove(); warning.remove(); };
+    return () => { clearInterval(timer); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {
