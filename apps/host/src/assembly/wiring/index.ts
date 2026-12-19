@@ -12,8 +12,10 @@ import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-conse
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
+import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
 import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
+import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
 import { wireWave4AccountSafety, type Wave4AccountSafetyServices } from './wave4-account-safety.js';
 import { wireWave4BotRecords, type Wave4BotRecordsServices } from './wave4-bot-records.js';
@@ -54,8 +56,10 @@ type HostWiringServices =
   & DevicesOrcaServices
   & ImConnectionsServices
   & PluginOperationsServices
+  & SessionHistoryOpsServices
   & SessionMutationsServices
   & SessionRecordsServices
+  & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
   & Wave4BotRecordsServices
   & Wave4CloudWindowsServices
@@ -94,8 +98,10 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
+    ...wireSessionHistoryOps(ports),
     ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
+    ...wireSessionShareImport(ports),
     ...wireWave4AccountSafety(ports),
     ...wireWave4BotRecords(ports),
     ...wireWave4CloudWindows(ports),

@@ -1459,11 +1459,24 @@
       "checkFailed": "不能确知此机之状，请察此机之网络连接。",
       "checkInterrupted": "此机之状暂不能确知，再览时将自动重察。",
       "unresponsive": "此机暂无回应，复后将自动重察。",
-      "screenRecordingRequired": "请于远程 Mac 之 系统设置 → 隐私与安全性 中，为 Cindy 启用屏幕录制权限。若系统要求，请重启 Cindy。",
+      "screenRecordingRequired": "于受控 Mac 上，许远程桌面指引所示之应用录屏。若系统有请，重启该应用。",
       "noDisplay": "此机无可用之显示器。"
     },
     "viewer": {
       "displayPanel": "声影",
+      "fileDropHere": "拖至此处，存于本机下载目录",
+      "fileTransfer": "正传文件…",
+      "fileCopied": "已复制至本机，可粘贴于目录",
+      "filePasted": "已传至彼端，请查粘贴之处",
+      "fileDownloaded": "已存于本机下载目录",
+      "fileFailed": "传送未成，请核所选及权限再试",
+      "filePausedDirect": "传已暂止，请于十分钟内复直连而续之",
+      "filePaused": "传送暂止，十分钟内可续",
+      "fileResume": "续传",
+      "fileDropSaved": "已存至远端所选目录",
+      "fileTargetFailed": "请拖至访达或资源管理器之目录、空处或桌面",
+      "fileSpace": "收端磁盘余量不足",
+      "fileTooLarge": "中转或旧版每次限 1 GiB、二千零四十八项。宜分次传之，或两端皆更新而直连。",
       "clipboardPanel": "剪贴板",
       "securityPanel": "安全",
       "controlGroup": "遥控",
@@ -1556,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上之开发版缺签名设置。请于 Mac 上设签名并重启 Cindy，而后再试。",
     "credentialPasswordRejected": "Mac 登录密码验证未成，请重新输入。",
     "credentialIdentityChanged": "不能确认此机之身分，不向未经验证之设备发送密码。",
-    "credentialAccessibilityRequired": "请在被控 Mac 上检查正在运行的这份 Cindy 的控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "于受控 Mac 上，验远程桌面指引所示之应用可否控键鼠，再连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "今不能安全解锁此 Mac。请于锁定画面选君之账号而后重连；若仍未成，请于机上手动解锁。",
     "disconnecting": "方断…",
     "loadingDisplayModes": "方读分辨率…",
@@ -1589,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
     "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
-    "standbyDragHint": "若未见「{{app}}」，自浮窗或访达拖入系统权限之列，启其开关。",
+    "standbyIntro": "远程桌面自为一应用，与 Cindy 不共其权。请于此 Mac 另授之。",
+    "standbyScreenPurpose": "可遥观此 Mac 之屏。",
+    "standbyControlPurpose": "于「辅助功能」中许遥控键鼠。",
+    "standbyFullControl": "须许控整机。若仅许数款应用，则键鼠皆不可遥控。",
+    "standbyDragHint": "于系统设置中寻「{{app}}」而授权。未列者，按住浮窗中有框之应用，拖入其列再授权。",
+    "standbyAutoCheck": "授权毕，自验之。",
+    "standbySteps": "详阅步骤",
     "revealCurrentApp": "于访达中显示 {{app}}",
+    "listedAs": "于系统设置中寻",
+    "revealInFinder": "于访达中显示",
     "openPermissionInNewWindow": "另启一窗"
   },
   "ipcError": {
@@ -19128,6 +19149,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "piRetryContextUnavailable": "此信未发。Pi 未能确知重试未竟之复所需上下文之空间。请压缩此任务，或另启任务续之。",
       "claudeSessionLoginMismatch": "今所登录者不可续此 Claude Code 差事。请复用初建时之账号或 API 密钥，或另开差事。",
       "requestBudgetExceeded": "此请逾可用之资。",
       "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
@@ -25308,6 +25330,7 @@
       "doneOrca": "已并纳协同 Worker {{count}} 个",
       "conflictTitle": "此差事已存",
       "conflictBody": "此机已有同一标识之差事（曾纳之，或原差事即在此机）。重纳则覆既有之差事，代以此分享包之内容。",
+      "conflictBodyReplaceUnavailable": "此机已有同一标识之差事。今此机暂不能覆之，既有之差事如故。",
       "conflictOverwrite": "覆而纳之",
       "conflictCancel": "罢",
       "failed": "纳之未成"
@@ -27652,6 +27675,37 @@
       },
       "start": "始",
       "next": "其后"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "将另一台电脑上的 Cindy 搬来",

@@ -91,6 +91,7 @@ import { projectSelfHostedRelayState } from './selfHostedRelayStateCore.js';
 import { createRelayHostRunner, RELAY_HOST_LOCK_FILE } from './selfHostedRelayHostRunnerCore.js';
 import {
   createDesktopRelayHandover,
+  watchRelayHandoverReturn,
   RELAY_HANDOVER_FILE,
   RelayHandoverError,
   type DesktopRelayHandoverStatus,
@@ -159,7 +160,9 @@ import {
   rejoinOfficialAgentNet,
 } from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
-import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import {
+  activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, onAppSessionStable,
+} from '../appSessionState.js';
 
 async function sharingAuthConfig(): Promise<SharingAuthConfig> {
   const key = activeOwnerScopeKey(), region = authManager.getActiveAuthRealm(), issuer = getClientEndpoint('authApiBaseUrl');
@@ -188,6 +191,13 @@ let hostError: SelfHostedRelayErrorCode | null = null;
 let hostStarting: Promise<void> | null = null;
 let hostRunnerEpoch = 0;
 let hostHandoverOwner: string | null = null;
+let stopReturnWatch: (() => void) | null = null;
+let pendingReturn: string | null = null;
+type RelayLife = { open: boolean };
+let relayLife: RelayLife | null = null;
+function relayAlive(life: RelayLife | null): life is RelayLife {
+  return !!life && life.open && life === relayLife;
+}
 const hostRunner = createRelayHostRunner<RelayServerHandle>({
   lock() {
     const file = relayDataPath(RELAY_HOST_LOCK_FILE);
@@ -381,6 +391,7 @@ function runnerStillOwns(generation: number, server: RelayServerHandle): boolean
 }
 
 async function startHost(config: RelayConfig): Promise<void> {
+  const life = relayLife;
   const assertOwner = captureOwner();
   const runnerEpoch = hostRunnerEpoch;
   const useAgentNet = readDeviceLinkSettings().agentNetEnabled === true || !!(config.host.relayId && readRelaySecrets(config.host.relayId)?.agentNet);
@@ -388,14 +399,17 @@ async function startHost(config: RelayConfig): Promise<void> {
   if (host && hostKey === key) return;
   await stopHost(false);
   assertOwner();
+  if (!relayAlive(life)) return;
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
     const result = await hostRunner.start(key, async (check, _signal, adopt) => {
-      relayHandover.admitStart();
+      if (!relayAlive(life)) throw new RelayOperationExpired();
+      const consumeHandover = relayHandover.admitStart();
       await prepareHostData(dataDir, config);
       assertOwner();
       check();
+      if (!relayAlive(life)) throw new RelayOperationExpired();
       const legacy = adopt(await startRelayServer({
         dataDir,
         host: useAgentNet ? '127.0.0.1' : config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
@@ -429,19 +443,24 @@ async function startHost(config: RelayConfig): Promise<void> {
       }
       assertOwner();
       check();
+      if (!relayAlive(life)) throw new RelayOperationExpired();
+      consumeHandover();
       return started;
     });
     if (result.status === 'failed' && result.error instanceof RelayHandoverError) {
       assertOwner();
+      awaitHostReturn();
       return;
     }
     if (result.status === 'failed') throw result.error;
     assertOwner();
     if (result.status === 'superseded' || result.status === 'held') return;
+    if (result.status === 'busy' && awaitHostReturn()) return;
     if (result.status !== 'running') {
       throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
     if (runnerEpoch !== hostRunnerEpoch || !runnerStillOwns(result.generation, result.server)) return;
+    stopWatchingReturn();
     host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
@@ -478,7 +497,10 @@ export async function handOverSelfHostedRelayHost(window: { owner: string }): Pr
   assertOwner();
   emitChanged();
   const proof = handover.proof();
-  if (result.status === 'released' && proof) return proof;
+  if (result.status === 'released' && proof) {
+    watchReturn(proof.handoverId);
+    return proof;
+  }
   if (result.status === 'unconfirmed' || handover.written()) {
     log.warn('relay host handover is unconfirmed; keeping the relay stopped');
     return { status: 'unconfirmed', handoverId: handover.handoverId };
@@ -493,9 +515,88 @@ export function selfHostedRelayHandoverStatus(): DesktopRelayHandoverStatus {
   return relayHandover.status();
 }
 
+function stopWatchingReturn(): void {
+  stopReturnWatch?.();
+  stopReturnWatch = null;
+  pendingReturn = null;
+}
+
+function rearmReturn(): void {
+  if (!relayAlive(relayLife) || !pendingReturn || stopReturnWatch || isAppSessionBoundaryPending()) return;
+  if (!hostHandoverOwner || hostHandoverOwner !== getActiveAppSession().dataOwnerId) return;
+  watchReturn(pendingReturn);
+}
+
+function relayLockFree(lockFile: string): boolean {
+  const lock = createSqliteExclusiveFileLock(lockFile);
+  try {
+    if (!lock.tryAcquire()) return false;
+    lock.release();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function awaitHostReturn(): boolean {
+  const ownerId = getActiveAppSession().dataOwnerId ?? null;
+  const handoverId = ownerId && !isAppSessionBoundaryPending() ? relayHandover.awaitingReturn() : null;
+  if (!ownerId || !handoverId) return false;
+  hostHandoverOwner = ownerId;
+  watchReturn(handoverId);
+  return true;
+}
+
+function watchReturn(handoverId: string): void {
+  stopWatchingReturn();
+  const lockFile = relayDataPath(RELAY_HOST_LOCK_FILE);
+  const owner = hostHandoverOwner;
+  const life = relayLife;
+  const resume = async () => {
+    if (!relayAlive(life)) return;
+    const epoch = ownerEpoch;
+    try {
+      await hostStarting;
+    } catch (error) {
+      if (!(error instanceof RelayOperationExpired)) {
+        if (stopReturnWatch !== stop || !relayAlive(life)) return;
+        if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
+          stopWatchingReturn();
+          return;
+        }
+        stopReturnWatch = null;
+        log.warn('relay start failed while Host returned the relay; waiting for the return again', { reason: (error as NodeJS.ErrnoException)?.code ?? 'START_FAILED' });
+        rearmReturn();
+        return;
+      }
+    }
+    if (stopReturnWatch !== stop || !relayAlive(life)) return;
+    if (epoch !== ownerEpoch || isAppSessionBoundaryPending()) {
+      stopReturnWatch = null;
+      rearmReturn();
+      return;
+    }
+    if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
+      stopWatchingReturn();
+      return;
+    }
+    if (!relayAlive(life)) return;
+    const result = await resumeSelfHostedRelayHost(handoverId);
+    if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
+  };
+  const stop = withoutDeviceOperation(() => watchRelayHandoverReturn(relayDataPath(RELAY_HANDOVER_FILE), handoverId, () => {
+    void resume().catch((error: unknown) => {
+      if (!(error instanceof RelayOperationExpired)) log.warn('relay returned by Host could not be resumed');
+    });
+  }, { lockFree: () => relayLockFree(lockFile) }));
+  stopReturnWatch = stop;
+  pendingReturn = handoverId;
+}
+
 export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
   const resumed = relayHandover.resume(handoverId);
   if (resumed !== 'resumed') return resumed;
+  stopWatchingReturn();
   hostRunnerEpoch += 1;
   hostHandoverOwner = null;
   hostRunner.resume();
@@ -504,7 +605,7 @@ export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'re
 }
 
 function ensureHost(): Promise<void> {
-  if (requireReady()) return Promise.resolve();
+  if (!relayAlive(relayLife) || requireReady()) return Promise.resolve();
   const config = readRelayConfig();
   if (!config.host.enabled) return Promise.resolve();
   if (!hostStarting) {
@@ -2090,18 +2191,22 @@ function relayOperations(): RelayOperations {
 const relayActions = createRelayActions(relayOperations());
 
 export function registerSelfHostedRelayIpc(): () => Promise<void> {
+  const life: RelayLife = { open: true };
+  if (relayLife) relayLife.open = false;
+  relayLife = life;
   installSelfHostedRelayRouting();
   installAgentNetRemoteSwitch();
-  onAgentNetRemoved(() => {
+  const stopRemovalWatch = onAgentNetRemoved(() => {
+    if (!relayAlive(life)) return;
     void turnOffAgentNetAfterRemoval().catch((error: unknown) => {
       if (!(error instanceof RelayOperationExpired)) log.warn('agent-net: could not turn off after removal', error);
     });
   });
-  onAgentNetIdentityRefusedChange(() => {
-    emitChanged();
+  const stopRefusalWatch = onAgentNetIdentityRefusedChange(() => {
+    if (relayAlive(life)) emitChanged();
   });
-  onAgentNetSharingVaultUnreadableChange(() => {
-    emitChanged();
+  const stopVaultWatch = onAgentNetSharingVaultUnreadableChange(() => {
+    if (relayAlive(life)) emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
     try {
@@ -2141,6 +2246,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
   const sync = () => {
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
+    if (!relayAlive(life)) return;
     const authenticated = authManager.getAuthState().isAuthenticated;
     const ownerId = getActiveAppSession().dataOwnerId;
     if (authenticated && !ownerId && retries++ < 30) {
@@ -2159,13 +2265,14 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
       const assertOwner = captureOwner();
       void stopping.then(() => {
         assertOwner();
-        return ensureHost();
-      }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
+        return relayAlive(life) ? ensureHost() : undefined;
+      }).then(() => { assertOwner(); if (relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
       return;
     }
     lastKey = key;
     ownerEpoch += 1;
     if (hostHandoverOwner !== null && hostHandoverOwner !== (getActiveAppSession().dataOwnerId ?? null)) {
+      stopWatchingReturn();
       hostHandoverOwner = null;
       hostRunner.resume();
     }
@@ -2182,12 +2289,13 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     stopping = stopHost(false);
     void stopping.then(() => {
       assertOwner();
-      return key && !deferred ? ensureHost() : undefined;
-    }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
+      return key && !deferred && relayAlive(life) ? ensureHost() : undefined;
+    }).then(() => { assertOwner(); if (!deferred && relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
   };
   sync();
-  authManager.onAuthStateChange(sync);
-  onAppSessionInvalidated(() => {
+  const stopAuthWatch = authManager.onAuthStateChange(sync);
+  const stopInvalidationWatch = onAppSessionInvalidated(() => {
+    if (!relayAlive(life)) return;
     ownerEpoch += 1;
     cancelJoin();
     stopPairing();
@@ -2195,5 +2303,38 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     deployJob = null;
     setTimeout(sync, 0);
   });
-  return () => stopHost(false);
+  const stopStableWatch = onAppSessionStable(() => {
+    if (!relayAlive(life)) return;
+    const assertOwner = captureOwner();
+    void stopping.then(() => {
+      assertOwner();
+      if (relayAlive(life)) rearmReturn();
+    }).catch(reportFailure);
+  });
+  return () => {
+    const current = relayAlive(life);
+    life.open = false;
+    if (relayLife === life) relayLife = null;
+    stopRemovalWatch();
+    stopRefusalWatch();
+    stopVaultWatch();
+    if (!current) {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = null;
+      stopAuthWatch();
+      stopInvalidationWatch();
+      stopStableWatch();
+      return Promise.resolve();
+    }
+    hostRunnerEpoch += 1;
+    hostStarting = null;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    stopAuthWatch();
+    stopInvalidationWatch();
+    stopStableWatch();
+    stopWatchingReturn();
+    hostHandoverOwner = null;
+    return stopHost(false);
+  };
 }
