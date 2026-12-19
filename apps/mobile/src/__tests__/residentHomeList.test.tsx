@@ -259,6 +259,54 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
+it.each([
+  { saved: null, restoredWidth: 400, lateNativeEvent: 'cancel' },
+  { saved: 420, restoredWidth: 420, lateNativeEvent: 'end' },
+])('restores the Android tablet sidebar width after a split interrupts a drag ($lateNativeEvent)', ({
+  saved, restoredWidth, lateNativeEvent,
+}) => {
+  state.platform = 'android';
+  state.segments = ['sessions', '[sessionId]'];
+  state.width = 840;
+  let layout: ReturnType<typeof useSessionPaneLayout>;
+  let preference: ReturnType<typeof useSessionSidebarWidthPreference>;
+  function Probe() {
+    layout = useSessionPaneLayout();
+    preference = useSessionSidebarWidthPreference();
+    return null;
+  }
+  const root = createRoot(document.createElement('div'));
+  roots.push(root);
+  const render = () => act(() => root.render(<ResidentHomeListProvider><Probe /></ResidentHomeListProvider>));
+  render();
+  if (saved !== null) act(() => preference!.setWidth(saved));
+  expect(layout!.sidebarWidth).toBe(360);
+  const interrupted = state.pan.handlers;
+  act(() => interrupted.onStart());
+  act(() => interrupted.onUpdate({ translationX: -36 }));
+  expect(layout!.sidebarWidth).toBe(324);
+
+  state.width = 680;
+  render();
+  expect(layout!.persistent).toBe(false);
+  expect(state.pan.config.enabled).toBe(false);
+  if (lateNativeEvent === 'cancel') act(() => interrupted.onFinalize({}, false));
+
+  state.width = 1000;
+  render();
+  if (lateNativeEvent === 'end') act(() => interrupted.onEnd({ translationX: -42 }));
+  expect(preference!.width).toBe(saved);
+  expect(layout!.sidebarWidth).toBe(restoredWidth);
+
+  const current = state.pan.handlers;
+  act(() => current.onStart());
+  act(() => current.onEnd({ translationX: 340 - restoredWidth }));
+  state.width = 680;
+  render();
+  state.width = 1000;
+  render();
+  expect(layout!.sidebarWidth).toBe(340);
+});
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
