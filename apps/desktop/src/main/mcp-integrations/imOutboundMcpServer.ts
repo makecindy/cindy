@@ -1,5 +1,5 @@
 import { DISCORD_CREATE_MESSAGE_MAX_BYTES, MAX_DINGTALK_FILE_BYTES, WECOM_MAX_MEDIA_BYTES } from '@cindy/im/outboundLimits';
-import { ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
+import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, DISCORD_STANDARD_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -140,7 +140,8 @@ export function officialAttachmentLimit(
 export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false, attachmentMaxBytes?: number): ImOutboundChannelFormatting {
   const formatting = IM_CHANNEL_FORMATTING[channel];
   if (channel === 'telegram' || channel === 'feishu' || channel === 'discord') {
-    return { ...formatting, max_file_mb: Math.ceil(officialAttachmentLimit(channel, supportsUpload, attachmentMaxBytes) / 1024 ** 2) };
+    const limit = officialAttachmentLimit(channel, supportsUpload, attachmentMaxBytes);
+    return { ...formatting, max_file_mb: limit === TELEGRAM_LOCAL_LIMIT ? limit / 1_000_000 : Math.ceil(limit / 1024 ** 2) };
   }
   if (channel === 'wechat' || (!supportsUpload && channel === 'wecom')) {
     return { ...formatting, max_file_mb: 20 };
@@ -955,7 +956,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         assertCurrent();
 
         const maxBytes = deps.adapter.maxFileBytes?.(target) ?? maxFileBytesFor(target);
-        const displayLimit = maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : maxBytes === null ? null : (maxBytes / (1024 * 1024)) + ' MiB';
+        const displayLimit = maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : maxBytes === null ? null : (maxBytes / (1024 * 1024)) + ' MiB';
         const maxBytesBig = BigInt(maxBytes ?? Number.MAX_SAFE_INTEGER);
         const sizeError = target.channel === 'discord'
           ? 'Send a non-empty file below the destination limit. The whole Discord request must fit within 25 MiB.'
@@ -1011,7 +1012,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
               sizeError,
             );
           }
-          const canStream = (target.channel === 'slack' && target.transport === 'official') ||
+          const canStream = ((target.channel === 'slack' || target.channel === 'telegram') && target.transport === 'official') ||
             (target.channel === 'wechat' && target.transport === 'personal');
           if (canStream && opened.size > BigInt(INLINE_FILE_BYTES)) {
             const stream = await outboundFileStream(handle, Number(opened.size), assertCurrent);
