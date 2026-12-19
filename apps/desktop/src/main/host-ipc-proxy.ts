@@ -1214,10 +1214,7 @@ export function registerHostIpcProxies(input: {
       input.ipcMain.removeHandler(alias.channel);
       rawHandle(alias.channel, async (event, ...args) => {
         admit(event);
-        const mapped = alias.map(args);
-        if (!alias.forward) return handle(event, ...mapped);
-        const current = currentDocument(event.sender);
-        return alias.forward(event.sender, mapped, { id: current.id, signal: current.abort.signal }, () => handle(event, ...mapped));
+        return handle(event, ...alias.map(args));
       });
       registered.push(alias.channel);
     }
@@ -1229,5 +1226,4 @@ export interface HostIpcChannelAlias {
   readonly channel: string;
   readonly entry: string;
   readonly map: (args: readonly unknown[]) => unknown[];
-  readonly forward?: (sender: IpcMainInvokeEvent['sender'], args: readonly unknown[], document: { readonly id: string; readonly signal: AbortSignal }, dispatch: () => Promise<unknown>) => Promise<unknown>;
 }

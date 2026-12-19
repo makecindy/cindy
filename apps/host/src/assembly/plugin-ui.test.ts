@@ -11,14 +11,14 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chromium } from 'playwright-core';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiReplay, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
-import { createHostWindowRoles } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
+import { createHostWindowRoles, nativeWindowPublicKeySpki } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -29,7 +29,7 @@ import { MCP_APPS_INVOKE } from '../../../desktop/src/shared/mcpApps.js';
 import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../../../desktop/src/shared/officialModelPaging.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
+import { createHostWindowKeyBinding, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -179,37 +179,64 @@ async function createFixture(context: TestContext) {
   }
   await attachPage();
 
-  const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
-  const lease = { assertCurrent() { if (state.held) throw new Error('held'); } };
-  const services = {
-    plugins: runtime,
-    targetedConfirmations: confirmations,
-    captureDocument: (request: never) => state.held ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
-  };
-  const sources = { subscribePluginUi: createPluginUiSubscriber(services as never) };
-  const instanceId = 'plugin-ui-fixture';
-  const ipcRoute = createHostIpcRoute({
-    entries, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    bindings: pluginUiFamily.bind(createHostAssemblyContext(sources as never)),
-  });
   const token = randomUUID();
-  const server = createHostServer({
-    token, instanceId, ipcRoute, events: eventHub, isOwnerReady: () => true,
-    nativeWindowPublicKey: await pairedKey(instanceId), readSessionOwnerStamp: getActiveDataOwnerPushStamp,
-    connectController(caller: string, send: (event: unknown) => boolean) {
-      const disconnect = confirmations.connect(caller, send as never);
-      const register = disconnect.registerDocument;
-      return Object.assign(disconnect, {
-        registerDocument: (doc: string, deliver: (event: unknown) => boolean) => {
-          const stamp = getActiveDataOwnerPushStamp();
-          return stamp.dataOwnerId ? register(doc, stamp, deliver as never) : null;
-        },
-      });
-    },
-  } as never);
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); return new Promise<void>(resolve => server.close(() => resolve())); });
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const hostCalls = { subscribe: 0, hold: undefined as Promise<void> | undefined };
+  let instanceId = 'plugin-ui-fixture';
+  let server!: ReturnType<typeof createHostServer>;
+  let port = 0;
+  async function boot(nextInstance: string, keyMode: 'paired' | 'header') {
+    instanceId = nextInstance;
+    const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
+    const lease = { assertCurrent() { if (state.held) throw new Error('held'); } };
+    const services = {
+      plugins: runtime,
+      targetedConfirmations: confirmations,
+      captureDocument: (request: never) => state.held ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
+    };
+    const subscribe = createPluginUiSubscriber(services as never);
+    const sources = {
+      subscribePluginUi(args: readonly unknown[], request: never) {
+        hostCalls.subscribe += 1;
+        const gate = hostCalls.hold;
+        hostCalls.hold = undefined;
+        return gate ? gate.then(() => subscribe(args, request)) : subscribe(args, request);
+      },
+    };
+    const ipcRoute = createHostIpcRoute({
+      entries, instanceId: nextInstance, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+      bindings: pluginUiFamily.bind(createHostAssemblyContext(sources as never)),
+    });
+    const keys = createHostWindowKeyBinding(keyMode === 'paired' ? await pairedKey(nextInstance) : undefined);
+    const current = server = createHostServer({
+      token, instanceId: nextInstance, ipcRoute, events: eventHub, isOwnerReady: () => true,
+      probe: async () => ({ pid: process.pid, runtime: { state: 'ready' } }),
+      nativeWindowPublicKey: keys.read, bindNativeWindowKey: keys.bind, readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+      connectController(caller: string, send: (event: unknown) => boolean) {
+        const disconnect = confirmations.connect(caller, send as never);
+        const register = disconnect.registerDocument;
+        return Object.assign(disconnect, {
+          registerDocument: (doc: string, deliver: (event: unknown) => boolean) => {
+            const stamp = getActiveDataOwnerPushStamp();
+            return stamp.dataOwnerId ? register(doc, stamp, deliver as never) : null;
+          },
+        });
+      },
+    } as never);
+    await new Promise<void>(resolve => current.listen(port, '127.0.0.1', resolve));
+    port = (current.address() as AddressInfo).port;
+    t.after(() => stopServer(current));
+  }
+  function stopServer(target: ReturnType<typeof createHostServer>) {
+    if (!target.listening) return;
+    target.closeAllConnections();
+    return new Promise<void>(resolve => target.close(() => resolve()));
+  }
+  async function restartHost(keyMode: 'paired' | 'header') {
+    await stopServer(server);
+    await boot(`plugin-ui-restarted-${randomUUID()}`, keyMode);
+  }
+  await boot(instanceId, 'paired');
+  const baseUrl = `http://127.0.0.1:${port}`;
 
   async function openWindow(role: 'main' | 'secondary', options: { pluginUi?: boolean; unproven?: boolean } = {}) {
     const owner = getActiveDataOwnerPushStamp();
@@ -282,7 +309,7 @@ async function createFixture(context: TestContext) {
     };
   }
 
-  async function openDesktop() {
+  async function openDesktop(options: { pinned?: boolean } = {}) {
     type Sender = EventEmitter & { mainFrame: unknown; isDestroyed(): boolean };
     const windows = (['main', 'secondary'] as const).map(role => {
       const frame = { parent: null, isDestroyed: () => false, send() {}, url: `file:///index.html${role === 'secondary' ? '?secondaryWindow=1' : ''}` };
@@ -295,7 +322,7 @@ async function createFixture(context: TestContext) {
       shell: (address: string) => address === 'file:///index.html',
     } as never);
     const readOwner = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
-    const state = { stream: undefined as (ModelPageConnection & { frames: Array<Record<string, unknown>>; stop(): void }) | undefined, holdReplay: undefined as Promise<void> | undefined };
+    const state = { stream: undefined as (ModelPageConnection & { frames: Array<Record<string, unknown>>; stop(): void }) | undefined };
     async function connect() {
       const abort = new AbortController();
       const owner = getActiveDataOwnerPushStamp();
@@ -306,7 +333,8 @@ async function createFixture(context: TestContext) {
         confirmations: true, pluginUi: true,
         wallpaperProgress: { owner: getActiveDataOwnerPushStamp, connection: () => next, onReady: port => roles.ready(port) },
         open: (query, signal) => fetch(`${baseUrl}/events${query}`, { signal, headers: {
-          authorization: `Bearer ${token}`, 'x-cindy-host-instance': instanceId, [MODEL_CONNECTION_HEADER]: next.id,
+          authorization: `Bearer ${token}`, 'x-cindy-host-instance': next.instance, [MODEL_CONNECTION_HEADER]: next.id,
+          [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki,
           'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
         } }),
         onError: ready.reject,
@@ -323,18 +351,18 @@ async function createFixture(context: TestContext) {
     }
     async function switchStream(options: { keepOld?: boolean } = {}) {
       const old = state.stream;
+      proxy.invalidate();
       const next = await connect();
       state.stream = next;
       if (!options.keepOld) old?.stop();
-      replay.reconnected();
       return { old, next };
     }
     const proxy = createHostIpcProxy({
-      baseUrl, token, instanceId, windows: roles, readOwner, applyAuthState() {},
+      baseUrl, token, ...(options.pinned === false ? {} : { instanceId }), windows: roles, readOwner, applyAuthState() {},
       modelConnection: () => state.stream,
     });
     let track!: (sender: never) => { id: string; signal: AbortSignal };
-    const received = windows.map(() => [] as Array<{ via: 'push' | 'replay'; epoch: string; updates: Frame['updates'] }>);
+    const received = windows.map(() => [] as Frame[]);
     const indexOf = (sender: unknown) => windows.findIndex(w => w.sender === sender);
     const relay = createHostPluginUiWindowRelay<(typeof windows)[number]['win']>({
       readStream: () => state.stream, readOwner: getActiveDataOwnerPushStamp,
@@ -343,34 +371,16 @@ async function createFixture(context: TestContext) {
       isWindowDestroyed: () => false,
       sendToWindow: (win, channel, payload) => {
         assert.equal(channel, 'plugin-ui:state');
-        received[indexOf(win.webContents)]!.push({ via: 'push', ...(payload as Frame) });
+        received[indexOf(win.webContents)]!.push(payload as Frame);
       },
     });
     const entry = entries[0]!;
-    const replayed: string[] = [];
-    const refused: string[] = [];
-    const replay = createHostPluginUiReplay<object>({
-      readOwner: getActiveDataOwnerPushStamp,
-      currentDocument: sender => track(sender as never),
-      async invoke(args, document) {
-        replayed.push((args[0] as { epoch: string }).epoch);
-        const hold = state.holdReplay;
-        state.holdReplay = undefined;
-        const result = await proxy.invoke(entry, args, document).catch((error: unknown) => {
-          refused.push(String((error as { message?: unknown })?.message));
-          throw error;
-        });
-        await hold;
-        return result;
-      },
-      send: (sender, payload) => { received[indexOf(sender)]!.push({ via: 'replay', ...(payload as Frame) }); },
-    });
     type Registration = Parameters<typeof registerHostIpcProxies>[0];
     type Listener = Parameters<Registration['ipcMain']['handle']>[1];
     const handlers = new Map<string, Listener>();
     const trusted = new Set<unknown>(windows.map(w => w.sender));
     registerHostIpcProxies({
-      entries: [entry], proxy, aliases: [{ ...HOST_PLUGIN_UI_ALIAS, forward: replay.forward }],
+      entries: [entry], proxy, aliases: [HOST_PLUGIN_UI_ALIAS],
       ipcMain: { removeHandler: name => { handlers.delete(name); }, handle: (name, fn) => { handlers.set(name, fn); } },
       admit: {
         'trusted-app-renderer': event => { if (!trusted.has(event.sender)) throw new Error('[PERMISSION_DENIED] untrusted renderer'); },
@@ -383,7 +393,7 @@ async function createFixture(context: TestContext) {
     const renderer = async (index: number, epoch: string, interests: unknown[], sender: unknown = windows[index]!.sender): Promise<unknown> =>
       handlers.get(MCP_APPS_INVOKE)!({ sender, senderFrame: windows[index]!.frame } as never, null, { op: 'native-interest', epoch, entries: interests });
     return {
-      windows, state, received, replayed, refused, renderer, switchStream, relay,
+      windows, state, received, renderer, switchStream, relay,
       document: (index: number) => track(windows[index]!.sender as never),
       navigate(index: number) {
         windows[index]!.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
@@ -403,7 +413,7 @@ async function createFixture(context: TestContext) {
   return {
     id, manager, runtime, state, delivered, archive, attachPage,
     get bridge() { return bridge!; },
-    openWindow, openDesktop, settle, until,
+    openWindow, openDesktop, restartHost, settle, until, hostCalls,
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
@@ -588,67 +598,68 @@ test('a window stream that did not negotiate plugin UI frames cannot subscribe',
   assert.equal(f.delivered.some(message => (message as { type?: string })?.type === 'ui-consumers'), false);
 });
 
-test('through the real Desktop proxy refused requests are never replayed and a superseded stream never reaches the window', async t => {
+test('through the real Desktop proxy a stream switch sends nothing implicitly and old frames or replies never reach a window', async t => {
   const f = await createFixture(t);
   const d = await f.openDesktop();
   const statusA = { instanceId: f.id, id: 'status', sessionId: 'sess-a' };
   const statusB = { instanceId: f.id, id: 'status', sessionId: 'sess-b' };
-  const pushes = () => d.received[0]!.filter(item => item.via === 'push');
-  const replays = () => d.received[0]!.filter(item => item.via === 'replay');
+  const window = d.received[0]!;
 
   assert.deepEqual(await d.renderer(0, '2', [statusA]), { updates: [] });
   await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the proxied interest reached the page');
   await assert.rejects(d.renderer(0, '1', [statusB]), /MCP_APP_STALE_INTEREST|PRECONDITION_FAILED/);
   await assert.rejects(d.renderer(0, 'x', [statusB]), /MCP_APP_INVALID_REQUEST|INVALID_PARAMS/);
+  const calls = f.hostCalls.subscribe;
   await assert.rejects(d.renderer(0, '9', [statusB], { forged: true }), /PERMISSION_DENIED/);
+  assert.equal(f.hostCalls.subscribe, calls, 'an untrusted sender never reached the Host');
   await f.settle();
-  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false, 'refused requests never reached the page');
+  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false);
   await f.bridge.api.ui.updateContribution('status', () => ({ title: 'first stream' }), { sessionId: 'sess-a' });
-  await f.until(() => pushes().length === 1, 'the first stream delivered');
-  assert.equal(pushes()[0]!.epoch, '2');
+  await f.until(() => window.length === 1, 'the first stream delivered');
+  assert.equal(window[0]!.epoch, '2');
 
   const first = await d.switchStream({ keepOld: true });
-  await f.until(() => d.refused.length === 1, 'the reconnect replay was answered');
-  assert.deepEqual(d.replayed, ['2'], 'only the accepted interest was replayed; stale, malformed and forged ones never were');
-  assert.match(d.refused[0]!, /PERMISSION_DENIED|window lifetime/, 'the Host keeps a window document bound to the stream that opened it');
-  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'moving the document released the old-stream subscription');
+  await f.settle();
+  assert.equal(f.hostCalls.subscribe, calls, 'the reconnect sent no implicit subscription');
   await f.bridge.api.ui.updateContribution('status', () => ({ title: 'old stream only' }), { sessionId: 'sess-a' });
+  await f.until(() => first.old!.frames.length === 2, 'the still-open old stream received its frame');
   await f.settle();
-  assert.equal(first.old!.frames.length, 1, 'the superseded stream registration no longer receives frames');
+  assert.equal(window.length, 1, 'the superseded stream frame never reached the window');
   assert.equal(first.next.frames.length, 0);
-  assert.equal(d.relay(first.old!.frames[0] as never), false, 'a frame from the superseded stream is dropped before any window');
-  assert.equal(pushes().length, 1);
-  assert.equal(replays().length, 0);
   first.old!.stop();
-
-  const gate = Promise.withResolvers<void>();
-  d.state.holdReplay = gate.promise;
-  await d.switchStream();
-  await d.switchStream();
-  await f.until(() => d.refused.length === 3, 'both later reconnect replays were answered');
-  gate.resolve();
-  await f.settle();
-  assert.deepEqual(d.replayed, ['2', '2', '2']);
-  assert.equal(replays().length, 0, 'no late or refused replay reached the window');
-  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), false, 'the retired document was not revived');
+  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the ended stream retired its subscription');
+  await assert.rejects(d.renderer(0, '3', [statusA]), /PERMISSION_DENIED|window lifetime/,
+    'the Host keeps the document bound to the stream that opened it');
 
   d.navigate(0);
-  assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] }, 'state nobody observed is not retained for a new document');
-  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the reloaded document subscribed on the current stream');
+  assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] }, 'the new document subscribes explicitly on the current stream');
   await f.bridge.api.ui.updateContribution('status', () => ({ title: 'current stream' }), { sessionId: 'sess-a' });
-  await f.until(() => pushes().length === 2, 'the current stream delivered to the reloaded document');
-  assert.deepEqual(pushes()[1]!.updates.map(u => u.state), [{ title: 'current stream' }]);
-  assert.equal(d.state.stream!.frames.length, 1);
+  await f.until(() => window.length === 2, 'the current stream delivered to the new document');
+  assert.deepEqual(window[1]!.updates.map(u => u.state), [{ title: 'current stream' }]);
 
+  const gate = Promise.withResolvers<void>();
+  f.hostCalls.hold = gate.promise;
+  const inFlight = d.renderer(0, '2', [statusA, statusB]);
+  await f.until(() => f.hostCalls.hold === undefined, 'the request reached the Host');
+  await d.switchStream();
+  gate.resolve();
+  await assert.rejects(inFlight, /CONNECTION_CANCELLED|PERMISSION_DENIED|MCP_APP_VIEW_UNAVAILABLE|OWNER_CHANGED/);
+  await f.settle();
+  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false, 'the late reply of the old stream changed nothing');
+  assert.equal(window.length, 2, 'the late reply never reached the window');
+
+  d.navigate(0);
+  assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] });
   assert.deepEqual(await d.renderer(0, '2', []), { updates: [] });
   await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'unsubscribe reached the page');
+  const before = f.hostCalls.subscribe;
   await d.switchStream();
-  await f.until(() => d.refused.length === 4, 'the unsubscribe record was replayed');
-  assert.equal(d.replayed.at(-1), '2');
+  await f.settle();
+  assert.equal(f.hostCalls.subscribe, before);
   assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), false, 'a legitimate unsubscribe stays in force');
 });
 
-test('through the real Desktop proxy a reconnect never revives a subscription after navigation or an account switch', async t => {
+test('through the real Desktop proxy two windows resubscribe only with new documents and an account switch leaves nothing behind', async t => {
   const f = await createFixture(t);
   const d = await f.openDesktop();
   const statusA = { instanceId: f.id, id: 'status', sessionId: 'sess-a' };
@@ -663,20 +674,76 @@ test('through the real Desktop proxy a reconnect never revives a subscription af
   await f.until(() => d.received[1]!.length === 2, 'a different target reached only window B');
   assert.equal(d.received[0]!.length, 1);
 
-  const before = d.document(0).id;
+  const calls = f.hostCalls.subscribe;
+  await d.switchStream();
+  await f.until(() => !f.bridge.api.ui.hasConsumers('header', { sessionId: null }), 'the ended stream retired both subscriptions');
+  assert.equal(f.hostCalls.subscribe, calls, 'no window was resubscribed implicitly');
   d.navigate(0);
-  assert.notEqual(d.document(0).id, before);
-  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'navigation retired window A');
-  await d.switchStream();
-  await f.until(() => d.refused.length === 1, 'only window B was replayed');
-  assert.deepEqual(d.replayed, ['1']);
-  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), false, 'the navigated window was not revived');
-  assert.ok(d.received.every(list => list.every(item => item.via === 'push')));
-
-  commitVolatileAppSession('cloud', 'plugin-ui-owner', true);
-  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), 'the account switch retired window B');
-  await d.switchStream();
-  assert.deepEqual(d.replayed, ['1'], 'no interest from the previous account generation was replayed');
+  d.navigate(1);
+  await d.renderer(0, '1', [statusA, shared]);
+  await d.renderer(1, '1', [statusB]);
+  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), 'both new documents subscribed');
+  await f.bridge.api.ui.updateContribution('header', () => ({ title: 'shared again' }), { sessionId: null });
+  await f.until(() => d.received[0]!.length === 2, 'window A received the shared target');
   await f.settle();
-  assert.equal(f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-b' }), false);
+  assert.equal(d.received[1]!.length, 2, 'window B no longer asked for the shared target');
+
+  const beforeSwitch = d.received.map(list => list.length);
+  commitVolatileAppSession('cloud', 'plugin-ui-owner', true);
+  await assert.rejects(f.bridge.api.ui.updateContribution('status', () => ({ title: 'stale owner' }), { sessionId: 'sess-b' }),
+    /PLUGIN_PAGE_UNAVAILABLE/, 'the page of the previous account generation cannot publish');
+  await f.settle();
+  assert.deepEqual(d.received.map(list => list.length), beforeSwitch, 'no window received anything after the account switch');
+  const switched = f.hostCalls.subscribe;
+  await d.switchStream();
+  await f.settle();
+  assert.equal(f.hostCalls.subscribe, switched, 'nothing from the previous account generation was sent again');
+  d.navigate(1);
+  await assert.rejects(d.renderer(1, '1', [statusB]), /MCP_APP_VIEW_UNAVAILABLE|PRECONDITION_FAILED/,
+    'the runtime of the previous account generation serves no new subscription');
+  assert.deepEqual(d.received.map(list => list.length), beforeSwitch);
+});
+
+test('after a Host restart nothing is replayed and an explicit subscription works once the proxy has reattached', async t => {
+  const f = await createFixture(t);
+  const d = await f.openDesktop({ pinned: false });
+  const statusA = { instanceId: f.id, id: 'status', sessionId: 'sess-a' };
+  assert.deepEqual(await d.renderer(0, '2', [statusA]), { updates: [] });
+  await f.bridge.api.ui.updateContribution('status', () => ({ title: 'before restart' }), { sessionId: 'sess-a' });
+  await f.until(() => d.received[0]!.length === 1, 'the first instance delivered');
+  const old = d.state.stream!;
+
+  await f.restartHost('header');
+  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the stopped instance released its subscription');
+  const calls = f.hostCalls.subscribe;
+  await d.switchStream();
+  await f.settle();
+  assert.equal(f.hostCalls.subscribe, calls, 'the reattach sent no implicit subscription');
+  assert.equal(d.relay(old.frames[0] as never), false, 'a frame from the stopped instance is dropped');
+  assert.deepEqual(d.received[0]!.length, 1);
+  await assert.rejects(d.renderer(0, '3', [statusA]), /CONNECTION_FAILED/, 'the first call after a restart only reattaches the proxy');
+  const resumed = await d.renderer(0, '3', [statusA]) as { updates: unknown[] };
+  assert.ok(Array.isArray(resumed.updates));
+  await f.until(() => f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the explicit subscription reached the new instance');
+  await f.bridge.api.ui.updateContribution('status', () => ({ title: 'after restart' }), { sessionId: 'sess-a' });
+  await f.until(() => d.received[0]!.length === 2, 'the new instance delivered');
+  assert.deepEqual(d.received[0]!.at(-1)!.updates.map(u => u.state), [{ title: 'after restart' }]);
+  assert.ok(d.received[0]![1]!.updates[0]!.revision > d.received[0]![0]!.updates[0]!.revision);
+  assert.notEqual(d.state.stream!.instance, old.instance);
+});
+
+test('after a Host restart a pinned Desktop proxy sends nothing implicitly and refuses the new instance', async t => {
+  const f = await createFixture(t);
+  const d = await f.openDesktop();
+  const statusA = { instanceId: f.id, id: 'status', sessionId: 'sess-a' };
+  assert.deepEqual(await d.renderer(0, '1', [statusA]), { updates: [] });
+  await f.restartHost('paired');
+  await f.until(() => !f.bridge.api.ui.hasConsumers('status', { sessionId: 'sess-a' }), 'the stopped instance released its subscription');
+  const calls = f.hostCalls.subscribe;
+  await d.switchStream();
+  await f.settle();
+  assert.equal(f.hostCalls.subscribe, calls);
+  await assert.rejects(d.renderer(0, '2', [statusA]), /CONNECTION_FAILED|CONNECTION_CANCELLED/);
+  assert.equal(f.hostCalls.subscribe, calls, 'the pinned proxy never reached the new instance');
+  assert.deepEqual(d.received[0], []);
 });

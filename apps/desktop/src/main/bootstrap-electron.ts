@@ -577,7 +577,7 @@ import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsServi
 import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
-import { HOST_PLUGIN_UI_ALIAS, PLUGIN_UI_NATIVE_INTEREST, PLUGIN_UI_STATE_CHANNEL, createHostPluginUiReplay, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
+import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -2121,19 +2121,9 @@ function installHostClientMode(): boolean {
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   attachConsentWriter();
-  const pluginUiReplay = createHostPluginUiReplay<Electron.WebContents>({
-    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
-      ? null : projectWindowOwnerStamp()),
-    currentDocument: sender => sender.isDestroyed() ? undefined : capturePickerDocument?.(sender),
-    invoke: (args, document) => {
-      const entry = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST);
-      return entry ? ipcProxy.invoke(entry, args, document) : Promise.reject(new Error('MCP_APP_UNSUPPORTED'));
-    },
-    send: (sender, payload) => { if (!sender.isDestroyed()) sender.send(PLUGIN_UI_STATE_CHANNEL, payload); },
-  });
   const routed = registerHostIpcProxies({
     ipcMain,
-    aliases: [{ ...HOST_PLUGIN_UI_ALIAS, forward: pluginUiReplay.forward }],
+    aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -2642,7 +2632,6 @@ function installHostClientMode(): boolean {
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
-      if (stream) pluginUiReplay.reconnected();
     },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
