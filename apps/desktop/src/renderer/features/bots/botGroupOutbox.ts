@@ -142,9 +142,34 @@ const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
 let coordinatorInstance: string | undefined;
 let coordinatorRevision = 0;
+let hasFullCoordinatorSnapshot = false;
 let hostOwnsOutbox = false;
 const retiredInstances = new Set<string>();
 const enqueuing = new Set<string>();
+type TimelineViewerPagination = {
+  readToken: number;
+  hasMoreBefore: boolean;
+  beforeSequence: number;
+};
+const timelineViewers = new Map<string, Set<symbol>>();
+const viewerPagination = new Map<string, TimelineViewerPagination>();
+const locallyRetained = new Set<string>();
+
+function hasHistoricalSentReceipt(group: GroupOutbox, readToken: number): boolean {
+  return group.entries.some(entry => entry.status === 'sent' && (entry.receiptTick ?? 0) < readToken);
+}
+
+function hasPendingReceiptReconciliation(): boolean {
+  for (const [groupId, group] of groups) {
+    if (timelineViewers.has(groupId)) {
+      const paging = viewerPagination.get(groupId);
+      if (paging?.hasMoreBefore && hasHistoricalSentReceipt(group, paging.readToken)) return true;
+    } else if (group.entries.some(entry => entry.status === 'sent')) {
+      return true;
+    }
+  }
+  return false;
+}
 const editOperations = new Map<string, { revision: number; operationId: string }>();
 type OutboxAuthControl = {
   pause: (capturedEpoch: number) => 'paused' | 'recovered' | 'inactive';
@@ -174,25 +199,55 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
   if (coordinatorInstance && coordinatorInstance !== result.instanceId) {
     retiredInstances.add(coordinatorInstance);
     coordinatorRevision = 0;
+    hasFullCoordinatorSnapshot = false;
   }
   coordinatorInstance = result.instanceId;
   if (result.revision < coordinatorRevision || result.unchanged) return;
   coordinatorRevision = result.revision;
   hostOwnsOutbox = result.legacyNeedsExplicitSubmit === true;
   const received = new Set(result.entries.map(row => entryKey(row.input.groupId, row.input.clientId)));
-  if (full) for (const group of groups.values()) {
-    group.entries = group.entries.filter(row => received.has(entryKey(row.input.groupId, row.input.clientId))
-      || enqueuing.has(entryKey(row.input.groupId, row.input.clientId)));
+  if (full) for (const [groupId, group] of groups) {
+    const viewing = timelineViewers.has(groupId);
+    group.entries = group.entries.filter(row => {
+      const key = entryKey(row.input.groupId, row.input.clientId);
+      if (received.has(key) || enqueuing.has(key)) {
+        locallyRetained.delete(key);
+        return true;
+      }
+      if (viewing && row.status === 'sent' && row.messageId) {
+        locallyRetained.add(key);
+        return true;
+      }
+      locallyRetained.delete(key);
+      return false;
+    });
   }
   for (const value of result.entries) {
     const raw = value as unknown as BotGroupOutboxEntry;
-    const row = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
+    const group = groupOf(raw.input.groupId);
+    const existing = group.entries.find(entry => entry.input.clientId === raw.input.clientId);
+    const receiptTick = raw.status !== 'sent'
+      ? undefined
+      : existing?.receiptTick !== undefined
+        ? existing.receiptTick
+        : existing?.status === 'sent'
+          ? undefined
+          : existing || hasFullCoordinatorSnapshot
+            ? ++tick
+            : undefined;
+    const baseRow = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
       ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
       : raw;
-    const group = groupOf(row.input.groupId);
+    const row = receiptTick !== undefined
+      ? { ...baseRow, receiptTick }
+      : baseRow.receiptTick !== undefined
+        ? { ...baseRow, receiptTick: undefined }
+        : baseRow;
+    locallyRetained.delete(entryKey(row.input.groupId, row.input.clientId));
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId), row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
   }
+  if (full) hasFullCoordinatorSnapshot = true;
   emit();
 }
 
@@ -315,21 +370,56 @@ export function startBotGroupOutbox(): () => void {
           tick();
         }
       });
+    } else if (hasPendingReceiptReconciliation()) {
+      reconcileRetryPending = true;
     }
   };
   const reconcileReceipts = async () => {
     for (const [groupId, group] of groups) {
       if (!current() || authPaused) return;
+      const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
+        ? { conversationKind: 'direct' as const } : undefined;
+      if (timelineViewers.has(groupId)) {
+        const paging = viewerPagination.get(groupId);
+        if (!paging || !paging.hasMoreBefore || !hasHistoricalSentReceipt(group, paging.readToken)) continue;
+        const requestAuthEpoch = authRecoveryEpoch;
+        let before = paging.beforeSequence;
+        let hasMore: boolean = paging.hasMoreBefore;
+        while (hasMore && Number.isFinite(before) && hasHistoricalSentReceipt(group, paging.readToken)) {
+          if (!current() || authPaused) return;
+          const result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
+          if (!current()) return;
+          if (!result.ok) {
+            if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') {
+              discardBotGroupOutbox(groupId);
+            } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
+              if (pauseForAuth(requestAuthEpoch) === 'recovered') reconcileRetryPending = true;
+              return;
+            }
+            break;
+          }
+          noteBotGroupTimeline(groupId, result.group.messages, 0);
+          const oldest = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
+          hasMore = result.group.hasMoreBefore && Number.isFinite(oldest) && oldest < before;
+          before = oldest;
+          if (viewerPagination.get(groupId) === paging) {
+            paging.hasMoreBefore = hasMore;
+            if (Number.isFinite(oldest)) paging.beforeSequence = oldest;
+          }
+          if (!timelineViewers.has(groupId)) break;
+        }
+        continue;
+      }
       if (group.entries.some(entry => entry.status === 'sent')) {
         const token = beginBotGroupTimelineRead();
         const requestAuthEpoch = authRecoveryEpoch;
-        const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
-          ? { conversationKind: 'direct' as const } : undefined;
         let result = options ? await botGroupApi()!.getBotGroup(groupId, options) : await botGroupApi()!.getBotGroup(groupId);
         if (!current()) return;
         if (result.ok) {
+          if (timelineViewers.has(groupId)) continue;
           noteBotGroupTimeline(groupId, result.group.messages, token);
           while (result.ok && result.group.hasMoreBefore && group.entries.some(entry => entry.status === 'sent')) {
+            if (timelineViewers.has(groupId)) break;
             const before = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
             if (!Number.isFinite(before)) break;
             result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
@@ -341,6 +431,7 @@ export function startBotGroupOutbox(): () => void {
               }
               break;
             }
+            if (timelineViewers.has(groupId)) break;
             noteBotGroupTimeline(groupId, result.group.messages, token);
             const oldest = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
             if (oldest >= before) break;
@@ -409,8 +500,11 @@ function ensureOwner(): void {
   groups.clear();
   preparing.clear();
   editOperations.clear();
+  viewerPagination.clear();
+  locallyRetained.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hasFullCoordinatorSnapshot = false;
   hostOwnsOutbox = false;
   retiredInstances.clear();
   protectHeldMedia();
@@ -785,7 +879,12 @@ export function beginBotGroupTimelineRead(): number {
   return ++tick;
 }
 
-export function noteBotGroupTimeline(groupId: string, messages: readonly BotGroupMessageView[], readToken: number): void {
+export function noteBotGroupTimeline(
+  groupId: string,
+  messages: readonly BotGroupMessageView[],
+  readToken: number,
+  pagination?: { hasMoreBefore?: boolean; beforeSequence?: number },
+): void {
   const group = groupOf(groupId);
   group.latestSequence = messages.reduce((latest, message) => Math.max(latest, message.sequence), group.latestSequence);
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -814,11 +913,32 @@ export function noteBotGroupTimeline(groupId: string, messages: readonly BotGrou
         continue;
       }
       const sequence = entry.messageId ? byId.get(entry.messageId)?.sequence : undefined;
-      forgetSaved(entry);
+      const key = entryKey(groupId, entry.input.clientId);
+      const retainedOnly = locallyRetained.delete(key);
+      if (!retainedOnly) forgetSaved(entry);
       if (sequence !== undefined) floor = Math.max(floor, sequence);
     }
     group.entries = kept;
     changed = true;
+  }
+  if (pagination && readToken > 0) {
+    const existing = viewerPagination.get(groupId);
+    const hasMoreBefore = Boolean(pagination.hasMoreBefore && pagination.beforeSequence !== undefined && Number.isFinite(pagination.beforeSequence));
+    if (!existing || readToken > existing.readToken) {
+      if (hasMoreBefore) {
+        viewerPagination.set(groupId, { readToken, hasMoreBefore: true, beforeSequence: pagination.beforeSequence! });
+      } else {
+        viewerPagination.delete(groupId);
+      }
+    } else if (readToken === existing.readToken && hasMoreBefore && pagination.beforeSequence! < existing.beforeSequence) {
+      existing.beforeSequence = pagination.beforeSequence!;
+    } else if (readToken === existing.readToken && !hasMoreBefore) {
+      existing.hasMoreBefore = false;
+    }
+    const currentPaging = viewerPagination.get(groupId);
+    if (currentPaging?.hasMoreBefore && timelineViewers.has(groupId) && hasHistoricalSentReceipt(group, currentPaging.readToken)) {
+      wakeCoordinator();
+    }
   }
   if (changed) emit();
 }
@@ -861,16 +981,55 @@ function botGroupLocalAttachmentsSettled(
 
 export function discardBotGroupOutbox(groupId: string): void {
   ensureOwner();
+  viewerPagination.delete(groupId);
   const group = groups.get(groupId);
   if (!group) return;
   const retained = group.entries.filter(entry => entry.legacyNeedsExplicitSubmit);
-  for (const entry of group.entries) if (!entry.legacyNeedsExplicitSubmit) forgetSaved(entry);
+  for (const entry of group.entries) {
+    const key = entryKey(groupId, entry.input.clientId);
+    const retainedOnly = locallyRetained.delete(key);
+    if (!entry.legacyNeedsExplicitSubmit && !retainedOnly) forgetSaved(entry);
+  }
   if (retained.length) {
     group.entries = retained;
     group.previews = NO_PREVIEWS;
   } else groups.delete(groupId);
   if (!coordinator()) releaseUnsubmitted(groupId, group.entries);
   emit();
+}
+
+export function registerBotGroupTimelineViewer(groupId: string): () => void {
+  ensureOwner();
+  const token = Symbol();
+  let bucket = timelineViewers.get(groupId);
+  if (!bucket) {
+    bucket = new Set();
+    timelineViewers.set(groupId, bucket);
+  }
+  bucket.add(token);
+  return () => {
+    const current = timelineViewers.get(groupId);
+    if (!current || !current.delete(token)) return;
+    if (current.size > 0) return;
+    timelineViewers.delete(groupId);
+    viewerPagination.delete(groupId);
+    const group = groups.get(groupId);
+    if (!group) return;
+    let droppedRetained = false;
+    const kept = group.entries.filter((entry) => {
+      const key = entryKey(groupId, entry.input.clientId);
+      if (!locallyRetained.delete(key)) return true;
+      droppedRetained = true;
+      return false;
+    });
+    if (droppedRetained) {
+      group.entries = kept;
+      emit();
+    }
+    if (group.entries.some((entry) => entry.status === 'sent')) {
+      wakeCoordinator();
+    }
+  };
 }
 
 let unwatchGroupList: (() => void) | null = null;
@@ -1040,9 +1199,13 @@ export function resetBotGroupOutboxForTests(): void {
   unwatchGroupList = null;
   composers.clear();
   enqueuing.clear();
+  timelineViewers.clear();
+  viewerPagination.clear();
+  locallyRetained.clear();
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hasFullCoordinatorSnapshot = false;
   hostOwnsOutbox = false;
   retiredInstances.clear();
   wakeCoordinators.clear();

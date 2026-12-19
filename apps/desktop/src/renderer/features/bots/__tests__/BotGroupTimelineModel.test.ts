@@ -111,6 +111,142 @@ describe('push refresh merge', () => {
     const items = page(1, 2);
     expect(stabilizeById(items, items.map((item) => ({ ...item })))).toBe(items);
   });
+
+  it('keeps already-displayed newer tail messages when a stale latest page of the same historyRevision arrives', () => {
+    const initial: BotGroupLoadedTimeline = {
+      group: { ...detail(page(1, 3), false), historyRevision: 'rev-1' },
+      older: [],
+      olderPlans: [],
+      olderHasMore: false,
+    };
+    const deltaMessage = msg({ id: 'm4', sequence: 4, authorKind: 'user', authorBotId: null, isSelf: true, content: '刚发的消息' });
+    const afterDelta: BotGroupLoadedTimeline = {
+      ...initial,
+      latestPageCeiling: 3,
+      group: { ...initial.group, messages: [...initial.group.messages, deltaMessage] },
+    };
+    const staleRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-1' };
+    const merged = mergeBotGroupLatestPage(afterDelta, staleRefresh);
+    expect(merged.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(merged.group.messages[3]).toBe(deltaMessage);
+    expect(merged.latestPageCeiling).toBe(3);
+
+    const hiddenTailRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-1', pageNewestSequence: 4 };
+    const afterHiddenTail = mergeBotGroupLatestPage(afterDelta, hiddenTailRefresh);
+    expect(afterHiddenTail.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3']);
+
+    const resetRefresh = { ...detail(page(1, 3), false), historyRevision: 'rev-2' };
+    const afterReset = mergeBotGroupLatestPage(afterDelta, resetRefresh);
+    expect(afterReset.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3']);
+  });
+
+  it('preserves delta gap detection across a stale refresh so a later non-contiguous page still resets older history', () => {
+    const first: BotGroupLoadedTimeline = {
+      group: { ...detail([...page(10, 12), msg({ id: 'm16', sequence: 16, content: 'delta' })], true), historyRevision: 'rev-1' },
+      older: page(1, 3),
+      olderPlans: [],
+      olderHasMore: true,
+      latestPageCeiling: 12,
+    };
+    const afterStale = mergeBotGroupLatestPage(first, { ...detail(page(10, 12), true), historyRevision: 'rev-1' });
+    expect(afterStale.group.messages.map((message) => message.id)).toEqual(['m10', 'm11', 'm12', 'm16']);
+    expect(afterStale.latestPageCeiling).toBe(12);
+    const afterGap = mergeBotGroupLatestPage(afterStale, { ...detail(page(14, 16), true), historyRevision: 'rev-1' });
+    expect(afterGap.older).toEqual([]);
+    expect(afterGap.group.messages.map((message) => message.id)).toEqual(['m14', 'm15', 'm16']);
+  });
+
+  it('preserves plan records referenced by retained newer-tail messages when a stale same-revision page omits them', () => {
+    const completedPlan: BotGroupPlanView = {
+      id: 'plan-done', status: 'done', organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成任务', status: 'done' }],
+    };
+    const earlierPlan: BotGroupPlanView = {
+      ...completedPlan, id: 'plan-earlier', status: 'running', updatedAt: 1,
+    };
+    const updatedEarlierPlan: BotGroupPlanView = { ...earlierPlan, status: 'done', updatedAt: 3 };
+    const planMessage = msg({ id: 'm4', sequence: 4, kind: 'plan', planId: completedPlan.id, content: '' });
+    const previous: BotGroupLoadedTimeline = {
+      group: {
+        ...detail([...page(1, 3), planMessage], false, [earlierPlan, completedPlan]),
+        historyRevision: 'rev-1',
+      },
+      older: [],
+      olderPlans: [],
+      olderHasMore: false,
+    };
+    const staleRefresh = {
+      ...detail(page(1, 3), false, [updatedEarlierPlan]),
+      historyRevision: 'rev-1',
+    };
+    const merged = mergeBotGroupLatestPage(previous, staleRefresh);
+    expect(merged.group.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(merged.group.plans).toEqual([updatedEarlierPlan, completedPlan]);
+    expect(merged.group.plans[1]).toBe(completedPlan);
+
+    const repeatedStale = mergeBotGroupLatestPage(merged, staleRefresh);
+    expect(repeatedStale.group.plans).toBe(merged.group.plans);
+
+    const reset = mergeBotGroupLatestPage(merged, { ...staleRefresh, historyRevision: 'rev-2' });
+    expect(reset.group.plans).toEqual([updatedEarlierPlan]);
+  });
+
+  it('preserves the previous coherent page instead of concatenating disjoint stale ranges while merging plan updates', () => {
+    const completedPlan: BotGroupPlanView = {
+      id: 'plan-done', status: 'done', organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 1,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成', status: 'done' }],
+    };
+    const proposedOpenPlan: BotGroupPlanView = {
+      ...completedPlan, id: 'plan-open', status: 'proposed', updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'pending' }],
+    };
+    const runningOpenPlan: BotGroupPlanView = {
+      ...proposedOpenPlan, status: 'running', updatedAt: 3,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'running' }],
+    };
+    const loaded: BotGroupLoadedTimeline = {
+      group: {
+        ...detail(page(201, 205), true, [completedPlan, proposedOpenPlan]),
+        historyRevision: 'rev-1',
+        pageOldestSequence: 201,
+        pageNewestSequence: 205,
+        openPlan: { id: 'plan-open', status: 'proposed', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'pending' },
+      },
+      older: [],
+      olderPlans: [],
+      olderHasMore: true,
+    };
+    const disjointStale: BotGroupDetail = {
+      ...detail(page(1, 5), false, [runningOpenPlan]),
+      historyRevision: 'rev-1',
+      pageOldestSequence: 1,
+      pageNewestSequence: 5,
+      openPlan: { id: 'plan-open', status: 'running', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'running' },
+    };
+    const afterStale = mergeBotGroupLatestPage(loaded, disjointStale);
+    expect(afterStale.group.messages.map((message) => message.id)).toEqual(['m201', 'm202', 'm203', 'm204', 'm205']);
+    expect(afterStale.group.plans).toEqual([completedPlan, runningOpenPlan]);
+    expect(afterStale.group.plans[0]).toBe(completedPlan);
+    expect(afterStale.group.hasMoreBefore).toBe(true);
+    expect(afterStale.group.pageOldestSequence).toBe(201);
+    expect(afterStale.group.pageNewestSequence).toBe(205);
+    expect(afterStale.older).toEqual([]);
+    expect(afterStale.olderHasMore).toBe(true);
+
+    const freshNext = {
+      ...detail(page(202, 206), true, [runningOpenPlan]),
+      historyRevision: 'rev-1',
+      pageOldestSequence: 202,
+      pageNewestSequence: 206,
+    };
+    const afterFresh = mergeBotGroupLatestPage(afterStale, freshNext);
+    expect(afterFresh.group.messages.map((message) => message.id)).toEqual(['m202', 'm203', 'm204', 'm205', 'm206']);
+    expect(afterFresh.older.map((message) => message.id)).toEqual(['m201']);
+    expect(afterFresh.olderHasMore).toBe(true);
+    expect(afterFresh.olderBeforeSequence).toBe(201);
+  });
 });
 
 describe('optimistic sends', () => {

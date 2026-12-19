@@ -570,4 +570,116 @@ describe('group list mirror', () => {
     stop();
     expect(authChanged).toBeUndefined();
   });
+
+  it('preserves newer delta-pushed messages in detail cache when an older read of the same historyRevision commits', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const m1 = {
+      id: 'm1', sequence: 1, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: 'old', mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1,
+    };
+    const m2 = { ...m1, id: 'm2', sequence: 2, content: 'just sent', createdAt: 2 };
+    const baseDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [m1],
+      hasMoreBefore: false,
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [],
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(baseDetail);
+    push({ groupId: 'g1', change: 'messages', historyRevision: 'rev-1', messages: [m2] });
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+
+    beginBotGroupDetailRead(owner, 'g1', false)(baseDetail);
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+
+    beginBotGroupDetailRead(owner, 'g1', false)({ ...baseDetail, historyRevision: 'rev-2' });
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1']);
+  });
+
+  it('preserves plan records referenced by retained newer-tail messages in detail cache when an older same-revision read commits', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const m1 = {
+      id: 'm1', sequence: 1, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: 'old', mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1,
+    };
+    const completedPlan = {
+      id: 'plan-done', status: 'done' as const, organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成任务', status: 'done' as const }],
+    };
+    const planMessage = { ...m1, id: 'm2', sequence: 2, kind: 'plan' as const, planId: completedPlan.id, content: '', createdAt: 2 };
+    const newerDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [m1, planMessage],
+      hasMoreBefore: false,
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [completedPlan],
+    };
+    const staleDetail: BotGroupDetail = {
+      ...newerDetail,
+      messages: [m1],
+      plans: [],
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(newerDetail);
+    beginBotGroupDetailRead(owner, 'g1', false)(staleDetail);
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+    expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([completedPlan]);
+
+    beginBotGroupDetailRead(owner, 'g1', false)({ ...staleDetail, historyRevision: 'rev-2' });
+    expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([]);
+  });
+
+  it('preserves the previous coherent page in detail cache instead of joining disjoint stale ranges while merging plan updates', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const makeMsg = (seq: number) => ({
+      id: `m${seq}`, sequence: seq, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: `msg ${seq}`, mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: seq,
+    });
+    const completedPlan = {
+      id: 'plan-done', status: 'done' as const, organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 1,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成', status: 'done' as const }],
+    };
+    const proposedOpenPlan = {
+      ...completedPlan, id: 'plan-open', status: 'proposed' as const, updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'pending' as const }],
+    };
+    const runningOpenPlan = {
+      ...proposedOpenPlan, status: 'running' as const, updatedAt: 3,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '执行', status: 'running' as const }],
+    };
+    const newerDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [makeMsg(201), makeMsg(202), makeMsg(203)],
+      hasMoreBefore: true,
+      pageOldestSequence: 201,
+      pageNewestSequence: 203,
+      openPlan: { id: 'plan-open', status: 'proposed', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'pending' },
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [completedPlan, proposedOpenPlan],
+    };
+    const disjointStale: BotGroupDetail = {
+      ...newerDetail,
+      messages: [makeMsg(1), makeMsg(2), makeMsg(3)],
+      hasMoreBefore: false,
+      pageOldestSequence: 1,
+      pageNewestSequence: 3,
+      openPlan: { id: 'plan-open', status: 'running', currentStep: 0, stepCount: 1, currentBotName: '咪咪', currentStepStatus: 'running' },
+      plans: [runningOpenPlan],
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(newerDetail);
+    beginBotGroupDetailRead(owner, 'g1', false)(disjointStale);
+    const cached = cachedBotGroupDetail('g1', false);
+    expect(cached?.messages.map(message => message.id)).toEqual(['m201', 'm202', 'm203']);
+    expect(cached?.plans).toEqual([completedPlan, runningOpenPlan]);
+    expect(cached?.hasMoreBefore).toBe(true);
+    expect(cached?.pageOldestSequence).toBe(201);
+    expect(cached?.pageNewestSequence).toBe(203);
+  });
 });

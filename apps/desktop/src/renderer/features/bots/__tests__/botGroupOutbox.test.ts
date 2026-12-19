@@ -34,6 +34,7 @@ import {
   getBotGroupOutboxClaims,
   noteBotGroupTimeline,
   registerBotGroupComposer,
+  registerBotGroupTimelineViewer,
   resetBotGroupOutboxForTests,
   getBotGroupOutboxPreviews,
   mergeBotGroupLocalAttachments,
@@ -1858,6 +1859,335 @@ it('resumes a 429-then-AUTH_REQUIRED FIFO queue on auth recovery while honoring 
     expect(sentOrder).toEqual(['g1:c1', 'g1:c2', 'g2:g2-c1']);
   } finally {
     stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('defers background receipt reconciliation while a timeline viewer is mounted and resumes after unmount', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  const bridge = coordinatedBridge(undefined, event => deliver?.(event));
+  await bridge.snapshot();
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'server-m1' });
+  mocks.getBotGroup.mockResolvedValue({
+    ok: true,
+    group: { messages: [msg({ id: 'server-m1', sequence: 1, content: 'hello', isSelf: true })], hasMoreBefore: false },
+  });
+
+  const stopOutbox = startBotGroupOutbox();
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  try {
+    await enqueueBotGroupSend(draft({ clientId: 'c-view', text: 'hello' }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(visible('g1', [])).toEqual(['c-view:sent']);
+
+    stopViewer();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1');
+    expect(getBotGroupOutbox('g1')).toEqual([]);
+    expect((await bridge.snapshot()).entries).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('retains a sent entry for an open timeline viewer until rendered even if another window removes it from the coordinator', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  const bridge = coordinatedBridge(undefined, event => deliver?.(event));
+  await bridge.snapshot();
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'server-cross-win' });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+
+  const stopOutbox = startBotGroupOutbox();
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  try {
+    await enqueueBotGroupSend(draft({ clientId: 'c-win', text: '跨窗不闪烁' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-win:sent']);
+
+    const saved = (await bridge.snapshot()).entries[0]!;
+    const otherWindow = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
+    await bridge.main.command(otherWindow, {
+      action: 'remove',
+      owner: bridge.owner(),
+      groupId: 'g1',
+      clientId: 'c-win',
+      entryRevision: saved.entryRevision!,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(visible('g1', [])).toEqual(['c-win:sent']);
+
+    const echo = msg({ id: 'server-cross-win', sequence: 5, content: '跨窗不闪烁', isSelf: true });
+    expect(project('g1', [echo])).toMatchObject({ pending: [], replacements: new Map([['server-cross-win', 'c-win']]) });
+    noteBotGroupTimeline('g1', [echo], beginBotGroupTimelineRead());
+    expect(getBotGroupOutbox('g1')).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('reconciles historical sent receipts outside the viewer latest page without settling newer sends', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'server-old' });
+  await enqueueBotGroupSend(draft({ clientId: 'c-old', text: '重启前历史回执' }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await bridge.snapshot()).entries.map(entry => `${entry.input.clientId}:${entry.status}`)).toEqual(['c-old:sent']);
+
+  resetBotGroupOutboxForTests();
+  mocks.storage = request => bridge.main.access(request);
+  mocks.command = request => bridge.main.command(bridge.sender, request);
+  mocks.mainSend = (input, execution) => bridge.main.send(bridge.sender, input, execution, mocks.send);
+  mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'server-fresh' });
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => {
+    if (options?.beforeSequence === 101) {
+      return {
+        ok: true,
+        group: {
+          hasMoreBefore: false,
+          pageOldestSequence: 50,
+          messages: [msg({ id: 'server-old', sequence: 50, content: '重启前历史回执', isSelf: true })],
+        },
+      };
+    }
+    return {
+      ok: true,
+      group: {
+        hasMoreBefore: true,
+        pageOldestSequence: 101,
+        messages: [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      },
+    };
+  });
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(visible('g1', [])).toEqual(['c-old:sent']);
+
+    const initialReadToken = beginBotGroupTimelineRead();
+    await enqueueBotGroupSend(draft({ clientId: 'c-fresh', text: '刚发送的最新消息' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-old:sent', 'c-fresh:sent']);
+
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      initialReadToken,
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 101 });
+    expect(visible('g1', [])).toEqual(['c-fresh:sent']);
+    expect((await bridge.snapshot()).entries.map(entry => entry.input.clientId)).toEqual(['c-fresh']);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('reconciles a locally retained historical sent receipt without issuing a redundant durable remove', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'server-old-retained' });
+  await enqueueBotGroupSend(draft({ clientId: 'c-old-retained', text: '另一窗口已对账的历史回执' }));
+  await vi.advanceTimersByTimeAsync(0);
+  const saved = (await bridge.snapshot()).entries[0]!;
+
+  resetBotGroupOutboxForTests();
+  const commands: string[] = [];
+  mocks.storage = request => bridge.main.access(request);
+  mocks.command = request => {
+    commands.push(request.action);
+    return bridge.main.command(bridge.sender, request);
+  };
+  mocks.mainSend = (input, execution) => bridge.main.send(bridge.sender, input, execution, mocks.send);
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => {
+    if (options?.beforeSequence === 101) {
+      return {
+        ok: true,
+        group: {
+          hasMoreBefore: false,
+          pageOldestSequence: 50,
+          messages: [msg({ id: 'server-old-retained', sequence: 50, content: '另一窗口已对账的历史回执', isSelf: true })],
+        },
+      };
+    }
+    return {
+      ok: true,
+      group: {
+        hasMoreBefore: true,
+        pageOldestSequence: 101,
+        messages: [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      },
+    };
+  });
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-old-retained:sent']);
+
+    const otherWindow = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
+    await bridge.main.command(otherWindow, {
+      action: 'remove',
+      owner: bridge.owner(),
+      groupId: 'g1',
+      clientId: 'c-old-retained',
+      entryRevision: saved.entryRevision!,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-old-retained:sent']);
+
+    commands.length = 0;
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      beginBotGroupTimelineRead(),
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 101 });
+    expect(visible('g1', [])).toEqual([]);
+    expect(commands).not.toContain('remove');
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('preserves receipt ordering across full coordinator snapshots so fresh sends never trigger historical paging', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'server-fresh-after-read' });
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => ({
+    ok: true,
+    group: {
+      hasMoreBefore: (options?.beforeSequence ?? 101) > 10,
+      pageOldestSequence: Math.max(1, (options?.beforeSequence ?? 101) - 10),
+      messages: [msg({ id: `old-${options?.beforeSequence ?? 101}`, sequence: Math.max(1, (options?.beforeSequence ?? 101) - 1), content: '历史消息', isSelf: false })],
+    },
+  }));
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-101', sequence: 101, content: '已加载最新页', isSelf: false })],
+      beginBotGroupTimelineRead(),
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+
+    await enqueueBotGroupSend(draft({ clientId: 'c-fresh-snapshot', text: '发送后快照不应触发历史翻页' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-fresh-snapshot:sent']);
+
+    await bridge.snapshot();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(visible('g1', [])).toEqual(['c-fresh-snapshot:sent']);
+
+    const echo = msg({ id: 'server-fresh-after-read', sequence: 102, content: '发送后快照不应触发历史翻页', isSelf: true });
+    noteBotGroupTimeline('g1', [echo], beginBotGroupTimelineRead(), { hasMoreBefore: true, beforeSequence: 101 });
+    expect(visible('g1', [echo])).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it('discards stale persisted receiptTick on restore so historical receipts reconcile immediately', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  await bridge.main.access({
+    action: 'put',
+    owner: bridge.owner(),
+    entry: {
+      ...draft({ clientId: 'c-legacy-tick', text: '带旧渲染进程 tick 的历史回执' }),
+      status: 'sent',
+      createdAt: 1,
+      after: 0,
+      attachments: [],
+      messageId: 'server-legacy-tick',
+      receiptTick: 500,
+    },
+  });
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => {
+    if (options?.beforeSequence === 101) {
+      return {
+        ok: true,
+        group: {
+          hasMoreBefore: false,
+          pageOldestSequence: 50,
+          messages: [msg({ id: 'server-legacy-tick', sequence: 50, content: '带旧渲染进程 tick 的历史回执', isSelf: true })],
+        },
+      };
+    }
+    return {
+      ok: true,
+      group: {
+        hasMoreBefore: true,
+        pageOldestSequence: 101,
+        messages: [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      },
+    };
+  });
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-legacy-tick:sent']);
+    expect(getBotGroupOutbox('g1')[0]?.receiptTick).toBeUndefined();
+
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      beginBotGroupTimelineRead(),
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 101 });
+    expect(visible('g1', [])).toEqual([]);
+  } finally {
+    stopViewer();
+    stopOutbox();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
