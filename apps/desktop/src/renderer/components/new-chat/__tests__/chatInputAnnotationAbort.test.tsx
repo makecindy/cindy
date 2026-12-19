@@ -41,6 +41,7 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 import type { InputDeviceRendererAction } from '../../../../shared/inputDevices';
+import type { GlobalVoiceTaskDraft } from '../../../../shared/voiceInputData';
 
 const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ComponentProps<typeof ModelSelector>['onModelChange'] | undefined, remoteProviders: [] as ProviderView[],
@@ -153,6 +154,7 @@ vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original
 const redeemDrag = vi.fn();
 const localEnqueue = vi.fn();
 const noOp = () => {};
+let receiveGlobalTaskDraft: ((draft: GlobalVoiceTaskDraft) => boolean) | undefined;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'peekPendingInstall') return async () => null;
@@ -169,6 +171,10 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
   if (key === 'getMicrophonePermissionCached') return () => ({ ok: h.micGranted, status: h.micGranted ? 'granted' : 'not-determined' });
+  if (key === 'onGlobalTaskDraft') return (handler: NonNullable<typeof receiveGlobalTaskDraft>) => {
+    receiveGlobalTaskDraft = handler;
+    return () => { receiveGlobalTaskDraft = undefined; };
+  };
   if (key === 'platform') return 'darwin';
   if (key === 'modelAccess') return undefined;
   if (key === 'then') return undefined;
@@ -244,6 +250,44 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+it('inserts a global transcript into the matching task composer and restores editor focus', async () => {
+  supplyRangeGeometry();
+  const onSend = vi.fn();
+  const { props, rerender } = renderComposer({
+    sessionId: 'task-a',
+    disableAutofocus: false,
+    focusOnStorageKeyChange: true,
+    onSend,
+  });
+  await waitFor(() => expect(receiveGlobalTaskDraft).toBeTypeOf('function'));
+  const editor = h.editor!;
+  await waitFor(() => expect(editor.isFocused).toBe(true));
+  act(() => {
+    editor.commands.setContent('<p>Existing draft.</p>');
+    editor.view.dom.blur();
+  });
+  expect(editor.isFocused).toBe(false);
+  const draft = {
+    sessionId: 'task-a',
+    url: window.location.href,
+    text: '<hello> from task A',
+    expiresAt: Date.now() + 1000,
+  };
+
+  expect(receiveGlobalTaskDraft?.({ ...draft, url: draft.url + '#/cc-agent/task-b' })).toBe(false);
+  expect(editor.getText()).toBe('Existing draft.');
+  act(() => { expect(receiveGlobalTaskDraft?.(draft)).toBe(true); });
+
+  await waitFor(() => expect(editor.isFocused).toBe(true));
+  expect(editor.getText()).toContain('Existing draft.');
+  expect(editor.getText()).toContain('<hello> from task A');
+  expect(onSend).not.toHaveBeenCalled();
+
+  rerender(<ChatInput {...props} sessionId="task-b" draftKey="dictation-destination" />);
+  expect(receiveGlobalTaskDraft?.(draft)).toBe(false);
+  expect(h.editor?.getText()).not.toContain('from task A');
+});
 
 it('reports a leading slash when pasted over selected draft text', async () => {
   supplyRangeGeometry();

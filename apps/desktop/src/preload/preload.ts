@@ -14,8 +14,10 @@ import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
+import { registerWindowsGlobalVoiceTarget } from './windowsGlobalVoiceTarget';
 import {
   readVoiceGlobalShortcutSupportedFromArgv,
+  type GlobalVoiceTaskDraft,
   type VoiceInputDataSnapshot,
 } from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
@@ -831,6 +833,10 @@ const fanOutVoiceInputEvent = createIpcFanOut('voice-input:event');
 const fanOutVoiceInputGlobalShortcutTrigger = createIpcFanOut(
   'voice-input:global-shortcut-trigger',
 );
+const globalVoiceTaskDraftHandlers = new Set<(draft: GlobalVoiceTaskDraft) => boolean>();
+if (process.platform === 'win32') {
+  registerWindowsGlobalVoiceTarget((draft) => Array.from(globalVoiceTaskDraftHandlers).some((handler) => handler(draft)));
+}
 const fanOutVoiceInputGlobalOverlayCommand = createIpcFanOut('voice-input:global-overlay-command');
 const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
   VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
@@ -2378,6 +2384,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     consumeShortcutRecoveryFailure: () =>
       ipcRenderer.invoke('voice-input:consume-shortcut-recovery-failure'),
     onGlobalShortcutTrigger: fanOutVoiceInputGlobalShortcutTrigger,
+    onGlobalTaskDraft: (handler: (draft: GlobalVoiceTaskDraft) => boolean) => {
+      globalVoiceTaskDraftHandlers.add(handler);
+      return () => { globalVoiceTaskDraftHandlers.delete(handler); };
+    },
     claimGlobalShortcutTrigger: (id: string): void =>
       ipcRenderer.send('voice-input:global-shortcut-claim', { id }),
     onGlobalOverlayCommand: fanOutVoiceInputGlobalOverlayCommand,
