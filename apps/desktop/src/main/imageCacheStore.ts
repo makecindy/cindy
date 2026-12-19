@@ -14,6 +14,7 @@ export interface ImageCacheMeta {
   version: 1;
   sessionId: string;
   filename: string;
+  originalName?: string;
   lifecycle: ImageCacheLifecycle;
   createdAt: number;
   updatedAt: number;
@@ -27,6 +28,30 @@ export interface SweepDraftImagesResult {
   skippedFresh: number;
   skippedMissingMeta: number;
   errors: number;
+}
+
+export async function readImageCacheOriginalName(absPath: string, sessionId: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const metadataPath = `${absPath}.xdt-meta.json`;
+    const before = await fs.lstat(metadataPath, { bigint: true });
+    if (!before.isFile() || before.size > 16384n) return null;
+    handle = await fs.open(metadataPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const current = await handle.stat({ bigint: true });
+    if (!current.isFile() || before.ino !== current.ino || before.dev !== current.dev || current.size > 16384n) return null;
+    const bytes = Buffer.alloc(Number(current.size));
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== bytes.length) return null;
+    const meta = JSON.parse(bytes.toString('utf8'));
+    if (meta?.version !== 1 || meta.sessionId !== sessionId || meta.filename !== path.basename(absPath)) return null;
+    const name = meta.originalName;
+    return typeof name === 'string' && name.length > 0 && name.length <= 255 &&
+      name !== '.' && name !== '..' && !/[\/\\\0]/.test(name) ? name : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 export function legacyImageCacheRoot(profileDir: string): string {
@@ -180,6 +205,7 @@ function absPathForSessionImage(sessionId: string, filename: string): string {
 function buildMeta(params: {
   sessionId: string;
   filename: string;
+  originalName?: string;
   lifecycle: ImageCacheLifecycle;
   now: number;
   existing?: ImageCacheMeta | null;
@@ -188,6 +214,7 @@ function buildMeta(params: {
     version: 1,
     sessionId: params.sessionId,
     filename: params.filename,
+    originalName: params.originalName ?? params.existing?.originalName,
     lifecycle: params.lifecycle,
     createdAt: params.existing?.createdAt ?? params.now,
     updatedAt: params.now,
@@ -229,6 +256,7 @@ async function writeImageMeta(params: {
   absPath: string;
   sessionId: string;
   filename: string;
+  originalName?: string;
   lifecycle: ImageCacheLifecycle;
 }): Promise<void> {
   const now = Date.now();
@@ -253,7 +281,7 @@ async function copyFromPath(params: {
   const filename = buildFilename(ext);
   const dest = path.join(sessionDir, filename);
   await fs.copyFile(sourcePath, dest);
-  await writeImageMeta({ absPath: dest, sessionId, filename, lifecycle });
+  await writeImageMeta({ absPath: dest, sessionId, filename, lifecycle, originalName });
   return { url: buildUrl(sessionId, filename), filename };
 }
 
@@ -275,7 +303,7 @@ async function writeBuffer(params: {
   const filename = buildFilename(ext);
   const dest = path.join(sessionDir, filename);
   await fs.writeFile(dest, Buffer.from(buffer));
-  await writeImageMeta({ absPath: dest, sessionId, filename, lifecycle });
+  await writeImageMeta({ absPath: dest, sessionId, filename, lifecycle, originalName: suggestedName });
   return { url: buildUrl(sessionId, filename), filename };
 }
 

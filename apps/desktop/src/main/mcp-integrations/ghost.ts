@@ -67,6 +67,7 @@ import {
 } from '../cindy-brain/dirDeposit.js';
 
 import { GhostHandoffQuotaError, handoffMimeType } from '../cindy-brain/handoffStore.js';
+import { readImageCacheOriginalName } from '../imageCacheStore.js';
 
 import {
   getGhostGrantConfirmBridge as desktopGrantBridge,
@@ -1180,8 +1181,7 @@ function handoffQuotaMessage(): string {
 
 function isHandoffCandidate(url: string, workdirAbs: string | null): boolean {
   try {
-    resolveGhostAttachmentUrl(url);
-    return false;
+    return !blobStore.supportedMime(resolveGhostAttachmentUrl(url).mimeType);
   } catch {
     return classifyLocalAttachmentPath(url, workdirAbs, { mimeForExt: blobStore.mimeForExt }).kind === 'unsupported-type';
   }
@@ -1200,14 +1200,21 @@ async function prepareHandoffAttachments(params: {
   | { ok: true; files: Array<{ name: string; bytes: Uint8Array }>; isCurrent?: () => boolean }
   | GrantConfirmFailure
 > {
-  const candidates: Array<Extract<ReturnType<typeof classifyLocalAttachmentPath>, { absPath: string }> & { url: string }> = [];
+  const candidates: Array<Extract<ReturnType<typeof classifyLocalAttachmentPath>, { absPath: string }> & { url: string; managed?: boolean }> = [];
   let total = 0;
   for (const url of params.urls) {
-    const c = classifyLocalAttachmentPath(url, params.workdirAbs, { mimeForExt: (ext) => handoffMimeType(`file${ext}`) });
+    let managed: ReturnType<typeof resolveGhostAttachmentUrl> | undefined;
+    try { managed = resolveGhostAttachmentUrl(url); } catch {}
+    if (managed && (!params.sessionId || managed.sourceSessionId !== params.sessionId)) {
+      return { ok: false, message: '该文件不属于当前任务的聊天附件,不可交接' };
+    }
+    const c = classifyLocalAttachmentPath(managed?.absPath ?? url, params.workdirAbs, { mimeForExt: (ext) => handoffMimeType(`file${ext}`) });
     if (c.kind !== 'inside-workdir' && c.kind !== 'outside-workdir') {
       return { ok: false, message: '附件读取失败(文件不可读或已被移动)' };
     }
-    if (isDepositExcludedFileName(c.name)) {
+    const originalName = managed ? await readImageCacheOriginalName(managed.absPath, params.sessionId!) : c.name;
+    if (!originalName) return { ok: false, message: '附件原始文件名无法核验,不可交接' };
+    if (isDepositExcludedFileName(c.name) || isDepositExcludedFileName(originalName)) {
       return { ok: false, message: `该文件不能交给插件(${c.name}):凭证与系统文件不交接` };
     }
     if (c.size > GHOST_HANDOFF_MAX_BYTES_PER_FILE) {
@@ -1217,7 +1224,14 @@ async function prepareHandoffAttachments(params: {
     if (total > GHOST_HANDOFF_MAX_BATCH_BYTES) {
       return { ok: false, message: `附件总量过大:单次合计上限 ${GHOST_HANDOFF_MAX_BATCH_BYTES / 1024 / 1024} MB` };
     }
-    candidates.push({ ...c, url });
+    if (managed) {
+      const current = resolveGhostAttachmentUrl(url);
+      if (current.sourceSessionId !== params.sessionId || current.absPath !== managed.absPath ||
+          c.absPath !== fs.realpathSync.native(managed.absPath)) {
+        return { ok: false, message: '附件授权状态已变化，请重试' };
+      }
+    }
+    candidates.push({ ...c, name: originalName, url, managed: !!managed });
   }
   try {
     await getGhostHandoffStore().assertQuota(params.ghostId, candidates.map((c) => c.size));
@@ -1237,7 +1251,7 @@ async function prepareHandoffAttachments(params: {
     if (read > GHOST_HANDOFF_MAX_BATCH_BYTES) {
       return { ok: false, message: `附件总量过大:单次合计上限 ${GHOST_HANDOFF_MAX_BATCH_BYTES / 1024 / 1024} MB` };
     }
-    files.push({ name: c.name, bytes, absPath: c.absPath, mimeType: c.mimeType, outside: c.kind === 'outside-workdir', url: c.url });
+    files.push({ name: c.name, bytes, absPath: c.absPath, mimeType: c.mimeType, outside: !c.managed && c.kind === 'outside-workdir', url: c.url });
   }
   const outside = files.filter((file) => file.outside);
   let isCurrent = params.target.isCurrent;
