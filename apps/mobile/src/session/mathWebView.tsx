@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { RichContentContext, useDeferredRichContent } from './richContentContext';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import { buildMathWebViewHtml } from '@/session/mathWebViewHtml';
+import { buildMathWebViewHtml, MOBILE_KATEX_VERSION } from '@/session/mathWebViewHtml';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
@@ -45,19 +45,25 @@ export function MathFormulaWebView({
   const [width, setWidth] = useState(0);
   const [recoveryCount, setRecoveryCount] = useState(0);
   const heightCacheKey = JSON.stringify([source, width, readingMultiplier]);
-  const cacheKey = JSON.stringify(['math', heightCacheKey, mathBackground, colors.textPrimary, colors.textSecondary]);
+  const markupKey = JSON.stringify([
+    'math', MOBILE_KATEX_VERSION, source, readingMultiplier, mathBackground, colors.textPrimary, colors.textSecondary,
+  ]);
+  const documentKey = `${width}:${markupKey}`;
   useEffect(() => {
     setRecoveryCount(0);
-  }, [cacheKey]);
-  const cachedMarkup = useMemo(() => active ? runtime?.get(cacheKey) : undefined, [runtime, cacheKey, active]);
-  const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey);
-  const renderIdentityRef = useRef({ active, cacheKey });
+  }, [documentKey]);
+  const cachedMarkup = useMemo(
+    () => active && width > 0 ? runtime?.get(markupKey) : undefined,
+    [runtime, markupKey, active, width],
+  );
+  const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), documentKey);
+  const renderIdentityRef = useRef({ active, documentKey });
   const renderGenerationRef = useRef(0);
   if (
     renderIdentityRef.current.active !== active
-    || renderIdentityRef.current.cacheKey !== cacheKey
+    || renderIdentityRef.current.documentKey !== documentKey
   ) {
-    renderIdentityRef.current = { active, cacheKey };
+    renderIdentityRef.current = { active, documentKey };
     renderGenerationRef.current += 1;
   }
   const renderGeneration = renderGenerationRef.current;
@@ -99,7 +105,7 @@ export function MathFormulaWebView({
       };
       if (payload.kind === 'math-rendered') {
         if (typeof payload.markup === 'string' && payload.markup.length <= 200_000) {
-          runtime?.set(cacheKey, payload.markup);
+          runtime?.set(markupKey, payload.markup);
         }
         return;
       }
@@ -122,12 +128,12 @@ export function MathFormulaWebView({
       setHeight(next);
     } catch {
     }
-  }, [active, renderGeneration, heightCacheKey, cacheKey, runtime]);
+  }, [active, renderGeneration, heightCacheKey, markupKey, runtime]);
   return (
     <View style={[styles.container, wallpaperActive && styles.containerTransparent, { height }]} testID={testID}
       onLayout={runtime ? (event) => setWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
       {mountWebView ? <WebView
-        key={`${cacheKey}:${recoveryCount}`}
+        key={`${documentKey}:${recoveryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
