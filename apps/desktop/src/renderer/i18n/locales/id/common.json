@@ -20558,6 +20558,10 @@
       "providerGroupMemberPaused": "Komputer yang ditugaskan ke tugas ini sedang dijeda di grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberRemoved": "Komputer yang ditugaskan ke tugas ini telah dihapus dari grup komputernya dan tidak ada pengganti yang tersedia. Periksa pengaturan grup komputer atau pilih sumber model lain.",
       "providerGroupMemberUnavailable": "Komputer yang ditugaskan ke tugas ini sedang dijeda atau tidak lagi tersedia di grup komputernya. Periksa pengaturan grup komputer atau pilih sumber model lain.",
+      "providerGroupModelCoolingUntil": "Model {{model}} sedang dalam masa tunggu di grup komputer hingga {{resetAt}}. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupModelCooling": "Model {{model}} sedang dalam masa tunggu di grup komputer. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupCoolingUntil": "Komputer di grup komputer sedang dalam masa tunggu hingga {{resetAt}}. Ganti model atau coba lagi setelah masa tunggu berakhir.",
+      "providerGroupCooling": "Komputer di grup komputer sedang dalam masa tunggu. Ganti model atau coba lagi setelah masa tunggu berakhir.",
       "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
     },
     "forkRecovery": {
