@@ -1,4 +1,4 @@
-import type { Schedule, ScheduleWebhookEvent } from './types.js';
+import { MAX_WEBHOOK_COOLDOWN_MS, type Schedule, type ScheduleWebhookEvent } from './types.js';
 import {
   pluginEventMatches,
   pluginEventSourceId,
@@ -84,6 +84,15 @@ function isPluginBatch(endpoint: ScheduleWebhookEndpointState, retry?: RetryBatc
   return events.some((event) => typeof event.source === 'string' && event.source.startsWith('plugin:'));
 }
 
+function cooldownEndsAt(schedule: Schedule, lastStartedAt: number | undefined, pluginBatch: boolean): number {
+  if (lastStartedAt === undefined) return 0;
+  const trigger = schedule.webhookTrigger;
+  const cooldownMs = pluginBatch
+    ? SCHEDULE_WEBHOOK_LIMITS.pluginMinGapMs
+    : (isManagedWebhookSource(trigger?.source) ? undefined : trigger?.cooldownMs) ?? SCHEDULE_WEBHOOK_LIMITS.minGapMs;
+  return lastStartedAt + cooldownMs;
+}
+
 function hasReachedMaxRuns(schedule: Schedule, endpoint?: Pick<ScheduleWebhookEndpointState, 'dispatched'>): boolean {
   const maxRuns = schedule.webhookTrigger?.maxRuns;
   return maxRuns !== undefined && (endpoint?.dispatched ?? 0) >= maxRuns;
@@ -102,7 +111,8 @@ function canReceive(
 
 export class ScheduleWebhookQueue {
   private state: ScheduleWebhookQueueState = { endpoints: {} };
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<string, { handle: ReturnType<typeof setTimeout>; retryAt: number; endpointId?: string }>();
+  private readonly rearmOnFinish = new Set<string>();
   private readonly running = new Set<string>();
   private readonly cancelled = new Set<string>();
   private readonly retries = new Map<string, RetryBatch>();
@@ -119,8 +129,9 @@ export class ScheduleWebhookQueue {
 
   stop(): void {
     this.stopped = true;
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    for (const timer of this.timers.values()) clearTimeout(timer.handle);
     this.timers.clear();
+    this.rearmOnFinish.clear();
   }
 
   ids(): string[] {
@@ -241,7 +252,7 @@ export class ScheduleWebhookQueue {
     if (this.running.has(id)) this.cancelled.add(id);
     if (!this.state.endpoints[id]) return;
     const timer = this.timers.get(id);
-    if (timer) clearTimeout(timer);
+    if (timer) clearTimeout(timer.handle);
     this.timers.delete(id);
     await this.mutate(state => { delete state.endpoints[id]; });
     this.retries.delete(id);
@@ -250,7 +261,7 @@ export class ScheduleWebhookQueue {
   async discardQueued(id: string): Promise<void> {
     if (this.running.has(id)) this.cancelled.add(id);
     const timer = this.timers.get(id);
-    if (timer) clearTimeout(timer);
+    if (timer) clearTimeout(timer.handle);
     this.timers.delete(id);
     this.retries.delete(id);
     if (!this.state.endpoints[id]) return;
@@ -315,39 +326,68 @@ export class ScheduleWebhookQueue {
     return write;
   }
 
-  private arm(id: string, atLeastMs = 0): void {
+  rearm(id: string): void {
+    if (this.stopped) return;
+    if (this.running.has(id)) {
+      this.rearmOnFinish.add(id);
+      return;
+    }
+    const timer = this.timers.get(id);
+    if (timer) clearTimeout(timer.handle);
+    this.timers.delete(id);
+    this.arm(id, 0, timer?.retryAt);
+  }
+
+  private arm(id: string, nextEligibleAt = 0, retryAt = 0): void {
     const endpoint = this.state.endpoints[id];
-    if (this.stopped || !endpoint || (!endpoint.pending.length && !endpoint.preparing && !this.retries.has(id)) || this.running.has(id)) return;
-    const now = this.deps.now();
+    if (this.stopped || !endpoint || this.running.has(id)) return;
+    const timer = this.timers.get(id);
+    if (timer && timer.endpointId === endpoint.endpointId) return;
+    if (timer) {
+      clearTimeout(timer.handle);
+      this.timers.delete(id);
+    }
     const retry = this.retries.get(id);
-    const minGapMs = isPluginBatch(endpoint, retry)
-      ? SCHEDULE_WEBHOOK_LIMITS.pluginMinGapMs
-      : SCHEDULE_WEBHOOK_LIMITS.minGapMs;
-    const dueAt = Math.max(
-      (retry?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt ?? now) + SCHEDULE_WEBHOOK_LIMITS.debounceMs,
-      ((retry ? retry.previousStartedAt : endpoint.lastStartedAt) ?? 0) + minGapMs,
-      now + atLeastMs,
-    );
-    const previous = this.timers.get(id);
-    if (previous) clearTimeout(previous);
-    const timer = setTimeout(() => {
+    if (!endpoint.pending.length && !endpoint.preparing && !retry) return;
+    const now = this.deps.now();
+    const firstPendingAt = retry?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt ?? now;
+    const dueAt = Math.max(firstPendingAt + SCHEDULE_WEBHOOK_LIMITS.debounceMs, nextEligibleAt, retryAt);
+    const handle = setTimeout(() => {
       this.timers.delete(id);
       void this.pump(id).catch((error) => {
         this.deps.onError?.('schedule webhook pump failed', { scheduleId: id, error: String(error) });
-        this.arm(id, SCHEDULE_WEBHOOK_LIMITS.retryMs);
+        this.arm(id, 0, this.deps.now() + SCHEDULE_WEBHOOK_LIMITS.retryMs);
       });
-    }, Math.max(0, dueAt - now));
-    (timer as unknown as { unref?: () => void }).unref?.();
-    this.timers.set(id, timer);
+    }, Math.min(MAX_WEBHOOK_COOLDOWN_MS, Math.max(0, dueAt - now)));
+    handle.unref?.();
+    this.timers.set(id, { handle, retryAt, endpointId: endpoint.endpointId });
   }
 
   private async pump(id: string): Promise<void> {
     if (this.stopped || this.running.has(id)) return;
     this.running.add(id);
     let retry = true;
+    let nextEligibleAt = 0;
     try {
       const schedule = await this.deps.getSchedule(id);
-      if (this.stopped || this.deps.isBusy(id)) return;
+      if (this.stopped) return;
+      const endpoint = this.state.endpoints[id];
+      const now = this.deps.now();
+      const retryBatch = this.retries.get(id);
+      if (endpoint && canReceive(schedule, now, endpoint)
+        && (!endpoint.endpointId || endpoint.endpointId === schedule.webhookTrigger?.endpointId)) {
+        const firstPendingAt = retryBatch?.firstPendingAt ?? endpoint.preparing?.firstPendingAt ?? endpoint.firstPendingAt;
+        const lastStartedAt = retryBatch ? retryBatch.previousStartedAt : endpoint.lastStartedAt;
+        const dueAt = Math.max(
+          firstPendingAt === undefined ? 0 : firstPendingAt + SCHEDULE_WEBHOOK_LIMITS.debounceMs,
+          cooldownEndsAt(schedule, lastStartedAt, isPluginBatch(endpoint, retryBatch)),
+        );
+        if (dueAt > now) {
+          nextEligibleAt = dueAt;
+          return;
+        }
+      }
+      if (this.deps.isBusy(id)) return;
       const batch: RetryBatch | undefined = await this.mutate(state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
@@ -396,6 +436,11 @@ export class ScheduleWebhookQueue {
               return false;
             }
             const now = this.deps.now();
+            const dueAt = cooldownEndsAt(latest, batch.previousStartedAt, isPluginBatch(current));
+            if (dueAt > now) {
+              nextEligibleAt = dueAt;
+              throw new Error('webhook cooldown changed before dispatch');
+            }
             const previous = { previousStartedAt: current.lastStartedAt, previousDispatched: current.dispatched };
             current.preparing = undefined;
             current.lastStartedAt = now;
@@ -410,7 +455,7 @@ export class ScheduleWebhookQueue {
         retry = !discarded && !this.cancelled.has(id) && (Boolean(result.deferred) || !handedOff);
       } catch (error) {
         retry = !discarded && !this.cancelled.has(id) && !handedOff;
-        if (!discarded) this.deps.onError?.('schedule webhook run failed', { scheduleId: id, error: String(error) });
+        if (!discarded && !nextEligibleAt) this.deps.onError?.('schedule webhook run failed', { scheduleId: id, error: String(error) });
       }
       if (retry && !this.stopped) {
         this.retries.set(id, batch);
@@ -428,7 +473,9 @@ export class ScheduleWebhookQueue {
     } finally {
       this.running.delete(id);
       this.cancelled.delete(id);
-      this.arm(id, retry ? SCHEDULE_WEBHOOK_LIMITS.retryMs : 0);
+      const shouldRearm = this.rearmOnFinish.delete(id);
+      const retryAt = retry && !nextEligibleAt ? this.deps.now() + SCHEDULE_WEBHOOK_LIMITS.retryMs : 0;
+      this.arm(id, shouldRearm ? 0 : nextEligibleAt, retryAt);
     }
   }
 

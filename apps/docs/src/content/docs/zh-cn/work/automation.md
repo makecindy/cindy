@@ -15,8 +15,9 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
+  - "packages/maker-scheduler/src/webhook-queue.ts"
 verified: 2026-12-13
-verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
+verifiedRevision: da79c77c5b444f515467e2a666d14c0d1f1c199e
 ---
 
 在想执行任务的电脑上打开自动化，也可以直接对 Cindy 说：「每周五下午五点，在这个项目统计本周完成的事项。」
@@ -46,6 +47,10 @@ verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
 在桌面端归档任务时，如果确认框里有 **删除关联的自动化**，勾选前请核对名称。确认后，Cindy 会先暂停选中的自动化，归档成功后再删除。删除后无法恢复。
 
 如果提示归档未完成，请到「自动化」核对运行状态，恢复你希望继续运行的项目。如果任务已归档但自动化未删除，请核对名称后手动删除。
+
+## 调整 Webhook 的运行间隔
+
+在桌面端编辑普通 Webhook 自动化，展开高级设置，填写「最小运行间隔（秒）」并保存。留空使用默认的 300 秒。设为 0 可取消桌面端冷却，事件仍会等待 15 秒合批。
 
 ## 查看手动 Webhook 的接收地址
 

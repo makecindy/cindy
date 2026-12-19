@@ -15,8 +15,9 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/remote.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
+  - "packages/maker-scheduler/src/webhook-queue.ts"
 verified: 2026-12-13
-verifiedRevision: a17f7783c4720e2aeb91336003f9f927c049d9e2
+verifiedRevision: da79c77c5b444f515467e2a666d14c0d1f1c199e
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -46,6 +47,10 @@ Yes. Archiving hides the task. The linked automation restores it the next time i
 When archiving a task on desktop, check the names before selecting **Delete linked automation** or **Delete linked automations**, if available. Once you confirm, Cindy pauses the selected automations and deletes them only after the task is archived. Deletion is permanent.
 
 If archiving doesn't complete, check the status in Automations and resume any automation you want to keep running. If the task was archived but deletion failed, check the names and delete the remaining automations manually.
+
+## Set the Webhook run interval
+
+On desktop, edit a standard Webhook automation, expand Advanced settings, and enter a **Minimum run interval (seconds)**. Save the automation. Leave the field empty to use the default of 300 seconds. Enter 0 to turn off the desktop cooldown. Events still wait 15 seconds before running as a batch.
 
 ## Check a manual Webhook address
 
