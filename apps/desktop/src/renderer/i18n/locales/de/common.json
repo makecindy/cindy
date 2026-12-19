@@ -1545,6 +1545,8 @@
     "privacyScreen": "Sichtschutz während der Verbindung",
     "privacyScreenHint": "Verdeckt den Bildschirm dieses Computers während der Fernsteuerung. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
+    "windowsPrivacyScreenHint": "Vor dem Verbinden werden alle Bildschirme des entfernten Computers verdeckt. Zum Trennen am entfernten Computer zweimal Esc drücken.",
+    "windowsPrivacyActive": "Der Sichtschutz ist aktiv. Zum Trennen am entfernten Computer zweimal Esc drücken.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
     "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
@@ -17825,7 +17827,11 @@
         "title": "Ein Konto muss eingerichtet werden",
         "description": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Beantrage es vorab.",
         "descriptionNoLink": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",
-        "dismiss": "Verstanden"
+        "dismiss": "Verstanden",
+        "customTitle": "Vor der Nutzung dieses Modells",
+        "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
+        "provider": "Anbieter: {{provider}}",
+        "destination": "Öffnet {{domain}}"
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",

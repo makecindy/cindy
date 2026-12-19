@@ -288,6 +288,13 @@ export function createHostWindowRoles(source: WindowSource) {
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
+      signNativeOAuth(ticket: string, channel: string, request: string, step: string) {
+        check();
+        if (!/^maker:(claude|xai)-oauth:(login|cancel|logout)$/.test(channel)) expired();
+        const expires = Date.now() + 30_000;
+        const payload = JSON.stringify(['cindy-native-oauth', 1, ticket, channel, request, step, expires]);
+        return { request, step, expires, proof: sign(null, Buffer.from(payload), identity.privateKey).toString('base64url') };
+      },
       signRegionalControl(documentTicket: string, command: RegionalCommand) {
         check();
         if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
