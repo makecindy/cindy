@@ -3,12 +3,14 @@ import {
   isValidElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import {
   Animated,
+  Dimensions,
   Easing,
   Modal,
   Pressable,
@@ -52,7 +54,14 @@ const MENU_GAP = 4;
 const EDGE_MARGIN = spacing.sm;
 const PREFERRED_MIN_HEIGHT = 240;
 
-type Anchor = { x: number; y: number; width: number; height: number };
+type Anchor = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  windowWidth: number;
+  windowHeight: number;
+};
 
 type ChildAccessibility = Pick<
   AccessibilityProps,
@@ -118,9 +127,10 @@ export function AnchoredPullDownMenu({
     if (disabled) return;
     const node = anchorRef.current;
     if (!node) return;
+    const { width: windowWidth, height: windowHeight } = Dimensions.get("window");
     node.measureInWindow((x, y, width, height) => {
       setPath([]);
-      setAnchor({ x, y, width, height });
+      setAnchor({ x, y, width, height, windowWidth, windowHeight });
     });
   }, [disabled]);
   const close = useCallback(() => {
@@ -203,6 +213,10 @@ function AnchoredMenuOverlay({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const window = useWindowDimensions();
+  const anchorExpired = window.width !== anchor.windowWidth || window.height !== anchor.windowHeight;
+  useLayoutEffect(() => {
+    if (anchorExpired) onClose();
+  }, [anchorExpired, onClose]);
   const insets = useSafeAreaInsets();
   const reduceMotion = useReduceMotionEnabled();
   const progress = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
@@ -262,6 +276,8 @@ function AnchoredMenuOverlay({
     onAction(action.id);
     if (!action.keepPresented) onClose();
   };
+
+  if (anchorExpired) return null;
 
   return (
     <Modal

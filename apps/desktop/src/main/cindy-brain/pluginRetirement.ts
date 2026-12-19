@@ -174,6 +174,21 @@ export class PluginRetirement {
     return run.retirement;
   }
 
+  hasFailed(): boolean {
+    for (const run of this.runs.values()) {
+      if (run.state === 'failed') return true;
+    }
+    return false;
+  }
+
+  activeCount(): number {
+    let count = 0;
+    for (const run of this.runs.values()) {
+      count += run.operations + (run.state === 'retiring' ? 1 : 0);
+    }
+    return count;
+  }
+
   private matches(run: Run, identity: PluginRunIdentity | null): boolean {
     return identity !== null && run.identity.owner === identity.owner && run.identity.revision === identity.revision;
   }

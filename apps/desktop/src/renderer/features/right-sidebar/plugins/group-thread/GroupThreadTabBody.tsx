@@ -27,7 +27,7 @@ import {
 } from '@/features/bots/botGroupSidebarSession';
 import { cachedBotGroupDetail, subscribeBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { botGroupApi } from '@/features/bots/botGroupStore';
-import { botGroupErrorKey } from '@/features/bots/botGroupPresentation';
+import { botGroupErrorKey, collectBotGroupSharedReplies } from '@/features/bots/botGroupPresentation';
 import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
 import type { BotGroupLiveSpeaker } from '@/features/bots/BotGroupLiveStatus';
 import { useBotGroupWorkTargets } from '@/features/bots/useBotGroupWorkTargets';
@@ -38,6 +38,7 @@ import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from 
 import { closeTab } from '../../store';
 import { openGroupThreadTab } from '../../lib/openTopicTab';
 import type { TabKindBodyProps } from '../../types';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 type GroupDetailListener = (group: BotGroupDetail | null) => void;
 
@@ -210,18 +211,10 @@ export function GroupThreadTabBody({
       });
   }, [group, memberById, remoteDevices, state.rootId, workTargets]);
 
-  const sharedReplies = useMemo<BotGroupSharedReplies>(() => {
-    const map = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of group?.messages ?? []) {
-      if (message.threadShare?.threadRootId === state.rootId && message.threadShare.messageId) {
-        map.set(message.threadShare.messageId, {
-          messageId: message.id,
-          bySelf: message.isSelf !== false,
-        });
-      }
-    }
-    return map;
-  }, [group?.messages, state.rootId]);
+  const sharedReplies = useMemo<BotGroupSharedReplies>(
+    () => collectBotGroupSharedReplies(group?.messages ?? [], state.rootId),
+    [group?.messages, state.rootId],
+  );
 
   const handleStop = useCallback(
     async (scope?: 'all') => {
@@ -425,7 +418,7 @@ export function GroupThreadListTabBody({
         members: group?.members,
         t,
       });
-      void openGroupThreadTab({ groupId, rootId, focusMessageId, title });
+      void settleUserSidebarOpen(openGroupThreadTab({ groupId, rootId, focusMessageId, title }));
     },
     [group?.members, group?.threads, groupId, t],
   );

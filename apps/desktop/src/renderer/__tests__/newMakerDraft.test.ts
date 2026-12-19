@@ -2484,6 +2484,7 @@ describe('Bot default model write-through', () => {
       expectedRoute: expectedLocalCodex,
       route: remoteClaude,
       deviceName: 'Studio Mac',
+      expiresAt: Date.now() + 5000,
     })).toBe(true);
     expect(store.getDraft().vendor).toBe('cc');
     expect(store.getDraft().localBuiltinVendor).toBe('codex');
@@ -3401,6 +3402,29 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('on-demand');
     reloaded.setProjectWorktreePreference('/repo/c', true, 'immediate');
     expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('immediate');
+  });
+
+  it('scopes worktree choices to the selected directory even when Git reports an ancestor', async () => {
+    const store = await loadModule();
+    const target = (dir: string, repo: string, device?: string) =>
+      store.resolveDraftWorktreeTarget(store.getDraft(), dir, repo, device);
+    const workspace = '/xd/src/search-workspace';
+    store.setProjectWorktreePreference('/xd', true, 'on-demand');
+    expect(target(workspace, '/xd')).toEqual({ projectKey: workspace, mode: 'main' });
+    expect(target('/xd/packages/ui', '/xd').mode).toBe('main');
+    expect(target(workspace + '/api', workspace + '/api').mode).toBe('on-demand');
+    expect(target('/xd/', '/xd').mode).toBe('on-demand');
+    expect(target('C:\\Repo\\', 'c:/repo').mode).toBe('on-demand');
+    expect(target('/XD', '/xd').mode).toBe('main');
+    store.setProjectWorktreePreference(workspace, true, 'immediate');
+    expect(target(workspace, '/xd').mode).toBe('immediate');
+    expect(target('/xd', '/xd').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('main');
+    expect(target(workspace, workspace, 'device-a').mode).toBeUndefined();
+    const key = target(workspace, '/xd', 'device-a').projectKey!;
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-b').mode).toBe('main');
   });
 
   it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {

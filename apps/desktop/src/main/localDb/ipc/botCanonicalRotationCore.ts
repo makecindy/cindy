@@ -21,6 +21,7 @@ import {
   buildBotNativeRotationHandoff,
   syncPostCanonicalRotationRuntime,
 } from './botCanonicalRotationHandoff.js';
+import { maintainBotSessionsSlimming } from './botSessionSlimmingCore.js';
 
 export const BOT_CANONICAL_ROTATE_SOFT_MESSAGES = 800;
 export const BOT_CANONICAL_ROTATE_HARD_MESSAGES = 2_000;
@@ -101,9 +102,10 @@ export function evaluateBotCanonicalRotation(
 }
 
 export type BotCanonicalRotationSessionPatch = BotsRestoreRotatedCanonicalSessionPatch & {
-  status?: 'active';
-  sdkSessionId: null;
-  contextTokens: 0;
+  status?: 'active' | 'archived';
+  sdkSessionId?: null;
+  contextTokens?: 0;
+  archivedAt?: string | null;
   updatedAt: string;
   [key: string]: unknown;
 };
@@ -223,7 +225,8 @@ export const BOT_CANONICAL_ROTATION_STATS_SQL = `WITH session_snapshot AS MATERI
     FROM messages
    WHERE session_id = (SELECT sessionId FROM session_snapshot)
      AND created_at > (SELECT clearedBoundary FROM session_snapshot)
-     AND (role = 'context_rebuild' OR (role = 'agent_switch' AND rewind_at IS NULL))
+     AND role IN ('context_rebuild', 'agent_switch')
+     AND (role = 'context_rebuild' OR rewind_at IS NULL)
 )
 SELECT s.sdkSessionId,
        s.clearedAt,
@@ -766,6 +769,8 @@ export function startBotCanonicalRotationMaintenance(
     client: DbClient;
     promise: Promise<BotCanonicalRestoreOutcome[]>;
   } | null = null;
+  let watermarkClient: DbClient | null = null;
+  const compactedPrefixWatermarks = new Map<string, import('./botSessionSlimmingCore.js').BotActivePrefixCompactionWatermark>();
 
   const guardedPorts = () => {
     const ports = read();
@@ -821,8 +826,13 @@ export function startBotCanonicalRotationMaintenance(
     try {
       const ports = guardedPorts();
       if (ports) {
+        if (watermarkClient !== ports.client) {
+          watermarkClient = ports.client;
+          compactedPrefixWatermarks.clear();
+        }
         await runRestore(ports);
         await runAsBackgroundDbRpc(() => rotateOversizedBotCanonicalSessions(ports));
+        await runAsBackgroundDbRpc(() => maintainBotSessionsSlimming(ports, compactedPrefixWatermarks));
       }
     } catch (error) {
       options?.log?.warn?.('Companion canonical rotation sweep postponed', {

@@ -82,6 +82,7 @@ export interface HostIpcEntry {
   readonly timeoutMs?: number;
   readonly awaitsAcceptedWork?: true | 'write';
   readonly documentScope?: HostIpcDocumentScope;
+  readonly documentScopeWhen?: (args: readonly unknown[]) => boolean;
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -91,6 +92,7 @@ export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
 export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
+export const HOST_WINDOW_KEY_HEADER = 'x-cindy-window-key';
 export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
 export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
 

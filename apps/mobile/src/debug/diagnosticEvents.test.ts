@@ -138,4 +138,52 @@ describe("local diagnostic privacy boundary", () => {
     ).toEqual([]);
     expect(JSON.stringify(events)).not.toMatch(/token|password/);
   });
+
+  it("projects native crash events with strict enums and redacts trace content", () => {
+    const projected = projectDiagnostic(
+      [
+        "native crash",
+        {
+          source: "exit_info",
+          reason: "native_crash",
+          status: 11,
+          foreground: true,
+          errorName: "java.lang.RuntimeException",
+          sizeBucket: "256m-512m",
+          thread: "main",
+          trace: "Authorization: Bearer secret-token\nbacktrace libhermes.so",
+          secret: "drop-me",
+        },
+      ],
+      40,
+    );
+    expect(projected).toEqual({
+      at: 40,
+      event: "native crash",
+      fields: {
+        source: "exit_info",
+        reason: "native_crash",
+        status: 11,
+        foreground: "true",
+        errorName: "java.lang.RuntimeException",
+        sizeBucket: "256m-512m",
+        thread: "main",
+        trace: "[redacted credential header]\nbacktrace libhermes.so",
+      },
+    });
+    expect(restoreDiagnosticEvents([projected])).toEqual([projected]);
+    expect(
+      projectDiagnostic(
+        [
+          "native crash",
+          {
+            source: "unknown",
+            reason: "invalid",
+            errorName: "Bad Class With Spaces",
+          },
+        ],
+        41,
+      ),
+    ).toEqual({ at: 41, event: "native crash", fields: {} });
+  });
 });

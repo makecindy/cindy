@@ -21,7 +21,7 @@ import {
 } from '@/device-link/providerShareLinkIntent';
 import { clearRelayJoinIntent, getPendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { redirectSystemPath } from '../../app/+native-intent';
-import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { PROVIDER_SHARE_LINK_TTL_MS, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
@@ -319,7 +319,9 @@ describe('mobile native deep-link redirects', () => {
 
   it('forgets an unopened provider-share link after its lifetime or an account change', () => {
     redirectSystemPath({ path: shareIncoming, initial: true });
-    vi.advanceTimersByTime(5 * 60_000);
+    vi.advanceTimersByTime(PROVIDER_SHARE_LINK_TTL_MS - 1);
+    expect(peekProviderShareLinkIntentForTest()).toEqual({ link: shareWebLink });
+    vi.advanceTimersByTime(1);
     expect(peekProviderShareLinkIntentForTest()).toBeNull();
 
     setMobileAuthOwner('first');
