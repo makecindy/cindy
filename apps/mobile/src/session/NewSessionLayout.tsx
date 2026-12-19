@@ -1,9 +1,10 @@
 import { useCallback, useMemo, type ReactNode, type RefObject } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import {
   PaneViewportProvider,
   useAdaptiveWindow,
 } from "@/platform/AdaptiveWindowContext";
+import { windowDivision } from "@/platform/windowGeometry";
 import { useTheme } from "@/theme";
 import { WallpaperBackdrop } from "@/theme/WallpaperBackdrop";
 import { MessageHistoryOverlay } from "./RecentMessageHistories";
@@ -26,36 +27,24 @@ export function NewSessionLayout({
     },
     [creatingRef],
   );
+  const fold = Platform.OS === "android" && !pane.persistent && window.regions?.length
+    ? windowDivision(window) : null;
+  const detail = fold?.axis === "vertical"
+    ? (fold.first.width > fold.second.width ? fold.first : fold.second)
+    : pane.detail;
+  const frame = pane.persistent ? { x: 0, width: window.width } : pane.detail;
+  const marginLeft = detail.x - frame.x;
+  const marginRight = Math.max(0, frame.width - marginLeft - detail.width);
   const viewport = useMemo(
-    () => ({
-      ...pane.detail,
-      height: window.height,
-    }),
-    [
-      pane.detail.x,
-      pane.detail.y,
-      pane.detail.width,
-      pane.detail.height,
-      window.height,
-    ],
+    () => ({ x: detail.x, y: detail.y, width: detail.width, height: window.height }),
+    [detail.x, detail.y, detail.width, window.height],
   );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
       <WallpaperBackdrop />
       <PaneViewportProvider value={viewport}>
-        <View
-          style={[
-            styles.root,
-            pane.persistent && {
-              marginLeft: pane.detail.x,
-              marginRight: Math.max(
-                0,
-                window.width - pane.detail.x - pane.detail.width,
-              ),
-            },
-          ]}
-        >
+        <View style={[styles.root, { marginLeft, marginRight }]}>
           {children}
         </View>
       </PaneViewportProvider>
