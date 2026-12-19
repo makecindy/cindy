@@ -30,7 +30,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, View: Box, StyleSheet:
   Pressable: ({ children, onPress, disabled, testID }: any) => <div data-testid={testID} onClick={disabled ? undefined : onPress}>{children}</div>,
 }));
 vi.mock('lucide-react-native', () => ({ Menu: () => null, Folder: () => null, Monitor: () => null,
-  Smartphone: () => null, Timer: () => <span data-testid="timer" />,
+  Smartphone: () => null, Gamepad2: () => null, Timer: () => <span data-testid="timer" />,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => `${h.language}:${key}` }) }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'),
@@ -49,14 +49,20 @@ vi.mock('@/platform/chrome/NativeChromeBackButton.ios', () => ({ NativeChromeBac
   <Button accessibilityLabel={label} onPress={onPress} /> }));
 vi.mock('@expo/ui', () => ({ Host: Box }));
 vi.mock('@expo/ui/swift-ui', () => ({
-  HStack: Box, VStack: Box, RNHostView: Box, Mask: Object.assign(Box, { Content: Box }), Rectangle: () => null,
+  HStack: Box, VStack: ({ modifiers, children, testID }: any) => {
+    if (!modifiers?.some((m: any) => m.accessibilityAddTraits)) return <div>{children}</div>;
+    const read = (name: string) => modifiers.find((m: any) => m[name])?.[name];
+    h.nativePresses.set(read('accessibilityLabel'), read('onTapGesture'));
+    return <button data-testid={testID} aria-label={read('accessibilityLabel')} disabled={read('disabled')}
+      onClick={read('onTapGesture')} onContextMenu={read('onLongPressGesture')}>{children}</button>;
+  }, RNHostView: Box, Mask: Object.assign(Box, { Content: Box }), Rectangle: () => null,
   Button: ({ onPress, modifiers, label, children }: any) => <button onClick={onPress}
     aria-label={modifiers.find((m: any) => m.accessibilityLabel)?.accessibilityLabel ?? label}
     title={modifiers.find((m: any) => m.accessibilityHint)?.accessibilityHint}
     disabled={modifiers.some((m: any) => m.disabled)}>{children}</button>,
 }));
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
-  ...Object.fromEntries(['accessibilityHint', 'accessibilityElement', 'accessibilityLabel', 'background',
+  ...Object.fromEntries(['accessibilityAddTraits', 'onTapGesture', 'onLongPressGesture', 'accessibilityHint', 'accessibilityElement', 'accessibilityLabel', 'background',
     'buttonStyle', 'contentShape', 'disabled', 'frame', 'foregroundStyle', 'labelStyle'].map(name => [name, (value: unknown) => ({ [name]: value })])),
   shapes: { rectangle: () => ({}) },
 }));
@@ -88,16 +94,20 @@ const names = {
 };
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 function setup(horizontal: boolean) {
-  let task = 'A';
+  let task = 'A', plugin = false;
   let available = true, detailsOnly = false, filesDisabled = false, live = false, list = true, portrait = false;
   let title = 'Task', notice: string | null = null, tag = 'Tag', automation = false, syncing = false, rename = true;
   const actions: string[] = [];
   const page = () => {
     const current = task;
     const action = (name: string) => () => { actions.push(`${current}:${name}`); };
-    const props = { available, detailsOnly, filesDisabled,
-      screen: live ? { label: 'Live screen', onPress: action('live') } : undefined,
-      onFiles: action('files'), onDetails: action('details'), onDesktop: action('desktop') };
+    const props = { available, detailsOnly, onDetails: action('details'), shortcuts: [
+      plugin ? { id: 'play', label: 'Play', icon: 'gamepad' as const, onPress: action('play') }
+        : { id: 'desktop', label: h.language + ':remoteDesktop.title', icon: 'desktop' as const, onPress: action('desktop') },
+      live ? { id: 'live', label: 'Live screen', icon: 'screen' as const, onPress: action('live') }
+        : { id: 'files', label: h.language + ':session.presentation.overview.actions.files.a11y',
+          icon: 'files' as const, disabled: filesDisabled, onPress: action('files') },
+    ] };
     return horizontal ? <SessionStackHeader listOnly={portrait && list} {...props} titleMaxWidth={240} title={title}
       tags={[{ id: 'tag', name: tag, color: 'red', favoriteOrder: null, revision: 1 }]}
       automation={automation ? { label: 'Automations', onPress: action('automation') } : undefined}
@@ -108,9 +118,9 @@ function setup(horizontal: boolean) {
   };
   const view = render(<Navigator page={page} />);
   return { actions, view, refresh() { view.rerender(<Navigator page={page} />); },
-    change(next: Partial<{ task: string; available: boolean; detailsOnly: boolean; filesDisabled: boolean; live: boolean; list: boolean; portrait: boolean;
+    change(next: Partial<{ plugin: boolean; task: string; available: boolean; detailsOnly: boolean; filesDisabled: boolean; live: boolean; list: boolean; portrait: boolean;
       title: string; notice: string | null; tag: string; automation: boolean; syncing: boolean; rename: boolean }>) {
-      task = next.task ?? task; available = next.available ?? available; detailsOnly = next.detailsOnly ?? detailsOnly;
+      plugin = next.plugin ?? plugin; task = next.task ?? task; available = next.available ?? available; detailsOnly = next.detailsOnly ?? detailsOnly;
       filesDisabled = next.filesDisabled ?? filesDisabled; live = next.live ?? live; list = next.list ?? list; portrait = next.portrait ?? portrait;
       title = next.title ?? title; notice = next.notice === undefined ? notice : next.notice;
       tag = next.tag ?? tag; automation = next.automation ?? automation; syncing = next.syncing ?? syncing; rename = next.rename ?? rename;
@@ -208,4 +218,18 @@ it('settles shared back/new-task buttons, refreshes callbacks and unregisters on
   lateBack();
   expect(actions).toEqual(['B:back', 'B:new', 'B:back']);
   render(<Navigator page={page} />); press('Back'); expect(actions.at(-1)).toBe('B:back');
+});
+
+it.each([false, true])('opens a plugin alongside a live screen on both iOS toolbars (%s)', horizontal => {
+  const page = setup(horizontal);
+  page.change({ plugin: true, live: true });
+  press('Play'); press('Live screen');
+  const latePlay = h.nativePresses.get('Play')!;
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  page.change({ task: 'B' }); press('Play');
+  page.change({ plugin: false });
+  expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
+  press(names.desktop);
+  latePlay();
+  expect(page.actions).toEqual(['A:play', 'A:live', 'A:details', 'B:play', 'B:desktop']);
 });

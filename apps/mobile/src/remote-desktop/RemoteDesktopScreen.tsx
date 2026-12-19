@@ -1,4 +1,4 @@
-import { RemoteKeyboardLayout, useRemoteKeyboardMotion } from "./RemoteKeyboardLayout";
+import { RemoteKeyboardLayout, RemoteKeyboardPanel, useRemoteKeyboardMotion } from "./RemoteKeyboardLayout";
 import { deviceDisplayName } from "@/device-link/deviceName";
 import {
   foldDesktopHardware,
@@ -34,6 +34,7 @@ import {
   useCallback,
   useMemo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentRef,
@@ -616,6 +617,7 @@ export function RemoteDesktopSession({
   fullKeysRef.current = fullKeys;
   const [nativeKeyboard, setNativeKeyboard] = useState(false);
   const [nativeKeyboardHeight, setNativeKeyboardHeight] = useState(0);
+  const keyboardDuration = useRef<number>(motionDuration.fast);
   const [keyboardPanelHeight, setKeyboardPanelHeight] = useState(0);
   const [backControlHeight, setBackControlHeight] = useState(44);
   const sharedBackTop = insets.top - backControlHeight - spacing.md;
@@ -638,6 +640,9 @@ export function RemoteDesktopSession({
     landscape && (Platform.OS === "ios" || fullKeys);
   const [awaitingSystemKeyboard, setAwaitingSystemKeyboard] = useState(false);
   const panelKeys = fullKeys || awaitingSystemKeyboard;
+  useEffect(() => {
+    if (!keyboard) setKeyboardPanelHeight(0);
+  }, [keyboard]);
   useEffect(() => {
     if (!awaitingSystemKeyboard) return;
     const timer = setTimeout(() => setAwaitingSystemKeyboard(false), 800);
@@ -1143,7 +1148,10 @@ export function RemoteDesktopSession({
     });
     const frame =
       Platform.OS === "ios"
-        ? Keyboard.addListener("keyboardWillChangeFrame", updateFrame)
+        ? Keyboard.addListener("keyboardWillChangeFrame", (event) => {
+            keyboardDuration.current = event.duration ?? motionDuration.fast;
+            updateFrame(event);
+          })
         : null;
     const hide = Keyboard.addListener("keyboardDidHide", () => {
       setNativeKeyboard(false);
@@ -1658,6 +1666,7 @@ export function RemoteDesktopSession({
           type: "init",
           trickleIce: result.trickleIce === true,
           epoch: next.lease,
+          ...(privacyRequired.current && next.privacyActive === true && { privacyActive: true }),
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
@@ -1844,6 +1853,7 @@ export function RemoteDesktopSession({
   };
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
+      if (enabled && !safety.privacyAvailable) return;
       protectedWindowsDevice.current = enabled ? deviceId : null;
       if (!enabled) privacyConfirmedDevice.current = null;
       recovery.current.enabled = false;
@@ -2082,6 +2092,7 @@ export function RemoteDesktopSession({
             meter.frameAt = Date.now();
             send({
               type: "frame",
+              epoch: current.lease,
               jpeg: result.jpeg,
               ...(displayRevision ? { displayRevision } : {}),
               ...(isRemoteDesktopCursor(result.cursor) || result.cursor === null
@@ -2198,9 +2209,12 @@ export function RemoteDesktopSession({
   useEffect(() => {
     send({ type: "mode", mode });
   }, [mode, send]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     send({
       type: "mouseButtons",
+      keyboardActive: keyboard && !tableRegion && !screenPlugin,
+      keyboardMotionMs: reduceMotion !== false ? 0
+        : panelKeys ? motionDuration.fast : keyboardDuration.current,
       native: Platform.OS === "ios",
       fitToInsets: fullScreenFoldBackground || Boolean(fittedDisplay),
       topInset: retroDesktop || (systemSideRail && !screenPlugin)
@@ -2283,6 +2297,8 @@ export function RemoteDesktopSession({
     keyboardPanelHeight,
     landscapeKeyboardOverlay,
     keyboardBottom,
+    panelKeys,
+    reduceMotion,
     landscape,
     focused,
     operations,
@@ -2386,6 +2402,10 @@ export function RemoteDesktopSession({
                 },
           );
         }
+        break;
+      case "channelClosed":
+        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+          fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
         if (typeof message.id === "string" && message.sent !== true)
@@ -4056,6 +4076,7 @@ export function RemoteDesktopSession({
       ),
     foldLayout ? foldControls.height : windowSize.height * 0.7,
   );
+  const surfaceHeight = panelKeys ? keyboardSurfaceHeight : KEY_BAR_HEIGHT;
   const sendKeySurface = useCallback(
     (message: object) => {
       const record = message as {
@@ -4258,7 +4279,11 @@ export function RemoteDesktopSession({
     resetKeySurfaceState();
     send({ type: "events", events: [{ kind: "release" }] });
   }, [resetKeySurfaceState, send]);
+  const slideKeyboard = useCallback((fraction: number, settle: boolean) => {
+    send({ type: "keyboardSlide", fraction, settle });
+  }, [send]);
   const keyboardMotion = useRemoteKeyboardMotion({
+    onSlide: slideKeyboard,
     active: keyboard && fullKeys,
     overlay: landscapeKeyboardOverlay || !!foldLayout,
     height: keyboardPanelHeight,
@@ -4279,9 +4304,6 @@ export function RemoteDesktopSession({
   return (
     <RemoteKeyboardLayout
       spacerStyle={keyboardMotion.spacerStyle}
-      phoneKeyboard={keyboard && nativeKeyboard && !panelKeys}
-      deckGesture={keyboardMotion.gesture}
-      onDismiss={dismissKeyboard}
       style={styles.root}
     >
       {Platform.OS === "android" && focused && <StatusBar hidden />}
@@ -4754,7 +4776,6 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
-                            privacyStartUnavailable: windowsDesktop && caps?.privacyScreenOnStart !== true,
                             onPrivacy: changePrivacy,
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,
@@ -5054,8 +5075,11 @@ export function RemoteDesktopSession({
         </View>
       )}
       {keyboard && (
-        <Animated.View
-          testID="remoteDesktop.keyboardPanel"
+        <RemoteKeyboardPanel
+          phoneKeyboard={nativeKeyboard && !panelKeys}
+          surfaceHeight={surfaceHeight}
+          deckGesture={keyboardMotion.gesture}
+          onDismiss={dismissKeyboard}
           onLayout={({ nativeEvent: { layout } }) =>
             setKeyboardPanelHeight(layout.height)
           }
@@ -5085,9 +5109,7 @@ export function RemoteDesktopSession({
         >
           <View
             testID="remoteDesktop.keyboardSurface"
-            style={{
-              height: panelKeys ? keyboardSurfaceHeight : KEY_BAR_HEIGHT,
-            }}
+            style={{ height: surfaceHeight }}
           >
             <RemoteKeySurface
               key={panelKeys ? "keys" : "bar"}
@@ -5149,7 +5171,7 @@ export function RemoteDesktopSession({
               </View>
             </View>
           </View>
-        </Animated.View>
+        </RemoteKeyboardPanel>
       )}
       {screenPlugin && (
         <LiveScreenControls

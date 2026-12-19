@@ -438,7 +438,6 @@ describe('buildUnifiedListSections', () => {
         recentModels: [recentOf({ providerId: 'openai', modelId: 'gpt-5.5' })],
         query: '',
         rail: { kind: 'recent' },
-        recommendation: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.5' },
       });
       expect(sections.map((section) => section.kind)).toEqual(['recent']);
       expect(sections[0].rows[0].anchor).toEqual({

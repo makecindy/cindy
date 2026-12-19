@@ -8,6 +8,7 @@ import {
   CLIPBOARD_MAX_CHARS,
 } from '@cindy/device-link';
 import { readDesktopClipboardVersion, readDesktopSelection } from './inputHost';
+import { hasFileClipboardFormat } from './fileClipboardCore';
 import {
   readLinuxClipboardSnapshot,
   writeLinuxClipboard,
@@ -185,9 +186,7 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    const fileBacked = formats.some((format) =>
-      /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
-    );
+    const fileBacked = hasFileClipboardFormat(formats);
     const image = linux ? nativeImage.createEmpty() : clipboard.readImage();
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');

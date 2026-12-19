@@ -597,9 +597,9 @@ export function useMobileLocalAttachments(
           size: 0,
           mimeType: mimeTypeForPastedImageExt(classified.ext),
           ...(initialOriginal ? { skipPreprocess: true } : {}),
-          resolve: async () => {
+          resolve: async (signal) => {
             const sendOriginal = initialOriginal ?? await loadSendOriginalImagesPreference();
-            const resolved = await resolvePastedImageAsset(uri, index, { original: sendOriginal });
+            const resolved = await resolvePastedImageAsset(uri, index, { original: sendOriginal, signal });
             const converted = resolved.uri !== uri;
             return {
               uri: resolved.uri,

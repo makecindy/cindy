@@ -1,0 +1,10 @@
+{
+  "maker:hook-control:set-lifecycle-announcement": "ece3f65c29ea25bf",
+  "maker:hook-control:set-slack-communications": "dad15e88a270fdde",
+  "maker:hook-control:set-x-companion": "1b3fb50064dab26b",
+  "maker:hook-control:shared-prefs-get": "ba54893e081e1e2f",
+  "maker:hook-control:shared-prefs-set": "d65f2d78aa6f1a5c",
+  "maker:hook-control:telegram-behavior-set": "46c0f1d6f928f281",
+  "maker:hook-control:telegram-group-activation-set": "73cfcaddc45282ab",
+  "maker:hook-control:workspace-provider-source-set": "e8605b616f6bf47e"
+}

@@ -395,8 +395,10 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     _LINK_TARGET="$(readlink "node_modules/.bin/claude" 2>/dev/null || echo '')"
     case "$_LINK_TARGET" in
       *.exe)
-        emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
-        rm -rf "node_modules/@anthropic-ai"
+        if dd if="node_modules/.bin/claude" bs=512 count=1 2>/dev/null | grep -q "claude native binary not installed"; then
+          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
+          rm -rf "node_modules/@anthropic-ai"
+        fi
         ;;
     esac
   fi

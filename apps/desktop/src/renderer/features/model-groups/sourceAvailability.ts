@@ -22,7 +22,8 @@ import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { creditsBackupOf, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
-import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+import { isUnusedDefaultAccount, type SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+import { computeSettingsAccountsPool } from '@/components/settings/SubscriptionCapacityStrip';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
 type Availability = string | null | undefined;
@@ -305,6 +306,25 @@ export function sourceQuotaStatus(
     blocked: !!credits && source.allowCredits !== true && status.exhausted,
     usingCredits: !!credits && source.allowCredits === true && status.exhausted,
   };
+}
+
+export function sourceDisplayQuotaStatus(options: readonly SourceOption[], source: ModelGroupSource): ReturnType<typeof sourceQuotaStatus> {
+  const { option } = poolAccountOf(options, source);
+  if (!source.agentDeviceId || source.accountId || !option || option.retained) return sourceQuotaStatus(options, source);
+  const accounts = option.remoteGroup
+    ? option.remoteGroupAccounts
+    : isSameAccountRemoteOpenAiSubscription(source.agentDeviceId, option.provider) ? option.remotePool?.accounts : undefined;
+  if (!accounts || (!option.remoteGroup && accounts.length < 2)) return sourceQuotaStatus(options, source);
+  const now = Date.now();
+  const active = accounts.filter(account => !account.paused && !account.apiKey && !isUnusedDefaultAccount(account)
+    && account.status !== 'signed-out' && account.status !== 'unavailable');
+  const computed = computeSettingsAccountsPool(active, 'openai', now);
+  let left = computed?.usableNowPercent ?? null;
+  if (left === null && option.remoteGroup) {
+    const single = active.find(account => codexSourceQuota(account, undefined, now)?.left != null);
+    left = codexSourceQuota(single, undefined, now)?.left ?? null;
+  }
+  return left === null ? null : { left: Math.round(left), credits: null, blocked: false, usingCredits: false };
 }
 
 function isAntigravityOption(

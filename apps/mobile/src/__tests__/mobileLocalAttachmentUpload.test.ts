@@ -1,5 +1,7 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { buildMobileImageAttachmentCandidate } from '@/session/mobileImageAttachment';
+import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
   preprocessMobileImageForUpload,
@@ -1481,5 +1483,181 @@ describe('上传阶段与准备阶段取消不产生未捕获 rejection', () => 
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+describe('Android upload image work', () => {
+  beforeEach(() => {
+    vi.stubEnv('EXPO_OS', 'android');
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+
+  function imageWork() {
+    const started: string[] = [];
+    const releases: Array<() => void> = [];
+    const run = async (uri: string) => {
+      started.push(uri);
+      await new Promise<void>(resolve => releases.push(resolve));
+      return { uri: uri + '.out.jpg' };
+    };
+    const preprocess: MobileLocalAttachmentUploadDeps['preprocess'] = (input, options) =>
+      preprocessMobileImageForUpload(input, { ...options, run, statSize: async () => 100 });
+    return { started, releases, preprocess };
+  }
+
+  it('shares one render between picker and handoff, then keeps four small PUTs in flight in slot order', async () => {
+    const work = imageWork();
+    const gate = gatedUpload();
+    const { deps } = makeDeps({ preprocess: work.preprocess, upload: gate.upload });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    const photos = ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg'].map(name => candidate(name));
+    picker.enqueue(photos, { token: 't' });
+    const handoff = picker.beginHandoff();
+    const prepared = handoff.prepare();
+    for (let i = 0; i < photos.length; i++) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(work.started).toEqual(photos.slice(0, i + 1).map(photo => photo.uri));
+      expect(work.releases).toHaveLength(1);
+      work.releases.shift()!();
+    }
+    expect((await prepared).map(item => item.source.uri)).toEqual(photos.map(photo => photo.uri + '.out.jpg'));
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
+    handoff.release(false);
+    gate.release('a.jpg');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.inFlight()).toEqual(['b.jpg', 'c.jpg', 'd.jpg', 'e.jpg']);
+    gate.inFlight().forEach(gate.release);
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 0 });
+    expect(work.started).toHaveLength(5);
+  });
+
+  it('lets files, skipped images and resolved no-op images upload while another picker is rendering', async () => {
+    const work = imageWork();
+    const first = createMobileLocalAttachmentUploadController(makeDeps({ preprocess: work.preprocess }).deps);
+    first.enqueue([candidate('large.jpg')], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    const gate = gatedUpload();
+    const second = createMobileLocalAttachmentUploadController(makeDeps({ preprocess: work.preprocess, upload: gate.upload }).deps);
+    second.enqueue([
+      candidate('doc.pdf', 'file'),
+      { ...candidate('ready.jpg'), skipPreprocess: true },
+      { ...candidate('animated.gif'), resolve: async () => ({ mimeType: 'image/gif' }) },
+    ], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.inFlight().sort()).toEqual(['animated.gif', 'doc.pdf', 'ready.jpg']);
+    expect(work.started).toHaveLength(1);
+    gate.inFlight().forEach(gate.release);
+    work.releases.shift()!();
+    await Promise.all([first.waitForIdle(), second.waitForIdle()]);
+  });
+
+  it('skips cancelled waiters across controllers and holds the slot until a cancelled render settles', async () => {
+    const work = imageWork();
+    const first = createMobileLocalAttachmentUploadController(makeDeps({ preprocess: work.preprocess }).deps);
+    const { deps, uploaded } = makeDeps({ preprocess: work.preprocess });
+    const second = createMobileLocalAttachmentUploadController(deps);
+    first.enqueue([candidate('running.jpg')], { token: 't' });
+    second.enqueue([candidate('cancel.jpg'), candidate('keep.jpg')], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    second.remove(second.claimableTasks()[0].localId);
+    first.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('running.jpg').uri]);
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('running.jpg').uri, candidate('keep.jpg').uri]);
+    work.releases.shift()!();
+    await second.waitForIdle();
+    expect(uploaded.map(item => item.candidate.name)).toEqual(['keep.jpg']);
+  });
+
+  it('drops queued image work when a disposed picker loses its pending handoff', async () => {
+    const work = imageWork();
+    const holder = createMobileLocalAttachmentUploadController(makeDeps({ preprocess: work.preprocess }).deps);
+    holder.enqueue([candidate('busy.jpg')], { token: 't' });
+    const gate = gatedUpload();
+    const preprocess = vi.fn(work.preprocess);
+    const picker = createMobileLocalAttachmentUploadController(makeDeps({ preprocess, upload: gate.upload }).deps);
+    picker.enqueue([
+      ...['a.jpg', 'b.jpg', 'c.jpg'].map(name => ({ ...candidate(name), skipPreprocess: true })),
+      candidate('queued.jpg'),
+    ], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.inFlight()).toHaveLength(3);
+    const handoff = picker.beginHandoff();
+    const preparing = handoff.prepare().catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preprocess).toHaveBeenCalledOnce();
+    const signal = preprocess.mock.calls[0][1].signal;
+    picker.dispose();
+    expect(signal?.aborted).toBe(false);
+    handoff.release(false);
+    gate.inFlight().forEach(gate.release);
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('busy.jpg').uri]);
+    expect(await preparing).toEqual(new Error(i18n.t('composer.upload.cancelled')));
+    await holder.waitForIdle();
+  });
+
+  it('does not start a retry or an expired waiter on top of a timed-out native render', async () => {
+    const work = imageWork();
+    const { deps, uploaded, failed } = makeDeps({ preprocess: work.preprocess });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    picker.enqueue([candidate('a.jpg'), candidate('expired.jpg')], { token: 't' });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 2 });
+    expect(failed).toEqual(Array.from({ length: 2 }, () => new Error(i18n.t('composer.upload.timeout'))));
+    picker.retry(picker.claimableTasks()[0].localId, { token: 'new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toHaveLength(1);
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('a.jpg').uri, candidate('a.jpg').uri]);
+    work.releases.shift()!();
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 1 });
+    expect(uploaded).toHaveLength(1);
+    picker.dispose();
+  });
+
+  it('shares the slot with HEIC and paste conversion, releases on failure and allows retry', async () => {
+    const work = imageWork();
+    const convert = vi.fn().mockRejectedValueOnce(new Error('bad image')).mockResolvedValueOnce('file:///fixed.jpg');
+    const photo = buildMobileImageAttachmentCandidate({ uri: 'file:///a.heic' }, 0, { convertToJpeg: convert });
+    const { deps, uploaded } = makeDeps({ preprocess: work.preprocess });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    picker.enqueue([candidate('large.jpg'), { kind: 'image', ...photo }], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    const pasted = vi.fn().mockResolvedValue('file:///paste.jpg');
+    const paste = resolvePastedImageAsset('file:///paste.heic', 0, { convertToJpeg: pasted });
+    expect(convert).not.toHaveBeenCalled();
+    expect(pasted).not.toHaveBeenCalled();
+    work.releases.shift()!();
+    await paste;
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 1 });
+    picker.retry(picker.claimableTasks()[0].localId, { token: 'new' });
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 0 });
+    expect(convert).toHaveBeenCalledTimes(2);
+    expect(uploaded.map(item => item.uploadedUri)).toContain('file:///fixed.jpg');
+    expect(work.started).toHaveLength(1);
+  });
+
+  it('keeps iOS renders concurrent', async () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    const work = imageWork();
+    const picker = createMobileLocalAttachmentUploadController(makeDeps({ preprocess: work.preprocess }).deps);
+    picker.enqueue(['a.jpg', 'b.jpg', 'c.jpg'].map(name => candidate(name)), { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toHaveLength(2);
+    work.releases.splice(0).forEach(release => release());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toHaveLength(3);
+    work.releases.splice(0).forEach(release => release());
+    expect(await picker.waitForIdle()).toEqual({ failedCount: 0 });
   });
 });

@@ -1,3 +1,4 @@
+import { runMobileImageWork } from './mobileImageWorkQueue';
 import { extractRemoteFileExt } from '@/session/attachments';
 import {
   convertMobileImageToJpegNative,
@@ -53,7 +54,7 @@ export function isComposerPastedImageUri(uri: string): boolean {
 export async function resolvePastedImageAsset(
   uri: string,
   index: number,
-  deps: { convertToJpeg?: PastedImageJpegConverter; original?: boolean } = {},
+  deps: { convertToJpeg?: PastedImageJpegConverter; original?: boolean; signal?: AbortSignal } = {},
 ): Promise<PastedImageAsset> {
   const classified = classifyPastedImageUri(uri);
   if (!classified.needsJpegConversion) {
@@ -64,9 +65,11 @@ export async function resolvePastedImageAsset(
     };
   }
   const convert = deps.convertToJpeg ?? convertMobileImageToJpegNative;
-  const convertedUri = deps.original
-    ? await convert(uri, { compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY })
-    : await convert(uri);
+  const convertedUri = await runMobileImageWork(uri, deps.signal, () => (
+    deps.original
+      ? convert(uri, { compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY })
+      : convert(uri)
+  ));
   return {
     uri: convertedUri,
     fileName: buildPastedImageFileName(index, 'jpg'),

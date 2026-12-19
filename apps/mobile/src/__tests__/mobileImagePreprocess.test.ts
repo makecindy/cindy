@@ -1,4 +1,5 @@
 import { deleteAsync } from 'expo-file-system/legacy';
+import { MobileImageWorkCancelledError } from '@/session/mobileImageWorkQueue';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -195,6 +196,28 @@ describe('preprocessMobileImageForUpload', () => {
     });
     expect(out.uri).toBe(bigJpeg.uri);
     expect(vi.mocked(deleteAsync).mock.calls).toEqual([[copyUri, { idempotent: true }]]);
+  });
+
+  it('Android 取消后回收迟到的压缩副本，不回退成可上传的原图', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      vi.mocked(deleteAsync).mockReset();
+      const abort = new AbortController();
+      const statSize = vi.fn();
+      const output = preprocessMobileImageForUpload(bigJpeg, {
+        signal: abort.signal,
+        run: async () => {
+          abort.abort();
+          return { uri: 'file:///tmp/late.jpg' };
+        },
+        statSize,
+      });
+      await expect(output).rejects.toBeInstanceOf(MobileImageWorkCancelledError);
+      expect(statSize).not.toHaveBeenCalled();
+      expect(vi.mocked(deleteAsync).mock.calls).toEqual([['file:///tmp/late.jpg', { idempotent: true }]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('处理器返回原图 URI 时保留原图', async () => {

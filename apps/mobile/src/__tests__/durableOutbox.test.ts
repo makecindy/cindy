@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
@@ -2767,18 +2768,80 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
 
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
     const link = { status: 'online', getPresenceAvailability: () => true };
+    const checks = { isDeviceUnresponsive: () => false, isDeviceRevoked: () => false };
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'available' },
     })).toBe(true);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'unavailable',
-      isDeviceUnresponsive: () => false,
+      ...checks, localNetwork: { status: 'unavailable' },
     })).toBe(false);
     expect(canConnectOutboxPeer(link, 'mac-1', {
-      localNetworkStatus: 'available',
+      ...checks, localNetwork: { status: 'available' },
       isDeviceUnresponsive: (id) => id === 'mac-1',
     })).toBe(false);
+  });
+
+  it.each([
+    { status: 'offline', presence: true, direct: false, blocked: undefined },
+    { status: 'online', presence: null, direct: false, blocked: undefined },
+    { status: 'online', presence: false, direct: true, blocked: undefined },
+    { status: 'online', presence: true, direct: false, blocked: 'revoked' },
+    { status: 'online', presence: null, direct: true, blocked: 'circuit' },
+  ])('keeps a LAN peer paused with %j despite an online relay', ({ status, presence, direct, blocked }) => {
+    const link = {
+      status: 'online',
+      getConnectionState: (id: string) => id === 'pc' ? { status, usingRetainedDirect: direct } : { status: 'online' },
+      getPresenceAvailability: (id: string) => id === 'pc' ? presence : true,
+    };
+    expect(canConnectOutboxPeer(link, 'pc', {
+      localNetwork: { status: 'unavailable', connectedType: 'WIFI' },
+      isDeviceUnresponsive: id => id === 'pc' && blocked === 'circuit',
+      isDeviceRevoked: id => id === 'pc' && blocked === 'revoked',
+    })).toBe(false);
+  });
+
+  it.each(['presence', 'retained direct'] as const)('delivers once on a connected LAN with %s evidence', async evidence => {
+    const { store, deps } = await setup();
+    const record = message();
+    await store.add(record);
+    const direct = evidence === 'retained direct';
+    const link = {
+      status: direct ? 'offline' : 'online',
+      getConnectionState: () => ({ status: 'online', usingRetainedDirect: direct }),
+      getPresenceAvailability: () => direct ? null : true,
+    };
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      canRun: r => canConnectOutboxPeer(link, r.deviceId, {
+        localNetwork: localNetworkStore.getSnapshot(),
+        isDeviceUnresponsive: () => false,
+        isDeviceRevoked: () => false,
+      }),
+    });
+    const scan = async () => {
+      delivery.wake(record.deviceId);
+      await delivery.run();
+    };
+    try {
+      localNetworkStore.update({ type: 'NONE', isConnected: false });
+      await scan();
+      expect(deps.projection).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toEqual([record]);
+      localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: false });
+      deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+      await scan();
+      expect(store.getSnapshot()[0]?.state).toBe('confirming');
+      deps.projection.mockResolvedValue(projection(record.item.clientId, 'pending'));
+      await scan();
+      await scan();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(deps.enqueue.mock.calls[0]?.[0].item.clientId).toBe(record.item.clientId);
+      expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    } finally {
+      delivery.stop();
+      localNetworkStore.update();
+    }
   });
 
   it('re-enters afterHostSessionReady after a transient failure before enqueuing the first message', async () => {

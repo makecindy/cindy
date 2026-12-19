@@ -55,9 +55,9 @@ export function contextSheetMediaUploadCandidates(
         for (const uri of owned) ownedConvertedUris.delete(uri);
         await deleteLocalFileUris(owned);
       },
-      resolve: async () => {
+      resolve: async (signal) => {
         const original = initialOriginal ?? await loadSendOriginalImagesPreference();
-        const resolved = await resolveContextSheetMediaAssetForUpload(asset, { original });
+        const resolved = await resolveContextSheetMediaAssetForUpload(asset, { original, signal });
         const generatedDuringAssetResolve = resolved.optimized === true && resolved.uri !== asset.uri;
         if (generatedDuringAssetResolve) {
           ownedConvertedUris.add(resolved.uri);
@@ -83,7 +83,7 @@ export function contextSheetMediaUploadCandidates(
               skipPreprocess: true,
             };
           }
-          const converted = await candidate.resolve();
+          const converted = await candidate.resolve(signal);
           const generatedDuringCandidateConvert = converted.uri !== resolved.uri;
           if (generatedDuringCandidateConvert) ownedConvertedUris.add(converted.uri);
           return {

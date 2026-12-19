@@ -1,3 +1,6 @@
+import { DesktopFileHost } from '../../desktop/src/main/remote-desktop/desktopFilesTransportCore.js';
+import type { ExplorerFiles } from '../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
+import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../../desktop/src/main/remote-desktop/fileClipboardCore.js';
 import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
@@ -71,6 +74,8 @@ export interface PlatformDesktopAdapter {
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
   editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  dropFolder?(displayId: string, point: { x: number; y: number }): Promise<string>;
+  explorerFiles?: ExplorerFiles;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -95,6 +100,7 @@ export interface PlatformDesktopAdapter {
 }
 
 export interface RemoteDesktopServiceOptions {
+  directFiles?(peer: string): boolean;
   adapter: PlatformDesktopAdapter;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   getSettings: () => RemoteDaemonSettings;
@@ -174,8 +180,17 @@ export class RemoteDesktopService {
 
     const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
     const clipboard = this.adapter.clipboard;
+    const nativeFileBoard = clipboard && this.adapter.platform === 'win32'
+      ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
     let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
+      directFiles: options.directFiles,
+      files: fileClipboardSupported && this.adapter.platform === process.platform && this.adapter.injectInput
+        ? new DesktopFileHost(
+          (args, check) => (clipboardAvailable && nativeFileBoard ? nativeFileBoard : fileClipboard)(args, check),
+          this.adapter.dropFolder,
+          this.adapter.explorerFiles,
+        ) : undefined,
       ...(privacy ? {
         privacyScreen: (enabled: boolean, current: () => boolean) =>
           privacy.set(enabled, current, (local) => {
@@ -542,6 +557,7 @@ export class RemoteDesktopService {
       peer: state.peer,
       displayId,
       controlling: state.controlling,
+      ...(this.controller.privacyActive ? { privacyActive: true as const } : {}),
       connectedAt: this.activeConnectedAt || this.now(),
     };
   }
