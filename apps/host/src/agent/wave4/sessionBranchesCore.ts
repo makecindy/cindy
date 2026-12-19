@@ -12,7 +12,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { SharedWiringServices } from '../../assembly/wiring/services.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { HistoryWriteIsolation } from '../history-write-isolation.js';
-import { openSessionHistoryForkSources } from '../m9/sessionHistoryForkSources.js';
+import { openSessionHistoryForkSources, type SettledFork } from '../m9/sessionHistoryForkSources.js';
 
 type Sources = Awaited<ReturnType<typeof openSessionHistoryForkSources>>;
 type SourcePorts = Parameters<typeof openSessionHistoryForkSources>[0];
@@ -95,6 +95,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
   let runtime: { graph: Graph; executor: Executor; value: HistoryRuntime } | undefined;
   let opened: { snapshot: Snapshot; lease: Lease; hold: number; sources: Promise<Sources>; isolation?: HistoryWriteIsolation } | undefined;
   let retiring = Promise.resolve();
+  const settledForks = new Map<string, SettledFork>();
 
   function historyRuntime(): HistoryRuntime {
     const graph = ports.agentGraph;
@@ -146,14 +147,17 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
     if (!snapshot || !lease) unavailable('The account history writer is unavailable');
     if (opened?.snapshot === snapshot && opened.lease === lease && opened.hold === hold) return opened.sources;
     const previous = opened;
+    const closed = previous && retire(previous);
+    const quiet = retiring;
     const next: NonNullable<typeof opened> = { snapshot, lease, hold, sources: Promise.resolve(undefined as never) };
     next.sources = (async () => {
-      if (previous) await retire(previous);
+      await closed;
+      await quiet;
       ports.taskWriteAdmission.assertWritable();
       const isolation = next.isolation = new HistoryWriteIsolation(path.join(lease.profile, 'history-write-isolation.db'));
       return openSessionHistoryForkSources({
         admission: { profile: lease.profile, current: () => ports.sessionControlAdmission?.current() ?? null },
-        isolation, runtime: historyRuntime,
+        isolation, settledForks, runtime: historyRuntime,
         profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
         assertWritable: () => ports.taskWriteAdmission.assertWritable(),
         assertEmbeddedWriterQuiesced: () => {

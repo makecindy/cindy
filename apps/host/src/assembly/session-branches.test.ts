@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -22,6 +22,13 @@ function claims(profile: string) {
   if (!existsSync(file)) return 0;
   const db = new Database(file, { readonly: true });
   try { return db.prepare('SELECT count(*) FROM history_write').pluck().get() as number; } finally { db.close(); }
+}
+
+function slowFs(t: TestContext) {
+  if (process.env.CINDY_TEST_SLOW_FS !== '1') return;
+  const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] };
+  assert.ok(trace.first.some(ms => ms > 0));
+  t.diagnostic('positive fs delay ms=' + Math.max(...trace.first) + ' draws=' + trace.first.length + ' seed=' + trace.seed);
 }
 
 function receipts() {
@@ -152,11 +159,7 @@ for (const change of ['account', 'hold'] as const) {
       assert.equal(reply.status, 200, JSON.stringify(reply));
       assert.equal((reply.result as { session: { id: string } }).session.id, child!.id);
     }
-    if (process.env.CINDY_TEST_SLOW_FS === '1') {
-      const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };
-      assert.ok(trace.first.some(ms => ms > 0));
-      t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
-    }
+    slowFs(t);
   });
 }
 
@@ -208,4 +211,91 @@ test('a fork whose reply was lost is recovered from a reloaded window without a 
     commitVolatileAppSession('cloud', 'fixture', true);
   }
   assert.equal(f.forks.calls, 1);
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+function hold(f: Fixture) {
+  f.queue.holdForDesktop('held');
+  f.holds.notify();
+}
+
+function state(reply: Awaited<ReturnType<typeof body>>) {
+  return (reply.result as { state?: string } | undefined)?.state;
+}
+
+for (const next of ['source', 'sibling'] as const) {
+  test('a native fork that loses its task row to a hold leaves the ' + next + ' task forkable after release', async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed();
+    if (next === 'sibling') await f.seed('sibling', 'pi', 'source');
+    f.forks.before = () => hold(f);
+    const lost = request();
+    const refused = await body(await a.call([lost], fork));
+    f.forks.before = undefined;
+    assert.notEqual(refused.status, 200, JSON.stringify(refused));
+    assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [1, 0, 1]);
+    assert.equal(await f.queue.releaseDesktopHold(), true);
+    const retry = next === 'source' ? request() : { ...request(), sourceSessionId: 'sibling', messageClientId: 'sibling-reply' };
+    const done = await body(await a.call([retry], fork));
+    assert.equal(done.status, 200, JSON.stringify(done));
+    assert.equal(state(done), 'complete');
+    const [child] = f.children();
+    assert.deepEqual([child?.parent, f.forks.calls, f.children().length, claims(f.profile)], [next, 2, 1, 0]);
+    assert.equal(state(await body(await a.call([{ ...lost, action: 'status' }], fork))), 'unknown');
+    assert.equal(f.forks.calls, 2);
+    slowFs(t);
+  });
+}
+
+test('a fork committed just before a hold releases its directory claim after release', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  const tx = f.client.tx.bind(f.client);
+  t.mock.method(f.client, 'tx', async (...args: Parameters<typeof tx>) => {
+    const result = await tx(...args);
+    if (args[0] === 'fork.session') hold(f);
+    return result;
+  });
+  await a.call([request()], fork);
+  t.mock.restoreAll();
+  assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [1, 1, 1]);
+  assert.equal(await f.queue.releaseDesktopHold(), true);
+  const done = await body(await a.call([request()], fork));
+  assert.equal(done.status, 200, JSON.stringify(done));
+  assert.deepEqual([f.forks.calls, f.children().length, claims(f.profile)], [2, 2, 0]);
+  slowFs(t);
+});
+
+test('a fork still in its native write across a hold and release neither fails nor outlives the next writer', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed();
+  const native = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  f.forks.before = async () => { native.resolve(); await finish.promise; };
+  const first = request();
+  const old = a.call([first], fork).then(body);
+  await native.promise;
+  hold(f);
+  assert.equal(await f.queue.releaseDesktopHold(), true);
+  f.forks.before = undefined;
+  const opening = Promise.withResolvers<void>();
+  const current = f.control.current.bind(f.control);
+  f.control.current = () => { opening.resolve(); return current(); };
+  const next = a.call([request()], fork).then(body);
+  await opening.promise;
+  f.control.current = current;
+  finish.resolve();
+  const [late, done] = await Promise.all([old, next]);
+  assert.notEqual(late.status, 200, JSON.stringify(late));
+  assert.equal(done.status, 200, JSON.stringify(done));
+  const session = (done.result as { session: { id: string } }).session;
+  assert.deepEqual(f.children().map(row => row.id), [session.id]);
+  assert.deepEqual([f.forks.calls, claims(f.profile)], [2, 0]);
+  assert.equal(state(await body(await a.call([{ ...first, action: 'status' }], fork))), 'unknown');
+  assert.deepEqual(f.children().map(row => row.id), [session.id]);
+  slowFs(t);
 });

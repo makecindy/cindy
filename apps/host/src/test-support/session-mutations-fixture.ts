@@ -176,8 +176,8 @@ export async function fixture(context: TestContext, options: { productionReader?
     session.capabilities.manualCompact = { supported: true };
     return session;
   }
-  async function seed(id = 'source', agentKind = 'pi') {
-    const workingDir = path.join(root, 'work-' + id);
+  async function seed(id = 'source', agentKind = 'pi', directory = id) {
+    const workingDir = path.join(root, 'work-' + directory);
     await mkdir(workingDir, { recursive: true });
     const stored = normalizeWorkingDirForStorage(workingDir)!;
     await client.drizzle.insert(sessions).values({ id, title: 'Source', workingDir: stored, agentKind, sdkSessionId: id + '-native',
@@ -191,7 +191,7 @@ export async function fixture(context: TestContext, options: { productionReader?
   const children = () => client.drizzle.select({ id: sessions.id, parent: sessions.parentSessionId, workingDir: sessions.workingDir,
     projectDir: sessions.projectDir, sdk: sessions.sdkSessionId }).from(sessions).all()
     .filter(row => row.parent !== null && row.parent !== undefined);
-  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, client, profile, root, rows, reads };
+  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, control: control!, client, profile, root, rows, reads };
 }
 
 export async function body(response: Response) {

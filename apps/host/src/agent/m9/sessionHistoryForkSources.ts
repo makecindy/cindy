@@ -18,7 +18,7 @@ import { readBoundedFileNoFollowSyncWithStat } from '../../../../desktop/src/mai
 import { createSessionHistoryCommands } from '../../assembly/session-history-create.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { openHostForkRequests } from '../fork-request-recovery.js';
-import { physicalHistoryDirectory, type HistoryWriteIsolation } from '../history-write-isolation.js';
+import { physicalHistoryDirectory, type HistoryWriteIsolation, type HistoryWriteVerifier } from '../history-write-isolation.js';
 import type { createTurnExecutor } from '../turn-executor.mjs';
 import { storedSessionOptions } from '../input-queue.mjs';
 import { captureSessionControlLease, type SessionControlAdmission } from '../session-control-admission.js';
@@ -37,9 +37,15 @@ interface HistoryRuntime {
     | 'pendingExclusiveSettlement' | 'restoreSession' | 'closeRuntime'>;
 }
 
+export interface SettledFork {
+  owner: string;
+  child: string;
+}
+
 interface Sources {
   admission: SessionControlAdmission;
   isolation: HistoryWriteIsolation;
+  settledForks?: Map<string, SettledFork>;
   runtime(): HistoryRuntime;
   profileHoldGeneration(): number;
   assertWritable(): void;
@@ -114,6 +120,26 @@ export async function openSessionHistoryForkSources(ports: Sources) {
   });
   let closing = false;
   const pending = new Set<Promise<unknown>>();
+  const settledForks = ports.settledForks ?? new Map<string, SettledFork>();
+  const settled: HistoryWriteVerifier = {
+    async terminated(op) {
+      const fork = settledForks.get(op.execution);
+      return fork?.owner === owner && fork.child === op.baseline;
+    },
+    async consistent(op) {
+      checkOwner();
+      await snapshot.client.drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, op.baseline)).limit(1);
+      checkOwner();
+      return true;
+    },
+  };
+  const reconcileSettledForks = async () => {
+    for (const [execution, fork] of settledForks) {
+      if (fork.owner !== owner) continue;
+      if (!ports.isolation.hasExecution(execution) || await ports.isolation.reconcile(execution, settled).catch(() => false))
+        settledForks.delete(execution);
+    }
+  };
 
   type Commands = ReturnType<typeof createSessionHistoryCommands>;
   type Request = Parameters<Commands['compact']>[2];
@@ -206,21 +232,31 @@ export async function openSessionHistoryForkSources(ports: Sources) {
               target: { resources: [resource], executor: execution, baseline: child },
               admitTarget: (target, targetChild) => ports.admitTarget(target, targetChild, write),
               async fork(source, message, options) {
-                const result = await branches.forkSessionAtMessage(source, message, {
-                  ...options, beforeEffect() {
-                    if (physicalHistoryDirectory(ports.historyDirectory(id)) !== resource) unavailable('History directory changed');
-                    options?.beforeEffect?.();
-                  },
-                });
-                if (result.id === child) completed = { execution, child, resource };
-                return result;
+                let returned = false;
+                try {
+                  const result = await branches.forkSessionAtMessage(source, message, {
+                    ...options, beforeEffect() {
+                      if (physicalHistoryDirectory(ports.historyDirectory(id)) !== resource) unavailable('History directory changed');
+                      options?.beforeEffect?.();
+                    },
+                    async onOutcome(outcome, sdkSessionId) {
+                      returned = true;
+                      await options?.onOutcome?.(outcome, sdkSessionId);
+                    },
+                  });
+                  if (result.id === child) completed = { execution, child, resource };
+                  return result;
+                } finally {
+                  if (returned) settledForks.set(execution, { owner, child });
+                }
               },
             };
           },
           verify: {
-            async terminated(op) { return completed?.execution === op.execution; },
+            async terminated(op) { return completed?.execution === op.execution || settled.terminated(op); },
             async consistent(op) {
-              if (!completed || completed.child !== op.baseline || completed.resource !== physicalHistoryDirectory(ports.historyDirectory(id)))
+              if (completed?.execution !== op.execution) return settled.consistent(op);
+              if (completed.child !== op.baseline || completed.resource !== physicalHistoryDirectory(ports.historyDirectory(id)))
                 return false;
               return !!await readForkRequestSession(snapshot.client, command, completed.child, checkOwner);
             },
@@ -262,6 +298,7 @@ export async function openSessionHistoryForkSources(ports: Sources) {
           throwIpcError('INVALID_PARAMS', 'Invalid fork request');
         requireString(command.requestId, 'requestId');
         requireString(command.messageClientId, 'messageClientId');
+        if (command.action === 'create') await reconcileSettledForks();
         const receipt = await commands.fork(command, request);
         if (receipt.state === 'unknown' && command.action === 'create') throwIpcError('RESULT_UNKNOWN', 'Fork outcome is unknown');
         return receipt;
