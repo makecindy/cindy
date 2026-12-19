@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import path from 'node:path';
 import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
@@ -446,11 +448,83 @@ function fileAt(file: string) {
   if (stat && (!stat.isFile() || !stat.ino || stat.nlink !== 1n)) changed();
   return stat;
 }
+
+type NativeCall<Result = number | bigint> = (...args: unknown[]) => Result;
+type Win32Binding = {
+  load(name: string): { func<Result = number | bigint>(signature: string): NativeCall<Result> };
+  proto(signature: string): object;
+  call(address: object, signature: object, handle: number | bigint): number;
+};
+
+function loadWindowsOutboxApi() {
+  const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+  const ffi: Win32Binding = createRequire(filename)('koffi');
+  const kernel = ffi.load('kernel32.dll');
+  const moduleHandle = kernel.func('uintptr_t GetModuleHandleW(str16)')(null);
+  const address = kernel.func<object | null>('void *GetProcAddress(uintptr_t, str)')(moduleHandle, 'uv_open_osfhandle');
+  if (!address) throwIpcError('UNSUPPORTED_CAPABILITY', 'Windows outbox descriptor conversion unavailable');
+  const adopt = ffi.proto('int uv_open_osfhandle(intptr_t)');
+  return {
+    open: kernel.func('intptr_t CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)'),
+    info: kernel.func('int GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)'),
+    type: kernel.func('uint32_t GetFileType(intptr_t)'),
+    close: kernel.func('int CloseHandle(intptr_t)'),
+    adopt: (handle: number | bigint) => ffi.call(address, adopt, handle),
+  };
+}
+let windowsApi: ReturnType<typeof loadWindowsOutboxApi> | undefined;
+
+function openWindowsOutbox(file: string, createExclusive: boolean) {
+  const api = windowsApi ??= loadWindowsOutboxApi();
+  const genericRead = 0x80000000, genericWrite = 0x40000000, readAttributes = 0x80;
+  const createNew = 1, openExisting = 3, shareReadWriteDelete = 7;
+  const openReparsePoint = 0x00200000, fileAttributeTagInfo = 9, fileTypeDisk = 1;
+  const directoryOrReparse = 0x410;
+  const handle = api.open(path.toNamespacedPath(file), createExclusive ? genericWrite | readAttributes : genericRead,
+    shareReadWriteDelete, null, createExclusive ? createNew : openExisting, openReparsePoint, 0);
+  if (BigInt(handle) === -1n) changed();
+  let adopted = false;
+  try {
+    const info = Buffer.alloc(8);
+    if (api.type(handle) !== fileTypeDisk || !api.info(handle, fileAttributeTagInfo, info, info.length) ||
+        (info.readUInt32LE() & directoryOrReparse)) changed();
+    const fd = api.adopt(handle);
+    if (fd < 0) throw new Error('Cannot allocate Windows outbox descriptor');
+    adopted = true;
+    return fd;
+  } finally {
+    if (!adopted) api.close(handle);
+  }
+}
+
 function checkedOpen(file: string, flags: number) {
   const noFollow = fs.constants.O_NOFOLLOW;
-  if (!noFollow && process.platform !== 'win32') changed();
-  return fs.openSync(file, flags | (noFollow ?? 0), 0o600);
+  if (noFollow) return fs.openSync(file, flags | noFollow, 0o600);
+  if (process.platform === 'win32') return openWindowsOutbox(file, Boolean(flags & fs.constants.O_EXCL));
+  return throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
 }
+
+async function openAsyncOutbox(file: string) {
+  const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+  const noFollow = fs.constants.O_NOFOLLOW;
+  if (noFollow) {
+    const handle = await fsPromises.open(file, readFlags | noFollow);
+    return {
+      statBigint: () => handle.stat({ bigint: true }),
+      read: () => fsPromises.readFile(handle, 'utf8'),
+      close: () => handle.close(),
+    };
+  }
+  const fd = checkedOpen(file, readFlags);
+  return {
+    statBigint: () => fs.fstatSync(fd, { bigint: true }),
+    read: () => new Promise<string>((resolve, reject) => {
+      fs.readFile(fd, 'utf8', (error, bytes) => error ? reject(error) : resolve(bytes));
+    }),
+    close: () => fs.closeSync(fd),
+  };
+}
+
 export function bindOutboxFile(filePath: string) {
   const dir = path.dirname(filePath), root = accountRoot(dir);
   const checkRoot = () => { if (!same(root, accountRoot(dir))) changed(); };
@@ -472,12 +546,12 @@ export function bindOutboxFile(filePath: string) {
         const file = path.join(pin.path, path.basename(filePath));
         const expected = version(fileAt(file));
         if (!expected) return { expected, raw: emptyFile() };
-        const handle = await fsPromises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+        const handle = await openAsyncOutbox(file);
         try {
-          if (version(await handle.stat({ bigint: true })) !== expected) changed();
-          const bytes = await fsPromises.readFile(handle, 'utf8');
+          if (version(await handle.statBigint()) !== expected) changed();
+          const bytes = await handle.read();
           checkRoot();
-          if (version(fileAt(file)) !== expected || version(await handle.stat({ bigint: true })) !== expected) changed();
+          if (version(fileAt(file)) !== expected || version(await handle.statBigint()) !== expected) changed();
           return { expected, raw: JSON.parse(bytes) as PersistedOutboxFile };
         } finally { await handle.close(); }
       } finally { pin.close(); }

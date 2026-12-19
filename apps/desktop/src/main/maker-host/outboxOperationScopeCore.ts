@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { bindOutboxFile, serializeOutboxOperation, DESKTOP_REMOTE_OUTBOX_TTL_MS, outboxMediaUrls, parseDesktopRemoteOutboxRecord,
   type DesktopRemoteOutboxRecord as Row } from './remoteOutboxStoreCore.js';
@@ -44,8 +43,6 @@ export function createScopedOutbox(ports: Ports) {
     const work = () => ports.withMediaLock(async checkMedia => {
       scope.read();
       disk.checkRoot();
-      if (!fs.constants.O_NOFOLLOW && process.platform !== 'win32' && fs.existsSync(file))
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
       const { raw, expected } = disk.read();
       const { state, dirty } = normalize(raw, now());
       const { value, updated } = apply(state);
@@ -53,8 +50,6 @@ export function createScopedOutbox(ports: Ports) {
         scope.write();
         checkMedia();
         scope.write();
-        if (!fs.constants.O_NOFOLLOW && process.platform !== 'win32')
-          throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
         disk.publish(expected, state, scope.write);
       }
       return value;
