@@ -2560,4 +2560,23 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
   });
+
+  it('reads companion.session-clear.v1 with X-Chat-Actor and validates clearedAtMs', async () => {
+    const actorId = id(90);
+    const request = vi.fn()
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: 1_700_000_123_000 }, revision: 2 }])
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: -5 }, revision: 3 }])
+      .mockResolvedValueOnce([]);
+    const client = createChatServerClient(request as never);
+
+    await expect(client.companionClearBoundary(actorId)).resolves.toBe(1_700_000_123_000);
+    expect(request).toHaveBeenCalledWith(
+      '/preferences?key=companion.session-clear.v1',
+      'GET',
+      undefined,
+      actorId,
+    );
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+  });
 });

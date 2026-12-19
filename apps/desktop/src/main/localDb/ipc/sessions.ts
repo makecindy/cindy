@@ -535,7 +535,7 @@ export function broadcastSessionPatched(
     } catch {
     }
   }
-  if (('snoozedUntil' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+  if (('snoozedUntil' in patch || 'lastTurnEndedAt' in patch || 'clearedAt' in patch) && !isProvisionalSession(sessionId)) {
     try {
       sessionSnoozePatchedListener?.(sessionId);
     } catch {
