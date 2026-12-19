@@ -87,13 +87,13 @@ export function YearRecapButton({
       }}
     >
       <div
-        className={`flex max-w-full items-center rounded-2xl border border-[var(--border-default)] bg-[var(--surface-elevated)] ${gift ? 'mt-3 self-center pr-1' : ''}`}
+        className={`flex max-w-full items-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] ${gift ? 'mt-3 self-center pr-1' : ''}`}
       >
         <Dialog.Trigger asChild>
           <Button
             tone="quiet"
             data-settings-search-action="Play a year in review for the selected devices"
-            className="group h-auto min-w-0 shrink gap-2 whitespace-normal rounded-2xl pl-1 pr-3 text-left text-[var(--text-primary)]"
+            className="group h-auto min-w-0 shrink gap-2 whitespace-normal rounded-xl pl-1 pr-3 text-left text-[var(--text-primary)]"
           >
             <RecapCat compact={!gift} />
             <span
