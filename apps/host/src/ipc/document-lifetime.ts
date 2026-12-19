@@ -1,3 +1,4 @@
+import { createMediaRoster } from '../agent/wave4/mediaRosterCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { onAppSessionCommitted } from '../../../desktop/src/main/appSessionState.js';
 import type { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
@@ -214,6 +215,7 @@ export function createHostDocumentRegistry(now = Date.now) {
     document: string; created: number; born: number; ticket: string; abort: AbortController; expires: number; timer?: NodeJS.Timeout;
     pending?: () => boolean; instance: string; windowBinding?: WindowBinding; stream?: Stream; used: Map<string, number>;
   };
+  const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
   let refuseBefore = -Infinity;
@@ -304,6 +306,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       const next: Document = { instance: scope.instance, windowBinding, stream, document: scope.document, born, created,
         ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
       active.set(id, next);
+      if (stream) trackDocument({ signal: next.abort.signal, owner: scope.owner, document: scope.document });
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
       lifetime?.addEventListener('abort', () => {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {

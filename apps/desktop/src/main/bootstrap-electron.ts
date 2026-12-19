@@ -429,6 +429,7 @@ import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-lin
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
+import { forwardAttachment, isAttachmentTransfer } from './cindy-media/attachmentTransferCore.js';
 import { captureSessionImageOwner, forwardSessionImage } from './cindy-media/sessionImageClient.js';
 import { registerLightboxMediaIpc } from './lightboxMediaIpc';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
@@ -2231,6 +2232,12 @@ function installHostClientMode(): boolean {
           });
         }
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, document));
+      }
+      if (isAttachmentTransfer(entry.channel)) {
+        return forwardAttachment(entry.channel, args, {
+          document, readOwner: readMemberOwner, profileDir: resolveBusinessUserDataDir(app.getPath('userData')),
+          invoke: input => ipcProxy.invoke(entry, [input], document),
+        });
       }
       if (entry.channel === 'media:cache-for-session') {
         return forwardSessionImage(args, {
