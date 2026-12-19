@@ -3194,6 +3194,7 @@ const hostScheduler = createHostScheduler({
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
+    scriptStateDir: ownerScopedPath(profileDir, runtime.owner!, 'automation-state'),
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,

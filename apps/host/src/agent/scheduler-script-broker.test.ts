@@ -62,6 +62,7 @@ async function readRecentChats(installs: readonly ScriptGhostInstallFixture[], a
   };
   const broker = createHostSchedulerScriptBroker({
     plugins: () => plugins as never,
+    scriptStateDir: '',
     listProviders: async () => [],
     restoreArchivedSessionForSend: async () => {},
   });
