@@ -319,7 +319,7 @@ it.each([
   ['provider', undefined],
   ['recent', 'https://apply.example.test/22'],
   ['favorites', 'https://apply.example.test/22'],
-  ['recommended', 'https://apply.example.test/22'],
+  ['current-in-all', 'https://apply.example.test/22'],
   ['mixed', 'https://apply.example.test/22'],
   ['legacy', 'https://apply.example.test/22'],
 ] as const)(
@@ -361,15 +361,18 @@ it.each([
       renderSelector({
         onModelChange,
         ...(view === 'legacy' ? { unifiedPanel: false } : {}),
-        ...(view === 'recommended' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
+        ...(view === 'current-in-all' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
       }, true);
       await openDropdown();
       if (view === 'provider') fireEvent.click(document.querySelector('[data-rail-item="provider:byok-pool"]')!);
       if (view === 'recent' || view === 'favorites') fireEvent.click(document.querySelector('[data-picker-sub-tab=":' + view + '"]')!);
-      if (view === 'recommended') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
+      if (view === 'current-in-all') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
       const option = screen.getByRole('option', { name: /Pool model/ });
-      const grouped = view === 'directory' || view === 'provider' || view === 'legacy';
-      if (view === 'recommended') expect(within(screen.getByRole('group', { name: 'newChat.modelSelector.unified.recommended' })).getByRole('option', { name: /Pool model/ })).toBe(option);
+      const grouped = view === 'directory' || view === 'provider' || view === 'current-in-all' || view === 'legacy';
+      if (view === 'current-in-all') {
+        const providerGroup = screen.getByRole('group', { name: 'Pool' });
+        expect(within(providerGroup).getByRole('option', { name: /Pool model/ })).toBe(option);
+      }
       if (view === 'mixed') expect(screen.getByRole('option', { name: /Available model/ })).toBeTruthy();
       const guide = document.querySelector('[data-upstream-application-guide="' + (grouped ? 'group' : 'row') + '"]') as HTMLElement;
       expect(guide).toBeTruthy();
