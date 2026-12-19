@@ -30,6 +30,7 @@ import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-m
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
+import { SketchDialog } from './SketchDialog';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
 import { ComposerFolderTransfers, useComposerFolderTransfers } from './ComposerFolderTransfers';
 import type { PendingFolder } from '@/hooks/useAttachments';
@@ -1396,6 +1397,10 @@ export function ChatInput({
     deviceLinkDeviceId,
   });
   const suggestionFileInputRef = useRef<HTMLInputElement>(null);
+  const [sketchTarget, setSketchTarget] = useState<{ storageKey?: string } | null>(null);
+  useEffect(() => {
+    if (sketchTarget && sketchTarget.storageKey !== storageKey) setSketchTarget(null);
+  }, [sketchTarget, storageKey]);
 
   const syntheticAtAnchorRef = useRef<number | null>(null);
   const syntheticAtRangeEndRef = useRef<number | null>(null);
@@ -4424,6 +4429,12 @@ export function ChatInput({
           run: () => void startComposerScreenshot(storageKey),
         });
       }
+      actions.push({
+        id: 'draw-sketch',
+        label: t('sketch.title'),
+        disabled: composerMutationLocked,
+        run: () => setSketchTarget({ storageKey }),
+      });
     }
     if (inSessionGoalEnabled || onNewGoal) {
       actions.push({
@@ -8674,6 +8685,13 @@ export function ChatInput({
   if (modelPickerOnly) return modelSelector || null;
 
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
+    {sketchTarget && sketchTarget.storageKey === storageKey && localAttachmentPickerEnabled && (
+      <SketchDialog
+        disabled={composerMutationLocked}
+        onAttach={addClipboardImage}
+        onClose={() => setSketchTarget(null)}
+      />
+    )}
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
       {pluginComposerSnapshot && sessionId && editor &&
         !disabled && !sharedGuest && !remoteHostId && !deviceLinkDeviceId && !queueEditActive &&
