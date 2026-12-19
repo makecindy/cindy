@@ -11,10 +11,11 @@ vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
 
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
+import { usePreviewChromeFrame } from '@/session/usePreviewChromeFrame';
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: vi.fn(() => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
-}) }));
+})) }));
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -2156,6 +2157,9 @@ it('opens public audio in the attachment player without a computer resolver', as
   mockAudioViewer.mockClear();
   const url = 'https://fixture.invalid/tone.wav';
   try {
+    vi.mocked(usePreviewChromeFrame).mockClear();
+    act(() => root.render(<MessagePayloadModal payload={null} onClose={() => {}} />));
+    expect(usePreviewChromeFrame).not.toHaveBeenCalled();
     const payload = buildMediaPayload({ kind: 'audio', url, mimeType: 'audio/wav', previewable: true }, 'Tone');
     act(() => root.render(<MessagePayloadModal payload={payload} onClose={() => {}} />));
     const preview = mockAudioViewer.mock.lastCall?.[0];

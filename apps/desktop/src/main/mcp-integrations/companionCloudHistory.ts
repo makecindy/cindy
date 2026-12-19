@@ -531,12 +531,16 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         role: 'user' | 'assistant';
         text: string;
         createdAt: number;
+        attachments?: CompanionTranscriptMessage['attachments'];
       }> = [];
       if (ownRoom && ownResult && ownResult.hits.length > 0) {
         const { localRows, resolveSource } = await readLocalRoomMatches(
           db,
           ownRoom,
-          ownResult.hits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt, role: hit.role, text: hit.text })),
+          ownResult.hits.map((hit) => ({
+            id: hit.messageId, createdAt: hit.createdAt, role: hit.role, text: hit.text,
+            ...(hit.attachments ? { attachments: hit.attachments } : {}),
+          })),
           historyWindowMatcher(filter),
           localCandidateIds,
         );
@@ -580,7 +584,10 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           for (const [botId, botHits] of hitsByBot) {
             const botSessions = linksByBot.get(botId) ?? [];
             const room: SelectedRoom = { sessions: new Map(botSessions.map((s) => [s.id, s])), sessionIds: botSessions.map((s) => s.id), fallbackSession: botSessions[0] ?? null };
-            const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({ id: hit.messageId, createdAt: hit.createdAt, role: hit.role, text: hit.text })), historyWindowMatcher(filter), localCandidateIds);
+            const { localRows, resolveSource } = await readLocalRoomMatches(db, room, botHits.map((hit) => ({
+              id: hit.messageId, createdAt: hit.createdAt, role: hit.role, text: hit.text,
+              ...(hit.attachments ? { attachments: hit.attachments } : {}),
+            })), historyWindowMatcher(filter), localCandidateIds);
             if (!deps.isScopeCurrent(db)) return null;
             const matcher = buildLocalCloudMessageMatcher(localRows);
             for (const hit of botHits) {
@@ -604,7 +611,13 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       const useOwnRoom = ownBotId !== undefined && deps.getRuntime(ownBotId) === runtime;
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
-      const hits = [...(useOwnRoom ? ownHits : []), ...otherHits].sort((a, b) => b.createdAt - a.createdAt);
+      const hits = [...(useOwnRoom ? ownHits : []), ...otherHits]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((hit) => {
+          const publicHit = { ...hit };
+          delete publicHit.attachments;
+          return publicHit;
+        });
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
       const incomplete = Boolean((useOwnRoom && (ownResult?.incomplete || ownIncomplete)) || otherResult?.incomplete);
       return { hits, failed, incomplete };

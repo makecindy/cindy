@@ -940,6 +940,36 @@ function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngine
   return true;
 }
 
+function identityUnconfirmed(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
+  return !!account.reloginIdentity && (!snapshot?.status || snapshot.failed
+    || (snapshot.status.state === 'signed-in' && !displayIdentity(snapshot.status)?.trim()));
+}
+
+function assertBoundIdentity(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): void {
+  if (identityUnconfirmed(snapshot, account))
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Could not confirm the task subscription account. Please retry.');
+  if (snapshot && !snapshot.failed && !signedInFor(snapshot, account))
+    throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+}
+
+function recheckBoundIdentity(state: RuntimeState, ref: PluginEngineProviderRef, id: string): Promise<void> | undefined {
+  const key = accountKey(ref.engineKey, id);
+  const snapshot = state.status.get(key);
+  const flight = state.statusFlights.get(key);
+  if (!flight && snapshot?.status && (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)?.trim())) return;
+  assertOwner(state);
+  const account = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === id);
+  if (!account?.reloginIdentity || account.paused || hasActiveLogin(state, ref.engineKey, id)) return;
+  const expected = account.reloginIdentity.toLowerCase();
+  return (flight ?? readStatus(state, ref, id, 'retry')).then(() => {
+    assertOwner(state);
+    const latest = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === id);
+    if (runtime !== state || !latest || latest.paused || (latest.reloginIdentity ?? latest.lastConfirmedIdentity)?.toLowerCase() !== expected)
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account changed');
+    assertBoundIdentity(state.status.get(key), account);
+  });
+}
+
 function admissibleFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
   if (needsVerification(snapshot)) return false;
   if (signedInFor(snapshot, account)) return true;
@@ -963,7 +993,8 @@ function accountBlocked(state: AccountViewState, engineKey: string, account: Plu
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
   if (snapshot && !snapshot.failed
-    && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
+    && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
+      || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
@@ -987,7 +1018,7 @@ export async function checkBoundPluginAccountForNetworkRecovery(
       && accountSuffix(pool, account.id) !== ref.suffix)) return true;
   const key = accountKey(ref.engineKey, account.id);
   const cached = state.status.get(key);
-  if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut) return true;
+  if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut && !identityUnconfirmed(cached, account)) return true;
   if (accountCooling(state, ref.engineKey, account.id, row.model ?? undefined)
     || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now()).limited) return true;
   const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
@@ -995,10 +1026,10 @@ export async function checkBoundPluginAccountForNetworkRecovery(
   if (routed && routed !== binding.accountId) return true;
   const prior = await (state.statusFlights.get(key) ?? state.status.get(key));
   assertOwner(state);
-  if (prior && prior.requestedAt >= connectivityCheckedAt && isStatusFresh(prior, Date.now())) return !prior.failed;
-  const snapshot = await readStatus(state, ref, account.id, 'retry');
+  const snapshot = prior && prior.requestedAt >= connectivityCheckedAt && isStatusFresh(prior, Date.now())
+    ? prior : await readStatus(state, ref, account.id, 'retry');
   assertOwner(state);
-  return !snapshot.failed;
+  return !snapshot.failed && !identityUnconfirmed(snapshot, account);
 }
 
 export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {
@@ -1019,6 +1050,7 @@ export interface PluginEngineAccountLease {
   accountId: string;
   accountDir: string | undefined;
   pinned: boolean;
+  recheckIdentity(): Promise<void> | undefined;
   assertDispatchable(): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   bind(keys: string[], via?: string): Promise<void>;
@@ -1130,6 +1162,11 @@ export async function acquirePluginEngineAccount(
     if (timer !== undefined) clearTimeout(timer);
   }
 
+  if (pinnedTarget) {
+    const recheck = recheckBoundIdentity(state, ref, pinnedTarget);
+    if (recheck) await recheck;
+  }
+
   let weightStep: RouteWeightStep | undefined;
   const select = () => {
     assertOwner(state);
@@ -1236,8 +1273,7 @@ export async function acquirePluginEngineAccount(
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
-      if (member.snapshot && !member.snapshot.failed && !signedInFor(member.snapshot, account))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      assertBoundIdentity(member.snapshot, account);
       if (options.stayOnProvider && member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if (options.stayOnProvider && member.limited) {
@@ -1298,6 +1334,7 @@ export async function acquirePluginEngineAccount(
     accountId: selected,
     accountDir,
     pinned,
+    recheckIdentity: () => recheckBoundIdentity(state, ref, selected),
     assertDispatchable() {
       assertOwner(state);
       const latestPool = effectivePluginEnginePool(engineKey);
@@ -1309,8 +1346,7 @@ export async function acquirePluginEngineAccount(
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
-      if (account.reloginIdentity && !signedInFor(snapshot, account))
-        throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (account.reloginIdentity) assertBoundIdentity(snapshot, account);
       if (options.stayOnProvider && snapshot && !snapshot.failed
         && (!offersModel(snapshot, model) || needsVerification(snapshot)))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
@@ -1742,7 +1778,7 @@ function accountStatus(
 ): SubscriptionAccountView['status'] {
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
-  if (!snapshot || snapshot.failed) return 'unavailable';
+  if (!snapshot || snapshot.failed || identityUnconfirmed(snapshot, account)) return 'unavailable';
   if (!signedInFor(snapshot, account)) return 'signed-out';
   if (needsVerification(snapshot)) return 'unavailable';
   const cooling = currentCooling(state.cooling.get(key), Date.now())[''];
@@ -1767,15 +1803,16 @@ function accountView(
   const key = accountKey(ref.engineKey, account.id);
   const snapshot = state.status.get(key);
   const live = displayIdentity(snapshot?.status);
-  const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
-  const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
+  const unconfirmed = identityUnconfirmed(snapshot, account);
+  const mismatch = !unconfirmed && !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
+  const identity = mismatch || unconfirmed ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
   const remembered = snapshot?.failed && !account.reloginIdentity ? snapshot.confirmedPlan : undefined;
-  const plan = mismatch ? undefined : snapshot?.status?.plan
+  const plan = mismatch || unconfirmed ? undefined : snapshot?.status?.plan
     ?? (remembered && remembered.email.toLowerCase() === identity?.toLowerCase() ? remembered.plan : undefined);
   const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
     ? pluginAccountKey(ref, snapshot.status.fingerprint)
     : undefined;
-  const usage = mismatch ? undefined : state.usage.get(key)?.usage;
+  const usage = mismatch || unconfirmed ? undefined : state.usage.get(key)?.usage;
   const activeCooling = currentCooling(state.cooling.get(key), Date.now());
   const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
   let directory = '';
@@ -1857,7 +1894,9 @@ export async function readPluginEnginePoolView(
     view.pluginEngine.canRefreshUsage = true;
     for (const row of view.accounts) {
       const key = accountKey(ref.engineKey, row.id);
-      if (row.authIssue || blocksUsage(state.status.get(key))) continue;
+      const account = accounts.find(entry => entry.id === row.id);
+      const snapshot = state.status.get(key);
+      if (row.authIssue || blocksUsage(snapshot) || (account && identityUnconfirmed(snapshot, account))) continue;
       const preview = displayRead && (!refresh.refreshUsageAccountId || refresh.refreshUsageAccountId === row.id)
         ? state.usageFlights.get(key)?.preview : undefined;
       if (preview) {
@@ -2176,6 +2215,7 @@ export async function runPluginEngineAccountCommand(
         if (current && current.toLowerCase() !== original.toLowerCase()) throw new Error('account_signed_in_elsewhere');
       });
       const identity = displayIdentity(state.status.get(accountKey(ref.engineKey, account.id))?.status);
+      if (original && !identity?.trim()) throw new AccountServiceUnreachableError('plugin-unavailable');
       if (original && identity?.toLowerCase() !== original.toLowerCase()) throw new Error('account_mismatch');
       await withPool(ref, current => ({
         ...current,

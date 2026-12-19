@@ -1186,6 +1186,7 @@ import {
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
 import { createSshProjectWindow, isSshProjectDirectory } from './host-window-adapters/sshProjectWindow.desktop.js';
+import { createSshKeyActionWindow, isSshKeyAction } from './host-window-adapters/sshKeyActionWindow.desktop.js';
 import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
@@ -1669,6 +1670,10 @@ import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
+import {
+  createMaintenanceWindowPickerBridge,
+  isMaintenanceDirectoryPickerChannel,
+} from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
 let makerProviderRefreshConfigured = false;
@@ -2058,6 +2063,10 @@ function installHostClientMode(): boolean {
     owner: readMemberOwner, connection: () => modelConnection,
     invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
   });
+  const sshKeyActionWindow = createSshKeyActionWindow({
+    owner: readMemberOwner, connection: () => modelConnection, auth: () => authManager.getAuthState(),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
   const memberRefresh = createOrcaMemberRefresh(readMemberOwner, (leads, owner) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
@@ -2080,6 +2089,23 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  const maintenanceDirectoryPicker = createMaintenanceWindowPickerBridge<BrowserWindow>({
+    readOwner: () => {
+      const stamp = projectWindowOwnerStamp();
+      return stamp.dataOwnerId
+        ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration }
+        : null;
+    },
+    isBoundaryPending: () =>
+      isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    resolveMainWindow: () => mainWindowRef,
+    isSecondaryWindow: isSecondaryAppWindow,
+    isTrustedWindow: isTrustedAppRendererWindow,
+    isMainShellUrl: isMainShellWindowUrl,
+    windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
+    showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+  });
   attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
@@ -2099,6 +2125,12 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
+      if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
+        return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
+          ipcProxy.invoke(entry, args, document),
+        );
+      }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {
           instance: delegation.instanceId,
@@ -2549,7 +2581,14 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults, applySessionPreference); platformOwner = owner;
+        platformClient = connectHostPlatformClient(
+          delegation,
+          () => mainWindowRef,
+          imTaskDefaults,
+          applySessionPreference,
+          (request, ownerStamp, signal) =>
+            maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
+        ); platformOwner = owner;
       }
     });
     return platformTransition;
