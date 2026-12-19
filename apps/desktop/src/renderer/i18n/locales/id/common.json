@@ -8773,6 +8773,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
