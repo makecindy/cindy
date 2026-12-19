@@ -58,7 +58,7 @@ export default function BrowserScreen() {
             accessibilityLabel={t('files.preview.browserAddress')}
             testID="mobileBrowser.address"
             placeholder="https://example.org"
-            placeholderTextColor={colors.textSecondary}
+            placeholderTextColor={colors.textPlaceholder}
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
