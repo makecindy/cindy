@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
+import { providerYears } from './recapProviderYears.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { providerShareUsageRangeStart } from '../device-link/providerShareUsageStore.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
@@ -111,6 +112,7 @@ function parseRow(value: unknown): PartyUsageRow | null {
 export function createProviderPartyUsageStore(filePath: string, options: { now?: () => number } = {}) {
   const now = options.now ?? Date.now;
   let rows: Map<string, PartyUsageRow> | null = null;
+  let recap: { day: string; years: ReturnType<typeof providerYears> } | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writing: Promise<void> = Promise.resolve();
 
@@ -134,6 +136,7 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
   }
 
   function prune(map: Map<string, PartyUsageRow>): void {
+    recap = undefined;
     const cutoff = localDay(now() - RETAIN_DAYS * 86_400_000);
     for (const [key, row] of map) if (row.day < cutoff) map.delete(key);
     if (map.size <= MAX_ROWS) return;
@@ -156,6 +159,7 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
   }
 
   function scheduleFlush(): void {
+    recap = undefined;
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -200,6 +204,12 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       }
       scheduleFlush();
       return day;
+    },
+
+    providerYears() {
+      const day = localDay(now());
+      if (recap?.day !== day) recap = { day, years: providerYears(load().values(), day) };
+      return recap.years;
     },
 
     groupOwners(): string[] {
@@ -368,6 +378,14 @@ export function currentProviderPartyUsageStore(): ProviderPartyUsageStore {
     stores.set(filePath, store);
   }
   return store;
+}
+
+export function currentProviderYears() {
+  try {
+    return currentProviderPartyUsageStore().providerYears();
+  } catch {
+    return undefined;
+  }
 }
 
 export async function flushProviderPartyUsage(): Promise<void> {

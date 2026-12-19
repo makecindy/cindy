@@ -410,8 +410,8 @@ export function drawStory(
   } else if (kind === 'pair' && story) {
     const { combo } = story;
     drawDuet(brush, scene.title, words.share, combo, data.total, ms);
-  } else if (kind === 'setup' && story) {
-    drawDesk(brush, scene.title, words, story, ms);
+  } else if (kind === 'setup' && data.desk) {
+    drawDesk(brush, scene.title, words, data.desk, ms);
   } else {
     const combo = story?.combo;
     drawPoster(brush, scene, combo ? combo.model + '  ×  ' + combo.engine : '', ms);

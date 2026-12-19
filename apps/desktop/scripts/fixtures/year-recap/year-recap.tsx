@@ -1,3 +1,8 @@
+import {
+  beginProvidersRefresh,
+  commitProvidersSnapshot,
+  type ProvidersSnapshot,
+} from '../../../src/renderer/lib/providersSnapshotStore';
 import { mountPage } from '../../ui-page/harness';
 import { YearRecapButton } from '../../../src/renderer/components/settings/usage/YearRecapButton';
 import { USAGE_DEVICE_ALL } from '../../../src/renderer/components/settings/usage/UsageDeviceSelect';
@@ -34,6 +39,7 @@ function sample(preset: string): UsageHistoryPayload {
     days,
     modelDaily,
     models: [],
+    providersByYear: preset === 'workbench' ? { 2026: { count: 6, partial: false } } : undefined,
     activeComputersByYear: { 2026: solo || sparse ? 1 : 3 },
     generatedAt: Date.UTC(2026, 10, 1),
     todayKey: solo ? '2026-07-01' : '2026-11-01',
@@ -51,6 +57,47 @@ function sample(preset: string): UsageHistoryPayload {
   };
 }
 void mountPage({
+  host: ({ case: preset }) => {
+    const snapshot = {
+      dataOwnerId: null,
+      ownerGeneration: 0,
+      providerOrder: [],
+      providers:
+        preset === 'workbench'
+          ? [
+              { id: 'openai', connected: true, subscriptionAccountKeys: ['one', 'two'] },
+              {
+                id: 'xai',
+                connected: true,
+                subscriptionAccount: { identity: 'sample@example.test' },
+              },
+              { id: 'local-api', connected: true },
+            ]
+          : [],
+    } as ProvidersSnapshot;
+    if (preset === 'workbench') commitProvidersSnapshot(beginProvidersRefresh(), snapshot);
+    return {
+      maker: {
+        listProviders: async () => snapshot,
+        listPluginEngines: async () =>
+          preset === 'workbench'
+            ? [
+                {
+                  providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+                  accounts: { methods: [] },
+                  availability: { state: 'available' },
+                },
+              ]
+            : [],
+      },
+      subscriptionAccounts: {
+        command: async ({ providerId }: { providerId: string }) => ({
+          providerId,
+          accounts: ['three', 'four'].map((accountKey) => ({ accountKey, status: 'ready' })),
+        }),
+      },
+    };
+  },
   render: (ctx) =>
     ctx.case === 'entry' ? (
       <div data-recap-entries className="flex flex-col items-center gap-6 p-3">
