@@ -14,7 +14,7 @@ export type ProviderShareRunLimitsCommand = Extract<ProviderShareCommand, { acti
 
 export interface ProviderShareRunLimitsPorts {
   read(): Omit<RemoteAgentLimitsView, 'usage'>;
-  save(value: Partial<RemoteAgentLimits> | null): Promise<void>;
+  save(value: Partial<RemoteAgentLimits> | null, assertWritable: () => void): Promise<void>;
   usage(): RemoteAgentLimitUsage;
 }
 
@@ -41,7 +41,7 @@ export async function executeProviderShareRunLimitsCommand(
   assertCurrent: () => void,
 ): Promise<RemoteAgentLimitsView> {
   if (command.action !== 'get-run-limits') {
-    await ports.save(command.action === 'reset-run-limits' ? null : command.limits);
+    await ports.save(command.action === 'reset-run-limits' ? null : command.limits, assertCurrent);
     assertCurrent();
   }
   return { ...ports.read(), usage: ports.usage() };

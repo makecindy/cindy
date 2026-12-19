@@ -50,14 +50,15 @@ describe('provider share run limits core', () => {
     expect(assertCurrent).not.toHaveBeenCalled();
   });
 
-  it('checks the caller after the write and before answering', async () => {
+  it('hands the caller check to the write and checks again before answering', async () => {
     const s = store();
     const assertCurrent = vi.fn(() => { s.order.push('check'); });
     const result = await executeProviderShareRunLimitsCommand({ action: 'set-run-limits', limits: { total: 3 } }, s.ports, assertCurrent);
     expect(result.value.total).toBe(3);
     expect(s.order).toEqual(['save', 'check']);
+    expect(s.ports.save).toHaveBeenLastCalledWith({ total: 3 }, assertCurrent);
     await executeProviderShareRunLimitsCommand({ action: 'reset-run-limits' }, s.ports, assertCurrent);
-    expect(s.ports.save).toHaveBeenLastCalledWith(null);
+    expect(s.ports.save).toHaveBeenLastCalledWith(null, assertCurrent);
     const lost = vi.fn(() => { throw new Error('OWNER_CHANGED'); });
     await expect(executeProviderShareRunLimitsCommand({ action: 'set-run-limits', limits: { total: 4 } }, s.ports, lost))
       .rejects.toThrow('OWNER_CHANGED');

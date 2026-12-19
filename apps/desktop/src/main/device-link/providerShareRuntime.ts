@@ -1446,7 +1446,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'set-run-limits':
     case 'reset-run-limits':
       return executeProviderShareRunLimitsCommand(command, {
-        read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits, usage: remoteAgentLimitUsage,
+        read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
       }, assertCurrent);
     case 'shared-provider-ids':
       return {

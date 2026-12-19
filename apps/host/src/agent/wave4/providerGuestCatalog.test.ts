@@ -33,7 +33,8 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime,
   from '../../../../desktop/src/main/appSessionState.js';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostServerApi } from '../../server-api.js';
-import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createProviderGuestCatalog } from './providerGuestCatalog.js';
 import { createProviderShareRunLimitsLocal } from './providerShareRunLimitsLocalCore.js';
 
@@ -430,6 +431,59 @@ for (const cause of ['policy', 'db', 'lease', 'realm', 'owner', 'retire', 'close
       if (cause === 'owner') assert.throws(f.service.refresh);
       assert.equal(f.writes().length, phase === 'reply' ? 1 : 0);
       assert.equal(f.state.changes.length, phase === 'reply' ? 1 : 0);
+    });
+  }
+}
+
+for (const cause of ['permission', 'lease', 'retire', 'hold', 'resumed']) {
+  for (const action of ['set-run-limits', 'reset-run-limits'] as const) {
+    test(action + ' refuses ' + cause + ' that lands while waiting for the limits file lock', { timeout: 60_000 }, async t => {
+      const f = await fixture(t);
+      let checks = 0, retried = 0;
+      const retrying = Promise.withResolvers<void>();
+      const count = () => { checks++; if (retried && checks >= retried) retrying.resolve(); };
+      const committing = Promise.withResolvers<void>();
+      const usage = { total: 1, devices: 1, largestDevice: 1 };
+      f.state.runLimits = createProviderShareRunLimitsLocal({
+        limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+        usage: () => usage,
+        assertCurrent() { count(); assert.equal(f.state.epoch, 0); },
+      });
+      await f.a.command({ action: 'set-run-limits', limits: { perDevice: 3 } });
+      f.state.runLimits = createProviderShareRunLimitsLocal({
+        limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+        usage: () => { committing.resolve(); return usage; },
+        assertCurrent() { count(); assert.equal(f.state.epoch, 0); },
+      });
+      const file = ownerScopedUserDataPath('remote-agent-limits.json');
+      const before = fs.readFileSync(file);
+      let notified = 0;
+      t.after(onRemoteAgentLimitsChanged(() => { notified++; }));
+      const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const holder = withCrossProcessLock(file + '.lock', { label: 'fixture-limits', waitMs: 10_000 }, async status => {
+        assert.ok(status.held);
+        locked.resolve();
+        await release.promise;
+      });
+      await locked.promise;
+      const pending = assert.rejects(f.a.command(action === 'set-run-limits' ? { action, limits: { perDevice: 4 } } : { action }));
+      await committing.promise;
+      const waiting = checks;
+      retried = waiting + 2;
+      if (checks >= retried) retrying.resolve();
+      await retrying.promise;
+      if (cause === 'permission') f.state.epoch++;
+      if (cause === 'lease') f.state.lease = { ...f.state.lease };
+      if (cause === 'retire') await f.a.retire();
+      if (cause === 'hold' || cause === 'resumed') f.hold();
+      if (cause === 'resumed') f.resume();
+      release.resolve();
+      await holder;
+      await pending;
+      assert.ok(checks >= waiting + 2, 'the write rechecked the transaction while it waited for the lock');
+      assert.deepEqual(fs.readFileSync(file), before);
+      assert.equal(notified, 0);
+      assert.deepEqual(f.state.changes, ['set-run-limits']);
     });
   }
 }

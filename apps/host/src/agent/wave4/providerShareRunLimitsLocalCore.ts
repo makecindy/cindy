@@ -16,7 +16,7 @@ export interface ProviderShareRunLimitsLocalSources {
 
 export function createProviderShareRunLimitsLocal(sources: ProviderShareRunLimitsLocalSources) {
   const usage = () => sources.usage?.() ?? throwIpcError('PRECONDITION_FAILED', 'Remote task usage is unavailable on this computer');
-  const ports: ProviderShareRunLimitsPorts = { read: () => sources.limits.read(), save: value => sources.limits.save(value), usage };
+  const ports: ProviderShareRunLimitsPorts = { read: () => sources.limits.read(), save: (value, check) => sources.limits.save(value, check), usage };
   return (registration: DocumentRegistration, action: string) => {
     if (!isProviderShareRunLimitsAction(action)) return undefined;
     return {

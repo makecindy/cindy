@@ -11,6 +11,7 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../host/limitsStore';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock';
 import {
   DEFAULT_REMOTE_AGENT_LIMITS,
   effectiveGuestHomeRetentionDays,
@@ -127,6 +128,41 @@ describe('remote task limit overrides', () => {
   ])('rejects invalid settings %j', async value => {
     expect(isRemoteAgentLimits(value)).toBe(false);
     await expect(saveRemoteAgentLimits(value)).rejects.toThrow('INVALID_PARAMS');
+    expect(readRemoteAgentLimitsState().isCustomized).toBe(false);
+  });
+  it.each([
+    ['update', { perDevice: 4 }],
+    ['reset', null],
+  ] as const)('refuses a %s whose caller is revoked while it waits for the file lock', async (_kind, value) => {
+    await saveRemoteAgentLimits({ perDevice: 24 });
+    const file = state.root + '/a/remote-agent-limits.json';
+    const before = await fs.readFile(file);
+    const changed = vi.fn();
+    const off = onRemoteAgentLimitsChanged(changed);
+    const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const holder = withCrossProcessLock(file + '.lock', { label: 'test-limits', waitMs: 10_000 }, async () => {
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    let checks = 0, revoked = false;
+    const pending = saveRemoteAgentLimits(value, () => {
+      checks++;
+      if (revoked) throw new Error('caller revoked');
+    });
+    await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(3));
+    revoked = true;
+    release.resolve();
+    await holder;
+    await expect(pending).rejects.toThrow('caller revoked');
+    expect(await fs.readFile(file)).toEqual(before);
+    expect(changed).not.toHaveBeenCalled();
+    off();
+  });
+  it('keeps the unchecked call unchanged when no caller check is supplied', async () => {
+    await saveRemoteAgentLimits({ perDevice: 24 }, undefined);
+    expect(readRemoteAgentLimitsState().value.perDevice).toBe(24);
+    await saveRemoteAgentLimits(null);
     expect(readRemoteAgentLimitsState().isCustomized).toBe(false);
   });
   it('rejects writes during account teardown', async () => {
