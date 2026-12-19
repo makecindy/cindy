@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { runOnJS } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
@@ -24,21 +24,22 @@ type PaneResize = {
   bottom: number;
   bounds: { min: number; max: number } | null;
   onResize(width: number): void;
+  onCancelResize?(): void;
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
 };
 
-export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, elastic }: PaneResize) {
+export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, onCancelResize, elastic }: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
-  const latest = useRef({ width, bounds, onResize, elastic });
-  latest.current = { width, bounds, onResize, elastic };
   const active = enabled && !!bounds;
+  const latest = useRef({ active, width, bounds, onResize, onCancelResize, elastic });
+  latest.current = { active, width, bounds, onResize, onCancelResize, elastic };
   const anchor = useRef({ left, top, bottom });
   if (!dragging) anchor.current = { left, top, bottom };
   const band = anchor.current;
   const drag = useMemo(() => {
     let initial = 0;
-    let running = false;
+    let rollback: (() => void) | undefined;
     const resize = (next: number) => {
       const { bounds: range, onResize: report, elastic: spring } = latest.current;
       if (!range) return;
@@ -47,16 +48,31 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
       spring?.onStretch(next - clamped);
     };
     const finish = () => {
+      rollback = undefined;
       latest.current.elastic?.onSettle();
       setDragging(false);
     };
     return {
-      start() { initial = latest.current.width; running = true; setDragging(true); },
-      move(dx: number) { if (running) resize(initial + dx); },
-      end(dx: number) { if (!running) return; resize(initial + dx); running = false; finish(); },
-      cancel() { if (!running) return; resize(initial); running = false; finish(); },
+      start() {
+        const target = latest.current;
+        if (!target.active || rollback) return;
+        initial = target.width;
+        rollback = target.onCancelResize ?? (() => target.onResize(target.width));
+        setDragging(true);
+      },
+      move(dx: number) { if (rollback) resize(initial + dx); },
+      end(dx: number) { if (!rollback) return; resize(initial + dx); finish(); },
+      cancel() {
+        if (!rollback) return;
+        rollback();
+        latest.current.elastic?.onStretch(0);
+        finish();
+      },
     };
   }, []);
+  useLayoutEffect(() => {
+    if (!active) drag.cancel();
+  }, [active, drag]);
   const gesture = useMemo(() => Gesture.Pan().enabled(active)
     .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
       : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
@@ -68,7 +84,7 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
     .activeOffsetX([-ACTIVE_OFFSET, ACTIVE_OFFSET]).failOffsetY([-ACTIVE_OFFSET, ACTIVE_OFFSET])
     .onStart(() => { 'worklet'; runOnJS(drag.start)(); })
     .onUpdate(event => { 'worklet'; runOnJS(drag.move)(event.translationX); })
-    .onEnd(event => { 'worklet'; runOnJS(drag.end)(event.translationX); })
+    .onEnd((event, successful) => { 'worklet'; if (successful) runOnJS(drag.end)(event.translationX); })
     .onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(drag.cancel)(); }),
   [active, band.bottom, band.left, band.top, drag, getLeft]);
   const fallback = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
