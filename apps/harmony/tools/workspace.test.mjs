@@ -3228,6 +3228,113 @@ test('preserve queued attachments and the composer draft while respecting host l
   await assert.rejects(actions.editQueue('q'));
 });
 
+async function queueResultOrderingWorkspace(t, response) {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#queue-result-ordering');
+  const app = new Workspace(() => {});
+  const task = 'queue-order-task', host = 'queue-order-computer';
+  const { promise: wait, resolve: release } = Promise.withResolvers();
+  t.after(() => { release(); app.resetTask(); delete globalThis.harmonyPorts; });
+  const calls = [];
+  const projection = (error, clientId, sequence, paused = false, process = 'host-process') => ({
+    sessionId: task, error, queuePaused: paused, inputDeliveryVersion: 1,
+    pendingQueue: clientId ? [{ clientId, text: clientId, persistedContent: JSON.stringify({ text: clientId }) }] : [],
+    ...(sequence === undefined ? {} : { queueSnapshot: { host: process, sequence } }),
+  });
+  app.cache = { read: async () => undefined, write: async () => {} };
+  app.session = { id: 'queue-order-owner' };
+  app.show({ account: 'Owner', device: host, relay: 'online', linked: true, tasks: [{ id: task }] });
+  app.client = { async invoke(id, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    assert.equal(id, host);
+    calls.push(channel);
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get':
+        result = { id: args[0], agentKind: 'codex', workspaceKind: 'dialogue', remoteHostId: 'fixture', status: 'active' };
+        break;
+      case 'maker:list-active': case 'maker:get-pending-interactions': case 'local-db:messages:list':
+        result = [];
+        break;
+      case 'maker:input:get-projection': result = projection('First run failed', 'first', 1); break;
+      case 'maker:input:retry-last-error': case 'maker:input:clear-error':
+        assert.deepEqual(args, [task]);
+        result = response(projection);
+        await wait;
+        break;
+      case 'device-link:subscribe': case 'maker:goal:get-status':
+        break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return { ok: true, result };
+  } };
+  await app.openTask(task);
+  return { app, calls, release, projection };
+}
+
+const displayedQueueResult = app => [app.state.taskError?.rawError, app.state.queue.map(row => row.id), app.state.paused];
+
+for (const [method, channel] of [
+  ['retryTaskError', 'maker:input:retry-last-error'],
+  ['clearTaskError', 'maker:input:clear-error'],
+]) {
+  test('Harmony queue command snapshots leave newer task state alone after ' + method, async t => {
+    const { app, calls, release, projection } = await queueResultOrderingWorkspace(t, make => make(null, 'old-receipt', 2));
+    assert.deepEqual(displayedQueueResult(app), ['First run failed', ['first'], false]);
+    const command = app[method]();
+    app.push('maker:input:projection', projection('A later run failed', 'latest', 3, true));
+    release();
+    await command;
+    assert.deepEqual(displayedQueueResult(app), ['A later run failed', ['latest'], true]);
+    assert.equal(calls.filter(call => call === channel).length, 1);
+    assert.equal(calls.filter(call => call === 'maker:input:get-projection').length, 1);
+  });
+}
+
+test('Harmony queue command snapshots still honor a newer numbered reply after an earlier push', async t => {
+  const { app, release, projection } = await queueResultOrderingWorkspace(t, make => make(null, 'new-receipt', 4));
+  const command = app.clearTaskError();
+  app.push('maker:input:projection', projection('An earlier update', 'earlier', 3, true));
+  release();
+  await command;
+  assert.deepEqual(displayedQueueResult(app), [undefined, ['new-receipt'], false]);
+});
+
+test('Harmony queue command snapshots preserve an intervening projection after an unversioned clear reply', async t => {
+  const { app, calls, release, projection } = await queueResultOrderingWorkspace(t, () => undefined);
+  const command = app.clearTaskError();
+  app.push('maker:input:projection', projection('New legacy failure', 'legacy-new', undefined, true));
+  release();
+  await command;
+  assert.deepEqual(displayedQueueResult(app), ['New legacy failure', ['legacy-new'], true]);
+  assert.equal(calls.filter(call => call === 'maker:input:clear-error').length, 1);
+});
+
+test('Harmony queue command snapshots still clear an error when a legacy reply has no intervening projection', async t => {
+  const { app, release } = await queueResultOrderingWorkspace(t, () => undefined);
+  const command = app.clearTaskError();
+  release();
+  await command;
+  assert.deepEqual(displayedQueueResult(app), [undefined, ['first'], false]);
+});
+
+test('Harmony queue command snapshots do not compare counters across different Host instances', async t => {
+  const { app, release, projection } = await queueResultOrderingWorkspace(t, make => make(null, 'old-instance', 80));
+  const command = app.clearTaskError();
+  app.push('maker:input:projection', projection('New instance failed', 'new-instance', 2, true, 'restarted-host'));
+  release();
+  await command;
+  assert.deepEqual(displayedQueueResult(app), ['New instance failed', ['new-instance'], true]);
+});
+
+test('Harmony queue command snapshots allow a reply from a replacement Host if nothing else refreshed the task', async t => {
+  const { app, release, projection } = await queueResultOrderingWorkspace(t, make => make(null, 'new-instance', 1, false, 'replacement-host'));
+  const command = app.clearTaskError();
+  release();
+  await command;
+  assert.deepEqual(displayedQueueResult(app), [undefined, ['new-instance'], false]);
+});
+
 test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#confirmed-scope');
