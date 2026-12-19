@@ -11461,6 +11461,8 @@
           "VERSION_ALREADY_SUBMITTED": "该版本已经提审，请更改版本号并安装更新后重新提交审核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在审核，请先查看或取消该次提审。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本地插件在摘要显示后发生变化，请刷新摘要后重新核对。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "尚未确认本次提审结果。请先在发布记录中查看是否已进入审核，或稍后重试。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此插件还有另一版本的提审尚未确认结果。请先在发布记录中确认或等待该次提交结束，再提交新版本。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理员已下架，需由管理员重新上架",
           "PLUGIN_REVIEW_REQUIRED": "还没有审核通过的版本，暂时不能上架。",
           "PLUGIN_REVIEW_FINAL": "这个版本已经审核完成，不能取消提审。",

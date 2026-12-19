@@ -11626,6 +11626,8 @@
           "VERSION_ALREADY_SUBMITTED": "Cette version a déjà été soumise. Changez le numéro de version et installez le plugin mis à jour avant de le soumettre à nouveau pour revue.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Une autre version est en cours de revue. Consultez ou annulez d'abord cette revue.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Le plugin installé a changé après l'affichage du récapitulatif. Actualisez et vérifiez-le à nouveau.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Le résultat de cette soumission n’est pas encore confirmé. Vérifiez dans vos soumissions si elle est déjà en cours de revue ou réessayez plus tard.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Une autre version de ce plugin a encore une soumission non confirmée. Attendez qu’elle se termine ou vérifiez son état avant de soumettre une nouvelle version.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retiré par un administrateur. Seul un administrateur peut le republier.",
           "PLUGIN_REVIEW_REQUIRED": "Aucune version n'a encore été approuvée, il ne peut donc pas être publié.",
           "PLUGIN_REVIEW_FINAL": "Cette version a déjà été examinée, sa revue ne peut plus être annulée.",

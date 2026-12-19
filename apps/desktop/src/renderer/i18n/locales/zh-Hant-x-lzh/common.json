@@ -11447,6 +11447,8 @@
           "VERSION_ALREADY_SUBMITTED": "此版已送審，請改版本號並安裝更新後，重新呈審。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此法器已有一版方在審核，請先觀之或罷其審。",
           "CONTRIBUTION_PACKAGE_CHANGED": "此機法器於摘要顯示後已變，請重整摘要後核對。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "此次提審結果未定。請先於發佈之錄察其已入審核否，或少待再試。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "此法器尚有他版提審未定結果。請先於發佈之錄察明或待前事了結，再呈新版。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理已下架，須由管理復上架",
           "PLUGIN_REVIEW_REQUIRED": "尚無審核通過之版本，暫不可上架。",
           "PLUGIN_REVIEW_FINAL": "此版本審核已畢，不可撤其提審。",

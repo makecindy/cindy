@@ -11524,6 +11524,8 @@
           "VERSION_ALREADY_SUBMITTED": "Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Das Ergebnis dieser Einreichung wurde noch nicht bestätigt. Prüfe in deinen Einreichungen, ob sie bereits geprüft wird, oder versuche es später erneut.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Für eine andere Version dieses Plugins steht das Ergebnis einer früheren Einreichung noch aus. Warte ab, bis diese Einreichung abgeschlossen ist, oder prüfe ihren Status, bevor du eine neue Version einreichst.",
           "PLUGIN_DISABLED_BY_ADMIN": "Von einem Admin zurückgezogen. Nur ein Admin kann es wieder veröffentlichen.",
           "PLUGIN_REVIEW_REQUIRED": "Es gibt noch keine geprüfte Version, daher kann es nicht veröffentlicht werden.",
           "PLUGIN_REVIEW_FINAL": "Diese Version wurde bereits geprüft, die Prüfung kann nicht abgebrochen werden.",

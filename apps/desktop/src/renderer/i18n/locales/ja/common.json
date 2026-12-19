@@ -11461,6 +11461,8 @@
           "VERSION_ALREADY_SUBMITTED": "このバージョンは提出済みです。バージョン番号を変更して更新をインストールしてから、審査に再提出してください。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
           "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "この提出の結果はまだ確認されていません。公開一覧で審査に入ったか確認するか、しばらくしてからもう一度お試しください。",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "このプラグインの別バージョンに結果未確認の提出があります。その提出が完了するのを待つか状態を確認してから、新しいバージョンを提出してください。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
           "PLUGIN_REVIEW_REQUIRED": "審査を通過したバージョンがまだないため、公開できません。",
           "PLUGIN_REVIEW_FINAL": "このバージョンは審査が完了しているため、審査を取り消せません。",

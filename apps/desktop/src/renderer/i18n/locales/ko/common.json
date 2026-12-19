@@ -11461,6 +11461,8 @@
           "VERSION_ALREADY_SUBMITTED": "이미 심사를 요청한 버전입니다. 버전 번호를 변경하고 업데이트를 설치한 후 다시 심사를 요청하세요.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "다른 버전이 심사 중입니다. 먼저 해당 심사를 확인하거나 취소하세요.",
           "CONTRIBUTION_PACKAGE_CHANGED": "요약을 표시한 뒤 설치된 플러그인이 변경되었습니다. 새로고침하고 다시 확인하세요.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "이번 제출 결과가 아직 확인되지 않았습니다. 게시 목록에서 심사에 들어갔는지 확인하거나 잠시 후 다시 시도해 주세요.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "이 플러그인의 다른 버전에 아직 결과가 확인되지 않은 제출이 있습니다. 해당 제출이 끝나길 기다리거나 상태를 확인한 뒤 새 버전을 제출하세요.",
           "PLUGIN_DISABLED_BY_ADMIN": "관리자가 게시를 중단했습니다. 관리자만 다시 게시할 수 있습니다",
           "PLUGIN_REVIEW_REQUIRED": "심사를 통과한 버전이 아직 없어 게시할 수 없습니다.",
           "PLUGIN_REVIEW_FINAL": "이 버전은 이미 심사가 끝나 심사 요청을 취소할 수 없습니다.",

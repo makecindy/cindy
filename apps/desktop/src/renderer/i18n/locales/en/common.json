@@ -11523,6 +11523,8 @@
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "The submission result is not confirmed yet. Check your published plugins to see whether it entered review, or try again later.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Another version of this plugin still has an unconfirmed submission. Wait for that submission to finish or check its status before submitting a new version.",
           "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
           "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
           "PLUGIN_REVIEW_FINAL": "This version has already been reviewed, so its review can't be cancelled.",

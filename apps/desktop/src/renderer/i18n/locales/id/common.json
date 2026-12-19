@@ -11508,6 +11508,8 @@
           "VERSION_ALREADY_SUBMITTED": "Versi ini sudah dikirim untuk ditinjau. Ubah nomor versi, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "Hasil pengajuan ini belum terkonfirmasi. Periksa daftar publikasi untuk melihat apakah sudah masuk peninjauan, atau coba lagi nanti.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Versi lain dari plugin ini masih memiliki pengajuan yang belum terkonfirmasi. Tunggu hingga pengajuan itu selesai atau periksa statusnya sebelum mengirim versi baru.",
           "PLUGIN_DISABLED_BY_ADMIN": "Dihapus dari daftar oleh admin. Hanya admin yang dapat menampilkannya kembali di daftar.",
           "PLUGIN_REVIEW_REQUIRED": "Belum ada versi yang disetujui, jadi Plugin ini tidak dapat ditampilkan di daftar.",
           "PLUGIN_REVIEW_FINAL": "Versi ini sudah ditinjau, jadi peninjauannya tidak dapat dibatalkan.",

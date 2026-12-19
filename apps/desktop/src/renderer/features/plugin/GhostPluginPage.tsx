@@ -8,6 +8,7 @@ import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
 import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type PluginSubmitOptions } from './MyPluginsPage';
+import { contributionSubmitErrorKey } from './lib/useContributionPreview';
 import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
 import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
 import { useTeamPlugins } from './team/useTeamPlugins';
@@ -2007,7 +2008,9 @@ function LocalPluginCatalogSource({
       }
       if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
       if (result.operation?.status !== 'succeeded' || !result.operation.receipt) {
-        toast.error(t(`settings.ghosts.contribution.errors.${result.operation?.failure?.code ?? result.errorCode ?? 'INTERNAL'}`, {
+        const errorKey = contributionSubmitErrorKey(result.operation?.failure?.code ?? result.errorCode);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, {
           defaultValue: t('settings.ghosts.contribution.submitFailed'),
         }));
         return false;
@@ -2018,7 +2021,11 @@ function LocalPluginCatalogSource({
         openMyPlugins(result.operation.receipt.pluginId);
       return true;
     } catch (error) {
-      if (contributionOwnerRef.current === owner) { toast.error(t(contributionErrorKey(error), { defaultValue: t('settings.ghosts.contribution.loadFailed') })); }
+      if (contributionOwnerRef.current === owner) {
+        const errorKey = contributionErrorKey(error);
+        options?.onError?.(errorKey);
+        toast.error(t(errorKey, { defaultValue: t('settings.ghosts.contribution.loadFailed') }));
+      }
       return false;
     } finally {
       if (preparedId && contributionOwnerRef.current === owner) void window.electronAPI.pluginContributions.discard(preparedId).catch(() => undefined);

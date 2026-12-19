@@ -11626,6 +11626,8 @@
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi submetida. Altere o número da versão e instale o plugin atualizado antes de o submeter novamente para revisão.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em revisão. Veja ou cancele primeiro essa revisão.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado foi alterado após a apresentação do resumo. Atualize e verifique-o novamente.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "O resultado desta submissão ainda não foi confirmado. Verifique nas suas submissões se já entrou em revisão ou tente novamente mais tarde.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Outra versão deste plugin ainda tem uma submissão por confirmar. Aguarde que termine ou verifique o estado dessa submissão antes de submeter uma nova versão.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por um administrador. Só um administrador o pode voltar a publicar.",
           "PLUGIN_REVIEW_REQUIRED": "Ainda não há nenhuma versão aprovada, por isso não pode ser publicado.",
           "PLUGIN_REVIEW_FINAL": "Esta versão já foi revista, por isso a revisão não pode ser cancelada.",

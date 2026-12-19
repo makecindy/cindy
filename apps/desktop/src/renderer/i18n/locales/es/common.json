@@ -11626,6 +11626,8 @@
           "VERSION_ALREADY_SUBMITTED": "Esta versión ya se envió. Cambia el número de versión e instala el complemento actualizado antes de volver a enviarlo a revisión.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Hay otra versión en revisión. Consulta o cancela esa revisión primero.",
           "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo.",
+          "CONTRIBUTION_RESULT_UNCONFIRMED": "El resultado de este envío aún no se ha confirmado. Comprueba en tus envíos si ya entró en revisión o vuelve a intentarlo más tarde.",
+          "CONTRIBUTION_PENDING_OTHER_PACKAGE": "Otra versión de este complemento todavía tiene un envío sin confirmar. Espera a que termine o comprueba su estado antes de enviar una versión nueva.",
           "PLUGIN_DISABLED_BY_ADMIN": "Retirado por un administrador. Solo un administrador puede volver a publicarlo.",
           "PLUGIN_REVIEW_REQUIRED": "Aún no hay ninguna versión aprobada, así que no se puede publicar.",
           "PLUGIN_REVIEW_FINAL": "Esta versión ya se revisó, así que no se puede cancelar su revisión.",

@@ -21,6 +21,7 @@ const copy = 'settings.ghosts.contribution';
 export interface PluginSubmitOptions {
   prepared?: PreparedPluginContribution;
   isCurrent?: () => boolean;
+  onError?: (errorKey: string) => void;
 }
 
 export interface TeamPublishingOption {
@@ -73,6 +74,11 @@ export function PluginPublishDialog({
   const [teamSelection, setTeamSelection] = useState<string | null>(initialTeamItem?.id ?? null);
   const [teamStarting, setTeamStarting] = useState(false);
   const [teamFailed, setTeamFailed] = useState(false);
+  const [publicSubmitFailure, setPublicSubmitFailure] = useState<{
+    contextKey: string;
+    errorKey: string;
+  } | null>(null);
+  const publicSubmittingToken = useRef<object | null>(null);
   const publicTarget = target === 'public';
   const [pickerRefresh, setPickerRefresh] = useState(0);
   const [pickerPlugins, setPickerPlugins] = useState<{
@@ -119,6 +125,24 @@ export function PluginPublishDialog({
   const pickerBlocker = preflight?.blockers[0];
   const pickerBlocked = Boolean(pickerBlocker) || preflight?.actions.canSubmit === false;
   const pickerFailure = pickerRead?.failure ?? selectedVersionRead?.failure ?? currentPickerDraft?.error;
+  const submitFailureContextKey = JSON.stringify([
+    ownerKey,
+    location.key,
+    installedRevision,
+    submissionRevision,
+    target,
+    pickerSelection,
+    pickerItem?.version,
+    open,
+  ]);
+  useEffect(() => {
+    setPublicSubmitFailure(current =>
+      current && current.contextKey !== submitFailureContextKey ? null : current,
+    );
+  }, [submitFailureContextKey]);
+  const activeSubmitFailure = publicSubmitFailure?.contextKey === submitFailureContextKey
+    ? publicSubmitFailure.errorKey
+    : null;
   const publicReady = pickerReady && !selectedPickerUnavailable && !pickerBlocked && preflight?.actions.canSubmit === true;
 
   useEffect(() => {
@@ -202,7 +226,10 @@ export function PluginPublishDialog({
         ] as const).map(([value, Icon, label, hint]) => (
           <button key={value} type="button" role="radio" aria-checked={target === value}
             disabled={!open || submitBusy || teamStarting}
-            onClick={() => setTarget(value)}
+            onClick={() => {
+              setPublicSubmitFailure(null);
+              setTarget(value);
+            }}
             className={`flex min-h-11 flex-col items-start justify-center gap-1 rounded-xl border p-3 text-left transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover-soft)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-60 ${target === value ? 'border-[var(--confirm-title)]' : 'border-[var(--border-default)]'}`}>
             <span className="flex items-center gap-2">
               <Icon size={14} aria-hidden="true" className={target === value ? 'text-[var(--confirm-title)]' : 'text-[var(--confirm-desc)]'} />
@@ -286,7 +313,10 @@ export function PluginPublishDialog({
                     selected: pickerSelection === local.id,
                     disabled: !open || submitBusy || !pickerReady || Boolean(unavailable),
                     unavailable,
-                    onSelect: () => setPickerSelection(local.id),
+                    onSelect: () => {
+                      if (pickerSelection !== local.id) setPublicSubmitFailure(null);
+                      setPickerSelection(local.id);
+                    },
                   });
                 })}
                 {emptyList(localPlugins.length)}
@@ -341,6 +371,10 @@ export function PluginPublishDialog({
             <p role="status" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--confirm-title)]">
               {selectedPickerUnavailable ? t(selectedPickerUnavailable) : contributionBlockerText(t, pickerBlocker?.code)}
             </p>
+          ) : activeSubmitFailure ? (
+            <p role="alert" className="mb-3 shrink-0 text-13 leading-[1.5385] text-[var(--error-fg)]">
+              {t(activeSubmitFailure, { defaultValue: t(`${copy}.submitFailed`) })}
+            </p>
           ) : null}
           {publicTarget && publicReady ? (
             <p className="shrink-0 border-t border-[var(--border-default)] py-3 text-13 leading-normal text-[var(--confirm-desc)]">
@@ -354,7 +388,10 @@ export function PluginPublishDialog({
             {publicTarget && (pickerFailure || pickerBlocked || selectedPickerUnavailable) ? (
               <Button variant="secondary" palette="confirmation" size="lg"
                 disabled={!open || submitBusy || !navigator.onLine}
-                onClick={() => setPickerRefresh(value => value + 1)}>{t(`${copy}.refreshSummary`)}</Button>
+                onClick={() => {
+                  setPublicSubmitFailure(null);
+                  setPickerRefresh(value => value + 1);
+                }}>{t(`${copy}.refreshSummary`)}</Button>
             ) : null}
             {target === 'team' ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={teamStarting}
@@ -363,13 +400,40 @@ export function PluginPublishDialog({
             {publicTarget && publicReady && pickerItem && currentPickerDraft?.prepared ? (
               <Button variant="primary" palette="confirmation" size="lg" loading={submitBusy} disabled={!open || submitBusy || !navigator.onLine}
                 onClick={() => {
+                  if (submitBusy || publicSubmittingToken.current === pickerContext.current.token) return;
                   const prepared = currentPickerDraft.prepared!;
                   const token = pickerContext.current.token;
+                  const failureContext = submitFailureContextKey;
                   const isCurrent = () => mounted.current && pickerContext.current.token === token;
-                  void onSubmitUpdate(pickerItem.id, { prepared, isCurrent }).then(submitted => {
+                  let reportedErrorKey: string | undefined;
+                  publicSubmittingToken.current = token;
+                  setPublicSubmitFailure(null);
+                  void onSubmitUpdate(pickerItem.id, {
+                    prepared,
+                    isCurrent,
+                    onError: errorKey => {
+                      reportedErrorKey = errorKey;
+                    },
+                  }).then(submitted => {
                     if (!isCurrent()) return;
-                    if (submitted) onOpenChange(false);
-                    else setPickerRefresh(value => value + 1);
+                    if (submitted) {
+                      onOpenChange(false);
+                    } else {
+                      setPublicSubmitFailure({
+                        contextKey: failureContext,
+                        errorKey: reportedErrorKey ?? `${copy}.submitFailed`,
+                      });
+                      setPickerRefresh(value => value + 1);
+                    }
+                  }).catch(error => {
+                    if (!isCurrent()) return;
+                    setPublicSubmitFailure({
+                      contextKey: failureContext,
+                      errorKey: reportedErrorKey ?? contributionErrorKey(error),
+                    });
+                    setPickerRefresh(value => value + 1);
+                  }).finally(() => {
+                    if (publicSubmittingToken.current === token) publicSubmittingToken.current = null;
                   });
                 }}>{t(`${copy}.submitVersion`, { version: currentPickerDraft.prepared.version })}</Button>
             ) : null}
