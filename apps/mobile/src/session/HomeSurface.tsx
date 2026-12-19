@@ -5967,6 +5967,7 @@ function ProjectRow({
         childOffsets: estimatedChildOffsets,
         overscan: PROJECT_CHILD_WINDOW_OVERSCAN,
         windowSize: PROJECT_CHILD_WINDOW_SIZE,
+        viewport: { height: viewportHeight, shift: PROJECT_CHILD_WINDOW_SHIFT },
       })
     : {
         end: visibleSessions.length,
@@ -7049,10 +7050,11 @@ function AutomationGroupChildren({
     collapsed: false, itemCount: visibleItems.length,
     scrollTrackingAvailable: viewport !== null, threshold: PROJECT_CHILD_WINDOW_THRESHOLD,
   });
-  const range = windowingEnabled
+  const range = windowingEnabled && viewport
     ? windowAnchor >= 0
       ? resolveHomeProjectChildWindow({ anchor: windowAnchor, childOffsets,
-        overscan: PROJECT_CHILD_WINDOW_OVERSCAN, windowSize: PROJECT_CHILD_WINDOW_SIZE })
+        overscan: PROJECT_CHILD_WINDOW_OVERSCAN, windowSize: PROJECT_CHILD_WINDOW_SIZE,
+        viewport: { height: viewport.viewportHeight, shift: PROJECT_CHILD_WINDOW_SHIFT } })
       : { start: 0, end: 0, leadingSpacerHeight: 0, trailingSpacerHeight: childOffsets.at(-1) ?? 0 }
     : { start: 0, end: visibleItems.length, leadingSpacerHeight: 0, trailingSpacerHeight: 0 };
   return (

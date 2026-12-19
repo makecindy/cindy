@@ -183,7 +183,8 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     buildHomeProjectChildOffsets, estimateHomeSessionRowHeight: () => 60,
     useHomeRowDisplay: () => ({ taskInfoFields: ['time'], viewMode: 'list' }),
     shouldWindowHomeProjectChildren, resolveHomeProjectChildWindow,
-    PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4, PROJECT_CHILD_WINDOW_SIZE: 15,
+    PROJECT_CHILD_WINDOW_THRESHOLD: 20, PROJECT_CHILD_WINDOW_OVERSCAN: 4,
+    PROJECT_CHILD_WINDOW_SIZE: 15, PROJECT_CHILD_WINDOW_SHIFT: 4,
     Reanimated: { View: 'animated-view' }, View: 'view', HomeProjectWindowAnchorTracker: 'tracker',
     HomeSessionRow: 'row', SwipeableSessionRow: 'swipe', Fragment,
     HomeReadingRow: 'button', Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
@@ -336,10 +337,13 @@ it('connects native layout and scroll measurements through the real tracker to r
     expect(readScroll).toHaveBeenCalled();
     expect(rows().length).toBeLessThanOrEqual(23);
   }
-  try {
-    act(() => root.render(<Viewport.Provider value={{ scrollY, viewportHeight: 800 }}>
+  const resize = (viewportHeight: number) => act(() => root.render(
+    <Viewport.Provider value={{ scrollY, viewportHeight }}>
       <Group group={{ key: 'group', items, sessionCount: 200 }} testID="fixture" onOpenSession={open} />
-    </Viewport.Provider>));
+    </Viewport.Provider>,
+  ));
+  try {
+    resize(800);
     frame(2400, 0);
     expect(measure).not.toHaveBeenCalled();
     expect(rows()).toHaveLength(0);
@@ -355,6 +359,15 @@ it('connects native layout and scroll measurements through the real tracker to r
     expect(rows()[0].dataset.row).toBe('s96');
     act(() => rows()[0].click());
     expect(open).toHaveBeenLastCalledWith(items[96]);
+    frame(-6239, 6439);
+    resize(1440);
+    const bottom = rows().find(row => row.dataset.row === 's127');
+    expect(bottom).toBeDefined();
+    expect(rows().length).toBeLessThanOrEqual(33);
+    act(() => bottom!.click());
+    expect(open).toHaveBeenLastCalledWith(items[127]);
+    resize(800);
+    expect(rows()).toHaveLength(23);
     frame(null, 6500);
     expect(rows()[0].dataset.row).toBe('s96');
     frame(-11800, 12000);
