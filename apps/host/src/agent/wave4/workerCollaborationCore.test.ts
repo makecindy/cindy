@@ -596,7 +596,7 @@ test('taskArchive reuses hostSessionStop busy protection, fails closed when unav
     },
   });
   const baseServices = {
-    agentGraph: {}, inputQueue: {}, eventHub: { publish() {} }, hostLog: { warn() {} },
+    agentGraph: {}, inputQueue: {}, eventHub: { publish() {} }, hostLog: { warn() {} }, profileDir: f.profile,
     currentGateway: () => null, taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp }, layout: { packaged: false },
   };
   assert.equal(batchTwoSources(baseServices as never, { current: () => true } as never).taskArchive?.runtime(), null);

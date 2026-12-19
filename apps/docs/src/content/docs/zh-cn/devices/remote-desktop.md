@@ -25,6 +25,8 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
@@ -37,7 +39,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-19
-verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
+verifiedRevision: ca169496b197ae14b6992e71a4f6c8be53481d37
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -96,7 +98,9 @@ Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务
 
 勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
 
-当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮住所有显示器，隐私屏开关会显示为不可用，当前连接会继续。隐私屏开启期间，现场人员可以在电脑的实体键盘上**连按两次 Esc** 断开连接。此时手机不能使用画中画。
+
+如果之前已勾选隐私屏，但电脑无法确认遮挡，需要隐私保护时请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
 
 - 从电脑连接时，点 **关闭隐私屏并连接**。
 - 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。

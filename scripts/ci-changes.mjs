@@ -204,6 +204,7 @@ const FULL_CI_PREFIXES = [
 ];
 
 const DEVICE_LINK_SMOKE_PACKAGES = new Set([
+	"packages/agent-net",
 	"packages/device-link",
 	"packages/device-link-protocol",
 	"packages/device-link-relay",

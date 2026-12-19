@@ -78,6 +78,27 @@ export function createPlatformClientBridge(options: {
         },
       };
     },
+    captureLibraryPickWindow() {
+      const client = current;
+      function check() {
+        options.assertCurrent();
+        const state = gate.status();
+        if (!client || client !== current || client.socket.readyState !== WebSocket.OPEN || !state.attached || state.paused)
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      }
+      check();
+      return {
+        check,
+        async call(ticket: string, document: string, ghostId: string, signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ method: 'library.pick', ticket, document, ghostId }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply as Record<string, unknown>;
+        },
+      };
+    },
     async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
       signal: AbortSignal) {
       options.assertCurrent();

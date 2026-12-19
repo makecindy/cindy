@@ -16,6 +16,9 @@ import {
   type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
+import { CLOUD_LOGIN_WINDOW, type CloudLoginWindowState } from '../../shared/cloudLoginWindow.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } from '../host-window-adapters/hostCloudLoginWindowCore.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
@@ -38,6 +41,13 @@ const entries = [image, video, other].map((channel): HostIpcEntry => ({
 const quota = 'maker:provider:qianfan-quota-connection';
 const quotaChannels = [quota, 'maker:provider:account-usage', 'maker:provider:bailian-quota-connection'];
 entries.push(...quotaChannels.map(channel => findHostIpcEntry(channel)!));
+const loginTarget = { deviceId: 'cloud-device', name: null, ordinal: null };
+const loginReplies = new Map<string, unknown>([
+  [CLOUD_LOGIN_WINDOW.open, { generation: 1, target: loginTarget, reused: false }],
+  [CLOUD_LOGIN_WINDOW.ready, { generation: 1, target: loginTarget }],
+  [CLOUD_LOGIN_WINDOW.close, undefined],
+]);
+entries.push(...[...loginReplies.keys()].map(channel => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
@@ -54,23 +64,29 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     trusted: win => isTrustedAppRendererWindowForLocation(win, { devServerUrl: null, packagedRendererFile }),
   });
   let stream: ModelPageConnection | undefined;
-  const ready = Promise.withResolvers<ModelPageConnection>();
+  let ready = Promise.withResolvers<ModelPageConnection>();
   let output!: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
-  vi.stubGlobal('fetch', async (url: string) => new Response(body, { headers: {
+  const send = (...frames: object[]) => output.enqueue(new TextEncoder().encode(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('')));
+  const control = { type: 'host_stream', runtime: 'host', seq: 0, reason: 'initial' };
+  vi.stubGlobal('fetch', async (url: string) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+    output = controller;
+    send({ ...control, phase: 'start' }, { ...control, phase: 'ready' });
+  } }), { headers: {
     'x-cindy-window-challenge': challenge, 'x-cindy-event-protocol': '2', ...hostWallpaperProgressHeaders(new URL(url).searchParams, negotiate),
   } }));
-  const send = (...frames: object[]) => output.enqueue(new TextEncoder().encode(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('')));
   const broadcast = vi.fn(), onPluginPush = vi.fn();
   const stop = startHostEventBridge({
     baseUrl: 'http://127.0.0.1', instanceId: 'host', token: 'fixture', owner: () => owner, broadcast, onPluginPush,
     onModelConnection(value) { stream = value; if (value) ready.resolve(value); },
-    onWallpaperProgressReady: roles.ready, onError: ready.reject,
+    onWallpaperProgressReady: roles.ready, onError: error => ready.reject(error),
   });
-  const control = { type: 'host_stream', runtime: 'host', seq: 0, reason: 'initial' };
-  send({ ...control, phase: 'start' }, { ...control, phase: 'ready' });
   onTestFinished(() => { stop(); vi.unstubAllGlobals(); });
   const { id: streamId } = await ready.promise;
+  async function reconnect() {
+    ready = Promise.withResolvers<ModelPageConnection>();
+    output.close();
+    return (await ready.promise).id;
+  }
   let sequence = 0;
   async function deliver(...frames: object[]) {
     const end = Promise.withResolvers<void>();
@@ -101,6 +117,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       calls.push(call);
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
+      const login = [...loginReplies].find(([channel]) => decodeURIComponent(String(url)).endsWith(channel));
+      if (call.args && login) return Response.json({ ok: true, result: login[1] });
       if (decodeURIComponent(String(url)).endsWith(quota)) {
         const target = call.args?.[1] as { receipt?: string };
         return Response.json({ ok: true, result: target.receipt ? { kind: 'accepted' } :
@@ -147,7 +165,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
     return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
-  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect };
 }
 
 function handoffAt(f: Awaited<ReturnType<typeof fixture>>, index: number) {
@@ -381,6 +399,43 @@ it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'clos
   await Promise.allSettled([left.finish(), right.finish()]);
 });
 
+it('delivers per-document market install progress and deferred failure only to the original top frame and drops after retirement', async () => {
+  const f = await fixture();
+  const a = f.page('main');
+  const b = f.page('secondary');
+  await a.invoke();
+  await b.invoke();
+  const docA = f.calls.find(call => call.operation === 'open' && call.windowBinding?.windowRole === 'main')!.documentId;
+  const docB = f.calls.find(call => call.operation === 'open' && call.windowBinding?.windowRole === 'secondary')!.documentId;
+  const download = { phase: 'downloading' as const, loaded: 50, total: 100, percent: 50, speedBps: 50, etaSeconds: 1 };
+  const progressA = { pluginId: 'demo-plugin', download, awaitingConsent: true as const };
+  const deferredFailureA = { pluginId: 'demo-plugin', download: { ...download, phase: 'failed' as const }, deferredFailurePluginName: 'Demo Plugin' };
+  const frameA = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docA, ownerStamp: f.original, progress: progressA };
+  const deferredFrameA = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docA, ownerStamp: f.original, progress: deferredFailureA };
+  const wrongOwnerFrame = { ...frameA, ownerStamp: { dataOwnerId: 'other-account', ownerGeneration: f.original.ownerGeneration } };
+  const wrongStreamFrame = { ...frameA, streamId: '11111111-1111-4111-8111-111111111111' };
+
+  await f.deliver(wrongOwnerFrame, wrongStreamFrame, frameA, deferredFrameA);
+  expect(a.frame.send.mock.calls).toEqual([
+    ['plugin-market:install-progress', progressA, f.original],
+    ['plugin-market:install-progress', deferredFailureA, f.original],
+  ]);
+  expect(b.frame.send).not.toHaveBeenCalled();
+
+  a.frame.send.mockClear();
+  a.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  a.sender.emit('did-navigate');
+  const frameB = { type: 'host_market_install_progress', streamId: f.streamId, documentId: docB, ownerStamp: f.original, progress: progressA };
+  await f.deliver(frameA, frameB);
+  expect(a.frame.send).not.toHaveBeenCalled();
+  expect(b.frame.send.mock.calls).toEqual([['plugin-market:install-progress', progressA, f.original]]);
+
+  b.frame.send.mockClear();
+  f.owner.ownerGeneration += 1;
+  await f.deliver(frameB);
+  expect(b.frame.send).not.toHaveBeenCalled();
+});
+
 it('attests dedicated capture traffic windows with domain-separated open and retiring proofs while isolating them from main/secondary windows', async () => {
   const f = await fixture();
   const mainPage = f.page('main');
@@ -525,4 +580,55 @@ it.each(quotaChannels)('refuses absent, expired and revoked authority before dis
   expect(f.calls).toHaveLength(count);
   expect(open).not.toHaveBeenCalled();
   expect(changed).not.toHaveBeenCalled();
+});
+
+it('a cloud login step after the event stream reconnects rebuilds the opener lease under the opener window, which keeps its binding once the login ends', async () => {
+  const f = await fixture();
+  const opener = f.page('main');
+  await opener.invoke();
+  expect(f.calls[0]).toMatchObject({ operation: 'open', windowBinding: { windowRole: 'main', streamId: f.streamId } });
+  const openerDoc: HostCloudLoginDocument = { id: f.calls[0]!.documentId, signal: f.open.mock.calls[0]![1] };
+  const loginSender = {};
+  let state: CloudLoginWindowState = { generation: 0, target: null };
+  const scopeChanged = (): never => { throw createIpcError('CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_SCOPE_CHANGED'); };
+  const call = (key: string, body: unknown, caller: HostCloudLoginDocument) => f.proxy.invoke(findHostIpcEntry(key)!, [body], caller);
+  const coordinator = createHostCloudLoginWindowCoordinator<object>({
+    manager: {
+      present(_sender, target, generation) { state = { generation, target }; return loginSender; },
+      focus() {}, reset() { state = { generation: state.generation, target: null }; }, state: () => state,
+      assertSender(sender) { if (sender !== loginSender) scopeChanged(); },
+      assertCurrent(sender, generation) {
+        if (sender !== loginSender || state.generation !== generation || !state.target) return scopeChanged();
+        return state.target;
+      },
+      isSuperseded: () => false, complete() {}, controller: { markRendererReady() {} },
+    },
+    isOpenSender: sender => sender === opener.sender,
+    readOwner: () => ({ ...f.owner, realm: null }),
+    boundaryPending: () => false,
+    expectedAuthOrigin: () => null,
+    openExternal: async () => {},
+    invokeOpen: (input, doc) => call(CLOUD_LOGIN_WINDOW.open, input, doc) as never,
+    invokeReady: (input, doc) => call(CLOUD_LOGIN_WINDOW.ready, input, doc) as never,
+    invokeStart: (input, doc) => call(CLOUD_LOGIN_WINDOW.start, input, doc) as never,
+    invokeDispatch: (input, doc) => call(CLOUD_LOGIN_WINDOW.dispatch, input, doc) as never,
+    invokePoll: (input, doc) => call(CLOUD_LOGIN_WINDOW.poll, input, doc) as never,
+    invokeEnd: (input, doc) => call(CLOUD_LOGIN_WINDOW.end, input, doc) as never,
+    invokeClose: (input, doc) => call(CLOUD_LOGIN_WINDOW.close, input, doc) as never,
+  });
+  await coordinator.open(opener.sender, loginTarget.deviceId, openerDoc);
+  const streamId = await f.reconnect();
+  expect(streamId).not.toBe(f.streamId);
+  const login = new AbortController();
+  const loginDoc = { id: 'login-document', signal: login.signal };
+  await expect(coordinator.ready(loginSender, loginDoc)).resolves.toEqual({ generation: 1, target: loginTarget });
+  const reopened = f.calls.filter(item => item.operation === 'open');
+  expect(reopened).toHaveLength(2);
+  expect(reopened[1]).toMatchObject({ documentId: openerDoc.id, windowBinding: { windowRole: 'main', streamId, documentId: openerDoc.id } });
+  login.abort();
+  const download = await opener.download();
+  expect(download.packet.downloadId).toEqual(expect.any(String));
+  await expect(download.finish()).resolves.toBe(true);
+  expect(f.calls.filter(item => item.operation === 'open')).toHaveLength(2);
+  expect(f.calls.filter(item => item.documentId !== openerDoc.id)).toEqual([]);
 });

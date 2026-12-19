@@ -1,3 +1,4 @@
+import { createHostPluginLibraryBindings } from '../../agent/wave4/plugin43/libraryProductionCore.js';
 import { createWave4PluginConfirmationsCore } from '../../agent/wave4/pluginConfirmationsCore.js';
 import { createWave4PluginInteractionCore } from '../../agent/wave4/pluginInteractionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -30,6 +31,7 @@ export type Wave4PluginInteractionServices = Pick<
 
 export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices) {
   let confirmationsCore: ReturnType<typeof createWave4PluginConfirmationsCore> | undefined;
+  let library: ReturnType<typeof createHostPluginLibraryBindings> | undefined;
   let interactionCore: ReturnType<typeof createWave4PluginInteractionCore> | undefined;
   const runtime = () => interactionCore ??= createWave4PluginInteractionCore({
     profileDir: ports.profileDir,
@@ -66,11 +68,15 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
     captureLibraryOverview(request: HostIpcHandlerContext) {
       return ports.captureWave4(request)?.operation('plugins', 'ghosts:library-overview');
     },
+    pluginLibrary() {
+      return library ??= createHostPluginLibraryBindings(ports);
+    },
     capturePluginInteraction(request: HostIpcHandlerContext) {
       const scope = ports.captureWave4(request)?.scope;
       if (!scope) return null;
       const owner = runtime();
       return {
+        cardAction: (raw: unknown) => owner.cardAction(request, scope, raw),
         cardGetRemote: (args: readonly unknown[]) => owner.cardGetRemote(request, scope, args),
         cardPendingSnapshot: () => owner.cardPendingSnapshot(request, scope),
         mailPreview: (args: readonly unknown[]) => owner.mailPreview(request, scope, args),
