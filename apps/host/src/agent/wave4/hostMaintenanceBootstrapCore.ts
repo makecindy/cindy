@@ -325,6 +325,10 @@ export interface HostMaintenanceBridgeOptions {
   readonly receiptKinds?: readonly MaintenanceReceiptKind[];
 }
 
+export type MaintenanceStopOutcome = 'accepted' | 'refused';
+
+const MAX_TRACKED_STOP_OUTCOMES = 32;
+
 export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOptions) {
   const { supervised } = options;
   const receiptKinds = options.receiptKinds ?? DEFAULT_MAINTENANCE_RECEIPT_KINDS;
@@ -347,13 +351,45 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   let pendingCleanup: Promise<void> = Promise.resolve();
   let pendingCommit: { receiptId: string; ticket: string; attemptId?: symbol } | null = null;
   const commitAttemptStorage = new AsyncLocalStorage<{ readonly attemptId: symbol }>();
+  const stopOutcomes = new Map<symbol, {
+    readonly receiptId: string;
+    readonly ticket: string;
+    readonly result: PromiseWithResolvers<MaintenanceStopOutcome>;
+    settled: boolean;
+  }>();
   let disposed = false;
+
+  function settleStop(receiptId: string, ticket: string, outcome: MaintenanceStopOutcome): void {
+    if (outcome === 'refused' && (stopCommitted || disposed)) return;
+    for (const entry of stopOutcomes.values()) {
+      if (entry.settled || entry.receiptId !== receiptId || entry.ticket !== ticket) continue;
+      entry.settled = true;
+      entry.result.resolve(outcome);
+    }
+  }
+
+  function trackStopOutcome(attemptId: symbol, receiptId: string, ticket: string): void {
+    const entry = { receiptId, ticket, result: Promise.withResolvers<MaintenanceStopOutcome>(), settled: false };
+    stopOutcomes.set(attemptId, entry);
+    for (const key of stopOutcomes.keys()) {
+      if (stopOutcomes.size <= MAX_TRACKED_STOP_OUTCOMES) break;
+      stopOutcomes.delete(key);
+    }
+    if (!stopCommitted && !(heldDrain?.receiptId === receiptId && heldDrain.ticket === ticket)) {
+      settleStop(receiptId, ticket, 'refused');
+    }
+  }
+
+  function droppedHeldDrain(prior: HeldDrainState): void {
+    if (prior.ticket) settleStop(prior.receiptId, prior.ticket, 'refused');
+  }
 
   function releaseHeldDrain(): void {
     if (!heldDrain) return;
     const prior = heldDrain;
     heldDrain = undefined;
     prior.handle.cancel();
+    droppedHeldDrain(prior);
   }
 
   function releaseHeldDrainIf(token: symbol): void {
@@ -361,6 +397,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     const prior = heldDrain;
     heldDrain = undefined;
     prior.handle.cancel();
+    droppedHeldDrain(prior);
   }
 
   function matchesLiveOwner(target: MaintenanceTarget): boolean {
@@ -418,6 +455,15 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       () => !disposed && !stopCommitted && options.isCurrentOwner(),
       () => {},
     ).catch(() => undefined);
+  }
+
+  function enqueueSupervisorCancel(receiptId: string, ticket: string): void {
+    const session = supervised;
+    if (!session) return;
+    pendingCleanup = pendingCleanup
+      .catch(() => undefined)
+      .then(() => session.cancelRestart(receiptId, ticket))
+      .catch(() => undefined);
   }
 
   function enqueueUndeliveredTicketCancel(receiptId: string, ticket: string, pinnedInstance: string): void {
@@ -512,7 +558,9 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
           detachReplyHooks();
           return null;
         }
+        const stale = heldDrain;
         heldDrain = undefined;
+        droppedHeldDrain(stale);
       }
       let nextDrain: PreparedDrain;
       try {
@@ -627,6 +675,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
           if (!matchingDrain.handle.commitIfDrained(() => currentOwner() && accept())) return false;
           stopCommitted = true;
           heldDrain = undefined;
+          settleStop(receiptId, reqTicket, 'accepted');
           return true;
         });
       } finally {
@@ -716,16 +765,12 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       ) {
         releaseHeldDrainIf(heldDrain.token);
       }
-      if (supervised) {
-        void supervised.cancelRestart(commit.receiptId, commit.ticket).catch(() => undefined);
-      }
+      enqueueSupervisorCancel(commit.receiptId, commit.ticket);
       return;
     }
     pendingCommit = null;
     releaseHeldDrain();
-    if (commit && supervised) {
-      void supervised.cancelRestart(commit.receiptId, commit.ticket).catch(() => undefined);
-    }
+    if (commit) enqueueSupervisorCancel(commit.receiptId, commit.ticket);
   }
 
   function hasPendingCommit(attemptId?: symbol): boolean {
@@ -774,6 +819,11 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     if (pendingCommit) {
       failClosed('Another maintenance restart is already pending');
     }
+    await pendingCleanup;
+    signal?.throwIfAborted();
+    if (!supervised || disposed || pendingCommit) {
+      failClosed('Another maintenance restart is already pending');
+    }
     const prepared = await supervised.prepareRestart(receiptId);
     if (signal?.aborted) {
       await supervised.cancelRestart(receiptId, prepared.ticket).catch(() => undefined);
@@ -791,6 +841,12 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       ticket: prepared.ticket,
       attemptId: commitAttemptStorage.getStore()?.attemptId,
     };
+    if (pendingCommit.attemptId) trackStopOutcome(pendingCommit.attemptId, receiptId, prepared.ticket);
+  }
+
+  function currentStopOutcome(): Promise<MaintenanceStopOutcome> | undefined {
+    const attemptId = commitAttemptStorage.getStore()?.attemptId;
+    return attemptId ? stopOutcomes.get(attemptId)?.result.promise : undefined;
   }
 
   return {
@@ -801,6 +857,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
     discardRegisteredReceipt,
     prepareSupervisedRestart,
     withCommitAttempt,
+    currentStopOutcome,
     hasPendingCommit,
     flushPendingCommit,
     cancelPendingCommit,
@@ -808,6 +865,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       disposed = true;
       cancelPendingCommit();
       registered.clear();
+      stopOutcomes.clear();
     },
   };
 }

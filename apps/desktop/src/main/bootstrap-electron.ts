@@ -657,6 +657,10 @@ import {
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
+  registerAttachedMaintenancePickerGuard,
+  registerAttachedMaintenanceWriteGuard,
+} from './localDb/maintenanceAttachedGuard.js';
+import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
   customDialogueWorkspaceRoot,
@@ -10891,28 +10895,34 @@ const registerIpcHandlers = () => {
         workspaceMigrationHandlers.getStatus(botId),
       );
     });
-    ipcMain.handle('local-db:bots:workspace-migration:choose-target', (event, botId, useDefault) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('choose-target', () =>
-        workspaceMigrationHandlers.chooseTarget(botId, useDefault),
-      );
+    registerAttachedMaintenancePickerGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        chooseWorkspaceMigrationTarget: (botId, useDefault) =>
+          invokeWorkspaceMigrationIpc('choose-target', () =>
+            workspaceMigrationHandlers.chooseTarget(botId as string, useDefault as boolean | undefined),
+          ),
+      },
     });
-    ipcMain.handle('local-db:bots:workspace-migration:schedule', (event, input) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('schedule', () =>
-        workspaceMigrationHandlers.schedule(input),
-      );
+    registerAttachedMaintenanceWriteGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        scheduleWorkspaceMigration: (input) =>
+          invokeWorkspaceMigrationIpc('schedule', () =>
+            workspaceMigrationHandlers.schedule(input as Parameters<typeof workspaceMigrationHandlers.schedule>[0]),
+          ),
+        restartWorkspaceMigration: (botId) =>
+          invokeWorkspaceMigrationIpc('restart', () =>
+            workspaceMigrationHandlers.restartForPending(botId as string),
+          ),
+      },
     });
     ipcMain.handle('local-db:bots:workspace-migration:cancel', (event, botId) => {
       assertTrustedAppRendererEvent(event);
       return invokeWorkspaceMigrationIpc('cancel', () =>
         workspaceMigrationHandlers.cancel(botId),
-      );
-    });
-    ipcMain.handle('local-db:bots:workspace-migration:restart', (event, botId) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('restart', () =>
-        workspaceMigrationHandlers.restartForPending(botId),
       );
     });
     if (migrationDelegation) registerWorkspaceMigrationWindow(ipcMain,

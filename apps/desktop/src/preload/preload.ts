@@ -6278,8 +6278,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
           botId: string,
         ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:cancel', botId),
-        restart: (botId: string): Promise<{ relaunching: boolean }> =>
+        restart: (
+          botId: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:restart', botId),
+        restartOutcome: (
+          attempt: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult> =>
+          ipcRenderer.invoke('local-db:bots:workspace-migration:restart-outcome', attempt),
         getStartupProgress: (): Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         > => ipcRenderer.invoke('local-db:bots:workspace-migration:startup-progress'),

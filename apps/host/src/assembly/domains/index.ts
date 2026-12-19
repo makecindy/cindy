@@ -41,4 +41,5 @@ export { families as wave4SessionRecords } from './wave4-session-records.js';
 export { families as wave4SessionTools } from './wave4-session-tools.js';
 export { families as wave4Ssh } from './wave4-ssh.js';
 export { families as wave4WorkerLifecycle } from './wave4-worker-lifecycle.js';
+export { families as workspaceMaintenance } from './workspace-maintenance.js';
 export { families as worktreeAutomation } from './worktree-automation.js';

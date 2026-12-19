@@ -43,6 +43,7 @@ import { wireWave4SessionRecords, type Wave4SessionRecordsServices } from './wav
 import { wireWave4SessionTools, type Wave4SessionToolsServices } from './wave4-session-tools.js';
 import { wireWave4Ssh, type Wave4SshServices } from './wave4-ssh.js';
 import { wireWave4WorkerLifecycle, type Wave4WorkerLifecycleServices } from './wave4-worker-lifecycle.js';
+import { wireWorkspaceMaintenance, type WorkspaceMaintenanceServices } from './workspace-maintenance.js';
 import { wireWorktrees, type WorktreesServices } from './worktrees.js';
 import type { HostAssemblySources } from '../context.js';
 
@@ -92,7 +93,8 @@ type HostWiringServices =
   & Wave4SessionRecordsServices
   & Wave4SessionToolsServices
   & Wave4SshServices
-  & Wave4WorkerLifecycleServices;
+  & Wave4WorkerLifecycleServices
+  & WorkspaceMaintenanceServices;
 
 export function hostAssemblySources(ports: HostWiringServices): HostAssemblySources {
   return {
@@ -142,5 +144,6 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4SessionTools(ports),
     ...wireWave4Ssh(ports),
     ...wireWave4WorkerLifecycle(ports),
+    ...wireWorkspaceMaintenance(ports),
   };
 }
