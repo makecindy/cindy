@@ -1468,3 +1468,38 @@ test('project list retains the original buddy directory handle while the workben
     assert.equal(swapped, true);
   } finally { swap.mock.restore(); }
 });
+
+test('tasks:set-owner attaches, transfers, and detaches ordinary tasks over the Host proxy', async t => {
+  const f = await fixture(t);
+  await f.addBot(bot);
+  await f.addBot(projectBot);
+  await f.client.drizzle.insert(sessions).values({
+    id: 'ordinary-task', source: 'desktop', title: 'Ordinary Task', createdAt: 1, updatedAt: 1,
+  }).run();
+  await f.client.drizzle.insert(sessions).values({
+    id: 'remote-like-bot', source: 'bot', title: 'Bot Task', createdAt: 1, updatedAt: 1,
+  }).run();
+
+  assert.deepEqual(await f.invoke('tasks:set-owner', 'ordinary-task', bot), {
+    botId: bot,
+    updatedSessionIds: ['ordinary-task'],
+    unchangedSessionIds: [],
+  });
+  const stored = JSON.parse(await fsp.readFile(path.join(botProfileDir(f.root, bot), 'task-responsibility.v1.json'), 'utf8'));
+  assert.equal(stored.tasks['ordinary-task']?.responsible, true);
+  assert.equal(stored.tasks['ordinary-task']?.attached, true);
+
+  assert.deepEqual(await f.invoke('tasks:set-owner', 'ordinary-task', projectBot), {
+    botId: projectBot,
+    updatedSessionIds: ['ordinary-task'],
+    unchangedSessionIds: [],
+  });
+  assert.deepEqual(await f.invoke('tasks:set-owner', 'ordinary-task', null), {
+    botId: null,
+    updatedSessionIds: ['ordinary-task'],
+    unchangedSessionIds: [],
+  });
+  await assert.rejects(f.invoke('tasks:set-owner', 'remote-like-bot', bot), { code: 'PRECONDITION_FAILED' });
+  f.hold(true);
+  await assert.rejects(f.invoke('tasks:set-owner', 'ordinary-task', bot), { code: 'PRECONDITION_FAILED' });
+});

@@ -51,6 +51,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'pin_sessions',
   'unpin_sessions',
   'snooze_sessions',
+  'set_task_teammate',
   'delete_session',
   'fork_session',
   'rewind_session',

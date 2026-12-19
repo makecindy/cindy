@@ -404,6 +404,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
         version: 1,
         tasks: {
           'resp-1': { responsible: true, created: true, updatedAt: new Date(NOW).toISOString() },
+          'attached-1': { responsible: true, attached: true, updatedAt: new Date(NOW).toISOString() },
           'user-other': { responsible: true, updatedAt: new Date(NOW).toISOString() },
         },
       }),
@@ -451,6 +452,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     insertSession.run('dispatched-1', 'Dispatched repo task', 'active', 'desktop', 'project', '/repo/app', '/repo/app', null, H1, H1, H2, H1, originLocal);
     insertSession.run('cross-device-1', 'Remote dispatched task', 'active', 'desktop', 'project', '/repo/app', '/repo/app', null, H1, H1, H2, H1, originRemote);
     insertSession.run('resp-1', 'Responsibility task', 'active', 'desktop', 'project', '/repo/web', '/repo/web', null, H1, H1, H2, H1, null);
+    insertSession.run('attached-1', 'Attached ordinary task', 'active', 'desktop', 'project', '/repo/web', '/repo/web', null, H1, H1, H2, H1, null);
     insertSession.run('delegated-1', 'Delegated child task', 'active', 'desktop', 'project', '/repo/api', '/repo/api', null, H1, H1, H2, H1, null);
     insertSession.run('channel-1', 'Feishu channel', 'active', 'bot', 'dialogue', null, null, null, H1, H1, H2, H1, null);
     insertSession.run('archived-1', 'Done task', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', NOW - 5_000, H2, H2, H2, H2, originLocal);
@@ -491,6 +493,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
       },
     );
     expect(mine.tasks.map((t) => t.id).sort()).toEqual([
+      'attached-1',
       'channel-1',
       'collab-1',
       'cross-device-1',
@@ -498,6 +501,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
       'dispatched-1',
       'resp-1',
     ]);
+    expect(mine.tasks.find((t) => t.id === 'attached-1')?.ownerBotId).toBe('bot-cindy');
     expect(mine.counts.archived).toBe(1);
 
     const fromOrigin = await readTaskInboxViewFromDb(

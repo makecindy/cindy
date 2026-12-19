@@ -1,7 +1,16 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ sqlite: null as Database.Database | null }));
+const h = vi.hoisted(() => ({
+  sqlite: null as Database.Database | null,
+  responsibilities: {} as Record<string, { responsible: boolean; updatedAt: string; created?: boolean; attached?: boolean }>,
+}));
+
+vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => '/mock-owner-data' }));
+vi.mock('../../maker-ipc/botTaskResponsibility.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../maker-ipc/botTaskResponsibility.js')>()),
+  readTaskResponsibilities: async () => h.responsibilities,
+}));
 
 vi.mock('../client/current.js', () => ({
   getDbClient: () => ({
@@ -13,6 +22,7 @@ vi.mock('../client/current.js', () => ({
 import { listBotRecallSessionIds, resolveBotHistorySessionIds } from '../botHistoryScope.js';
 
 beforeEach(() => {
+  h.responsibilities = {};
   h.sqlite = new Database(':memory:');
   h.sqlite.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT);
@@ -28,6 +38,18 @@ afterEach(() => h.sqlite?.close());
 describe('resolveBotHistorySessionIds', () => {
   it('scopes a Bot to its own sessions plus the background tasks it started', async () => {
     expect(await resolveBotHistorySessionIds('bot-main', undefined)).toEqual(['child-1', 'bot-main']);
+  });
+
+  it('includes tasks attached to the Bot via task responsibilities', async () => {
+    h.responsibilities = {
+      'attached-task': { responsible: true, attached: true, updatedAt: new Date(1000).toISOString() },
+      'plain-follow': { responsible: true, updatedAt: new Date(1000).toISOString() },
+    };
+    expect(await resolveBotHistorySessionIds('bot-main', undefined)).toEqual([
+      'child-1',
+      'bot-main',
+      'attached-task',
+    ]);
   });
 
   it('leaves ordinary tasks unscoped and fails closed for unknown callers', async () => {

@@ -3,7 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { botProfileDir } from '../botProfileFolder.js';
-import { collectTaskResponsibilityScopes, createdSessionIds, readTaskResponsibilities, responsibleSessionIds, setTaskResponsibility } from '../botTaskResponsibility.js';
+import {
+  attachedSessionIds,
+  collectTaskResponsibilityScopes,
+  createdSessionIds,
+  readBotResponsibilityScope,
+  readTaskResponsibilities,
+  removeTaskResponsibility,
+  responsibleSessionIds,
+  setTaskResponsibility,
+} from '../botTaskResponsibility.js';
 
 vi.mock('../../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, run: (lock: { held: true }) => unknown) => run({ held: true }),
@@ -31,6 +40,32 @@ describe('task responsibility', () => {
     const records = await readTaskResponsibilities(root, 'one');
     expect(createdSessionIds(records)).toEqual(['opened']);
     expect(responsibleSessionIds([], records)).toEqual(['taken']);
+  });
+  it('tracks attached tasks separately from created-only and plain responsibility records, and removes them cleanly', async () => {
+    await setTaskResponsibility(root, 'one', 'attached-task', true, () => {}, { attached: true });
+    await setTaskResponsibility(root, 'one', 'plain-follow', true, () => {});
+    await setTaskResponsibility(root, 'one', 'created-task', true, () => {}, { created: true });
+    const records = await readTaskResponsibilities(root, 'one');
+    expect(attachedSessionIds(records)).toEqual(['attached-task']);
+    expect(createdSessionIds(records)).toEqual(['created-task']);
+    expect(responsibleSessionIds(createdSessionIds(records), records)).toEqual([
+      'attached-task',
+      'created-task',
+      'plain-follow',
+    ]);
+    expect(await readBotResponsibilityScope(root, 'one', {
+      drizzle: {
+        select: () => ({ from: () => ({ where: async () => [] }) }),
+      },
+    } as never)).toEqual({
+      sessionIds: ['attached-task', 'created-task', 'plain-follow'],
+      delegatedSessionIds: ['created-task'],
+      attachedSessionIds: ['attached-task'],
+    });
+    await removeTaskResponsibility(root, 'one', 'attached-task', () => {});
+    const afterRemove = await readTaskResponsibilities(root, 'one');
+    expect(attachedSessionIds(afterRemove)).toEqual([]);
+    expect(Object.hasOwn(afterRemove, 'attached-task')).toBe(false);
   });
   it('does not touch workbench judgments or Todo when taking or releasing', async () => {
     const home = botProfileDir(root, 'one');
