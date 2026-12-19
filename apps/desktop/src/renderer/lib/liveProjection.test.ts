@@ -123,11 +123,15 @@ describe('projectLiveView', () => {
   });
 });
 
+const VISIBLE_POOL_WRAPPER_STYLE =
+  'position:fixed;display:flex;background-color:var(--surface);left:600px;top:40px;width:500px;height:700px;opacity:1;z-index:1;clip-path:none;';
+
 function webviewFixture() {
   const { host, view } = createDocuments(
     '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
-      '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
-      '<webview src="https://example.invalid/live"></webview></div>',
+      '<div id="browser-webview-pool" style="position:fixed;inset:0;pointer-events:none;">' +
+      `<div data-pool-tab-id="a" data-pool-presentation="visible" style="${VISIBLE_POOL_WRAPPER_STYLE}">` +
+      '<webview src="https://example.invalid/live"></webview></div></div>',
   );
   const source = host.querySelector('webview')!;
   const capturePage = vi.fn(async () => ({ ok: true, data: new Uint8Array([137, 80, 78, 71]) }));
@@ -156,10 +160,104 @@ describe('webview projection', () => {
     expect(bitmap.close).toHaveBeenCalled();
     expect(view.querySelectorAll('canvas')).toHaveLength(1);
     expect(view.querySelector('[data-browser-tab-slot="a"] canvas')).not.toBeNull();
+    expect(view.querySelector('#browser-webview-pool, [data-pool-tab-id]')).toBeNull();
     expect(view.querySelector('webview, iframe, [src]')).toBeNull();
     source.setAttribute('src', 'https://example.invalid/next');
     await flushProjection();
+    expect(view.querySelector('#browser-webview-pool, [data-pool-tab-id]')).toBeNull();
     expect(view.querySelector('webview, iframe, [src]')).toBeNull();
+  });
+
+  it('excludes dynamically appended browser webview pool containers and opaque wrappers while projecting frames', async () => {
+    const { host, view } = createDocuments('<div data-browser-tab-slot="a"></div>');
+    const capturePage = vi.fn(async () => ({ ok: true, data: new Uint8Array([137, 80, 78, 71]) }));
+    Object.assign(host.defaultView!, {
+      electronAPI: { rsbBrowserBridge: { captureScreenshotData: capturePage } },
+    });
+    const bitmap = { width: 640, height: 360, close: vi.fn() };
+    const decode = vi.fn(async () => bitmap);
+    vi.stubGlobal('createImageBitmap', decode);
+    Object.assign(view.defaultView!, { createImageBitmap: decode });
+    const drawImage = vi.fn();
+    const canvasPrototype = Object.getPrototypeOf(view.createElement('canvas'));
+    vi.spyOn(canvasPrototype, 'getContext').mockReturnValue({ drawImage, clearRect: vi.fn() });
+
+    stop = projectLiveView(host, view);
+    await flushProjection();
+
+    const pool = host.createElement('div');
+    pool.id = 'browser-webview-pool';
+    pool.style.cssText = 'position:fixed;inset:0;pointer-events:none;';
+    const wrapper = host.createElement('div');
+    wrapper.dataset.poolTabId = 'a';
+    wrapper.dataset.poolPresentation = 'parked';
+    wrapper.style.cssText =
+      'position:fixed;display:flex;background-color:var(--surface);left:0px;top:0px;width:1280px;height:720px;opacity:0;z-index:-1;';
+    const webview = host.createElement('webview');
+    webview.setAttribute('src', 'https://example.invalid/live');
+    wrapper.appendChild(webview);
+    pool.appendChild(wrapper);
+    host.getElementById('root')!.appendChild(pool);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.querySelector('#browser-webview-pool, [data-pool-tab-id]')).toBeNull();
+    expect(capturePage).not.toHaveBeenCalled();
+
+    wrapper.style.cssText = VISIBLE_POOL_WRAPPER_STYLE;
+    wrapper.dataset.poolPresentation = 'visible';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.querySelector('#browser-webview-pool, [data-pool-tab-id]')).toBeNull();
+    expect(view.querySelector('[data-browser-tab-slot="a"] canvas')).not.toBeNull();
+    expect(drawImage).toHaveBeenCalled();
+
+    wrapper.dataset.poolPresentation = 'parked';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.querySelector('#browser-webview-pool, [data-pool-tab-id]')).toBeNull();
+    expect(view.querySelector('[data-browser-tab-slot="a"] canvas')).toBeNull();
+  });
+
+  it('preserves the projected browser canvas when host slot overlays mount and unmount', async () => {
+    const { host, view } = webviewFixture();
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+
+    const viewSlot = view.querySelector('[data-browser-tab-slot="a"]')!;
+    const canvas = viewSlot.querySelector('canvas')!;
+    expect(canvas).not.toBeNull();
+    expect(viewSlot.firstChild).toBe(canvas);
+
+    const hostSlot = host.querySelector('[data-browser-tab-slot="a"]')!;
+    const overlay = host.createElement('div');
+    overlay.className = 'browser-overlay';
+    overlay.textContent = 'alert';
+    hostSlot.appendChild(overlay);
+    await flushProjection();
+
+    expect(canvas.isConnected).toBe(true);
+    expect(viewSlot.firstChild).toBe(canvas);
+    expect(viewSlot.querySelector('.browser-overlay')?.textContent).toBe('alert');
+    expect(viewSlot.lastChild).toBe(viewSlot.querySelector('.browser-overlay'));
+
+    overlay.remove();
+    await flushProjection();
+
+    expect(canvas.isConnected).toBe(true);
+    expect(viewSlot.firstChild).toBe(canvas);
+    expect(viewSlot.querySelector('.browser-overlay')).toBeNull();
+  });
+
+  it('hides an already projected element if it later receives a pool container id or attribute', async () => {
+    const { host, view } = createDocuments('<div class="late-pool"></div>');
+    stop = projectLiveView(host, view);
+    await flushProjection();
+
+    const latePool = host.querySelector('.late-pool')!;
+    latePool.id = 'browser-webview-pool';
+    await flushProjection();
+
+    const projected = view.querySelector<HTMLElement>('.late-pool')!;
+    expect(projected).not.toBeNull();
+    expect(view.defaultView!.getComputedStyle(projected).display).toBe('none');
   });
 
   it('skips hidden webviews and starts capturing when visible', async () => {
