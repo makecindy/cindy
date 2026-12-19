@@ -340,7 +340,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
   ): Promise<{ agentKind: EngineKind; agentDeviceId?: string | null; remoteHostId?: string } | null> => {
     let route;
     try {
-      route = await reconciler.preview(sessionId, draftChain);
+      route = await reconciler.preview(sessionId, draftChain, 'mcp-catalog');
     } catch (error) {
       if (error instanceof Error && error.message.includes('owner changed')) {
         throwIpcError('OWNER_CHANGED', error.message);

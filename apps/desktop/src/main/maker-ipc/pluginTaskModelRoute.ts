@@ -16,7 +16,8 @@ import { createLogger } from '../logger.js';
 import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import { PluginTaskError } from './pluginTaskService.js';
-import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { SessionRuntimeProfile } from './sessionRuntimeControl.js';
 
 const log = createLogger('maker-ipc:plugin-task-model-route');
@@ -105,50 +106,15 @@ export function resolvePluginTaskReadRoute(input: {
   pendingSwitch: PendingAgentSwitchIntent | undefined;
 }): { resolvedConfig: PluginTaskRoute; hasPendingRoute: boolean } {
   const { row, runtime, pendingSwitch } = input;
-  const pendingAcpIntent =
-    pendingSwitch && !pendingSwitch.resumeFallbackRecovery && pendingSwitch.runtimeSource === 'agent'
-      ? pendingSwitch
-      : undefined;
-
-  if (runtime?.pendingMutation?.profile) {
-    const selected = runtime.pendingMutation.profile;
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
-        ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
-        providerId: selected.providerId ?? '',
-        model: selected.model,
-        effort: selected.effort ?? '',
-        fastMode: selected.fastMode,
-      },
-    };
-  }
-
-  if (pendingAcpIntent && (isPluginEngineKind(row.agentKind) || pendingAcpIntent.targetAgentKind === 'acp')) {
-    const agentDeviceId = pendingAcpIntent.targetAgentDeviceId === undefined
-      ? (row.agentDeviceId ?? null)
-      : pendingAcpIntent.targetAgentDeviceId;
-    const isTargetAcp = pendingAcpIntent.targetAgentKind === 'acp';
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: pendingAcpIntent.targetAgentKind === 'claude-code' ? 'cc' : pendingAcpIntent.targetAgentKind,
-        ...(agentDeviceId ? { agentDeviceId } : {}),
-        providerId: pendingAcpIntent.providerId ?? '',
-        model: pendingAcpIntent.model,
-        effort: pendingAcpIntent.effort ?? '',
-        fastMode: isTargetAcp
-          ? false
-          : (pendingAcpIntent.fastMode === 'ultrafast' ? 'ultrafast' : pendingAcpIntent.fastMode === true),
-      },
-    };
-  }
-
-  const selected = runtime?.effective;
+  const projectSwitch = pendingSwitch?.runtimeSource === 'agent'
+    ? isPluginEngineKind(row.agentKind) || pendingSwitch.targetAgentKind === 'acp'
+    : isUserPendingAgentSwitchIntent(pendingSwitch);
+  const pending = runtime?.pendingMutation?.profile
+    ?? (projectSwitch ? stagedSelectionProfile(pendingSwitch, row.agentDeviceId) : null);
+  const selected = pending ?? runtime?.effective;
   if (selected) {
     return {
-      hasPendingRoute: false,
+      hasPendingRoute: !!pending,
       resolvedConfig: {
         agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
         ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
