@@ -106,8 +106,6 @@ export function resolvePluginTaskReadRoute(input: {
   pendingSwitch: PendingAgentSwitchIntent | undefined;
 }): { resolvedConfig: PluginTaskRoute; hasPendingRoute: boolean } {
   const { row, runtime, pendingSwitch } = input;
-  // The first send commits a user's staged selection. Capture that same route
-  // at admission, even when the runtime only exposes agent-originated mutations.
   const projectSwitch = pendingSwitch?.runtimeSource === 'agent'
     ? isPluginEngineKind(row.agentKind) || pendingSwitch.targetAgentKind === 'acp'
     : isUserPendingAgentSwitchIntent(pendingSwitch);
