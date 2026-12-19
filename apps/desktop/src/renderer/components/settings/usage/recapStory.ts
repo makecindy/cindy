@@ -119,11 +119,14 @@ export function analyzeYear(data: YearRecap, history: StoryHistory) {
         rank: sorted.findIndex(([, value]) => value === tokens) + 1,
         tied: sorted[i - 1]?.[1] === tokens || sorted[i + 1]?.[1] === tokens,
       })),
-      shares: ranked.map(([id]) => (total ? (sums.get(id) ?? 0) / total : 0)),
+      modelTokens: ranked.map(([id]) => sums.get(id) ?? 0),
       leaders: sorted.filter(([, n]) => n === top).map(([id]) => indices.get(id)!),
     };
   }
   const timeline = dates.map((_, i) => snapshot(daily ? i : Math.max(0, i - 6), i));
+  const peak = Math.max(1, ...timeline.map((d) => d.top[0]?.tokens ?? 0));
+  const step = 2 * 10 ** Math.max(0, Math.floor(Math.log10(peak)) - 1);
+  const timelineMax = Math.ceil(peak / step) * step;
   const offset = (new Date(first).getUTCDay() + 6) % 7;
   const periods = daily
     ? timeline
@@ -168,6 +171,7 @@ export function analyzeYear(data: YearRecap, history: StoryHistory) {
           })
         : undefined,
     timeline,
+    timelineMax,
     modelRoll,
     dayTimes: planDayTimes(timeline, modelRoll.durationMs),
     daily,
@@ -295,6 +299,7 @@ export const storyKeys = [
   'tie',
   'changes',
   'share',
+  'tokenUsage',
 ] as const;
 export type Words = Record<(typeof storyKeys)[number], string>;
 export const storyWords = (t: (key: string) => string) =>
@@ -394,7 +399,7 @@ export function storyFrames(
         to: day,
         tokens,
         top: [],
-        shares: [],
+        modelTokens: [],
         leaders: [],
         changes: 0,
       }));
@@ -408,7 +413,7 @@ export function storyFrames(
     push(
       'timeline',
       story.daily ? words.daily : words.weekly,
-      words.share,
+      words.tokenUsage,
       words.changes + ' · ' + story.changes,
       story.dayTimes[story.dayTimes.length - 1],
     );

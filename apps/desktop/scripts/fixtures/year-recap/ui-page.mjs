@@ -9,6 +9,7 @@ export default {
     workbench: {
       about: 'Yearly providers and currently connected accounts including plugin engines',
     },
+    growth: { about: 'Model 1 doubles its usage while its share falls from 80% to 40%' },
     entry: { about: 'A one-day invitation and the permanent shortcut in a narrow window' },
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
     'first-day': { about: 'One active day, one long model name, no timeline or empty slots' },
@@ -67,6 +68,22 @@ export default {
       await (await key('landscape')).click();
       await ready();
       await ui.capture('landscape');
+      return;
+    }
+    if (ui.case === 'growth') {
+      await chapter(3).click();
+      const date = dialog.getByRole('slider');
+      await date.press('End');
+      const last = await date.getAttribute('aria-valuetext');
+      assert.match(last, /2026-07-11/);
+      await ui.capture('tokens');
+      await (await key('landscape')).click();
+      await ready();
+      await ui.capture('landscape');
+      await (await key('mountains')).click();
+      await ready();
+      assert.equal(await date.getAttribute('aria-valuetext'), last);
+      await ui.capture('mountains');
       return;
     }
     await ui.capture('cover');

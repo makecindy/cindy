@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { buildStoryChart } from '@/assets/recapStoryArt';
 import {
   MODEL_ROWS,
   displayName,
@@ -60,7 +61,7 @@ describe('Cindy usage story', () => {
     ]);
     expect(story.combo).toEqual({ model: 'Beta', engine: 'Claude Code', tokens: 52 });
     expect(year.desk?.computers).toBe(3);
-    expect(story.periods[1].shares[1]).toBeCloseTo(52 / 55);
+    expect(story.periods[1].modelTokens).toEqual([0, 52, 3]);
   });
   it('keeps gaps and tied days, counting only consecutive unambiguous changes', () => {
     const { story } = sample([
@@ -76,7 +77,7 @@ describe('Cindy usage story', () => {
     expect(story.changes).toBe(1);
     expect(story.longest).toMatchObject({ length: 2, index: 6 });
   });
-  it('calculates shares from weekly token sums with clipped first and last weeks', () => {
+  it('keeps exact per-model sums for clipped calendar weeks and rolling seven-day windows', () => {
     const { story } = sample(
       [
         row('2026-01-01', 'A', 10),
@@ -91,17 +92,18 @@ describe('Cindy usage story', () => {
       from: '2026-01-01',
       to: '2026-01-04',
       tokens: 40,
-      shares: [0.75, 0.25],
+      modelTokens: [30, 10],
     });
     expect(story.periods.at(-1)?.to).toBe('2026-02-06');
     expect(story.timeline).toHaveLength(37);
+    expect(story.timelineMax).toBe(30);
     expect(story.timeline[0]).toMatchObject({ from: '2026-01-01', to: '2026-01-01', tokens: 10 });
     expect(story.timeline[6]).toMatchObject({ from: '2026-01-01', to: '2026-01-07', tokens: 49 });
     expect(story.timeline[7]).toMatchObject({
       from: '2026-01-02',
       to: '2026-01-08',
       tokens: 39,
-      shares: [30 / 39, 9 / 39],
+      modelTokens: [30, 9],
     });
     expect(story.timeline[9].leaders).toEqual([1]);
     expect(story.timeline[11].top).toEqual([]);
@@ -141,7 +143,53 @@ describe('Cindy usage story', () => {
       [],
       [['B', 1, 4, false]],
     ]);
-    expect(story.periods[0].shares[story.periods[0].top[1].model]).toBeCloseTo(21 / 85);
+    expect(story.periods[0].modelTokens[story.periods[0].top[1].model]).toBe(21);
+    const d = story.models.findIndex((m) => m.name === 'D');
+    expect(story.periods[0].modelTokens[d]).toBe(11);
+  });
+  it('plots token growth even when share falls and breaks the line across gaps', () => {
+    const { story } = sample([
+      row('2026-01-01', 'A', 4_000_000),
+      row('2026-01-01', 'B', 1_000_000),
+      row('2026-01-02', 'A', 8_000_000),
+      row('2026-01-02', 'B', 12_000_000),
+      row('2026-01-03', 'A', 8_000_000),
+      row('2026-01-05', 'A', 3_000_000),
+    ]);
+    class Trace {
+      moves: number[] = [];
+      lines: number[] = [];
+      moveTo(_x: number, y: number) {
+        this.moves.push(y);
+      }
+      lineTo(_x: number, y: number) {
+        this.lines.push(y);
+      }
+    }
+    vi.stubGlobal('Path2D', Trace);
+    try {
+      const { y, series } = buildStoryChart(story, 400);
+      expect(story.timelineMax).toBe(12_000_000);
+      const path = series.find(({ id }) => story.models[id].name === 'A')!.path;
+      expect(path).toMatchObject({
+        moves: [y(4_000_000), y(3_000_000)],
+        lines: [y(4_000_000), y(8_000_000), y(8_000_000), y(3_000_000)],
+      });
+      expect(y(0) - y(8_000_000)).toBeCloseTo(2 * (y(0) - y(4_000_000)));
+      expect(y(0) - y(12_000_000)).toBe(78);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('keeps integer ticks and rounds the scale up to cover the highest model in any window', () => {
+    for (const [peak, ceiling] of [
+      [1, 2],
+      [73, 74],
+      [218_376_000_000, 220_000_000_000],
+    ]) {
+      const { story } = sample([row('2026-01-01', 'A', peak)]);
+      expect(story.timelineMax).toBe(ceiling);
+    }
   });
   function yearFrames({ year, story }: ReturnType<typeof sample>) {
     const base = recapScenes(year, 'en', {
@@ -260,6 +308,9 @@ describe('Cindy usage story', () => {
     expect(chapter.chapter?.visits).toBeUndefined();
     expect(sceneDuration(chapter)).toBe(record.story.dayTimes.at(-1));
     expect(record.story.timeline).toHaveLength(201);
+    expect(chapter.value).toBe('usageHistory.recap.tokenUsage');
+    expect(record.story.timelineMax).toBe(8);
+    expect(record.story.timeline[7].modelTokens).toEqual([0]);
   });
   it('slows down around a lead change and allocates more time for a busy year', () => {
     const stable = historyOf(90, () => 'A').story;

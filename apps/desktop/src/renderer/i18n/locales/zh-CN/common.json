@@ -12714,6 +12714,7 @@
       "empty": "暂无用量",
       "tie": "并列",
       "changes": "主力交替次数",
+      "tokenUsage": "Token 用量",
       "share": "Token 占比",
       "lead": "连续领跑",
       "weeks": "周",

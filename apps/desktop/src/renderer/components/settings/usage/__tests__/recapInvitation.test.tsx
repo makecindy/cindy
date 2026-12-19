@@ -353,11 +353,13 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
     fireEvent(main, new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, button: 0 }));
   const value = () => Number(screen.getByRole('slider').getAttribute('aria-valuenow'));
   point('pointerdown', 42, 151);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toContain('90 tokens');
   point('pointermove', 197, 151);
   point('pointerup', 197, 151);
   expect(capture).toHaveBeenCalled();
   const end = value();
   expect(end).toBeGreaterThan(0);
+  expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('2026-12-31');
   fireEvent.click(screen.getByText('usageHistory.recap.pulse'));
   await screen.findByTitle('usageHistory.recap.scrub.pulse');
   await waitForPreview();

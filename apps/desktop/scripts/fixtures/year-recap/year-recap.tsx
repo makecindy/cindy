@@ -13,13 +13,17 @@ function sample(preset: string): UsageHistoryPayload {
   const sparse = preset === 'three-days' || preset === 'dates-only';
   const simple = preset === 'summary' || preset === 'dates-only';
   const solo = preset === 'first-day';
+  const growth = preset === 'growth';
   const money = zeroUsageMoney();
   const modelDaily: UsageHistoryPayload['modelDaily'] = [];
-  const days = Array.from({ length: solo ? 1 : sparse ? 3 : 84 }, (_, i) => {
+  const days = Array.from({ length: solo ? 1 : sparse ? 3 : growth ? 11 : 84 }, (_, i) => {
     const day = new Date(Date.UTC(2026, sparse ? i * 4 : 6, i + 1)).toISOString().slice(0, 10);
     let tokens = 0;
-    for (let j = 0; j < (solo ? 1 : sparse ? 2 : 13); j++) {
-      const n = Math.round((2000000 * (1 + Math.sin(i / 5 + j * 2))) / (j + 1));
+    const rising = growth
+      ? [4_000_000 + i * 400_000, 800_000 + i * i * 92_000, 200_000 + i * 180_000]
+      : null;
+    for (let j = 0; j < (solo ? 1 : sparse ? 2 : (rising?.length ?? 13)); j++) {
+      const n = rising?.[j] ?? Math.round((2000000 * (1 + Math.sin(i / 5 + j * 2))) / (j + 1));
       tokens += n;
       if (!simple)
         modelDaily.push({
@@ -42,7 +46,7 @@ function sample(preset: string): UsageHistoryPayload {
     providersByYear: preset === 'workbench' ? { 2026: { count: 6, partial: false } } : undefined,
     activeComputersByYear: { 2026: solo || sparse ? 1 : 3 },
     generatedAt: Date.UTC(2026, 10, 1),
-    todayKey: solo ? '2026-07-01' : '2026-11-01',
+    todayKey: solo || growth ? days.at(-1)!.day : '2026-11-01',
     stale: simple,
     streak: { current: 0, longest: days.length },
     totals: {
