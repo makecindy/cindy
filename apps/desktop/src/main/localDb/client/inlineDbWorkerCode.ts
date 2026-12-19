@@ -41,6 +41,8 @@ import { registerPluginPage, updatePluginPage } from '../worker/opHandlers/plugi
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../sharedTaskClosureSql.js';
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../task-management/eligibility.js';
 import {
+  ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES,
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from '../worker/opHandlers/toolResultCompactionTx.js';
@@ -113,7 +115,7 @@ const sanitizeToolResultDiagnostics = ${sanitizeToolResultDiagnostics.toString()
 const extractToolResultDiagnostics = ${extractToolResultDiagnostics.toString()};
 const projectToolResultPresentation = ${projectToolResultPresentation.toString()};
 const compactToolCardResultWithProjection = ${compactToolCardResultWithProjection.toString()};
-const compactToolCardResult = (text, limit, diagnostics) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
+const compactToolCardResult = (text, limit, diagnostics, preservePresentation) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation, preservePresentation);
 const createAutoReviewIntentProjection = ${createAutoReviewIntentProjection.toString()};
 const readAutoReviewProjection = ${readAutoReviewProjection.toString()};
 const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
@@ -121,6 +123,8 @@ const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = ${JSON.stringify(CLOSE_SHARED_TASKS_F
 const PROJECT_ARCHIVE_GUARD_SQL = ${JSON.stringify(PROJECT_ARCHIVE_GUARD_SQL)};
 const IDLE_ARCHIVE_GUARD_SQL = ${JSON.stringify(IDLE_ARCHIVE_GUARD_SQL)};
 const isBotGroupIdleArchiveEligible = ${isBotGroupIdleArchiveEligible.toString()};
+const ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES = ${ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES};
+const compactStoredToolResult = ${compactStoredToolResult.toString()};
 const runCompactSessionToolResultsExtended = ${runCompactSessionToolResultsExtended.toString()};
 const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORKER_SQL)};
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};

@@ -1,4 +1,4 @@
-import { directRoomSourceId, type DeliverToCanonical } from './directRoom.js';
+import type { DeliverToCanonical } from './directRoom.js';
 import { randomUUID } from 'node:crypto';
 import {
   COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
@@ -46,7 +46,7 @@ import {
 } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
-import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed } from './materialize.js';
+import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed, removedCloudHistoryIds } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
@@ -2072,23 +2072,14 @@ export function startCompanionCloud(input: {
           : Promise.resolve(null),
       ]);
       assertWritable?.();
-      const removedIds = new Set<string>();
-      const removedTimes = new Set<number>();
-      for (const row of localRows) {
-        if (!row.removed) continue;
-        const id = row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
-          ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
-          : directRoomSourceId(row.clientId);
-        if (id) removedIds.add(id);
-        removedTimes.add(row.createdAt);
+      const incompleteTimes = new Set<number>();
+      if (page.nextBefore) incompleteTimes.add(oldestCreatedAt);
+      if (before) {
+        incompleteTimes.add(page.messages.reduce((latest, msg) => Math.max(latest, msg.createdAt), oldestCreatedAt));
       }
-      if (removedIds.size === 0 && removedTimes.size === 0 && clearedAt === null) {
-        return page;
-      }
+      const removedIds = removedCloudHistoryIds(localRows, page.messages, incompleteTimes);
       const filtered = page.messages.filter(msg =>
-        (clearedAt === null || msg.createdAt > clearedAt)
-        && !removedIds.has(msg.id)
-        && !removedTimes.has(msg.createdAt),
+        (clearedAt === null || msg.createdAt > clearedAt) && !removedIds.has(msg.id),
       );
       return filtered.length === page.messages.length ? page : { ...page, messages: filtered };
     },

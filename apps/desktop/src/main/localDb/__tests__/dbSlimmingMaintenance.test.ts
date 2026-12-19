@@ -15,6 +15,7 @@ import {
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
+import { readDbSlimmingAuxSummary } from '../dbSlimmingScan';
 import {
   DbSlimmingCancelledError,
   DbSlimmingWorkerPreReplacementError,
@@ -2647,6 +2648,13 @@ describe('adoptDbSlimmingBackup', () => {
       verbosePayload: 'V'.repeat(14 * 1024),
     });
     const richRaw = `xdt_video_url: cindy-media://blobs/vid ${'W'.repeat(12 * 1024)}`;
+    const images = Array.from({ length: 65 }, (_, index) => `cindy-media://blobs/image-${index}`);
+    const rich64 = JSON.stringify({ xdt_image_urls: images.slice(0, 63), xdt_audio_urls: ['cindy-media://blobs/audio'],
+      verbosePayload: 'V'.repeat(9 * 1024) });
+    const rich65 = JSON.stringify({ xdt_image_urls: images, verbosePayload: 'V'.repeat(9 * 1024) });
+    const overBudget = JSON.stringify({ xdt_image_urls: Array.from({ length: 10 }, (_, index) =>
+      `https://example.com/${'a'.repeat(1000)}/${index}.png`) });
+    const oversizeField = JSON.stringify({ xdt_image_url: `https://example.com/${'a'.repeat(9 * 1024)}.png` });
     const plainBig = JSON.stringify({ stdout: 'P'.repeat(12 * 1024) });
     try {
       db.exec(`
@@ -2660,12 +2668,19 @@ describe('adoptDbSlimmingBackup', () => {
       }
       insertMsg.run('rich-card', 'c-rich-card', 'bot-rich', 'tool_result', richCard, 300);
       insertMsg.run('rich-raw', 'c-rich-raw', 'bot-rich', 'tool_result', richRaw, 301);
+      insertMsg.run('rich-64', 'c-rich-64', 'bot-rich', 'tool_result', rich64, 302);
+      insertMsg.run('rich-65', 'c-rich-65', 'bot-rich', 'tool_result', rich65, 303);
+      insertMsg.run('rich-budget', 'c-rich-budget', 'bot-rich', 'tool_result', overBudget, 304);
+      insertMsg.run('long-field', 'c-long-field', 'bot-rich', 'tool_result', oversizeField, 305);
       insertMsg.run('ctx-1', 'c-ctx-1', 'bot-rich', 'context_rebuild', '{}', 500);
     } finally {
       db.close();
     }
 
-    const req = request({ archivedBeforeMs: 1_000, scannedAt: 10_000, messageCount: 0, deletedTaskCount: 0, archivedTaskCount: 0 });
+    const preview = readDbSlimmingAuxSummary(dbFilePath);
+    expect(preview.compactableToolResultCount).toBe(67);
+
+    const req = request({ archivedBeforeMs: 1_000, scannedAt: Date.now(), messageCount: 0, deletedTaskCount: 0, archivedTaskCount: 0 });
     writeDbSlimmingRequest(tmpDir, req);
     const outcome = await runDbSlimmingMaintenance({
       userDataDir: tmpDir,
@@ -2686,9 +2701,25 @@ describe('adoptDbSlimmingBackup', () => {
       expect(projectedCard.xdt_image_url).toBe('cindy-media://blobs/offline-img');
       expect(projectedCard.xdt_card_id).toBe('offline-card-1');
       expect(Buffer.byteLength(projectedCardRaw, 'utf8')).toBeLessThan(Buffer.byteLength(richCard, 'utf8'));
-      expect(verify.prepare("SELECT content FROM messages WHERE id = 'rich-raw'").pluck().get()).toBe(richRaw);
+      const savedContent = verify.prepare('SELECT content FROM messages WHERE id = ?').pluck();
+      expect(JSON.parse(savedContent.get('rich-64') as string)).toMatchObject({
+        xdt_image_urls: images.slice(0, 63), xdt_audio_urls: ['cindy-media://blobs/audio'],
+      });
+      expect(savedContent.get('rich-raw')).toBe(richRaw);
+      expect(savedContent.get('rich-65')).toBe(rich65);
+      expect(savedContent.get('rich-budget')).toBe(overBudget);
+      expect(savedContent.get('long-field')).toBe(oversizeField);
+      const storedBytes = (verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get('plain-0') as string).length;
+      expect(preview.compactableToolResultBytes).toBe(
+        65 * (plainBig.length - storedBytes)
+          + richCard.length - projectedCardRaw.length
+          + rich64.length - (savedContent.get('rich-64') as string).length,
+      );
     } finally {
       verify.close();
     }
+    expect(readDbSlimmingAuxSummary(dbFilePath)).toMatchObject({
+      compactableToolResultCount: 0, compactableToolResultBytes: 0,
+    });
   });
 });

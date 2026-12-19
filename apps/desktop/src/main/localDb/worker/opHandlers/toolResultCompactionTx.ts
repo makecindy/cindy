@@ -4,6 +4,28 @@ import type { CompactSessionToolResultsResult } from '../../client/tx/types.js';
 
 export const ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES = 8 * 1024;
 
+type CompactCardResult = (
+  text: string, limit: number, diagnostics?: ToolResultDiagnostics, preservePresentation?: boolean,
+) => string | null;
+
+export function compactStoredToolResult(
+  content: string,
+  originalBytes: number,
+  compactedAt: number,
+  extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined,
+  preservePresentation: boolean,
+  compactCardResult?: CompactCardResult,
+): string | null {
+  const diagnostics = extractDiagnostics(content);
+  const richMarker = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
+  if (preservePresentation && richMarker.test(content)) {
+    const projected = compactCardResult?.(content, ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES, diagnostics, true);
+    return projected && Buffer.byteLength(projected, 'utf8') < originalBytes ? projected : null;
+  }
+  return JSON.stringify({ type: 'tool_result_compacted', version: 1, originalBytes, compactedAt,
+    ...(diagnostics ? { diagnostics } : {}) });
+}
+
 export interface CompactSessionToolResultsExtendedInput {
   sessionId: string;
   now: number;
@@ -83,15 +105,13 @@ export function runCompactSessionToolResultsExtended(
   db: Database.Database,
   input: CompactSessionToolResultsExtendedInput,
   extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined,
-  compactCardResult?: (text: string, limit: number, diagnostics?: ToolResultDiagnostics) => string | null,
+  compactCardResult?: CompactCardResult,
 ): CompactSessionToolResultsResult {
   const hasTable = (name: string): boolean =>
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-  const richMarkerRe = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
-  const cardCompactLimit = 8 * 1024;
   const effectiveMinBytes = input.minBytes !== undefined && Number.isFinite(input.minBytes)
     ? Math.max(0, Math.floor(input.minBytes))
-    : (input.allowActive ? cardCompactLimit : 0);
+    : (input.allowActive ? ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES : 0);
 
   const isAlreadyCompacted = (raw: string): boolean => {
     if (!raw.startsWith('{"type":"tool_result_compacted","version":1,')) return false;
@@ -205,34 +225,10 @@ export function runCompactSessionToolResultsExtended(
       if (isAlreadyCompacted(row.content)) continue;
       const rowBytes = Buffer.byteLength(row.content, 'utf8');
       if (effectiveMinBytes > 0 && rowBytes < effectiveMinBytes) continue;
-      const diagnostics = extractDiagnostics(row.content);
-      let nextContent: string;
-      if (input.allowActive && richMarkerRe.test(row.content)) {
-        const projected = compactCardResult
-          ? compactCardResult(row.content, cardCompactLimit, diagnostics)
-          : null;
-        if (!projected || Buffer.byteLength(projected, 'utf8') >= rowBytes) {
-          continue;
-        }
-        nextContent = projected;
-      } else {
-        nextContent = JSON.stringify(
-          diagnostics
-            ? {
-                type: 'tool_result_compacted',
-                version: 1,
-                originalBytes: rowBytes,
-                compactedAt: input.now,
-                diagnostics,
-              }
-            : {
-                type: 'tool_result_compacted',
-                version: 1,
-                originalBytes: rowBytes,
-                compactedAt: input.now,
-              },
-        );
-      }
+      const nextContent = compactStoredToolResult(
+        row.content, rowBytes, input.now, extractDiagnostics, input.allowActive, compactCardResult,
+      );
+      if (nextContent === null) continue;
       updateMessage.run(nextContent, row.rowid);
       compactedRows += 1;
       originalBytes += rowBytes;
@@ -314,7 +310,7 @@ export function compactOfflineBotHistoryAndTranscripts(
     toolResultMinBytes: number;
     includeTempTargets?: boolean;
     extractDiagnostics: (content: unknown) => ToolResultDiagnostics | undefined;
-    compactCardResult?: (text: string, limit: number, diagnostics?: ToolResultDiagnostics) => string | null;
+    compactCardResult?: CompactCardResult;
     batchSize?: number;
   },
 ): OfflineBotSlimmingResult {
@@ -323,8 +319,6 @@ export function compactOfflineBotHistoryAndTranscripts(
   const hasCol = (table: string, col: string): boolean => hasTable(table)
     && (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).some(c => c.name === col);
   const hasBotBoundaryCols = hasCol('sessions', 'source') && hasCol('messages', 'created_at');
-  const richMarkerRe = /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
-  const cardCompactLimit = 8 * 1024;
   const batchLimit = Math.max(1, Math.min(200, Math.floor(options.batchSize ?? 50)));
 
   let compactedToolResultRows = 0;
@@ -382,23 +376,10 @@ export function compactOfflineBotHistoryAndTranscripts(
               afterCreatedAt = row.createdAt;
               afterRowid = row.rowid;
               const originalBytes = Buffer.byteLength(row.content, 'utf8');
-              const diagnostics = options.extractDiagnostics(row.content);
-              let nextContent: string;
-              if (richMarkerRe.test(row.content)) {
-                const projected = options.compactCardResult
-                  ? options.compactCardResult(row.content, cardCompactLimit, diagnostics)
-                  : null;
-                if (!projected || Buffer.byteLength(projected, 'utf8') >= originalBytes) {
-                  continue;
-                }
-                nextContent = projected;
-              } else {
-                nextContent = JSON.stringify(
-                  diagnostics
-                    ? { type: 'tool_result_compacted', version: 1, originalBytes, compactedAt: options.compactedAt, diagnostics }
-                    : { type: 'tool_result_compacted', version: 1, originalBytes, compactedAt: options.compactedAt },
-                );
-              }
+              const nextContent = compactStoredToolResult(
+                row.content, originalBytes, options.compactedAt, options.extractDiagnostics, true, options.compactCardResult,
+              );
+              if (nextContent === null) continue;
               updateToolResult.run(nextContent, row.rowid);
               compactedToolResultRows += 1;
               compactedToolResultOriginalBytes += originalBytes;

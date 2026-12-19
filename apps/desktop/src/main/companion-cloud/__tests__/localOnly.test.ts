@@ -1998,6 +1998,34 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(t.state.bot('bot_mia')?.pendingRebuild).toBeUndefined();
   });
 
+  it('keeps independent cloud messages at the same timestamp as exact and ambiguous local removals', async () => {
+    const at = Date.parse('2026-08-10T00:00:00Z');
+    const message = (id: string, seq: number, authorId: string, time: number) =>
+      ({ id, seq: String(seq), authorId, createdAt: new Date(time).toISOString(), content: [{ type: 'text', text: id }] });
+    const t = setup({
+      handler: (route) => route.includes('/messages?') ? [
+        message('keep-before', 1, 'actor-1', at),
+        message('rewound', 2, 'human', at),
+        message('keep-same-role', 3, 'human', at),
+        message('tombstone', 4, 'actor-1', at + 1),
+        message('keep-reply', 5, 'actor-1', at + 1),
+        message('unknown-one', 6, 'human', at + 2),
+        message('unknown-two', 7, 'human', at + 2),
+      ] : {},
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.local.host.localMessageTimes = vi.fn(async () => [
+      { role: 'user', createdAt: at, clientId: 'cloud-history:rewound', removed: true },
+      { role: 'message_tombstone', createdAt: at + 1, clientId: 'cloud-history:tombstone', removed: true },
+      { role: 'user', createdAt: at + 2, clientId: 'legacy-rewind', removed: true },
+    ]);
+
+    const page = await t.runtime.transcript('bot_mia', '9');
+    expect(page.messages.map(row => row.id)).toEqual([
+      'keep-before', 'keep-same-role', 'keep-reply', 'unknown-one', 'unknown-two',
+    ]);
+  });
+
   it('filters locally rewound, tombstoned, and cleared messages out of runtime.transcript for home-here companions', async () => {
     const baseMs = Date.parse('2026-08-10T00:00:00Z');
     const t = setup({

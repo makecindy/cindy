@@ -1000,6 +1000,51 @@ describe('skill files on take-over', () => {
     expect(state.bot(actor.externalId)).toBeNull();
   });
 
+  it('rechecks a clear that completes during attachment download and preserves later messages', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'keep', now + 1),
+      { ...roomMessage('old', 1, 'human', 'old attachment', now - 1),
+        content: [{ type: 'media', mediaId: 'old-photo', caption: 'old photo' }] },
+    ]);
+    const enteredDownload = Promise.withResolvers<void>();
+    const resumeDownload = Promise.withResolvers<void>();
+    let clearedAt: number | null = null;
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt });
+    const pending = importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+      download: async () => {
+        enteredDownload.resolve();
+        await resumeDownload.promise;
+        return { name: 'old.jpg', category: 'image', mimeType: 'image/jpeg', size: 10, url: 'cindy-media://old', path: null };
+      },
+    });
+    await enteredDownload.promise;
+    clearedAt = now;
+    resumeDownload.resolve();
+    expect(await pending).toEqual({ inserted: 1, hasMoreOlder: false, maxInsertedCreatedAt: now + 1 });
+    expect(local.host.insertHistory).toHaveBeenCalledOnce();
+    expect(local.host.insertHistory).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear', expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
+
+  it('does not count a historical insert rejected by a newer clear boundary at commit', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [roomMessage('old', 1, 'human', 'before clear', now - 1)]);
+    let clearedAt: number | null = null;
+    const insert = vi.fn(async () => {
+      clearedAt = now;
+      throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+    });
+    expect(outcome).toEqual({ inserted: 0, hasMoreOlder: false, maxInsertedCreatedAt: null });
+    expect(insert).toHaveBeenCalledWith('session-1', expect.objectContaining({ expectedClearBoundaryMs: null }), expect.anything());
+  });
+
   it('skips messages at or before sessionClearedAt and reports maxInsertedCreatedAt in full import mode', async () => {
     const now = 1_800_000_000_000;
     const room = [

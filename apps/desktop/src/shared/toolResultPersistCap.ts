@@ -5,8 +5,10 @@ export const TOOL_RESULT_PERSIST_CONTENT_LIMIT = 8 * 1024;
 export const TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX =
   '\n\n[tool result truncated: stored first 8KB]';
 
-export function compactToolCardResult(text: string, limit: number, diagnostics?: ToolResultDiagnostics): string | null {
-  return compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
+export function compactToolCardResult(
+  text: string, limit: number, diagnostics?: ToolResultDiagnostics, preservePresentation = false,
+): string | null {
+  return compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation, preservePresentation);
 }
 
 export function compactToolCardResultWithProjection(
@@ -14,8 +16,10 @@ export function compactToolCardResultWithProjection(
   limit: number,
   diagnostics: ToolResultDiagnostics | undefined,
   projectPresentation: typeof projectToolResultPresentation,
+  preservePresentation = false,
 ): string | null {
-  if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
+  const presentationField = /^(?:xdt_(?:card_id|anchor_card_id|card_turn_end|image_urls?|video_urls?|audio_urls?|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions))$/;
+  if (!/xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/.test(text)) {
     return null;
   }
   try {
@@ -57,7 +61,7 @@ export function compactToolCardResultWithProjection(
 
     if (typeof payload.ok === 'boolean') summary.ok = payload.ok;
     summary.truncated = true;
-    if (diagnostics) summary.diagnostics = diagnostics;
+    if (diagnostics && !preservePresentation) summary.diagnostics = diagnostics;
     if (!fits()) {
       delete summary.diagnostics;
       if (!fits()) return null;
@@ -70,6 +74,7 @@ export function compactToolCardResultWithProjection(
     ]) {
       const value = source[key];
       if (!Array.isArray(value) || value.length === 0) continue;
+      if (preservePresentation && value.length > remainingItems) return null;
       const kept: unknown[] = [];
       for (const entry of value.slice(0, 64)) {
         if (remainingItems === 0) break;
@@ -98,6 +103,16 @@ export function compactToolCardResultWithProjection(
       hasReference = true;
     }
     if (!hasReference) return null;
+    if (preservePresentation) {
+      for (const value of [payload, source]) {
+        for (const [key, field] of Object.entries(value)) {
+          if (!presentationField.test(key)) continue;
+          if (!Object.hasOwn(summary, key) || JSON.stringify(summary[key]) !== JSON.stringify(field)) return null;
+        }
+      }
+      if (diagnostics) summary.diagnostics = diagnostics;
+      if (!fits()) delete summary.diagnostics;
+    }
 
     summary.preview = '';
     const overhead = encoder.encode(JSON.stringify(summary)).length;

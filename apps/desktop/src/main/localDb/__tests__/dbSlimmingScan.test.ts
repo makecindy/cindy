@@ -169,14 +169,17 @@ describe('read-only database preview', () => {
       db.close();
     }
 
-    expect(readDbSlimmingAuxSummary(dbFilePath)).toEqual({
+    const summary = readDbSlimmingAuxSummary(dbFilePath);
+    expect(summary).toMatchObject({
       chatCacheMessageCount: 2,
       chatCacheBytes: 11,
       compactableToolResultCount: 1,
-      compactableToolResultBytes: 10 * 1024,
       pruneableSubagentTranscriptCount: 1,
       pruneableSubagentTranscriptBytes: 10,
     });
+
+    expect(summary.compactableToolResultBytes).toBeGreaterThan(0);
+    expect(summary.compactableToolResultBytes).toBeLessThan(10 * 1024);
 
     const dbWithAllCols = new Database(dbFilePath);
     try {
@@ -193,7 +196,7 @@ describe('read-only database preview', () => {
       messageCount: 0,
       estimatedMessageBytes: 0,
       auxReclaimableCount: 4,
-      auxReclaimableBytes: 10 * 1024 + 21,
+      auxReclaimableBytes: summary.compactableToolResultBytes + 21,
     });
 
     const activeIncluded = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 950, includeActiveTasks: true });

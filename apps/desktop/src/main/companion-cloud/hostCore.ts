@@ -85,7 +85,8 @@ export interface CompanionCloudHostPorts {
   applyLegacyTodos?: CompanionMaterializeHost['applyLegacyTodos'];
   upgradeArrived?: CompanionCloudHost['upgradeArrived'];
   commitImages(sessionId: string, urls: string[], fence: CompanionWriteFence): Promise<{ failed: number }>;
-  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown }, fence: CompanionWriteFence): Promise<unknown>;
+  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown },
+    fence: CompanionWriteFence, expectedClearBoundaryMs: number | null): Promise<unknown>;
   flushAssistantSamplingMetadata(sessionId: string): Promise<boolean>;
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
@@ -350,7 +351,8 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         fence.assertCurrent();
       }
       await input.insertHistory(sessionId, { clientId: row.clientId, role: row.role, createdAt: row.createdAt,
-        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) }, fence);
+        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) },
+      fence, row.expectedClearBoundaryMs ?? null);
     },
     rebuildContext: input.rebuildContext,
   };
