@@ -19756,7 +19756,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       guard();
       openMainWindowSession(taskId, { focus: 'if-active' });
     },
-    openSession: (sessionId, deviceId, guard) => openPluginSession({
+    openSession: (sessionId, deviceId, guard, messageId) => openPluginSession({
       selfDeviceId: getSelfDeviceId,
       closeEpoch: getRemoteLinkCloseEpoch,
       readLocal: async id => {
@@ -19767,8 +19767,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readRemote: (device, id, preSend) => invokeBotPeer(device, 'local-db:sessions:get', [id], {
         preSend, noResultCache: true,
       }),
-      navigate: (id, device) => openMainWindowSession(id, { focus: 'if-active', deviceId: device }),
-    }, sessionId, deviceId, guard),
+      navigate: (id, device, targetMessageId) => openMainWindowSession(id, {
+        focus: 'if-active',
+        deviceId: device,
+        ...(targetMessageId ? { messageClientId: targetMessageId } : {}),
+      }),
+    }, sessionId, deviceId, guard, messageId),
   });
   let companionChangesSubscribed = false;
   const subscribeCompanionChanges = () => {
