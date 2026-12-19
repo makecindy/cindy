@@ -139,7 +139,7 @@ export function createOllamaWindowCore(ports: Ports) {
         const job = jobs.get(keyOf(name));
         if (!job || job.original !== original || (args[0] !== 'pause' && args[0] !== 'cancel')) deny();
         if (job.probing) {
-          if (job.stopped) throw new PullBusyError();
+          if (job.stopped || args[0] === 'pause') throw new PullBusyError();
           job.stopped = args[0];
           return { ok: true };
         }
@@ -223,7 +223,8 @@ export function createOllamaWindowCore(ports: Ports) {
     async handle(action: Action, args: readonly unknown[], ctx: HostIpcHandlerContext) {
       try { return await track(execute(action, args, ctx)); }
       catch (error) {
-        if (error instanceof PullBusyError) throwIpcError('SESSION_RUNNING', 'Ollama resources busy');
+        if (error instanceof PullBusyError || (error instanceof Error && 'code' in error && error.code === 'SESSION_RUNNING'))
+          throwIpcError('SESSION_RUNNING', 'Ollama resources busy');
         if (error instanceof Error && 'code' in error && error.code === 'PERMISSION_DENIED') deny();
         if (error instanceof Error && 'code' in error && error.code === 'INVALID_PARAMS')
           throwIpcError('INVALID_PARAMS', 'Invalid model operation');

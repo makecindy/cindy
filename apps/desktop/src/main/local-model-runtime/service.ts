@@ -235,7 +235,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return tags.some((tag) => ollamaModelRefsEqual(tag.name, name));
   }
 
-  let startInFlight: Promise<LocalRuntimeStatus> | null = null;
+  let startInFlight: { result: Promise<LocalRuntimeStatus>; scope?: ModelWriteScope } | null = null;
   let installInFlight: Promise<LocalRuntimeStatus> | null = null;
   let installer: ModelWriteScope | undefined;
   let installAbort: AbortController | null = null;
@@ -425,7 +425,18 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   async function start(scope?: ModelWriteScope): Promise<LocalRuntimeStatus> {
     assertModelWrite(scope);
-    if (startInFlight) return startInFlight;
+    const pending = startInFlight;
+    if (pending) {
+      try {
+        const result = await pending.result;
+        assertModelWrite(scope);
+        return result;
+      } catch (error) {
+        if (pending.scope === scope || (!pending.scope?.signal?.aborted && pending.scope?.ownerStillActive?.() !== false)) throw error;
+        scope?.signal?.throwIfAborted();
+        return start(scope);
+      }
+    }
     const run = (async () => {
       deps.onStatus?.({ runtime: 'ollama', kind: 'starting', appInstalled: true });
       const next = await startOfficialOllamaApp({ ...runtimeDeps(), signal: scope?.signal, check: scope?.beforeDispatch });
@@ -435,7 +446,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     })().finally(() => {
       startInFlight = null;
     });
-    startInFlight = run;
+    startInFlight = { result: run, scope };
     return run;
   }
 

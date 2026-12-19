@@ -11,7 +11,7 @@ export function registerModelProgress(response: ServerResponse, stream: {
 }, registration: DocumentRegistration, life: { id: string; assertCurrent(): void }, active: () => boolean) {
   if (registration.signal.aborted || life.id !== registration.document) return;
   destinations.set(registration, (operationId, kind, progress) => {
-    life.assertCurrent();
+    try { life.assertCurrent(); } catch { return; }
     if (!active() || registration.signal.aborted || !stream.current(registration.owner) ||
       response.destroyed || response.writableEnded || response.writableNeedDrain) return;
     const json = JSON.stringify({ type: 'host_model_progress', streamId: stream.id,

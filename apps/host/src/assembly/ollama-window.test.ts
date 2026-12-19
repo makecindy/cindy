@@ -1,8 +1,10 @@
+import { ServerResponse, IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
@@ -24,6 +26,8 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { modelProgressSender, registerModelProgress } from '../ipc/modelProgressCore.js';
 import { createLocalModelService } from '../../../desktop/src/main/local-model-runtime/service.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../desktop/src/shared/localModelRuntime.js';
 import { createHostRuntimeSelection } from '../agent/runtime-selection.js';
@@ -87,6 +91,7 @@ async function fixture(t: TestContext) {
   const config = { list: async (options: { assertWritable(): void }) => options.assertWritable() };
   const taskWriteAdmission = { readOwnerStamp, profileHoldGeneration: () => state.hold,
     isOwnerBoundaryPending: () => false, assertWritable };
+  let service!: ReturnType<typeof createLocalModelService>;
   const runtime = wireLlamaCppLifecycle(() => ({
     profileDir, taskWriteAdmission,
     inputQueue: { hasRunningTurns: () => state.turns },
@@ -97,7 +102,7 @@ async function fixture(t: TestContext) {
   }), {
     createOllama(opts) {
       state.services++;
-      return createLocalModelService({
+      return service = createLocalModelService({
         ...opts, platform: 'darwin', arch: 'arm64',
         runtime: { appExists: () => false, openApp: launches, spawnSidecar: launches },
         probePreset: async () => false,
@@ -238,7 +243,7 @@ async function fixture(t: TestContext) {
       disconnect() { lifetime.abort(); events.stop(); },
     };
   }
-  return { open, retired, settlement, late, profileDir, owner, state, controls, deletes, runtime, detach, executor };
+  return { service, open, retired, settlement, late, profileDir, owner, state, controls, deletes, runtime, detach, executor };
 }
 
 test('native Ollama operations share the managed runtime and isolate document progress', { timeout: 25000 }, async t => {
@@ -485,4 +490,59 @@ test('model, wallpaper and market subscriptions coexist and retire independently
   connection.abort();
   assert.ok(port.signal.aborted);
   assert.throws(() => port.models?.(documentId, operationId, 'install', new AbortController().signal, () => {}));
+});
+
+test('a valid start survives cancellation of the first probe', async t => {
+  const f = await fixture(t);
+  const wait = paused();
+  f.controls.version = wait.gate;
+  const first = new AbortController();
+  const started = f.service.start({ signal: first.signal });
+  await wait.entered;
+  const other = f.service.start({ signal: new AbortController().signal });
+  first.abort();
+  wait.resume();
+  await assert.rejects(started);
+  assert.equal((await other).kind, 'ready');
+});
+
+test('probe pause refuses a fictitious checkpoint and still permits cancel', async t => {
+  const f = await fixture(t);
+  const win = await f.open();
+  const wait = paused();
+  f.controls.version = wait.gate;
+  const pending = win.call('pull', model);
+  try {
+    await wait.entered;
+    await assert.rejects(win.call('abort', 'pause', model), /SESSION_RUNNING/);
+    await win.call('abort', 'cancel', model);
+  } finally {
+    wait.resume();
+    await pending;
+  }
+  assert.equal(f.state.transfers, 0);
+});
+
+test('a competing Ollama file writer preserves the busy code', async t => {
+  const f = await fixture(t);
+  const win = await f.open();
+  await withCrossProcessLock(path.join(homedir(), '.cindy-ollama-writer.lock'), { label: 'fixture', waitMs: 0 }, async lock => {
+    assert.ok(lock.held);
+    await assert.rejects(win.call('start'), /SESSION_RUNNING/);
+  });
+});
+
+test('retired progress and backpressure cannot fail the operation', () => {
+  const registration = { signal: new AbortController().signal, document: randomUUID() } as import('./request-document.js').DocumentRegistration;
+  const response = new ServerResponse(new IncomingMessage(new Socket()));
+  let retired = true;
+  const life = { id: registration.document, assertCurrent() { if (retired) throw Error('retired'); } };
+  registerModelProgress(response, { id: randomUUID(), current: () => true }, registration, life, () => true);
+  const send = modelProgressSender(registration);
+  assert.ok(send);
+  send(randomUUID(), 'install', { phase: 'success', done: true });
+  retired = false;
+  Object.defineProperty(response, 'writableNeedDrain', { value: true });
+  send(randomUUID(), 'install', { phase: 'success', done: true });
+  assert.equal(response.writableLength, 0);
 });
