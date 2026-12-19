@@ -190,7 +190,10 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
       },
     } satisfies HostFamilyAssembly,
     onExecutorAttach: presence.attach,
-    async preflight(input: { providerId: string; remoteHostId: string | null; signal?: AbortSignal }) {
+    async preflight(
+      input: { providerId: string; remoteHostId: string | null; signal?: AbortSignal },
+      options?: { reuseOnly?: boolean },
+    ) {
       if (input.remoteHostId || input.providerId !== MANAGED_LLAMACPP_PROVIDER_ID) return;
       const caller = { owner: ports.admission.readOwnerStamp(), signal: input.signal ?? new AbortController().signal };
       const request = await startScope(caller);
@@ -198,6 +201,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
       await validate();
       request.assertExecutor();
       if ((await request.snapshot()).running) { request.assertExecutor(); return; }
+      if (options?.reuseOnly) throwIpcError('PRECONDITION_FAILED', 'BUSY');
       await request.start();
     },
     async prepareDesktopHold() {

@@ -30,7 +30,9 @@ import { wireWave4Credentials } from './wiring/wave4-credentials.js';
 import type { HostAssemblyContext } from './context.js';
 
 const input = { repo: 'test/repo', file: 'fixture.gguf' };
+const secondInput = { repo: 'test/repo', file: 'second.gguf' };
 const model = Buffer.from('inert fixture');
+const secondModel = Buffer.from('second inert fixture');
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('maker:llamacpp:') && !entry.channel.endsWith(':files'));
 
@@ -79,10 +81,11 @@ async function fixture(t: TestContext) {
         assert.match(String(url), /\/api\/models\/test\/repo/);
         return Response.json({ sha: '0'.repeat(40), siblings: [
           { rfilename: input.file, lfs: { size: model.length, sha256: sha(model) } },
+          { rfilename: secondInput.file, lfs: { size: secondModel.length, sha256: sha(secondModel) } },
         ] });
       },
       transfer: async options => {
-        const bytes = options.url === assetUrl ? state.archive : model;
+        const bytes = options.url === assetUrl ? state.archive : options.url.endsWith(secondInput.file) ? secondModel : model;
         assert.equal(options.sha256, sha(bytes));
         state.transfers++;
         await state.gate(options.signal!);
@@ -312,4 +315,80 @@ test('a late executor and retired preflight cannot start the replacement owner',
   disconnect();
   assert.equal(state.publications, 1);
   assert.equal(state.transfers, 0);
+});
+
+test('preflight reuses a healthy running server during active and paused downloads while still blocking cold starts and install', { timeout: 25_000 }, async t => {
+  const { state, runtime, executor, first, profileDir } = await fixture(t);
+  const route = { providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null };
+  const script = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const archive = path.join(profileDir, 'synthetic-preflight.tar');
+  await fs.writeFile(path.join(profileDir, script), '#!' + process.execPath +
+    "\nrequire('node:http').createServer((_,r)=>r.end('ok')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')\n");
+  execFileSync(process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar', ['-cf', archive, '-C', profileDir, script]);
+  state.archive = await fs.readFile(archive);
+
+  const installEntered = Promise.withResolvers<void>();
+  const releaseInstall = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    installEntered.resolve();
+    await Promise.race([releaseInstall.promise, once(signal, 'abort')]);
+    signal.throwIfAborted();
+  };
+  const installWork = first.call('install');
+  try {
+    await Promise.race([installEntered.promise, installWork.then(() => assert.fail())]);
+    await assert.rejects(runtime.preflight(route), /BUSY/);
+  } finally {
+    releaseInstall.resolve();
+  }
+  await installWork;
+
+  const coldDownloadEntered = Promise.withResolvers<void>();
+  const releaseColdDownload = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    coldDownloadEntered.resolve();
+    await Promise.race([releaseColdDownload.promise, once(signal, 'abort')]);
+    signal.throwIfAborted();
+  };
+  executor.onExecutorAttach({ id: 'test', pid: process.pid });
+  const firstDownload = first.call('download', input);
+  try {
+    await Promise.race([coldDownloadEntered.promise, firstDownload.then(() => assert.fail())]);
+    await assert.rejects(runtime.preflight(route), /BUSY/);
+    assert.equal((await first.status()).running, false);
+  } finally {
+    releaseColdDownload.resolve();
+  }
+  await firstDownload;
+
+  if (process.platform !== 'win32') {
+    await first.call('start');
+    assert.equal((await first.status()).running, true);
+
+    const downloadEntered = Promise.withResolvers<void>();
+    state.gate = async signal => {
+      downloadEntered.resolve();
+      await once(signal, 'abort');
+      signal.throwIfAborted();
+    };
+    const secondDownload = first.call('download', secondInput);
+    await Promise.race([downloadEntered.promise, secondDownload.then(() => assert.fail())]);
+    assert.equal((await first.status()).operation?.model?.file, secondInput.file);
+    await runtime.preflight(route);
+    await assert.rejects(first.call('start'), /BUSY/);
+
+    await first.call('cancel', 'pause');
+    assert.equal((await first.status()).operation?.paused, true);
+    await runtime.preflight(route);
+
+    state.gate = async () => {};
+    await first.call('cancel', 'resume');
+    await secondDownload;
+    assert.equal((await first.status()).running, true);
+    assert.equal((await first.status()).models.length, 2);
+    assert.equal(state.services, 1);
+
+    await first.call('stop');
+    assert.equal((await first.status()).running, false);
+  }
 });

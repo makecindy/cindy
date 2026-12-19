@@ -44,7 +44,7 @@ export function createLlamaCppWindowCore(ports: Ports) {
   const identity = statSync(root, { bigint: true });
   const pending = new Set<Promise<unknown>>();
   const retired = new AbortController();
-  let job: { original: DocumentRegistration; cancel: AbortController; done: Promise<void> } | undefined;
+  let job: { kind: 'start' | 'install' | 'download'; original: DocumentRegistration; cancel: AbortController; done: Promise<void> } | undefined;
   let preflights = 0;
   let stopping = false;
   function profile() {
@@ -97,7 +97,7 @@ export function createLlamaCppWindowCore(ports: Ports) {
       if (job || stopping || preflights || (kind === 'start' && ports.hasActiveTurn())) busy();
       const cancel = new AbortController();
       const done = Promise.withResolvers<void>();
-      job = { original: req.original, cancel, done: done.promise };
+      job = { kind, original: req.original, cancel, done: done.promise };
       const caller = { ...req.caller, signal: AbortSignal.any([req.caller.signal, cancel.signal]) };
       try {
         if (kind === 'start') return await bindings['maker:llamacpp:start']([], caller);
@@ -155,10 +155,11 @@ export function createLlamaCppWindowCore(ports: Ports) {
     async preflight(input: Parameters<Runtime['preflight']>[0]) {
       if (input.remoteHostId || input.providerId !== MANAGED_LLAMACPP_PROVIDER_ID) return;
       profile();
-      if (stopping || job) busy();
+      if (stopping || (job && job.kind !== 'download')) busy();
+      const reuseOnly = job?.kind === 'download';
       preflights++;
       const signal = input.signal ? AbortSignal.any([input.signal, retired.signal]) : retired.signal;
-      const task = runtime.preflight({ ...input, signal });
+      const task = runtime.preflight({ ...input, signal }, reuseOnly ? { reuseOnly: true } : undefined);
       pending.add(task);
       try { await task; }
       finally { preflights--; pending.delete(task); }
