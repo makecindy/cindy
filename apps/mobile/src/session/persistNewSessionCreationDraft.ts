@@ -14,7 +14,11 @@ export type NewSessionDraftEdit = Partial<Pick<NewSessionDraft, 'firstMessage' |
   removeAttachmentId?: string;
 };
 
-export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, edit: NewSessionDraftEdit): Promise<DurableOutboxRecord | null> {
+export async function persistNewSessionDraftEdit(
+  record: DurableOutboxRecord,
+  edit: NewSessionDraftEdit,
+  removedIds: readonly string[] = [],
+): Promise<DurableOutboxRecord | null> {
   const owner = getMobileAuthOwner();
   const guard = () => {
     if (owner.accountKey !== record.accountId || !isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -26,7 +30,7 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
     const slots = current.item.attachmentSlots.map((attachment, slot) => ({ attachment, slot }))
       .filter(({ slot }) => {
         const file = creationEditorAttachment(current, slot);
-        return file && file.id !== edit.removeAttachmentId;
+        return file && file.id !== edit.removeAttachmentId && !removedIds.includes(file.id);
       });
     const creation = current.creation!;
     const firstMessage = edit.firstMessage ?? creation.draft.firstMessage;
