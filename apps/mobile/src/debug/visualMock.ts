@@ -245,8 +245,41 @@ const mockConnectionRoutes = new Map<string, DeviceConnectionReading>([
   ...managementSamples.map(({ deviceId, route }) => [deviceId, route] as const),
 ]);
 
+const mockPeerUpdatePolicies = new Map<string, {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: { startHour: number; durationHours: number } | null;
+}>();
 const mockUpdatedVersions = new Map<string, string>();
 const mockPeerUpdateProgress = new Map<string, { targetVersion: string; startedAt: number }>();
+const peerReconnectScenario = process.env.EXPO_PUBLIC_CINDY_MOBILE_PEER_UPDATE_RECONNECT;
+const peerReconnectListeners = new Set<() => void>();
+let mockTargetOffline = false;
+let mockPhoneOffline = false;
+let mockPeerEpoch = 1;
+let mockPhoneEpoch = 1;
+
+export function subscribeVisualPeerReconnect(listener: () => void): () => void {
+  peerReconnectListeners.add(listener);
+  return () => { peerReconnectListeners.delete(listener); };
+}
+
+function scheduleVisualPeerReconnect(): void {
+  if (peerReconnectScenario !== 'target' && peerReconnectScenario !== 'phone') return;
+  const setOffline = (offline: boolean) => {
+    if (peerReconnectScenario === 'target') {
+      mockTargetOffline = offline;
+      mockPeerEpoch += 1;
+    } else {
+      mockPhoneOffline = offline;
+      mockPhoneEpoch += 1;
+    }
+    console.info('[visual-peer-update]', peerReconnectScenario, offline ? 'offline' : 'online', Date.now());
+    for (const listener of peerReconnectListeners) listener();
+  };
+  setTimeout(() => setOffline(true), 7_000);
+  setTimeout(() => setOffline(false), 17_000);
+}
+
 
 const GB = 1024 ** 3;
 
@@ -613,6 +646,25 @@ function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteS
   return receipt;
 }
 
+function visualProjectFolder(repositoryUrl: string | undefined, name: string | undefined): string {
+  let slug = typeof name === 'string' ? name.trim() : '';
+  if (repositoryUrl) {
+    const url = repositoryUrl.trim();
+    let end = url.length;
+    while (end > 0 && url[end - 1] === '/') end -= 1;
+    const path = url.slice(0, end);
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1;
+    slug = path.slice(start).replace(/\.git$/i, '');
+  }
+
+  const folder = slug.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let start = 0;
+  let end = folder.length;
+  while (start < end && folder[start] === '-') start += 1;
+  while (end > start && folder[end - 1] === '-') end -= 1;
+  return folder.slice(start, end) || `project-${++visualProjectCreateSeq}`;
+}
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
@@ -681,7 +733,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   const deviceName = realData?.device.name
     ?? (awaitingRealData ? VISUAL_MOCK_REALDATA_DEVICE_NAME : VISUAL_MOCK_DEVICE_NAME);
   return {
-    status: 'online',
+    status: mockPhoneOffline ? 'connecting' : 'online',
     sharedTaskAvailable: true,
     recoveringDeviceIds: new Set(),
     readDeviceList: async () => ({ devices: visualMockDevices() }),
@@ -696,7 +748,8 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
     },
     connectionIssue: null,
     presenceVersion: 1,
-    connectionEpoch: 1,
+    connectionEpoch: mockPhoneEpoch,
+    getDevicePresenceEpoch: (candidate) => candidate === VISUAL_MOCK_DEVICE_ID ? mockPeerEpoch : 1,
     rosterVersion: 0,
     getSubscriptionIdentity: () => 1,
     lastPresenceSnapshot: {
@@ -710,7 +763,7 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
       lastSeenAt: NOW,
     },
     getPresenceAvailability: (candidateDeviceId: string) =>
-      candidateDeviceId === deviceId ? true
+      candidateDeviceId === deviceId ? !mockTargetOffline
         : visualMockDevices().find(device => device.deviceId === candidateDeviceId)?.online === true ? true : null,
     openLink: async (targetDeviceId: string): Promise<LinkAcceptPayload> => {
       const sharedPeer = parseSharedTaskPeer(targetDeviceId);
@@ -774,10 +827,43 @@ async function visualMockInvoke<T = unknown>(
     return visualMockMachineStatus(_deviceId) as T;
   }
   if (channel === PEER_APP_UPDATE_CHANNEL) {
-    const request = args[0] as { action?: string; expectedVersion?: string } | undefined;
+    const request = args[0] as import('@cindy/device-link').PeerAppUpdateRequest | undefined;
+    if (_deviceId === VISUAL_MOCK_DEVICE_ID) {
+      if (peerReconnectScenario === 'target' || peerReconnectScenario === 'phone') {
+        console.info('[visual-peer-update]', Date.now(), JSON.stringify(request));
+        if (mockPhoneOffline) throw new DeviceLinkError('NOT_CONNECTED', 'Visual phone link is reconnecting');
+        if (mockTargetOffline) throw new DeviceLinkError('DEVICE_OFFLINE', 'Visual target is restarting');
+      }
+      const stored = mockPeerUpdatePolicies.get(_deviceId) ?? { autoRelaunchOnIdle: false, autoUpdateWindow: null };
+      if (request?.action === 'set-policy') {
+        const { action, ...patch } = request;
+        mockPeerUpdatePolicies.set(_deviceId, { ...stored, ...patch });
+      }
+      if (request?.action !== 'install') {
+        const progress = mockPeerUpdateProgress.get(_deviceId);
+        const elapsed = progress ? Date.now() - progress.startedAt : 0;
+        if (elapsed >= 7_000 && elapsed < 17_000) {
+          throw new DeviceLinkError('DEVICE_OFFLINE', 'Restarting the visual mock device');
+        }
+        const status = visualMockPeerUpdateStatus(_deviceId);
+        const live = request?.action === 'status' && request.forceRefresh && status.currentVersion === '2.4.0'
+          ? { ...status, state: 'available', targetVersion: '2.5.0' }
+          : status;
+        return {
+          ...live,
+          ...(_deviceId === VISUAL_MOCK_DEVICE_ID && request?.action === 'status' && request.forceRefresh
+            && live.state !== 'downloading' && live.state !== 'relaunching' ? { channelChecked: true } : {}),
+          ...(mockPeerUpdatePolicies.get(_deviceId) ?? stored),
+          canManageAutoUpdate: true,
+          unattendedInstallSupported: true,
+          timeZone: 'Asia/Shanghai',
+        } as T;
+      }
+    }
     if (request?.action === 'install') {
       const targetVersion = request.expectedVersion ?? '2.4.0';
       mockPeerUpdateProgress.set(_deviceId, { targetVersion, startedAt: Date.now() });
+      if (_deviceId === VISUAL_MOCK_DEVICE_ID && targetVersion === '2.4.0') scheduleVisualPeerReconnect();
       return {
         version: PEER_APP_UPDATE_VERSION,
         accepted: true,
@@ -1065,10 +1151,7 @@ async function visualMockInvoke<T = unknown>(
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
       let projectKey = request.projectKey;
       if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
-        const rawSlug = request.repositoryUrl
-          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
-          : (typeof changes.name === 'string' ? changes.name.trim() : '');
-        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const folder = visualProjectFolder(request.repositoryUrl, changes.name);
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);

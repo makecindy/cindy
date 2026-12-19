@@ -38,68 +38,68 @@ export interface BlobStorePaths {
   getUserDataDir(): string;
 }
 
+const SCHEME = 'cindy-media';
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.glb': 'model/gltf-binary',
+};
+
+const EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'model/gltf-binary': '.glb',
+};
+
+export function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
+  return `${SCHEME}://${scope}/${hash}${ext}`;
+}
+
+export function extForMime(mimeType: string): string | null {
+  return EXT_BY_MIME[mimeType] ?? null;
+}
+
+export function supportedMime(mimeType: string): boolean {
+  return Boolean(EXT_BY_MIME[mimeType]);
+}
+
+export function mimeForExt(ext: string): string | null {
+  return MIME_BY_EXT[ext] ?? null;
+}
+
 export function createBlobStore(ports: BlobStorePaths) {
   const { getUserDataDir } = ports;
 
-
-  const SCHEME = 'cindy-media';
   const HOST_BLOBS = 'blobs';
   const destLocks = new Map<string, Promise<unknown>>();
 
   const HASH_RE = /^[0-9a-f]{64}$/;
-
-  const MIME_BY_EXT: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.mov': 'video/quicktime',
-    '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav',
-    '.m4a': 'audio/mp4',
-    '.ogg': 'audio/ogg',
-    '.glb': 'model/gltf-binary',
-  };
-
-  const EXT_BY_MIME: Record<string, string> = {
-    'image/png': '.png',
-    'image/jpeg': '.jpg',
-    'image/gif': '.gif',
-    'image/webp': '.webp',
-    'video/mp4': '.mp4',
-    'video/webm': '.webm',
-    'video/quicktime': '.mov',
-    'audio/mpeg': '.mp3',
-    'audio/wav': '.wav',
-    'audio/mp4': '.m4a',
-    'audio/ogg': '.ogg',
-    'model/gltf-binary': '.glb',
-  };
 
   function getBlobsRoot(scope: BlobScope = 'blobs'): string {
     if (scope !== 'blobs' && scope !== 'client-wallpaper' && scope !== 'org-splash') {
       throw new Error('cindy-media: invalid scope');
     }
     return path.join(getUserDataDir(), 'cindy-media', scope);
-  }
-
-  function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
-    return `${SCHEME}://${scope}/${hash}${ext}`;
-  }
-
-  function extForMime(mimeType: string): string | null {
-    return EXT_BY_MIME[mimeType] ?? null;
-  }
-
-  function supportedMime(mimeType: string): boolean {
-    return Boolean(EXT_BY_MIME[mimeType]);
-  }
-
-  function mimeForExt(ext: string): string | null {
-    return MIME_BY_EXT[ext] ?? null;
   }
 
   async function writeBlob(params: BlobSource & {
@@ -134,10 +134,11 @@ export function createBlobStore(ports: BlobStorePaths) {
         const tmpPath = path.join(dir, `.tmp-${hash}-${process.pid}-${randomUUID()}`);
         params.assertStillValid?.();
         try {
-          if (source) {
+          if (source || params.assertStillValid) {
             const output = await fs.open(tmpPath, 'wx', 0o600);
             try {
-              for await (const chunk of source.createReadStream({ start: 0, autoClose: false, emitClose: false })) {
+              const chunks = source ? source.createReadStream({ start: 0, autoClose: false, emitClose: false }) : [params.buffer!];
+              for await (const chunk of chunks) {
                 params.assertStillValid?.();
                 await output.writeFile(chunk);
               }

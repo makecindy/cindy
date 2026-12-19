@@ -9,6 +9,7 @@ import {
 } from '@/features/setup-migration/SetupMigrationChecklist';
 import { openChecklistRoute } from '@/features/setup-migration/checklistTargets';
 import {
+  notifySetupMigrationStateChanged,
   openSetupMigration,
   subscribeSetupMigrationStateChanged,
 } from '@/features/setup-migration/setupMigrationStore';
@@ -39,7 +40,7 @@ export function SetupMigrationSection() {
   const dismiss = (request: SetupMigrationDismissRequest) => {
     window.electronAPI?.setupMigration
       ?.dismiss(request)
-      .then(setState)
+      .then(() => notifySetupMigrationStateChanged())
       .catch(() => {});
   };
 

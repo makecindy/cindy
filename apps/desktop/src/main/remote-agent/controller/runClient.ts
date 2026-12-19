@@ -3,6 +3,10 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 
 import {
+  noteRemoteSendFailure, observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticTime, type SendInvokeTimeoutStage, type RemoteSendHop,
+} from '../sendDiagnostics';
+
+import {
   DeviceLinkError,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_INVOKE_TIMEOUT_MS,
@@ -104,6 +108,13 @@ function isUnwrittenBackpressure(error: unknown): boolean {
   return transport instanceof DeviceLinkError && transport.code === 'BACKPRESSURE' && transport.inFlight === false;
 }
 
+const unwrittenRemoteInputs = new WeakSet<Error>();
+
+export function isUndispatchedRemoteInput(error: unknown): boolean {
+  return error instanceof RemoteAgentRemoteError ? error.info.code === 'TURN_DISPATCH_REJECTED'
+    : error instanceof Error && unwrittenRemoteInputs.has(error);
+}
+
 function isInvokeResultTimeout(error: unknown): error is Error {
   if (!(error instanceof Error) || error.name === 'AbortError') return false;
   const transport = error instanceof DeviceLinkError ? error : error.cause;
@@ -138,7 +149,11 @@ export class RemoteAgentRunClient implements PolledRun {
   private modelGeneration = 0;
   private pushing = 0;
   private answering = 0;
-  private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private readonly pendingCalls = new Map<string, {
+    resolve(value: unknown): void;
+    reject(error: Error): void;
+    observeResult?(ok: boolean): void;
+  }>();
   private started: {
     resolve(handle: Record<string, unknown>): void;
     reject(error: Error): void;
@@ -160,6 +175,7 @@ export class RemoteAgentRunClient implements PolledRun {
       debug?(message: string, meta?: Record<string, unknown>): void;
       warn(message: string, meta?: Record<string, unknown>): void;
     },
+    private readonly sendDiagnosticHop?: RemoteSendHop,
   ) {
     this.invoke = poller.invoke;
     let gate = deliveryGates.get(poller);
@@ -242,6 +258,7 @@ export class RemoteAgentRunClient implements PolledRun {
             : Math.min(UPLOAD_SLOTS_PER_PEER, window + 1);
           return;
         } catch (error) {
+          this.recordInvokeTimeout(error, 'upload-invoke-timeout', () => ({ uploadRef: uploadId.slice(0, 8), chunkIndex: index, attempt: attempt + 1 }));
           if (attempt >= UPLOAD_CHUNK_RETRIES || failure || this.closed || !isRetryableLinkError(error)) throw error;
           window = 1;
           await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt);
@@ -270,7 +287,8 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
-    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false): Promise<Record<string, unknown>> {
+    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false,
+    writeGuard?: { signal: AbortSignal; assertCurrent(): void }): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -289,7 +307,10 @@ export class RemoteAgentRunClient implements PolledRun {
     let status: 'ok' | 'failed' = 'failed';
     let payloadStats: StartupPayloadStats | undefined;
     const invoke = checkAuthorityBeforeWrite && requireActive
-      ? (args: unknown[]) => this.invoke(args, { preSend: requireActive })
+      ? (args: unknown[]) => this.invoke(args, {
+        preSend: requireActive,
+        ...(writeGuard ? { cancelBeforeWrite: writeGuard.signal } : {}),
+      })
       : this.invoke;
     try {
       const payload = await timing.measure('payload-upload', () =>
@@ -310,10 +331,19 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
-          return invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
+          const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
+          if (!writeGuard) return invoke(args);
+          let written = false;
+          return this.invoke(args, {
+            preSend: requireActive,
+            cancelBeforeWrite: writeGuard.signal,
+            beforeDispatch: () => { if (!written) writeGuard.assertCurrent(); },
+            onRequestWritten: () => { written = true; },
+          });
         });
       } catch (error) {
         this.started = null;
+        this.recordInvokeTimeout(error, 'open-invoke-timeout');
         throw error;
       }
       if (this.closed) {
@@ -337,7 +367,9 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal,
+    onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false,
+    onRequestWritten?: () => void): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -355,8 +387,26 @@ export class RemoteAgentRunClient implements PolledRun {
         assertScheduledModelCurrent();
       }
     };
+    const sendMethod = method === 'send' || method === 'steer' ? method : undefined;
+    const hop = sendMethod ? this.sendDiagnosticHop : undefined;
+    const startedAt = hop ? sendDiagnosticTime() : undefined;
+    let requestWritten = false;
+    let receiptMissing = false;
+    let receivedResult: boolean | undefined;
+    const recordResult = (ok: boolean) => {
+      if (!hop) return;
+      recordSendDiagnostic('result received without invoke receipt', hop, () => ({
+        hop, runRef: this.runId.slice(0, 8), callRef: callId.slice(0, 8), outcome: ok ? 'ok' : 'error',
+        elapsedMs: startedAt === undefined ? undefined : Math.round(performance.now() - startedAt),
+      }));
+    };
     const result = new Promise<unknown>((resolve, reject) => {
-      this.pendingCalls.set(callId, { resolve, reject });
+      this.pendingCalls.set(callId, { resolve, reject, ...(hop && {
+        observeResult: (ok: boolean) => {
+          receivedResult = ok;
+          if (receiptMissing) recordResult(ok);
+        },
+      }) });
     });
     void result.catch(() => undefined);
     try {
@@ -367,6 +417,10 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
+        ...(sendMethod || onRequestWritten ? { onRequestWritten: () => {
+          requestWritten = true;
+          onRequestWritten?.();
+        } } : {}),
         ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
@@ -398,12 +452,42 @@ export class RemoteAgentRunClient implements PolledRun {
         await delivered;
       } catch (error) {
         if (!isInvokeResultTimeout(error)) throw error;
-        return await waitForStreamResult(result, error, signal);
+        receiptMissing = true;
+        const outcome = waitForStreamResult(result, error, signal);
+        if (hop) {
+          this.recordInvokeTimeout(error, sendMethod === 'steer' ? 'steer-invoke-timeout' : 'send-invoke-timeout', () => ({
+            callRef: callId.slice(0, 8),
+          }));
+          if (receivedResult !== undefined) recordResult(receivedResult);
+        }
+        return await outcome;
       }
+      requestWritten = true;
       return await result;
+    } catch (error) {
+      if (sendMethod && error instanceof Error) {
+        if (requestWritten || receiptMissing) unwrittenRemoteInputs.delete(error);
+        else unwrittenRemoteInputs.add(error);
+      }
+      throw error;
     } finally {
       this.pendingCalls.delete(callId);
     }
+  }
+
+  private recordInvokeTimeout(error: unknown, stage: SendInvokeTimeoutStage,
+    info?: () => { callRef?: string; uploadRef?: string; requestRef?: string; chunkIndex?: number; attempt?: number; pushSeq?: number },
+  ): void {
+    observeSendDiagnostic(() => {
+      const hop = this.sendDiagnosticHop;
+      if (!hop || !isInvokeResultTimeout(error)) return;
+      const fields = {
+        ...info?.(), hop, stage, runRef: this.runId.slice(0, 8),
+        firstWrite: error.message.includes('after first socket write') ? 'observed' : 'unknown',
+      } as const;
+      noteRemoteSendFailure(error, fields);
+      recordSendDiagnostic('invoke timeout', `${hop}:${stage}`, () => fields);
+    });
   }
 
   async push(frames: RemoteAgentPushFrame[]): Promise<void> {
@@ -420,6 +504,7 @@ export class RemoteAgentRunClient implements PolledRun {
             ...(this.holdsRemote() ? { hold: true } : {}) }]), this.deliveryAbort.signal);
           return;
         } catch (error) {
+          this.recordInvokeTimeout(error, 'push-invoke-timeout', () => ({ pushSeq: seq, attempt }));
           if (this.closed) return;
           const retryable = isRetryableLinkError(error) && attempt < MAX_PUSH_DELIVER_ATTEMPTS;
           this.log?.warn(retryable ? 'remote agent: push failed; retrying' : 'remote agent: push failed', {
@@ -538,7 +623,19 @@ export class RemoteAgentRunClient implements PolledRun {
         if (!pending) return;
         this.pendingCalls.delete(item.callId);
         if (item.ok) pending.resolve(item.value);
-        else pending.reject(new RemoteAgentRemoteError(item.error));
+        else {
+          const error = new RemoteAgentRemoteError(item.error);
+          pending.reject(error);
+          observeSendDiagnostic(() => {
+            if (pending.observeResult && this.sendDiagnosticHop) {
+              noteRemoteSendFailure(error, {
+                hop: this.sendDiagnosticHop, stage: 'peer-result',
+                runRef: this.runId.slice(0, 8), callRef: item.callId.slice(0, 8),
+              });
+            }
+          });
+        }
+        observeSendDiagnostic(() => pending.observeResult?.(item.ok));
         return;
       }
       case 'request':
@@ -595,6 +692,7 @@ export class RemoteAgentRunClient implements PolledRun {
         await invoke([{ op: 'reply', runId: this.runId, requestId, payload }]);
         return;
       } catch (error) {
+        if (payload) this.recordInvokeTimeout(error, 'reply-invoke-timeout', () => ({ requestRef: requestId.slice(0, 8), attempt }));
         if (this.closed || signal.aborted) return;
         const retryable = isRetryableLinkError(error) && attempt < MAX_REPLY_DELIVER_ATTEMPTS;
         this.log?.warn(retryable ? 'remote agent: reply failed; retrying' : 'remote agent: reply failed', {
@@ -631,18 +729,26 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const causeCode = typeof code === 'string' && code !== 'IPC_ERROR' ? code : envelopeCode;
   const displayCode = remoteAgentLinkGuidanceCode(causeCode);
   const diagnostic = displayCode && causeCode && envelopeCode !== causeCode ? `[${causeCode}] ${message}` : message;
-  const keepRemoteError = ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
-    && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
+  const keepRemoteError = (displayCode !== undefined && envelopeCode === displayCode)
+    || ((code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED')
+      && envelopeCode?.startsWith('REMOTE_AGENT_SHARE_') === true)
     || (!displayCode && /^\[REMOTE_[A-Z_]+\]/.test(message));
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
     error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
   );
-  return typeof code === 'string' ? Object.assign(wrapped, { code }) : wrapped;
+  const failure = remoteSendFailureOf(error);
+  if (failure) noteRemoteSendFailure(wrapped, failure);
+  const preservedCode = typeof code === 'string'
+    ? code
+    : causeCode && !displayCode && !causeCode.startsWith('REMOTE_AGENT_')
+      ? causeCode
+      : undefined;
+  return preservedCode ? Object.assign(wrapped, { code: preservedCode }) : wrapped;
 }
 
-function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
+export function remoteAgentLinkGuidanceCode(code: string | undefined): string | undefined {
   switch (code) {
     case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_LINK_TIMEOUT': return 'REMOTE_AGENT_TIMEOUT';
     case 'BACKPRESSURE': case 'DEVICE_LINK_BUSY': return 'REMOTE_AGENT_LINK_BUSY';

@@ -1,5 +1,6 @@
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../shared/cindyBuiltInSkills';
 import { DesktopCommandRegistry } from '../../../main/commands/registry';
 
@@ -111,6 +112,29 @@ describe('loadAllCommands Learn fallback', () => {
     stubCommandLists({ success: true, skills: [learnSkill] });
 
     await expect(loadAllCommands('claude-code', null)).resolves.toEqual([learnSkill]);
+  });
+});
+
+describe('shared-task guest palette', () => {
+  it('lists only this computer\'s Desktop commands instead of asking the host or this computer for its agent roster', async () => {
+    stubCommandLists({ success: true, skills: [skill({ name: 'local-only' })] }, {
+      agentCommands: [{ kind: 'agent-builtin', name: 'local-agent', description: 'Local' } as UnifiedCommand],
+    });
+    const invoke = vi.fn(async () => ({ success: true, commands: [], skills: [] }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+
+    await expect(loadAllCommands('claude-code', '/project', { forceReload: true }, peer)).resolves.toEqual([
+      { kind: 'desktop', name: 'learn', description: 'Learn' },
+    ]);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.listAgentCommands).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.listAgentSkills).not.toHaveBeenCalled();
+    expect(window.electronAPI.maker.listDesktopCommands).toHaveBeenCalledWith({ deviceId: peer });
+
+    await loadAllCommands('claude-code', '/project', { forceReload: true }, 'task-computer');
+    expect(invoke).toHaveBeenCalledWith('task-computer', 'maker:list-agent-commands', expect.anything());
+    expect(invoke).toHaveBeenCalledWith('task-computer', 'maker:list-agent-skills', expect.anything());
   });
 });
 

@@ -93,6 +93,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
     reading = (async () => {
       try {
         do {
+          await saving;
           readAgain = false;
           await readOnce();
         } while (readAgain);

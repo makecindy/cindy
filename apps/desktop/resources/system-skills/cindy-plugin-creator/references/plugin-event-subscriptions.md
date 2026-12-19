@@ -47,6 +47,20 @@
 新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。
 快照不会写入历史或参与发送裁决。处理异步结果时按 `sessionId` 和 `draftRevision` 核对是否仍适用。
 
+### 查询当前工具调用的上下文用量（Desktop）
+
+已批准并启用、声明了 `subscribe.topics: ["turn"]` 的插件，可以在处理 `tool-call` 时调用
+`await cindy.contextUsage({ callId: msg.callId })`。旧版请先检查 `typeof cindy.contextUsage === "function"`。
+宿主只查本实例当前调用绑定的会话，不接受会话 ID。无需 `control`、`history` 或请求正文权限。
+
+- `status: "available"` 时，`source: "codex-last-input"` 表示当前回合最近一次由 Codex 上报的输入 token 数（含缓存），
+  `usedTokens` 不含之后产生的输出。`sampledAt` 是宿主收到样本时的 Unix 毫秒时间。
+  只在 `windowTrusted: true` 时展示同次上报的 `contextWindow` 和 `percentage`（0–100）。不要用模型目录或累计用量补算。
+- `status: "waiting"` 表示当前线路还没有有效样本。两种成功结果都带不透明的 `routeGeneration`，只用于相等比较。
+  切换线路、代次变化、等待或失败时清除旧读数。调用结束后不能复用该调用号。
+- `ok: false` 时，`PERMISSION_DENIED` 表示绑定或授权无效，`UNAVAILABLE` 表示会话不可用，
+  `UNSUPPORTED` 表示当前引擎或远端没有提供可核实的样本。用量不代表支持压缩。
+
 ### 查询会话状态（Desktop）
 
 重启、错过归档事件或收到 `dropped` 后，电子脑可用 `cindy.sessionStates({ sessionIds })`
@@ -86,6 +100,18 @@ async function reconcileSessionStates(sessionIds) {
 
 `did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
 成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
+
+按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
+
+- `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
+- 本机 Pi 主请求，以及经本机代理且能唯一核对的 Codex、Claude Code 请求可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，按请求开始时间判断所属时段。
+- Claude Code 用代理消息 ID 核对 SDK 或代理补全的分段。Codex 在同一线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供请求标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
+- `did-turn-end.data.usage.requests[]` 是回合明细。可确认来源时，`agentRole` 为 `main` 或 `subagent`。Pi 同步子代理的分段计入回合总量。Claude Code 用上报总量核对各分段，可能有代理补回的子代理用量。
+- `includedInTurnTotal: true` 表示回合总量已含这条用量。只有 `includedInTurnTotal: false` 且分段完整时才额外计入。字段缺省时归属未确认，保留总量，勿直接累加。
+- `turn` 主题的 `did-subagent-usage` 单独报告 Codex 子线程和 Pi 后台子代理的独立结算。读取 `data.sessionId`、`data.agent` 和 `data.requests[]`。这些分段带 `includedInTurnTotal: false`，可能在父回合结束后到达。按会话计入一次，不要归给收到事件时正在运行的回合。
+- 同一宿主进程和会话内，子代理明细用匿名的 `subagentId` 分组，用 `usageId` 去重。二者都不能代替 `requestId`。宿主不提供原始线程、工具调用或供应商消息 ID。
+- Pi 子进程没有请求正文钩子。Claude Code 直连、未进入请求钩子的 Codex 子代理、压缩、旧宿主或边界不明的分段也可能没有请求标识。未配对的用量可以汇总，不参与逐请求比较。不要按数组下标、时间邻近或相同 Token 数猜配。
+- `usage.segmentsComplete === false` 表示宿主已知分段有缺口。字段缺省时也不能假定所有请求都有分段。使用实际收到且可关联的记录，并检查行内的 `complete` 和 `requestBoundaryUnknown`。
 
 `did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
 [`ui-consumers` 活跃集合](plugin-host-ui-sdk.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
@@ -127,17 +153,18 @@ cindy.onHostMessage(function (msg) {
   if (msg.type !== 'event') return;
   // ── did- 旁听:收到就收到,主机不等你,你也改变不了任何事 ──
   if (msg.name === 'did-turn-end') {
-    // msg.data = { sessionId, agent, model?, durationMs, endReason, usage? }
+    // msg.data = { sessionId, agent, model?, turnStartedAt?, durationMs, endReason, usage? }
     // usage 各字段可选(各引擎上报详尽度不同,别假设字段必在):
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
-    //     requests? }
+    //     requests?, segmentsComplete? }
     // usage.requests(可选)= 引擎上报的**逐请求真实用量分段**:Pi `segments` /
     //   CC `usageSegments` / ACP `usageParts`。落点因引擎而异(宿主都已兼容):
     //   Pi 展平在事件顶层或嵌在 data.usage(新旧桥两种形态都真实存在),
     //   CC/ACP 与分段同在事件顶层。宿主把三引擎统一投影为同一套白名单扁平行:
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
     //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
-    //     complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
+    //     agentRole?, subagentId?, usageId?, includedInTurnTotal?,
+    //     requestId?, requestStartedAt?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
     //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
     //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
     //   字段(id/priceVariant/costUsd/requestModel 等)全部丢弃——引擎字段演进
@@ -214,7 +241,7 @@ cindy.onHostMessage(function (msg) {
 
 硬规则(主机代码强制):
 
-- **旁听 topic**:`turn`(轮次开始/结束,带 agent / 模型 / 耗时 / token 用量)、
+- **旁听 topic**:`turn`(回合开始、结束及独立子代理用量)、
   `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
   同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
   activity 只带 `sessionId` + `blockId` 或 `requestId`;**不会给 reasoning、工具

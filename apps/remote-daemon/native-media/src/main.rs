@@ -1,7 +1,15 @@
 mod encoder;
+mod input_order;
+mod mac_capture;
 mod peer;
 mod protocol;
+mod video_bitrate;
+mod video_flight;
 mod windows_capture;
+#[cfg(target_os = "windows")]
+mod windows_gpu;
+#[cfg(target_os = "windows")]
+mod windows_encoder;
 
 use std::io::Write;
 
@@ -155,6 +163,14 @@ async fn main() {
         };
 
         match cmd {
+            HostCommand::VideoStats { id, lease } => {
+                let _ = events_tx.send(HostEvent::Reply {
+                    id,
+                    ok: true,
+                    value: Some(host.video_stats(&lease).await),
+                    error: None,
+                });
+            }
             HostCommand::Ping { id } => {
                 let _ = events_tx.send(HostEvent::Reply {
                     id,
@@ -169,6 +185,7 @@ async fn main() {
                 attempt_id,
                 sdp,
                 ice_servers,
+                relay_only,
                 settings,
                 cursor_overlay,
                 background,
@@ -180,6 +197,7 @@ async fn main() {
                         attempt_id,
                         sdp,
                         ice_servers,
+                        relay_only,
                         settings,
                         cursor_overlay,
                         background,

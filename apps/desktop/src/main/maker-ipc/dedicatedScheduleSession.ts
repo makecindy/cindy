@@ -300,7 +300,7 @@ export function createDedicatedScheduleSessionProvisioner(
           for (const row of rows) addCandidate(row.projectDir);
         } catch {
         }
-        let matched: { dir: string; project: Extract<typeof project, { ok: true }> } | undefined;
+        let matchedWorkingDir: string | undefined;
         let checked = 0;
         for (const candidate of candidates) {
           if (checked >= MAX_CANDIDATE_REPO_CHECKS) break;
@@ -319,13 +319,11 @@ export function createDedicatedScheduleSessionProvisioner(
           });
           await checkCurrent();
           if (!candidateProject.ok) continue;
-          matched = { dir: validated.dir, project: candidateProject };
+          matchedWorkingDir = validated.dir;
           break;
         }
-        if (matched) {
-          project = matched.project;
-          workspaceKind = matched.project.projectDir === null ? 'dialogue' : 'project';
-          resolvedWorkingDir = matched.dir;
+        if (matchedWorkingDir) {
+          resolvedWorkingDir = matchedWorkingDir;
           effectiveDispatcherId = undefined;
         } else {
           resolvedWorkingDir = undefined;

@@ -3670,4 +3670,46 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(unhide.baselineSessionIds).toContain('remote-auto');
     expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
   });
+
+  it('advances lastActivityAt on contentful thinking deltas without churning sub-second or overwriting reviewing phases', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'thinker', agentKind: 'pi' as const };
+    const snapshot = () => buildAllSessionActivitySnapshots(state).find((s) => s.sessionId === 'thinker');
+
+    applyAgentIslandUserPrompt(state, meta, 'Analyze architecture', 1_000);
+    expect(snapshot()?.workingPhase).toBe('thinking');
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: '   ' } }, 2_500),
+    ).toBe(false);
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'early delta' } }, 1_500),
+    ).toBe(false);
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'step 2' } }, 2_200),
+    ).toBe(true);
+    expect(snapshot()?.workingPhase).toBe('thinking');
+    expect(snapshot()?.lastActivityAt).toBe(2_200);
+
+    applyAgentIslandEvent(
+      state,
+      meta,
+      { type: 'tool_use', data: { toolName: 'bot_memory', toolUseId: 't1', input: { action: 'read', path: 'x' } } },
+      3_000,
+    );
+    applyAgentIslandEvent(state, meta, { type: 'tool_result', data: { toolUseId: 't1' } }, 3_100);
+    expect(snapshot()?.workingPhase).toBe('reviewing-memory');
+    expect(snapshot()?.lastActivityAt).toBe(3_100);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'reviewing notes' } }, 4_500),
+    ).toBe(true);
+    expect(snapshot()?.workingPhase).toBe('reviewing-memory');
+    expect(snapshot()?.lastActivityAt).toBe(4_500);
+  });
 });

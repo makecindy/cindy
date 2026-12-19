@@ -61,6 +61,22 @@ export function pauseSchedule(withScheduler: WithScheduler, events: ScheduleOper
   });
 }
 
+export function settleMovedSchedule(
+  withScheduler: WithScheduler, events: ScheduleOperationEvents, scheduleId: string,
+  decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+): Promise<'deleted' | 'paused' | 'kept'> {
+  return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
+    const result = await scheduler.settleMovedSchedule(scheduleId, decide);
+    if (result === 'kept') return result;
+    try {
+      if (result === 'deleted' || await storage.markAllRunsRead(scheduleId) > 0) broadcast({ type: 'read', scheduleId });
+    } catch (readErr) {
+      events.warn(`[task-move] unread refresh failed (non-fatal): ${String(readErr)}`);
+    }
+    return result;
+  });
+}
+
 export function normalizeNullableIntervalMs<T extends { intervalMs?: number | null }>(
   input: T,
 ): Omit<T, 'intervalMs'> & { intervalMs?: number } {
@@ -257,8 +273,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       const scheduleId = requireString(id, 'id');
       const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
         ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+      const runOptions = {
+        ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
+        ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+      };
+      return withScheduler(({ scheduler }) => scheduler.runNow(
+        scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined,
+      ));
     },
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {

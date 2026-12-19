@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
+import { toast } from '@/lib/toast';
 import {
   HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   PROJECT_ALIASES_GET_CHANNEL,
@@ -116,6 +117,114 @@ describe('ProjectSettingsDialog', () => {
     return view;
   }
 
+  const storageButton = { name: 'settings.tabs.storage · settings.about.storage.projectsRootTitle' };
+
+  async function renderImport(target: 'local' | 'remote' | 'browser' = 'local') {
+    const snap: HostProjectAliasesSnapshot = {
+      ...makeSnapshot(), creationRoot: '/projects', creationRootSource: 'default',
+    };
+    if (target === 'remote') {
+      invoke.mockResolvedValue(snap);
+      await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    } else {
+      if (target === 'browser') Object.assign(window.electronAPI, { hostConnection: { client: 'browser' } });
+      vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockResolvedValue(snap);
+    }
+    const project = makeProject({
+      deviceLinkDeviceId: target === 'remote' ? DEVICE_ID : null, workingDir: '', displayName: '',
+    });
+    const onClose = vi.fn();
+    const navigate = vi.fn();
+    const view = render(<ProjectSettingsDialog project={project} create onClose={onClose} navigate={navigate} />);
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    return { view, onClose, navigate };
+  }
+
+  it('opens Storage once from an empty repository import in the main window', async () => {
+    const { view, onClose, navigate } = await renderImport();
+    fireEvent.click(view.getByRole('button', storageButton));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage');
+  });
+
+  it('preserves the URL on cancel and only opens Storage after confirming discard', async () => {
+    const { view, onClose, navigate } = await renderImport();
+    const url = 'https://example.com/team/Demo.git';
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: url } });
+    fireEvent.click(view.getByRole('button', storageButton));
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.keepEditing' }));
+    expect((view.getByLabelText('projectSettings.repository') as HTMLInputElement).value).toBe(url);
+    fireEvent.click(view.getByRole('button', storageButton));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.discard' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage');
+  });
+
+  it('does not navigate for a different owner after the discard prompt', async () => {
+    const { view, navigate } = await renderImport();
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'https://example.com/Demo.git' } });
+    fireEvent.click(view.getByRole('button', storageButton));
+    setDataOwnerGeneration('owner-2', 2);
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.discard' }));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('uses the sidebar bridge once without also routing inside the sidebar', async () => {
+    const open = vi.fn().mockResolvedValue({ ok: true, deviceId: DEVICE_ID });
+    window.electronAPI.openSettingsNavigation = open;
+    const { view, navigate } = await renderImport();
+    fireEvent.click(view.getByRole('button', storageButton));
+    expect(open).toHaveBeenCalledExactlyOnceWith('storage');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed sidebar handoff without opening a local route', async () => {
+    window.electronAPI.openSettingsNavigation = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const error = vi.spyOn(toast, 'error').mockReturnValue('');
+    try {
+      const { view, navigate } = await renderImport();
+      fireEvent.click(view.getByRole('button', storageButton));
+      await waitFor(() => expect(error).toHaveBeenCalledWith('settings.navigation.unavailable'));
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it.each(['remote', 'browser'] as const)('hides the local Storage shortcut on %s imports', async (target) => {
+    const { view } = await renderImport(target);
+    expect(view.getByText('/projects/Project')).toBeTruthy();
+    expect(view.queryByRole('button', storageButton)).toBeNull();
+  });
+
+  it('keeps a cancelled picker on the default and submits a one-time numbered import path', async () => {
+    const root = '/default';
+    const parent = '/picked';
+    const snap: HostProjectAliasesSnapshot = { ...makeSnapshot(), creationRoot: root, creationRootSource: 'default' };
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockImplementation(async (input) => ({
+      ...snap, ...(input && { folderAvailability: { requestedPath: root + '/Demo', availablePath: root + '/Demo', existingKind: null } }),
+    }));
+    vi.mocked(window.electronAPI.dialog.showOpenDirectory)
+      .mockResolvedValueOnce({ success: true, path: null })
+      .mockResolvedValueOnce({ success: true, path: parent });
+    window.electronAPI.dialog.previewProjectImport = vi.fn().mockResolvedValue(parent + '/Demo-2');
+    const project = makeProject({ deviceLinkDeviceId: null, workingDir: '', displayName: '' });
+    const view = render(<ProjectSettingsDialog project={project} create navigate={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'https://example.com/team/Demo.git' } });
+    const choose = view.getByRole('button', { name: 'projectSettings.chooseImportParent' });
+    fireEvent.click(choose);
+    expect(await view.findByText(root + '/Demo')).toBeTruthy();
+    fireEvent.click(choose);
+    expect(await view.findByText(parent + '/Demo-2')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    await waitFor(() => expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
+      projectKey: 'local:', importParent: parent, previewPath: parent + '/Demo-2',
+    })));
+  });
+
   it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
     const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
     const candidate = 'D:\\Projects\\Demo-3';
@@ -131,6 +240,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={vi.fn()}
         onCreated={onCreated}
       />,
@@ -331,6 +441,7 @@ describe('ProjectSettingsDialog', () => {
         <ProjectSettingsDialog
           project={makeProject({ workingDir: '', displayName: '' })}
           create
+          navigate={vi.fn()}
           onClose={onClose}
           onImportStarted={onImportStarted}
         />
@@ -386,6 +497,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -456,6 +568,7 @@ describe('ProjectSettingsDialog', () => {
       <ProjectSettingsDialog
         project={makeProject({ workingDir: '', displayName: '' })}
         create
+        navigate={vi.fn()}
         onClose={onClose}
         onCreated={onCreated}
         onImportStarted={onImportStarted}

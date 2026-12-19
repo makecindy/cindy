@@ -2,9 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
   groups: {} as Record<string, unknown>,
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
+  routeDevices: [] as Array<{ deviceId: string; name: string }>,
+  remoteCatalogs: new Map<string, unknown>(),
   receivedShares: [] as Array<Record<string, unknown>>,
   remotePluginCatalogues: new Map<string, readonly unknown[] | null>(),
   providers: [
@@ -30,7 +32,7 @@ const h = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
 }));
 
-vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock(import('../../../../main/ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => h.file }));
 vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
@@ -40,7 +42,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({
     t: (key: string, args?: { count?: number; time?: string; target?: string }) => {
       if (args?.target) return `${key}:${args.target}`;
-      return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
+      return args?.time ? `${key}:${args.time}` : (args?.count !== undefined ? `${key}:${args.count}` : key);
     },
     i18n: { language: 'zh-CN' },
   }),
@@ -51,7 +53,7 @@ vi.mock('@/hooks/useProviders', () => ({
 vi.mock('@/hooks/usePluginEngines', () => ({
   usePluginEngines: () => h.localPluginEngines,
   usePluginEnginesSettled: (enabled = true) => enabled,
-  useDevicesPluginEngines: () => ({ catalogues: h.remotePluginCatalogues, read: vi.fn() }),
+  useDevicesPluginEngines: () => ({ catalogues: h.remotePluginCatalogues, settled: new Map(), read: vi.fn() }),
   useRemotePluginEngines: () => [],
 }));
 vi.mock('@/hooks/useControllableDevices', () => ({
@@ -71,10 +73,10 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   }),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
+  useModelRouteDevices: () => ({ devices: h.routeDevices, leadAgentDeviceId: null }),
 }));
 vi.mock('@/hooks/useDevicesProviders', () => ({
-  useDevicesProviders: () => new Map(),
+  useDevicesProviders: () => h.remoteCatalogs,
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
@@ -97,6 +99,11 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
 });
 
 import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow, type SourceOption } from '../ModelGroupsAutoRoutes';
+import { ModelGroupsTargetContext, type ModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
+import { resetSharedQuotaReadsForTest } from '@/features/model-groups/providerAccountPools';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../../shared/subscriptionAccounts';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
@@ -106,7 +113,78 @@ import { createModelGroupHandlers } from '../../../../main/model-groups/handlers
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
 import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it.each([false, true])('uses the local pool for this computer in a remote group (controlled settings: %s)', async controlled => {
+  const providers = h.providers;
+  const previous = window.electronAPI;
+  const openai = { ...providers[0], id: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true };
+  const ownerId = 'fixture-group-host';
+  const selfId = 'fixture-this-device';
+  const offlineId = 'fixture-offline';
+  const pausedId = 'fixture-paused';
+  const group = { strategy: 'expiring', autoSwitch: true, members: [
+    { kind: 'local' },
+    { kind: 'device', agentDeviceId: selfId, providerId: openai.id },
+    { kind: 'device', agentDeviceId: offlineId, providerId: openai.id },
+    { kind: 'device', agentDeviceId: pausedId, providerId: openai.id, paused: true },
+    { kind: 'share', agentDeviceId: 'share:fixture', providerId: openai.id },
+  ] };
+  const catalogKey = (device: string) => controlled ? modelCatalogKey(device, 'fixture-controlled')! : device;
+  const pool = (accountKey: string) => ({ providerId: 'openai', configured: true, accounts: [{ accountKey }] });
+  const command = vi.fn(async () => pool('local'));
+  const invoke = vi.fn(async () => pool('remote'));
+  const sources = [{ providerId: 'openai', agentDeviceId: ownerId }];
+  const target = controlled ? {
+    deviceId: 'fixture-controlled',
+    useProviders: () => ({ providers: h.providers }),
+    usePluginEngines: () => [],
+    useReceivedShares: () => ({ received: [], loaded: true }),
+  } as unknown as ModelGroupsTarget : null;
+  try {
+    h.providers = [openai];
+    h.routeDevices = [{ deviceId: ownerId, name: 'Group host' }, { deviceId: pausedId, name: 'Paused source' }];
+    h.remoteCatalogs = new Map([
+      [catalogKey(ownerId), { providers: [{ ...openai, group }] }],
+      [catalogKey(offlineId), { providers: [openai], retained: true }],
+      [catalogKey(pausedId), { providers: [openai] }],
+    ]);
+    setCurrentAuthDeviceId(selfId);
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { invoke },
+    } });
+    const { result } = renderHook(() => useSourceOptions([], sources), {
+      wrapper: ({ children }) => <ModelGroupsTargetContext.Provider value={target}>{children}</ModelGroupsTargetContext.Provider>,
+    });
+    const option = () => result.current.options.find(item => item.agentDeviceId === ownerId);
+    if (controlled) {
+      expect(option()?.remoteGroup).toBeUndefined();
+      expect(option()?.remoteGroupAccounts).toBeUndefined();
+      expect(command).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(option()?.remoteGroupAccounts?.map(account => account.accountKey)).toEqual(['remote', 'local']));
+      expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'read', providerId: 'openai' });
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(ownerId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: 'openai' }], { background: true });
+    }
+  } finally {
+    cleanup();
+    Object.assign(window, { electronAPI: previous });
+    h.providers = providers;
+    h.routeDevices = [];
+    h.remoteCatalogs = new Map();
+    setCurrentAuthDeviceId(null);
+    resetSharedQuotaReadsForTest();
+  }
+});
 
 it('reads the routes again when plugin engines or account pools change, coalesces in-flight refreshes, and stops once unmounted', async () => {
   let resolveSlowGet!: (value: ModelGroupsConfig) => void;
@@ -920,6 +998,37 @@ it.each([true, false])('shows the pool credits note only while an account has cr
   expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
 });
 
+it.each([
+  { used: 34, balance: '29000', left: 66, tone: '--text-secondary' },
+  { used: 69, balance: null, left: 31, tone: '--text-secondary' },
+  { used: 70, balance: null, left: 30, tone: '--quota-bar-warn' },
+  { used: 90, balance: '0', left: 10, tone: '--quota-bar-crit' },
+])('colors the subscription percentage by quota at $left%', ({ used, balance, left, tone }) => {
+  const source = { providerId: 'openai' };
+  const options: SourceOption[] = [{
+    ...source, key: modelGroupSourceKey(source), label: 'OpenAI', usable: true,
+    pool: { providerId: 'openai', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: {
+          buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
+            primary: { usedPercent: used, resetsAt: null, windowMinutes: 300 },
+            secondary: { usedPercent: 20, resetsAt: null, windowMinutes: 10_080 } } },
+          credits: balance === null ? null : { hasCredits: true, unlimited: false, balance },
+        } } },
+    ] },
+  }];
+  const { container } = render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:openai', name: 'OpenAI', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  const percent = container.querySelector('[data-source-quota-percent]');
+  expect(percent?.textContent).toBe(`${left}%`);
+  expect(percent?.className).toContain(tone);
+  const credits = container.querySelector('[data-source-credits-balance]');
+  if (left === 66) expect(credits?.className).toContain('--text-secondary');
+  else expect(credits).toBeNull();
+  expect(!!screen.queryByRole('checkbox')).toBe(left === 66);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };
@@ -961,6 +1070,8 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
   expect(screen.getByText(shown)).toBeTruthy();
+  expect(member().querySelector('[data-source-quota-percent]')).toBeNull();
+  expect(member().textContent?.trimEnd().endsWith('·')).toBe(false);
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
   expect(member().className).not.toContain('opacity-60');

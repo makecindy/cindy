@@ -2,11 +2,17 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
+import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
+import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { extractIpcError } from '@/utils/ipcError';
+import type { EditWorkerForm } from './workerIdentityEdit';
 import type { CreateWorkerPopoverProps } from './CreateWorkerPopover';
-import { revalidateWorkersProjection, type WorkerCreationRefreshResult, type WorkerInfo } from './hooks/workerProjectionStore';
+import { getWorkerProjectionSnapshot, revalidateWorkersProjection, subscribeWorkerProjection, type WorkerCreationRefreshResult, type WorkerInfo } from './hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from './OrcaTeamEnableDialog';
 import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
 import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember } from './orcaTeamEnableRun';
@@ -16,6 +22,9 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft, WorkerTeamLimits } from './workerTeamDraft';
 import { archiveOrcaWorker, confirmWorkerArchive, type WorkerArchiveConfirm } from './workerArchive';
 import { snapshotWorkerTeamAppend } from './workerTeamAppend';
+import { isOrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
+import { resolveWorkerRuntimeTarget, sameWorkerRuntimeTarget, readWorkerRuntimeSession, WorkerRuntimeUnavailable } from './existingWorkerRuntime';
+import type { WorkerRuntimeAccess } from './useExistingWorkerRuntime';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 type OpenMode = 'default' | 'single' | 'team';
@@ -38,6 +47,11 @@ export function getLeadWorkerCreationDialog(leadSessionId: string, deviceId: str
   return entry && entry.deviceId === deviceId && isDataOwnerGenerationCurrent(entry.owner) ? entry.open : undefined;
 }
 
+function rosterWorkerTaskKey(worker: WorkerInfo): string {
+  return JSON.stringify([worker.executionDevice?.remoteSessionId ?? worker.sessionId, worker.executionDevice?.deviceId,
+    !!worker.executionDevice, worker.executionDeviceUnresolved, worker.bot?.id]);
+}
+
 export function useOrcaWorkerCreationDialog({
   leadSessionId, leadTitle, deviceId, sshRemote, viewVisible, open, setOpen, refreshCreationState,
 }: {
@@ -52,14 +66,15 @@ export function useOrcaWorkerCreationDialog({
 }) {
   const { t } = useTranslation();
   const viewId = useId();
-  const { run, viewing, blockingRun } = useOrcaTeamEnableRun(leadSessionId, viewId);
+  const localDeviceId = useOptionalAuthDeviceId();
+  const { run, viewing, blockingRun } = useOrcaTeamEnableRun(deviceId === undefined ? undefined : leadSessionId, viewId, deviceId);
   const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
   const singleCardAllowed = appendAllowed && !isSidebarWindow();
   const [entry, setEntry] = useState<{
     leadSessionId: string;
     deviceId: typeof deviceId;
     owner: DataOwnerGeneration;
-    revision: number;
+    openGeneration: number;
     mode: OpenMode;
     appendTeam: WorkerTeamAppend | null;
     workers: readonly WorkerInfo[];
@@ -67,25 +82,32 @@ export function useOrcaWorkerCreationDialog({
   } | null>(null);
   const currentEntry = entry?.leadSessionId === leadSessionId && entry.deviceId === deviceId
     && isDataOwnerGenerationCurrent(entry.owner) ? entry : null;
+  const entryRef = useRef(currentEntry);
+  entryRef.current = currentEntry;
   const creationOpen = open && currentEntry !== null;
   const route = useRef({ leadSessionId, deviceId, viewVisible, viewing, open: creationOpen });
   route.current = { leadSessionId, deviceId, viewVisible, viewing, open: creationOpen };
-  const revision = useRef(0);
+  const openGeneration = useRef(0);
   const archivePending = useRef(false);
+  const identityPending = useRef(false);
+  const settingsPending = useRef(false);
+  const editCapabilities = useAgentCapabilities(creationOpen && deviceId ? 'codex' : null, deviceId ?? undefined);
+  const canEditWorker = deviceId !== undefined &&
+    (!deviceId || editCapabilities.capabilities?.supportsOrcaWorkerUpdate === true);
   const [archiving, setArchiving] = useState(false);
-  useLayoutEffect(() => () => { revision.current++; }, [leadSessionId, deviceId, viewVisible]);
+  useLayoutEffect(() => () => { openGeneration.current++; }, [leadSessionId, deviceId, viewVisible]);
   const appendTeam = appendAllowed && !blockingRun ? currentEntry?.appendTeam ?? undefined : undefined;
   const openCreate = useCallback<OpenCreate>(async (mode = 'default', isActive = () => true) => {
     if (route.current.open || archivePending.current) return;
-    const request = ++revision.current;
+    const request = ++openGeneration.current;
     const owner = getDataOwnerGeneration();
-    const isCurrent = () => request === revision.current && route.current.viewVisible && isActive()
+    const isCurrent = () => request === openGeneration.current && route.current.viewVisible && isActive()
       && isDataOwnerGenerationCurrent(owner) && route.current.leadSessionId === leadSessionId
       && route.current.deviceId === deviceId;
     const showRunningBatch = () => {
       if (!appendAllowed) return false;
       const blocking = orcaTeamEnableRuns.getSnapshot().runs.find(item =>
-        isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item));
+        isTeamEnableRunForSession(item, leadSessionId, deviceId) && isTeamEnableRunBlocking(item));
       if (!blocking) return false;
       setOpen(false);
       setEntry(null);
@@ -116,7 +138,7 @@ export function useOrcaWorkerCreationDialog({
       softLimit: result.softLimit,
     };
     setEntry({
-      leadSessionId, deviceId, owner, revision: request, mode, appendTeam: team, workers: roster?.workers ?? [], limits,
+      leadSessionId, deviceId, owner, openGeneration: request, mode, appendTeam: team, workers: roster?.workers ?? [], limits,
     });
     setOpen(true);
   }, [appendAllowed, deviceId, leadSessionId, refreshCreationState, setOpen, t, viewId]);
@@ -144,21 +166,95 @@ export function useOrcaWorkerCreationDialog({
   });
   const activeAppendTeam = viewing ? run?.appendTeam : appendTeam;
   const close = () => {
-    revision.current++;
+    entryRef.current = null;
+    openGeneration.current++;
     setOpen(false);
     setEntry(null);
   };
-  const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
-    if (!appendTeam || !currentEntry || viewing || archivePending.current) return;
-    const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
-    const target = existingWorkers.find(worker => worker.workerId === workerId);
-    const isCurrent = () => route.current.viewVisible && route.current.open && !route.current.viewing
+  const currentAppendEntry = () => {
+    const latest = entryRef.current;
+    return appendTeam && currentEntry && latest?.appendTeam?.id === appendTeam.id
+      && route.current.viewVisible && route.current.open && !route.current.viewing
       && route.current.leadSessionId === leadSessionId && route.current.deviceId === deviceId
-      && revision.current === currentEntry.revision && isDataOwnerGenerationCurrent(currentEntry.owner)
-      && (getSessionDeviceId(leadSessionId) ?? null) === deviceId
+      && latest.openGeneration === currentEntry.openGeneration && openGeneration.current === latest.openGeneration
+      && isDataOwnerGenerationCurrent(latest.owner) && (getSessionDeviceId(leadSessionId) ?? null) === deviceId
       && isOrcaTeamModeEnabled()
       && !orcaTeamEnableRuns.getSnapshot().runs.some(item =>
-        isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item));
+        isTeamEnableRunForSession(item, leadSessionId, deviceId) && isTeamEnableRunBlocking(item))
+      ? latest : null;
+  };
+  const isCurrentAppend = () => currentAppendEntry() !== null;
+  const updateRoster = (workers: readonly WorkerInfo[], limits: WorkerTeamLimits | null) => {
+    const latest = currentAppendEntry();
+    if (!latest?.appendTeam) return;
+    const next = {
+      ...latest, workers, limits,
+      appendTeam: snapshotWorkerTeamAppend(latest.appendTeam.id, workers, deviceId ?? null, t),
+    };
+    entryRef.current = next;
+    setEntry(next);
+  };
+  useEffect(() => {
+    if (!appendTeam || !creationOpen || viewing) return;
+    return subscribeWorkerProjection(leadSessionId, () => {
+      const snapshot = getWorkerProjectionSnapshot(leadSessionId);
+      const latest = currentAppendEntry();
+      if (snapshot.workerStatus !== 'applied' || (snapshot.leadDeviceId ?? null) !== deviceId
+        || !latest?.appendTeam || archivePending.current
+        || (snapshot.workers.length && rosterTeamId(leadSessionId, snapshot.workers) !== appendTeam.id)) return;
+      const active = snapshot.workers.filter(worker => isActiveWorkerStatus(worker.status));
+      const previous = latest.workers.filter(worker => isActiveWorkerStatus(worker.status));
+      if (active.length === previous.length && active.every(worker => previous.some(item =>
+        item.workerId === worker.workerId && rosterWorkerTaskKey(item) === rosterWorkerTaskKey(worker)
+        && (item.executionDevice?.reachable === false) === (worker.executionDevice?.reachable === false)))) return;
+      updateRoster(snapshot.workers, latest.limits && { ...latest.limits, activeCount: active.length });
+    });
+  }, [appendTeam, creationOpen, currentEntry, deviceId, leadSessionId, t, viewing]);
+  const updateExistingMember = async (workerId: string, patch: EditWorkerForm) => {
+    if (!currentEntry || !appendTeam || !canEditWorker || identityPending.current || settingsPending.current || archivePending.current
+      || !isCurrentAppend() || !appendTeam.existingMembers.some(member => member.id === workerId)) return undefined;
+    identityPending.current = true;
+    try {
+      const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
+      const result = await workflows.updateWorker({ leadSessionId, workerId, ...patch });
+      if (!isCurrentAppend()) return undefined;
+      if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true
+        || !('workerId' in result) || result.workerId !== workerId || !('role' in result) || typeof result.role !== 'string'
+        || !('label' in result) || (result.label !== null && typeof result.label !== 'string')) {
+        return t('orca.editWorker.saveFailed');
+      }
+      const { role, label } = result;
+      const fresh = await refreshCreationState().catch(() => null);
+      if (!isCurrentAppend()) return undefined;
+      if (fresh?.status === 'applied' && rosterTeamId(leadSessionId, fresh.workers) !== appendTeam.id) {
+        close();
+        return undefined;
+      }
+      const latest = currentAppendEntry();
+      if (!latest?.appendTeam) return undefined;
+      const workers = fresh?.status === 'applied' ? fresh.workers : latest.workers.map(worker =>
+        worker.workerId === workerId ? { ...worker, role, label } : worker);
+      updateRoster(workers, latest.limits && {
+        ...latest.limits,
+        activeCount: workers.filter(worker => isActiveWorkerStatus(worker.status)).length,
+      });
+      return workers.some(worker => worker.workerId === workerId && isActiveWorkerStatus(worker.status)) ? true : undefined;
+    } catch (error) {
+      if (!isCurrentAppend() || archivePending.current) return undefined;
+      const code = extractIpcError(error)?.code;
+      if (code === 'DUPLICATE_LABEL') return t('orca.editWorker.duplicateLabel', { label: patch.label ?? '' });
+      if (code === 'WORKER_STATE_CHANGED') return t('orca.editWorker.labelLocked');
+      if (deviceId && code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return t('newChat.collaboration.unsupportedRemoteHint');
+      return t('orca.editWorker.saveFailed');
+    } finally {
+      identityPending.current = false;
+    }
+  };
+  const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
+    if (!appendTeam || !currentEntry || viewing || archivePending.current || identityPending.current || settingsPending.current) return;
+    const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
+    const target = existingWorkers.find(worker => worker.workerId === workerId);
+    const isCurrent = isCurrentAppend;
     if (!target || !isCurrent()) return;
     archivePending.current = true;
     setArchiving(true);
@@ -178,29 +274,102 @@ export function useOrcaWorkerCreationDialog({
         return;
       }
       const { hardLimit, softLimit, workers } = result;
-      const activeCount = activeWorkers.length;
-      setEntry({
-        ...currentEntry,
-        revision: ++revision.current,
-        workers,
-        appendTeam: snapshotWorkerTeamAppend(appendTeam.id, workers, deviceId ?? null, t),
-        limits: hardLimit === null || !Number.isSafeInteger(hardLimit) ? null : { activeCount, hardLimit, softLimit },
-      });
+      updateRoster(workers, hardLimit === null || !Number.isSafeInteger(hardLimit)
+        ? null : { activeCount: activeWorkers.length, hardLimit, softLimit });
     } finally {
       archivePending.current = false;
       setArchiving(false);
     }
   };
+  const runtimeKey = appendTeam && currentEntry && deviceId !== undefined && !viewing
+    ? JSON.stringify([viewId, currentEntry.openGeneration, currentEntry.owner.dataOwnerId, currentEntry.owner.generation,
+      leadSessionId, deviceId, localDeviceId, appendTeam.id])
+    : undefined;
+  const runtimeKeyRef = useRef(runtimeKey);
+  runtimeKeyRef.current = runtimeKey;
+  const runtimeAccess: WorkerRuntimeAccess | undefined = runtimeKey && appendTeam && deviceId !== undefined ? {
+    key: runtimeKey,
+    memberKey: workerId => {
+      const worker = currentEntry?.workers.find(item => item.workerId === workerId && isActiveWorkerStatus(item.status));
+      return worker && rosterWorkerTaskKey(worker);
+    },
+    run: async (workerId, active, writing, operation) => {
+      const team = { id: appendTeam.id, leadSessionId, leadDeviceId: deviceId, localDeviceId };
+      const readTarget = () => {
+        const latest = currentAppendEntry();
+        const worker = latest?.workers.find(item => item.workerId === workerId);
+        if (!active() || runtimeKeyRef.current !== runtimeKey || !worker
+          || (getStickySessionDeviceId(leadSessionId) ?? null) !== deviceId) {
+          throw new WorkerRuntimeUnavailable('scope');
+        }
+        return resolveWorkerRuntimeTarget(worker, team);
+      };
+      const target = readTarget();
+      const current = () => {
+        if (!sameWorkerRuntimeTarget(readTarget(), target)) throw new WorkerRuntimeUnavailable('scope');
+      };
+      if (writing && (identityPending.current || settingsPending.current || archivePending.current)) {
+        throw new WorkerRuntimeUnavailable('scope');
+      }
+      const checkRoster = async () => {
+        current();
+        const fresh = await refreshCreationState();
+        current();
+        if (fresh.status !== 'applied') throw new WorkerRuntimeUnavailable('loadFailed');
+        const worker = fresh.workers.find(item => item.workerId === workerId);
+        if (!worker || rosterTeamId(leadSessionId, fresh.workers) !== team.id
+          || !sameWorkerRuntimeTarget(resolveWorkerRuntimeTarget(worker, team), target)) {
+          throw new WorkerRuntimeUnavailable('scope');
+        }
+      };
+      const check = async () => {
+        await checkRoster();
+        const session = await readWorkerRuntimeSession(target, team);
+        current();
+        return session;
+      };
+      if (writing) settingsPending.current = true;
+      try {
+        await checkRoster();
+        return await operation(target, team, current, check);
+      } finally {
+        if (writing) settingsPending.current = false;
+      }
+    },
+    observe: (workerId, read, target) => {
+      const latest = currentAppendEntry();
+      if (runtimeKeyRef.current !== runtimeKey || !latest?.appendTeam) return;
+      const worker = latest.workers.find(item => item.workerId === workerId);
+      if (!worker) return;
+      try {
+        const team = { id: appendTeam.id, leadSessionId, leadDeviceId: deviceId, localDeviceId };
+        if (!sameWorkerRuntimeTarget(resolveWorkerRuntimeTarget(worker, team), target)) return;
+      } catch {
+        return;
+      }
+      const model = read.effective;
+      const existingMembers = latest.appendTeam.existingMembers.map(member => member.id === workerId ? {
+        ...member, agent: model.agentKind, providerId: model.providerId ?? undefined,
+        agentDeviceId: model.agentDeviceId ?? undefined, modelId: model.model, effort: model.effort,
+        modelGroupRouteName: read.binding?.routeName,
+        permissionMode: isOrcaWorkerPermissionMode(read.session.permissionMode) ? read.session.permissionMode : undefined,
+      } : member);
+      const next = { ...latest, appendTeam: { ...latest.appendTeam, existingMembers } };
+      entryRef.current = next;
+      setEntry(next);
+    },
+  } : undefined;
   const limits = currentEntry?.limits;
   const reachedHardLimit = limits && limits.activeCount >= limits.hardLimit;
   const submit = (members: readonly TeamEnableMember[], draft: WorkerTeamDraft, canvas?: WorkerTeamCanvas) => {
     if (!appendTeam || !currentEntry || !route.current.viewVisible || !route.current.open
-      || revision.current !== currentEntry.revision || route.current.leadSessionId !== leadSessionId
+      || openGeneration.current !== currentEntry.openGeneration || route.current.leadSessionId !== leadSessionId
       || route.current.deviceId !== deviceId || (getSessionDeviceId(leadSessionId) ?? null) !== deviceId
-      || archivePending.current || !limits || reachedHardLimit
+      || archivePending.current || identityPending.current || settingsPending.current || !limits || reachedHardLimit
       || !isDataOwnerGenerationCurrent(currentEntry.owner)) return false;
     const single = canvas === undefined;
     const started = orcaTeamEnableRuns.start({
+      translate: t,
       leadSessionId,
       leadDeviceId: deviceId ?? undefined,
       expectedTeamId: appendTeam.id,
@@ -224,6 +393,11 @@ export function useOrcaWorkerCreationDialog({
     onClose: close,
     appendTeam: activeAppendTeam,
     appendTeamLimits: appendTeam ? limits : undefined,
+    appendMemberRuntime: runtimeAccess,
+    appendMemberIdentityReadOnlyReason: canEditWorker ? undefined : editCapabilities.capabilities
+      ? t('orca.teamView.existingEdit.leadUnsupported')
+      : t('orca.teamView.existingEdit.leadReadOnly'),
+    appendMemberEdit: appendTeam && !viewing && canEditWorker ? updateExistingMember : undefined,
     appendMemberArchive: appendTeam && !viewing ? { pending: archiving, request: archiveExistingMember } : undefined,
     teamProgress: progress,
     favoritesContext: activeAppendTeam ? { leadSessionId, leadIsOnCurrentComputer: deviceId === null, capabilities: null } : undefined,
