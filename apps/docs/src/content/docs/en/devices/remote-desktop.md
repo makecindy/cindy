@@ -9,6 +9,8 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -34,8 +36,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-18
-verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
+verified: 2026-12-19
+verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -43,11 +45,16 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 ## Open Remote Desktop from a phone or computer
 
 1. [Connect your phone](/docs/en/devices/mobile/) or sign in to the same account on both computers. On the computer you want to control, enable **Allow same-account devices to control this machine** under **Settings → Remote Connection**. Check that you can open a task on the target computer.
-2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts for Screen Recording and Accessibility in System Settings.
+2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts to allow screen recording and keyboard and mouse control.
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
-On a Mac, **Cindy Remote Desktop** needs its own permissions. Open each missing permission from Cindy and turn on **Cindy Remote Desktop** in System Settings. If it is missing, drag the app from the floating guide or use **Show Cindy Remote Desktop in Finder** and drag it from Finder. For screen access, use the **Screen & System Audio Recording** list, above **System Audio Recording Only**. Cindy checks access automatically. If macOS asks you to reopen the app, follow the prompt.
+On a Mac, **Cindy Remote Desktop** is a separate app with its own permissions. Click **Open System Settings** next to a missing permission. Look for the app name shown in the guide.
+
+- **If the app is listed**, turn on its switch.
+- **If the app is missing**, drag the highlighted app card from the floating guide into the list. Confirm any system prompts and turn on the switch. You can also click **Show Cindy Remote Desktop in Finder** and drag the app from Finder.
+
+For screen access, use **Screen & System Audio Recording**, above **System Audio Recording Only**. If macOS asks you to choose the scope of control, review it before granting access. Remote input requires control of the entire Mac and won’t work with access to selected apps only. Cindy checks access automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
