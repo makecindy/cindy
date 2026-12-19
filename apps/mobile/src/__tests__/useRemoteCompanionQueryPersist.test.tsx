@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   online: true,
   connectionEpoch: 1,
   invoke: vi.fn(),
+  botChanges: new Set<(device: string, channel: string, payload: unknown) => void>(),
 }));
 
 vi.mock('react-native', () => ({
@@ -53,7 +54,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     getPresenceAvailability: () => h.online,
     invoke: h.invoke,
   }),
-  subscribeRemoteBotChanges: () => () => undefined,
+  subscribeRemoteBotChanges: (listener: (device: string, channel: string, payload: unknown) => void) => {
+    h.botChanges.add(listener);
+    return () => { h.botChanges.delete(listener); };
+  },
 }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
@@ -89,6 +93,52 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     act(() => root.unmount());
     await clearHistoryDisk();
     setMobileAuthOwner(null);
+  });
+
+  it('refreshes visible private topics once after a burst of anchors from the same device and parent', async () => {
+    const channel = 'local-db:bots:dm-thread:list';
+    const args = { botId: 'buddy', rootSessionId: 'main-chat' };
+    const row = { rootClientId: 'summary', sessionId: 'topic', replyCount: 0 };
+    h.invoke.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<typeof row[]>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<typeof row[]>('pc-1', channel, [args]);
+      return null;
+    }
+    const pushAnchor = (source: string, sessionId: string) => {
+      for (const listener of h.botChanges) listener(source, 'local-db:messages:created', { sessionId });
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(latest.value).toEqual([]);
+      await act(async () => {
+        pushAnchor('pc-2', 'main-chat');
+        pushAnchor('pc-1', 'different-chat');
+        vi.advanceTimersByTime(300);
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pushAnchor('pc-1', 'main-chat');
+        pushAnchor('pc-1', 'main-chat');
+        vi.advanceTimersByTime(300);
+      });
+      expect(latest.value).toEqual([row]);
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(h.invoke).toHaveBeenLastCalledWith('pc-1', channel, [args]);
+
+      await act(async () => {
+        pushAnchor('pc-1', 'main-chat');
+        root.render(null);
+      });
+      expect(h.botChanges.size).toBe(0);
+      vi.advanceTimersByTime(300);
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('persists companion direct thread queries and restores them offline without flashing an error', async () => {

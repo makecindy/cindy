@@ -4605,3 +4605,143 @@ describe('local-db:messages:nav-index', () => {
     ]);
   });
 });
+
+describe('attachment-only replay receipt', () => {
+  const image = { text: '', images: [{ originalName: 'latest.png', url: 'cindy-media://blobs/latest.png' }], files: [] };
+  const file = { text: '', images: [], files: [{ name: 'latest.pdf', path: 'latest.pdf' }] };
+
+  it.each([
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', toolCount: 1999 },
+    { kind: 'file', content: file, reference: 'file latest.pdf', toolCount: 1999 },
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', toolCount: 2000 },
+    { kind: 'file', content: file, reference: 'file latest.pdf', toolCount: 2000 },
+  ])('preserves the latest $kind input before $toolCount tool rows', async ({ content, reference, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const receipt = currentAutoReviewResourceIntent(content, content.text);
+      expect(receipt).toBe('');
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('latest', 'latest', 2, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt, origin: { kind: 'desktop' } }));
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['latest']);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(toolCount === 2000);
+      expect(handoff).toContain(reference);
+      expect(handoff.match(/\[Attachment references:/g)).toHaveLength(1);
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps the latest attachment reference and preceding user text when only the marker exceeds the byte budget', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'Export the old report as CSV.';
+      const text = 'Keep the new report read-only. ' + 'Retain all labels. '.repeat(30);
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('text', 'text', 2, 'user', text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        add.run('latest', 'latest', 3, 'user', JSON.stringify(image), JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }));
+        for (let index = 0; index < 1998; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['text', 'latest']);
+      const options = { fromLabel: 'Codex', toLabel: 'Codex', sqlTruncated: !page.complete, targetContextWindow: 200_000 };
+      const full = buildHandoffText(page.messages, options);
+      expect(full.match(/\[Tool result; recorded; verify outcome from result\]/g)).toHaveLength(1998);
+      const marker = full.match(/\[Attachment references:[^\n]+\]/)?.[0];
+      expect(marker).toContain('image latest.png · cindy-media://blobs/latest.png');
+      const maxUtf8Bytes = Buffer.byteLength(full) - Buffer.byteLength(marker!) - 1;
+      const handoff = buildHandoffText(page.messages, { ...options, maxUtf8Bytes });
+      expect(handoff).toContain(text.trim());
+      expect(handoff).toContain(marker!);
+      expect(handoff).not.toContain(old);
+      expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 5_000, maxUtf8Bytes: 7_240 },
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 13_650, maxUtf8Bytes: undefined },
+    {
+      kind: 'file', textLength: 13_750, maxUtf8Bytes: undefined,
+      content: { text: '', files: [{ name: 'latest-report-archive-'.repeat(5) + '2026.pdf' }] },
+      reference: 'file ' + 'latest-report-archive-'.repeat(5) + '2026.pdf',
+    },
+  ])('preserves the latest $kind reference with $textLength earlier user characters', async ({ content, reference, textLength, maxUtf8Bytes }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'old CSV';
+      const head = 'Preserve earlier important instruction. ';
+      const tail = 'Retain the original labels.';
+      const text = head + 'a'.repeat(textLength - tail.length) + tail;
+      const mixed = { text, images: [{ originalName: 'mixed.png', url: 'cindy-media://blobs/mixed.png' }] };
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('text', 'text', 2, 'user', JSON.stringify(mixed), JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        add.run('latest', 'latest', 3, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }));
+        for (let index = 0; index < 1998; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'z'.repeat(500), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['text', 'latest']);
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Pi', toLabel: 'Pi', sessionId: 's1', reason: 'message-deletion',
+        sqlTruncated: !page.complete, maxUtf8Bytes, targetContextWindow: maxUtf8Bytes === undefined ? undefined : 200_000,
+      });
+      if (maxUtf8Bytes === undefined) expect(handoff.length).toBeLessThanOrEqual(16_000);
+      else expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+      expect(handoff).toContain(head);
+      expect(handoff).toContain(tail);
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+      expect(handoff).not.toContain('[User]\n[Attachment references omitted]');
+      expect(handoff).toContain('[User]\n[Attachment references: ' + reference);
+      expect(handoff.split(reference)).toHaveLength(2);
+    } finally { sqlite.close(); }
+  });
+
+
+  it('skips empty, invalid, and mismatched attachment-only candidates outside the page', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const text = 'Keep the valid instruction.';
+      const candidates = [
+        { content: '', receipt: '' },
+        { content: JSON.stringify({ text: '', images: [], files: [] }), receipt: '' },
+        { content: JSON.stringify({ text: '', images: [{ url: 'https://example.invalid/pic' }], files: [{ path: 'nameless.pdf' }] }), receipt: '' },
+        { content: JSON.stringify(image), receipt: 'Mismatched text.' },
+        { content: JSON.stringify(file), receipt: ' ' },
+        { content: JSON.stringify({ ...file, text: 'Actual text.' }), receipt: '' },
+      ];
+      sqlite.transaction(() => {
+        add.run('valid', 'valid', 1, 'user', text, JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        for (const [index, candidate] of candidates.entries()) {
+          add.run('candidate-' + index, 'candidate-' + index, 2, 'user', candidate.content, JSON.stringify({ delivery: 'turn', autoReviewUserText: candidate.receipt }));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['valid']);
+      expect(handoff).toContain(text);
+      expect(handoff).not.toContain('Attachment references:');
+    } finally { sqlite.close(); }
+  });
+});

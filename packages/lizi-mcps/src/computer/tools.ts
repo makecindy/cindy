@@ -12,7 +12,7 @@ const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
   .describe(
-    'snapshot_id returned by the get_window_state call this element_index comes from. Recommended whenever element_index is used: if the window has been observed again since, the action is rejected with STALE_SNAPSHOT so you can re-observe instead of acting on the wrong element.',
+    'Top-level snapshot_id returned by the get_window_state call this element_index comes from. Pass it with element_index and window_id: once the session has observed a window, an element_index action without window_id and snapshot_id is rejected with STALE_SNAPSHOT, and an action whose snapshot is no longer the latest observation of the window is rejected so you can re-observe instead of acting on the wrong element.',
   );
 
 const ELEMENT_TOKEN_ARG = z.string().min(1).optional().describe(
@@ -147,6 +147,13 @@ export const WINDOW_READ_SCOPE = {
   max_depth: z.number().int().positive().optional().describe('Maximum AX tree depth (host default 15).'),
 };
 
+const WINDOW_CAPTURE_OPTIONS = {
+  include_screenshot: z.boolean().optional(),
+  include_accessibility_tree: z.boolean().optional().describe(
+    'Set false for screenshot-only window reads on supported drivers. This implies include_screenshot:true and invalidates previous element references. Omit for normal element inspection.',
+  ),
+};
+
 const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'status',
@@ -219,7 +226,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
       capture_mode: z.enum(['som', 'vision', 'ax']).optional(),
-      include_screenshot: z.boolean().optional(),
+      ...WINDOW_CAPTURE_OPTIONS,
       ...WINDOW_READ_SCOPE,
       screenshot_out_file: z.string().optional(),
       session: z.string().optional(),
@@ -316,7 +323,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: "drag",
     description:
-      'Drag within a window after get_window_state/zoom (pid required). For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
+      'Drag within a window after get_window_state/zoom (pid required). For visual loops use observe:{include_accessibility_tree:false} and locate the next target in observation.data.screenshot_file_path. Read again only if that frame is missing, stale, unreadable or inconclusive. For menu-bar rearrangement, explicitly use target:{kind:"desktop",display_id:"primary"}, a fresh get_desktop_state capture_id, its screenshot pixels and delivery_mode:"foreground" after user authorization. Window failures never automatically escalate to desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -481,7 +488,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       observe: z
         .object({
           ...WINDOW_READ_SCOPE,
-          include_screenshot: z.boolean().optional(),
+          ...WINDOW_CAPTURE_OPTIONS,
         })
         .strict()
         .optional()
@@ -580,7 +587,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
                 ),
                 observe: z.object({
                   ...WINDOW_READ_SCOPE,
-                  include_screenshot: z.boolean().optional(),
+                  ...WINDOW_CAPTURE_OPTIONS,
                 }).strict().optional().describe(
                   'Read the same window once after delivery, returning observation with a fresh usable snapshot. Use {} for text; include_screenshot:true for visual evidence. Omitted query/max_elements/max_depth inherit the last explicit read. Mutually exclusive with postcondition. Does not replay actions or prove the goal succeeded.',
                 ),

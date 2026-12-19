@@ -87,6 +87,16 @@ import {
 import { AGENT_NET_SWITCH_CHANNEL, normalizeAgentNetReportedName, PEER_APP_UPDATE_CHANNEL } from '@cindy/device-link';
 import { createAgentNetRemoteSwitch, type AgentNetRemoteSwitch } from './agentNetRemoteSwitch.js';
 import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
+import { projectSelfHostedRelayState } from './selfHostedRelayStateCore.js';
+import { createRelayHostRunner, RELAY_HOST_LOCK_FILE } from './selfHostedRelayHostRunnerCore.js';
+import {
+  createDesktopRelayHandover,
+  RELAY_HANDOVER_FILE,
+  RelayHandoverError,
+  type DesktopRelayHandoverStatus,
+  type RelayHandoverProof,
+} from './selfHostedRelayHandoverCore.js';
+import { createSqliteExclusiveFileLock } from './ownership.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
@@ -176,6 +186,22 @@ let host: RelayServerHandle | null = null;
 let hostKey: string | null = null;
 let hostError: SelfHostedRelayErrorCode | null = null;
 let hostStarting: Promise<void> | null = null;
+let hostRunnerEpoch = 0;
+let hostHandoverOwner: string | null = null;
+const hostRunner = createRelayHostRunner<RelayServerHandle>({
+  lock() {
+    const file = relayDataPath(RELAY_HOST_LOCK_FILE);
+    fs.mkdirSync(relayDataPath(), { recursive: true, mode: 0o700 });
+    return createSqliteExclusiveFileLock(file);
+  },
+  onCloseFailed: (error) => log.warn('relay host close failed', String(error)),
+});
+const relayHandover = createDesktopRelayHandover({
+  file: () => relayDataPath(RELAY_HANDOVER_FILE),
+  lockFile: () => relayDataPath(RELAY_HOST_LOCK_FILE),
+  owner: () => getActiveAppSession().dataOwnerId ?? null,
+  instance: randomUUID(),
+});
 let joinLink: { link: string; expiresAt: number; otherAccounts: boolean } | null = null;
 let pairSecrets: Array<{ relayId: string; secret: string; expiresAt: number; agentNetCode?: string; tenantCode?: string }> = [];
 let pendingRequests: SelfHostedRelayPairRequestView[] = [];
@@ -230,76 +256,41 @@ function localBaseUrl(port: number): string {
 }
 
 export function getState(): SelfHostedRelayState {
-  const config = readRelayConfig();
+  const now = Date.now();
+  if (joinLink && joinLink.expiresAt < now) joinLink = null;
   const relay = activeSelfHostedRelay();
-  const origin = activeRelayOrigin();
-  const issue = relay ? getDeviceLinkConnectionIssue() : null;
-  if (joinLink && joinLink.expiresAt < Date.now()) joinLink = null;
-  const bundled = bundledRelayVersion();
-  const shared = relay ? config.active?.shared : undefined;
-  const settings = readDeviceLinkSettings();
-  const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
-  const reenrollmentApproval = !relay && settings.agentNetEnabled === true && agentNetReenrollmentApprovalRequired();
-  const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
-  const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
-  const unreadableSharingVault = agentNetSharingVaultUnreadable();
-  const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
-    && (unreadableIdentity || unreadableSharingVault)
-    ? { identity: unreadableIdentity, sharingVault: unreadableSharingVault }
-    : null;
-  return {
-    agentNetEnabled: settings.agentNetEnabled === true,
-    agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
-    agentNetChangedBy: settings.agentNetChangedBy ?? null,
-    agentNetRemoved: !relay && settings.agentNetRemoved === true && settings.agentNetEnabled !== true,
-    ...(identityRefused || reenrollmentApproval
-      ? {
-          agentNetIdentityRefused: true,
-          agentNetIdentityRefusedReason: reenrollmentApproval || refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
-            ? 'reenrollment-approval' as const
-            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
-              ? 'identity-unreadable' as const
-              : 'refused' as const,
-        }
-      : {}),
-    ...(localCredentialsUnreadable ? { agentNetLocalCredentialsUnreadable: localCredentialsUnreadable } : {}),
-    available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
-    mode: relay ? 'self-hosted' : 'official',
-    relay: relay && origin
-      ? { name: relay.name, baseUrl: relay.baseUrl, role: relay.role, origin, relayId: relay.relayId, ...(shared ? { shared } : {}) }
-      : null,
-    accountRelays: accountRelayViews(),
-    ...(relay ? { connection: isAgentNetActive() ? 'agent-net' as const : 'device-link' as const } : {}),
-    ...(tenants ? { tenants } : {}),
-    issue: issue?.kind === 'device-removed' ? 'removed' : issue?.kind === 'auth-failed' ? 'unauthorized' : null,
-    host: {
-      enabled: config.host.enabled,
-      running: host !== null,
-      error: hostError,
-      port: config.host.port,
-      listenAll: config.host.listenAll,
-      externalUrl: config.host.externalUrl,
-      suggestedUrls: suggestedUrls(config),
+  const authenticated = authManager.getAuthState().isAuthenticated;
+  const config = readRelayConfig();
+  return projectSelfHostedRelayState({
+    config,
+    relay,
+    origin: activeRelayOrigin(),
+    connectionIssue: relay ? getDeviceLinkConnectionIssue() : null,
+    settings: readDeviceLinkSettings(),
+    agentNet: {
+      identityRefused: agentNetIdentityRefused,
+      reenrollmentApprovalRequired: agentNetReenrollmentApprovalRequired,
+      refusalReason: agentNetIdentityRefusalReason,
+      identityUnreadable: agentNetIdentityUnreadable,
+      sharingVaultUnreadable: agentNetSharingVaultUnreadable,
+      active: isAgentNetActive,
     },
-    deployments: config.deployments.map((deployment) => ({
-      relayId: deployment.relayId,
-      sshHostId: deployment.sshHostId,
-      address: deployment.address,
-      baseUrl: deployment.baseUrl,
-      name: deployment.name,
-      relayVersion: deployment.complete ? deployment.relayVersion : '',
-      deployedAt: deployment.deployedAt,
-      active: relay?.relayId === deployment.relayId,
-      upgradeAvailable: Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
-    })),
-    deployJob,
-    bundledRelayVersion: bundled,
-    joinLink: joinLink
-      ? { link: joinLink.link, expiresAt: new Date(joinLink.expiresAt).toISOString(), otherAccounts: joinLink.otherAccounts }
-      : null,
-    pendingRequests,
-    join,
-  };
+    authenticated,
+    secureStorage: secureStorageAvailable(),
+    bundledRelayVersion: bundledRelayVersion(),
+    suggestedUrls: suggestedUrls(config),
+    runtime: {
+      hostRunning: host !== null,
+      hostError,
+      joinLink,
+      pendingRequests,
+      tenants,
+      join,
+      deployJob,
+      accountRelays: accountRelayViews(),
+    },
+    now,
+  });
 }
 
 function generateOwnerSecrets(): RelaySecrets {
@@ -348,10 +339,10 @@ function stopPairing(): void {
 
 async function stopHost(retire: boolean): Promise<void> {
   if (activeRelayOrigin() === 'host') stopPairing();
-  const current = host;
   host = null;
   hostKey = null;
-  if (current) await current.close({ retire }).catch((error) => log.warn('relay host close failed', String(error)));
+  const stopped = await hostRunner.stop({ retire });
+  if (stopped === 'unconfirmed') log.warn('relay host stop is unconfirmed; keeping its data locked');
 }
 
 function removeRelayIdentity(relayId: string): void {
@@ -383,8 +374,15 @@ async function prepareHostData(dataDir: string, config: RelayConfig): Promise<st
   return relayId;
 }
 
+function runnerStillOwns(generation: number, server: RelayServerHandle): boolean {
+  const current = hostRunner.state();
+  return current.status === 'running' && current.generation === generation && hostRunner.server() === server &&
+    hostRunner.holdsLock();
+}
+
 async function startHost(config: RelayConfig): Promise<void> {
   const assertOwner = captureOwner();
+  const runnerEpoch = hostRunnerEpoch;
   const useAgentNet = readDeviceLinkSettings().agentNetEnabled === true || !!(config.host.relayId && readRelaySecrets(config.host.relayId)?.agentNet);
   const key = `${config.host.port}:${config.host.listenAll}:${config.host.externalUrl ?? ''}:${useAgentNet}`;
   if (host && hostKey === key) return;
@@ -393,55 +391,116 @@ async function startHost(config: RelayConfig): Promise<void> {
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
-    await prepareHostData(dataDir, config);
-    assertOwner();
-    const legacy = await startRelayServer({
-      dataDir,
-      host: useAgentNet ? '127.0.0.1' : config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
-      port: useAgentNet ? 0 : config.host.port,
-      publicUrl: config.host.externalUrl ?? undefined,
-      trustProxyHeaders: !config.host.listenAll,
-      logger: {
-        info: (message, fields) => log.info(message, fields ?? {}),
-        warn: (message, fields) => log.warn(message, fields ?? {}),
-        error: (message, fields) => log.error(message, fields ?? {}),
-      },
-    });
-    let started = legacy;
-    if (useAgentNet) {
-      let agentNet: Awaited<ReturnType<typeof startAgentNetRelay>> | null = null;
-      try {
+    const result = await hostRunner.start(key, async (check, _signal, adopt) => {
+      relayHandover.admitStart();
+      await prepareHostData(dataDir, config);
+      assertOwner();
+      check();
+      const legacy = adopt(await startRelayServer({
+        dataDir,
+        host: useAgentNet ? '127.0.0.1' : config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
+        port: useAgentNet ? 0 : config.host.port,
+        publicUrl: config.host.externalUrl ?? undefined,
+        trustProxyHeaders: !config.host.listenAll,
+        logger: {
+          info: (message, fields) => log.info(message, fields ?? {}),
+          warn: (message, fields) => log.warn(message, fields ?? {}),
+          error: (message, fields) => log.error(message, fields ?? {}),
+        },
+      }));
+      let started: RelayServerHandle = legacy;
+      if (useAgentNet) {
         const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, normalizeAgentNetReportedName(deviceName(), 'Cindy'));
-        agentNet = await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
+        const agentNet = adopt(await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
           notify: await createNotificationBridge(readHostNotificationBridgeConfig(), { fetch: outboundFetch }),
           host: '127.0.0.1', port: 0, udpHost: config.host.listenAll ? '0.0.0.0' : '127.0.0.1', udpPort: config.host.port,
-          sharing: createAgentNetSharingAuth(await sharingAuthConfig()) });
-        const gateway = await startRelayGateway({ host: config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
-          port: config.host.port, legacyUrl: legacy.localUrl, agentNetUrl: agentNet.url });
-        const ownedAgentNet = agentNet;
+          sharing: createAgentNetSharingAuth(await sharingAuthConfig()) }));
+        const gateway = adopt(await startRelayGateway({ host: config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
+          port: config.host.port, legacyUrl: legacy.localUrl, agentNetUrl: agentNet.url }));
         started = { relayId: legacy.relayId, localUrl: localBaseUrl(gateway.port), port: gateway.port,
           updateTls: (tls) => legacy.updateTls(tls),
-          async close(options) { await gateway.close(); await Promise.all([legacy.close(options), ownedAgentNet.close()]); },
+          async close(options) {
+            const gatewayClosed = await Promise.allSettled([gateway.close()]);
+            const rest = await Promise.allSettled([legacy.close(options), agentNet.close()]);
+            const failed = [...gatewayClosed, ...rest].find((outcome) => outcome.status === 'rejected');
+            if (failed) throw failed.reason;
+          },
         };
-      } catch (error) { await agentNet?.close(); await legacy.close(); throw error; }
-    }
-    try {
+      }
       assertOwner();
-    } catch (error) {
-      await started.close({ retire: false });
-      throw error;
+      check();
+      return started;
+    });
+    if (result.status === 'failed' && result.error instanceof RelayHandoverError) {
+      assertOwner();
+      return;
     }
-    host = started;
+    if (result.status === 'failed') throw result.error;
+    assertOwner();
+    if (result.status === 'superseded' || result.status === 'held') return;
+    if (result.status !== 'running') {
+      throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
+    }
+    if (runnerEpoch !== hostRunnerEpoch || !runnerStillOwns(result.generation, result.server)) return;
+    host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
   } catch (error) {
     assertOwner();
     if (error instanceof RelayOperationExpired) throw error;
+    const successor = hostRunner.state();
+    if (host && successor.status === 'running' && runnerStillOwns(successor.generation, host)) return;
     host = null;
     hostKey = null;
     hostError = (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE' ? 'PORT_IN_USE' : 'START_FAILED';
     log.warn('relay host failed to start', { reason: hostError });
   }
+}
+
+export type SelfHostedRelayHandOverResult =
+  | RelayHandoverProof
+  | { status: 'unconfirmed'; handoverId: string }
+  | { status: 'refused' }
+  | { status: 'busy' };
+
+export async function handOverSelfHostedRelayHost(window: { owner: string }): Promise<SelfHostedRelayHandOverResult> {
+  const assertOwner = captureOwner();
+  const ownerId = getActiveAppSession().dataOwnerId ?? null;
+  if (!ownerId || window.owner !== ownerId || isAppSessionBoundaryPending()) return { status: 'refused' };
+  hostRunnerEpoch += 1;
+  hostHandoverOwner = ownerId;
+  hostStarting = null;
+  if (activeRelayOrigin() === 'host') stopPairing();
+  host = null;
+  hostKey = null;
+  const handover = relayHandover.begin();
+  const result = await hostRunner.handOver(handover.steps);
+  assertOwner();
+  emitChanged();
+  const proof = handover.proof();
+  if (result.status === 'released' && proof) return proof;
+  if (result.status === 'unconfirmed' || handover.written()) {
+    log.warn('relay host handover is unconfirmed; keeping the relay stopped');
+    return { status: 'unconfirmed', handoverId: handover.handoverId };
+  }
+  hostHandoverOwner = null;
+  hostRunner.resume();
+  void ensureHost();
+  return result.status === 'busy' ? { status: 'busy' } : { status: 'refused' };
+}
+
+export function selfHostedRelayHandoverStatus(): DesktopRelayHandoverStatus {
+  return relayHandover.status();
+}
+
+export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
+  const resumed = relayHandover.resume(handoverId);
+  if (resumed !== 'resumed') return resumed;
+  hostRunnerEpoch += 1;
+  hostHandoverOwner = null;
+  hostRunner.resume();
+  await ensureHost();
+  return resumed;
 }
 
 function ensureHost(): Promise<void> {
@@ -2050,10 +2109,11 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
         remote: () => !!getDeviceLinkInvokeContext(),
         capture() {
           assertTrustedAppRendererEvent(event);
-          const frame = event.senderFrame, scope = activeOwnerScopeKey(), epoch = ownerEpoch;
+          const frame = event.senderFrame, scope = activeOwnerScopeKey(), epoch = ownerEpoch, runnerEpoch = hostRunnerEpoch;
           return () => {
             assertTrustedAppRendererEvent(event);
             if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
+            if (runnerEpoch !== hostRunnerEpoch) throwIpcError('PRECONDITION_FAILED', 'The local relay was handed over');
             if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new RelayOperationExpired();
           };
         },
@@ -2105,6 +2165,10 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     }
     lastKey = key;
     ownerEpoch += 1;
+    if (hostHandoverOwner !== null && hostHandoverOwner !== (getActiveAppSession().dataOwnerId ?? null)) {
+      hostHandoverOwner = null;
+      hostRunner.resume();
+    }
     cancelJoin();
     join = { status: 'idle' };
     stopPairing();

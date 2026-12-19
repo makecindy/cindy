@@ -53,7 +53,7 @@ const item = {
     usageCountLast7Days: optional(text) })),
   downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
   sortValue: optional(oneOf(count, text)), pluginId: text, ghostId: text, namespace: optional(nullable),
-  name: text, description: nullable, author: nullable, marketCategory: optional(text),
+  name: text, description: nullable, whenToUse: optional(nullable), author: nullable, marketCategory: optional(text),
   publisherKind: optional({ ...choice('official', 'personal'), nullable: true }), installedAuthor: optional(nullable),
   scope: choice('public', 'organization', 'personal'), organizationId: nullable, defaultInstall: flag,
   organizationAdopted: yes, releaseId: text, version: text, sizeBytes: optional(count), publishedAt: text,
