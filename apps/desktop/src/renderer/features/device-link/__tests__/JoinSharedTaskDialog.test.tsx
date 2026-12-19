@@ -172,6 +172,58 @@ function fill(submit = true) {
   fireEvent.change(screen.getByLabelText('sharedTask.invitation'), { target: { value: 'A'.repeat(43) } });
   if (submit) click('join');
 }
+it('shows the saved switch read-only in standby and refreshes both lists and the setting on takeover', async () => {
+  let standby = true;
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  const off = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return off; };
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: standby };
+    if (standby) throw new Error('[DEVICE_LINK_STANDBY] writer unavailable');
+    return [];
+  });
+  const page = render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  const toggle = () => screen.getByRole('switch', { name: 'sharedTask.guestDelegation' });
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  expect(screen.queryByText('sharedTask.ownedEmptyTitle')).toBeNull();
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  expect(toggle().hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'sharedTask.join' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(toggle());
+  expect(state.account).not.toHaveBeenCalledWith({ action: 'settings', guestDelegation: false });
+  tab('joined');
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+  tab('owned');
+  await screen.findByText('settings.devices.standbyHint');
+  standby = false;
+  state.account.mockClear();
+  await act(async () => change({ standby }));
+  await screen.findByText('sharedTask.ownedEmptyTitle');
+  expect(state.account).toHaveBeenCalledWith({ action: 'list' });
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  expect(toggle().hasAttribute('disabled')).toBe(false);
+  expect(screen.getByRole('button', { name: 'sharedTask.join' }).hasAttribute('disabled')).toBe(false);
+  page.unmount();
+  expect(off).toHaveBeenCalled();
+});
+
+it('discards late owner lists after entering standby in shared task settings', async () => {
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  let finish!: (value: typeof owned) => void;
+  const response = new Promise<typeof owned>(resolve => { finish = resolve; });
+  state.account.mockImplementation(async ({ action }) => action === 'settings' ? { guestDelegation: false } : response);
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await waitFor(() => expect(state.account).toHaveBeenCalledWith({ action: 'owned' }));
+  await act(async () => change({ standby: true }));
+  await act(async () => finish(owned));
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+  expect(screen.queryByText(owned[0].title)).toBeNull();
+  expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true);
+});
+
 it('embeds two management tabs in settings and keeps manual join available on an empty list', async () => {
   ownedItems = []; joinedItems = [];
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
@@ -587,4 +639,39 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
   });
   expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(2);
   expect(screen.getByText(owned[1].title)).toBeTruthy();
+});
+
+it('keeps the takeover lists when the older standby list promises reject after the newer lists load', async () => {
+  const oldOwned = Promise.withResolvers<unknown>();
+  const oldJoined = Promise.withResolvers<unknown>();
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  let phase: 'old' | 'new' = 'old';
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: false };
+    if (phase === 'old') return action === 'owned' ? oldOwned.promise : oldJoined.promise;
+    return action === 'owned' ? ownedItems : joinedItems;
+  });
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await waitFor(() => {
+    expect(state.account).toHaveBeenCalledWith({ action: 'owned' });
+    expect(state.account).toHaveBeenCalledWith({ action: 'list' });
+  });
+  await act(async () => change({ standby: true }));
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+
+  ownedItems = [{ ...owned[0], title: 'Fresh Own Task' }];
+  joinedItems = [{ ...joinedTask, title: 'Fresh Joined Task' }];
+  phase = 'new';
+  await act(async () => change({ standby: false }));
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  await act(async () => {
+    oldOwned.reject(new Error('offline'));
+    oldJoined.reject(new Error('offline'));
+  });
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  tab('joined');
+  await screen.findByRole('button', { name: 'Fresh Joined Task' });
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
 });

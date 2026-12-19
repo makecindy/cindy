@@ -2450,7 +2450,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     link: routedClient, teardown: () => teardownActiveLink(true), retireDirect: retireDesktopDirectRuntime,
     stopped: () => linkTornDown && !daemonEdgeState?.connected,
   });
-  bindSharedTaskCommands(sharedWiring.run);
+  bindSharedTaskCommands(sharedWiring.run, () => sharedWiring?.allowed() === true && isDeviceLinkStandby());
   if (sharedWiring.allowed()) {
     observedAuthRealm = authManager.getActiveAuthRealm();
     syncWithAuthState(authManager.getAuthState().isAuthenticated);
