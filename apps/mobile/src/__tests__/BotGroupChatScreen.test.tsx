@@ -5890,6 +5890,62 @@ it('paginates server-indexed threads in BotGroupThreadListSheet with Load more a
   expect(listThreads).toHaveBeenLastCalledWith({ scope: 'mine', before: '120', limit: 20 }, expect.anything());
 });
 
+it.each([
+  ['android', 1024, 720, null, false],
+  ['android', 1024, 720, '150', false],
+  ['android', 1024, 720, '120', false],
+  ['android', 1024, 720, '120', true],
+  ['android', 390, 390, '120', false],
+  ['ios', 1024, 720, '120', false],
+] as const)('keeps only the current thread page retry on %s after resuming at %i → %i dp with cursor %s (tail reset: %s)', async (os, width, resumedWidth, cursor, reset) => {
+  vi.useFakeTimers();
+  const original = h.window;
+  onTestFinished(() => { h.window = original; h.appState = 'active'; });
+  h.platform.OS = os;
+  h.window = { ...original, width, height: width === 390 ? 844 : 768 };
+  const row = (replyCount: number) => ({
+    rootId: 'current', rootAuthorName: 'Alice', rootAuthorBotId: 'alice', rootText: 'Topic', rootCreatedAt: Date.now() - 60_000,
+    replyCount, following: true, participated: true, unread: { count: 0, mentioned: false },
+    lastReplySeq: String(200 + replyCount), lastReply: { authorName: 'Bob', text: 'Reply', createdAt: Date.now() },
+  });
+  const room = (count: number) => group({
+    serverBacked: true, supportsGroupThreadIndex: true, threads: [row(count)],
+    threadMutationSignature: reset ? `1:${count}` : undefined,
+  });
+  const list = vi.fn()
+    .mockResolvedValueOnce({ threads: [row(1)], hasMore: true, nextBefore: '120' })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ threads: [row(2)], hasMore: !!cursor, nextBefore: cursor })
+    .mockResolvedValueOnce({ threads: [{ ...row(1), rootId: 'older' }], hasMore: false, nextBefore: null });
+  h.chat.server = true;
+  h.chat.listThreads = list;
+  await render(room(1), 'ready', undefined, '');
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.loadMore');
+  expect(byId('botGroup.threadIndex.loadMoreRetry')).not.toBeNull();
+
+  const appState = (state: 'active' | 'background') => act(async () => {
+    h.appState = state;
+    h.appStateListeners.forEach(listener => listener(state));
+  });
+  await appState('background');
+  h.window = { ...original, width: resumedWidth, height: resumedWidth === 390 ? 844 : 540 };
+  await render(room(2), 'ready', undefined, '');
+  expect(list).toHaveBeenCalledTimes(2);
+  await appState('active');
+  expect(list).toHaveBeenCalledTimes(3);
+  const retry = !reset && cursor === '120';
+  expect(!!byId('botGroup.threadIndex.loadMoreRetry')).toBe(retry);
+  expect(!!byId('botGroup.threadIndex.loadMore')).toBe(cursor !== null && !retry);
+  if (cursor) {
+    await click(retry ? 'botGroup.threadIndex.loadMoreRetry' : 'botGroup.threadIndex.loadMore');
+    expect(list).toHaveBeenLastCalledWith({ scope: 'mine', before: cursor, limit: 20 }, expect.anything());
+    expect(byId('botGroup.threadIndex.row.older')).not.toBeNull();
+  }
+  await click('botGroup.threadIndex.row.current');
+  expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 'current' }) }));
+});
+
 it('refreshes server-indexed thread PR refs on mobile when a live reply is edited in place', async () => {
   const now = Date.now();
   const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
