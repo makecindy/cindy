@@ -46,6 +46,14 @@ vi.mock('expo-modules-core', () => ({
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+vi.mock("@/session/NativePreviewModal", async original => {
+  const native = await original<typeof import("@/session/NativePreviewModal")>();
+  return { ...native, NativePreviewModal: (props: Parameters<typeof native.NativePreviewModal>[0]) =>
+    viewportHarness.observeDiffPreview
+      ? (props.visible === false ? null : props.children)
+      : createElement(native.NativePreviewModal, props) };
+});
+
 vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
@@ -68,12 +76,17 @@ const viewportHarness = vi.hoisted(() => ({
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
   onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
+  observeDiffPreview: false,
+  diffLineRenders: 0,
 }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
   const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
+    if (viewportHarness.observeDiffPreview && (testID === 'message.diffCompareOldLine' || testID === 'message.diffCompareNewLine')) {
+      viewportHarness.diffLineRenders++;
+    }
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
@@ -92,6 +105,8 @@ vi.mock("react-native", async () => {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
         } : {}),
+        ...(testID === 'message.diffCompareOldPane' || testID === 'message.diffCompareNewPane'
+          ? { 'data-diff-pane-width': layoutStyle.width } : {}),
         ...(selectable !== undefined ? { "data-selectable": String(selectable) } : {}),
         "aria-label": accessibilityLabel,
         ...(accessibilityHint ? { "data-hint": accessibilityHint } : {}),
@@ -175,7 +190,7 @@ vi.mock("react-native", async () => {
         return { remove: () => viewportHarness.windowListeners.delete(listener) };
       },
     },
-    useWindowDimensions: () => ({
+    useWindowDimensions: () => viewportHarness.observeDiffPreview ? viewportHarness.window : ({
       width: 402,
       height: 874,
       scale: 3,
@@ -410,7 +425,8 @@ import { i18n } from "@/i18n";
 import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
 import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
-import { buildMediaPayload } from "@/session/messagePayload";
+import { buildDiffPayload, buildMediaPayload } from "@/session/messagePayload";
+import { buildPayloadBodyLayout } from "@/session/payloadBodyLayout";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
@@ -2167,6 +2183,67 @@ it('opens public audio in the attachment player without a computer resolver', as
     await expect(preview?.resolve(new AbortController().signal)).resolves.toEqual({ url, mimeType: 'audio/wav' });
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it.each([2, 120])('keeps both sets of %s diff rows on Android split-screen width changes', rows => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const originalWindow = viewportHarness.window;
+  const originalPlatform = Platform.OS;
+  const onClose = () => {};
+  const payload = (label = 'new content') => buildDiffPayload({
+    filePath: '/fixture/report.txt', insertions: rows, deletions: rows,
+    segments: [{
+      key: 'edit',
+      oldString: Array.from({ length: rows }, (_, index) => `previous content ${index}`).join('\n'),
+      newString: Array.from({ length: rows }, (_, index) => `${label} ${index}`).join('\n'),
+    }],
+  });
+  const stablePayload = payload();
+  const draw = (width: number, current = stablePayload) => {
+    viewportHarness.window = { ...originalWindow, width, height: 600 };
+    act(() => root.render(<MessagePayloadModal payload={current} onClose={onClose} />));
+  };
+  const readRows = () => [...host.querySelectorAll('[data-testid="message.diffCompareOldLine"], [data-testid="message.diffCompareNewLine"]')]
+    .map(row => [row.textContent, row.getAttribute('data-selectable')]);
+  const pane = () => host.querySelector('[data-testid="message.diffCompareOldPane"]')?.getAttribute('data-diff-pane-width');
+  const minHeight = () => host.querySelector('[data-testid="message.diffPayloadRow.delete"]')?.getAttribute('data-min-height');
+  Platform.OS = 'android';
+  viewportHarness.observeDiffPreview = true;
+  try {
+    draw(1024);
+    const first = readRows();
+    expect(first).toHaveLength(rows * 2);
+    expect(first.every(([, selectable]) => selectable === 'true')).toBe(true);
+    expect(minHeight()).toBe('24');
+    viewportHarness.diffLineRenders = 0;
+    for (const width of [940, 810, 720, 650, 510, 392]) {
+      draw(width);
+      expect(pane()).toBe(String(buildPayloadBodyLayout({ kind: 'diff', screenWidth: width }).diffPaneWidth));
+      expect(readRows()).toEqual(first);
+    }
+    const wideRenders = viewportHarness.diffLineRenders;
+    viewportHarness.diffLineRenders = 0;
+    draw(352);
+    expect(minHeight()).toBe('22');
+    expect(viewportHarness.diffLineRenders).toBe(rows * 2);
+    viewportHarness.diffLineRenders = 0;
+    for (const width of [327, 345]) {
+      draw(width);
+      expect(pane()).toBe(String(buildPayloadBodyLayout({ kind: 'diff', screenWidth: width }).diffPaneWidth));
+      expect(readRows()).toEqual(first);
+    }
+    const compactRenders = viewportHarness.diffLineRenders;
+    draw(345, payload('changed content'));
+    expect(readRows().at(-1)).toEqual([`changed content ${rows - 1}`, 'true']);
+    expect({ wideRenders, compactRenders }).toEqual({ wideRenders: 0, compactRenders: 0 });
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.observeDiffPreview = false;
+    viewportHarness.window = originalWindow;
+    Platform.OS = originalPlatform;
   }
 });
 
