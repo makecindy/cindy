@@ -55,7 +55,11 @@ vi.mock('@/session/mobileModelPreferences', async () => {
 vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(input:any)=>({activeSourceId:test.activeSource?test.activeSource(input):'account'})}));
 vi.mock('@/session/draftModelMemory',()=>({useDraftModelMemoryVersion:()=>0}));
 vi.mock('@/session/sessionModelMirror',()=>({useSessionModelMirrorVersion:()=>0}));
-vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }));
+vi.mock('@/session/modelPickerRows', async (importOriginal) => {
+  const { budgetRowDisabled } = await importOriginal<typeof import('@/session/modelPickerRows')>();
+  return { budgetRowDisabled, presentPickerPrice: () => null };
+});
 vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[],agents?:any,overrides?:any)=>test.entriesFor?test.entriesFor(providers,agents,overrides):test.entries}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
   key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable` : key})}));
@@ -3058,5 +3062,107 @@ it('rereads an agent capability snapshot that is retired while the picker stays 
     expect(loadCapabilities.mock.calls.length).toBeGreaterThan(before);
   } finally {
     resetAgentCapabilitiesCache();
+  }
+});
+
+it('recovers after repeated capability timeouts only by explicit request on the active presentation', async () => {
+  vi.useFakeTimers();
+  try {
+    const onSelect = vi.fn(async () => true);
+    const loadCapabilities = vi.fn().mockRejectedValue(new Error('LINK_TIMEOUT'));
+    const unified = { scope: 'synthetic-peer-a', agents: ['codex'], loadCapabilities, onSelect };
+    const extra = { capabilities: null, unified };
+    const row = () => test.view.groups[0].rows[0];
+    await mount(onSelect, extra);
+    expect(row().disabled).toBe(true);
+    expect(test.view.capabilityRetry).toBeUndefined();
+    for (const ms of [500, 1000, 2000, 4000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+    expect(loadCapabilities).toHaveBeenCalledTimes(5);
+    expect(row().disabled).toBe(true);
+    expect(test.view.capabilityRetry?.message).toBe('models.picker.capabilitiesRetryExhausted');
+    const retry = test.view.capabilityRetry.onPress;
+    await act(async () => {
+      retry();
+      retry();
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(loadCapabilities).toHaveBeenCalledTimes(6);
+    expect(test.view.capabilityRetry).toBeDefined();
+    loadCapabilities.mockResolvedValue({ hasFastMode: true });
+    await act(async () => { test.view.capabilityRetry.onPress(); });
+    expect(loadCapabilities).toHaveBeenCalledTimes(7);
+    expect(test.view.capabilityRetry).toBeUndefined();
+    expect(row().disabled).toBe(false);
+    await act(async () => { await test.view.onSelect(row()); });
+    expect(onSelect).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not apply an old retry action or its late completion to another picker host', async () => {
+  vi.useFakeTimers();
+  try {
+    const onSelect = vi.fn(async () => true);
+    const loadA = vi.fn().mockRejectedValue(new Error('LINK_TIMEOUT'));
+    const loadB = vi.fn().mockRejectedValue(new Error('NOT_SUPPORTED'));
+    const extra = (device: string, loadCapabilities: typeof loadA) => ({
+      capabilities: null,
+      unified: { scope: device, agents: ['codex'], loadCapabilities, onSelect },
+    });
+    await mount(onSelect, extra('synthetic-peer-a', loadA));
+    for (const ms of [500, 1000, 2000, 4000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+    expect(test.view.capabilityRetry).toBeDefined();
+    const retry = test.view.capabilityRetry.onPress;
+    let resolveOld!: (value: { hasFastMode: boolean }) => void;
+    loadA.mockImplementation(() => new Promise((resolve) => { resolveOld = resolve; }));
+    await act(async () => { retry(); });
+    await mount(onSelect, extra('synthetic-peer-b', loadB));
+    await act(async () => {
+      retry();
+      resolveOld({ hasFastMode: true });
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(loadA).toHaveBeenCalledTimes(6);
+    expect(loadB).toHaveBeenCalledOnce();
+    expect(test.view.groups[0].rows[0].disabled).toBe(true);
+    expect(test.view.capabilityRetry).toBeUndefined();
+    loadB.mockResolvedValue({ hasFastMode: true });
+    await mount(onSelect, { ...extra('synthetic-peer-b', loadB), visible: false });
+    await mount(onSelect, extra('synthetic-peer-b', loadB));
+    expect(loadB).toHaveBeenCalledTimes(2);
+    expect(test.view.groups[0].rows[0].disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { source: 'builtin', hasRetry: false },
+  { source: 'user', hasRetry: true },
+])('offers only actionable capability recovery with a missing gateway key and source $source', async ({ source, hasRetry }) => {
+  vi.useFakeTimers();
+  try {
+    const onSelect = vi.fn(async () => true);
+    const loadCapabilities = vi.fn().mockRejectedValue(new Error('LINK_TIMEOUT'));
+    await mount(onSelect, {
+      capabilities: null,
+      apiKeyStatus: 'absent',
+      providers: [{ id: 'account', name: 'Provider', source, models: {}, connected: true }],
+      unified: { scope: 'synthetic-gateway-peer', agents: ['codex'], loadCapabilities, onSelect },
+    });
+    for (const ms of [500, 1000, 2000, 4000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+    expect(loadCapabilities).toHaveBeenCalledTimes(5);
+    expect(test.view.groups[0].rows[0].disabled).toBe(true);
+    expect(Boolean(test.view.capabilityRetry)).toBe(hasRetry);
+    expect(onSelect).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
   }
 });

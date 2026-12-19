@@ -12,6 +12,7 @@
     "searchAccessibility": "搜尋模型",
     "searchPlaceholder": "搜尋模型…",
     "noResults": "沒有符合的模型",
+    "capabilitiesRetryExhausted": "無法確認任務電腦可以執行哪些模型，請重試。",
     "emptyDefault": "暫無可用模型",
     "loadingDefault": "正在載入模型…",
     "subscriptionBadge": "訂閱",

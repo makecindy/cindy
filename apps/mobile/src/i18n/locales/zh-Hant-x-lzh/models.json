@@ -12,6 +12,7 @@
     "searchAccessibility": "尋模型",
     "searchPlaceholder": "尋模型…",
     "noResults": "無相合之模型",
+    "capabilitiesRetryExhausted": "未能核實任務所用之機可運行何種模型，請再試。",
     "emptyDefault": "暫無可用之模型",
     "loadingDefault": "方載模型…",
     "subscriptionBadge": "訂",

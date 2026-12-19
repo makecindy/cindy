@@ -18,7 +18,7 @@ import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 import { useMobileModelQuotas } from "./useMobileModelQuotas";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from "./nativeModalPresentation";
 import * as ExpoCrypto from "expo-crypto";
 import {
@@ -339,6 +339,7 @@ export interface UnifiedMobileRow {
   favorite?: MobileModelFavorite;
   selected: boolean;
   disabled: boolean;
+  capabilityCheckNeeded?: boolean;
   subtitle: string;
   sourceUnavailableReason?: string;
   windowNotice?: string;
@@ -453,6 +454,7 @@ export interface UnifiedMobilePickerViewProps {
   selectingModelKey?: string;
   error: string | null;
   errorDisclosure?: { label: string; onPress(): void; expanded: boolean };
+  capabilityRetry?: { message: string; label: string; onPress(): void };
   loading: boolean;
   emptyHint: string;
   onSelect(row: UnifiedMobileRow): void;
@@ -662,6 +664,24 @@ function UnifiedModelPickerSheetBody(
   const capabilityRetryTimersRef = useRef<Map<AgentKind, ReturnType<typeof setTimeout>>>(new Map());
   const capabilityRetryAttemptsRef = useRef<Map<AgentKind, number>>(new Map());
   const [capabilityRetryNonce, setCapabilityRetryNonce] = useState(0);
+  const exhaustedCapabilityAgents = useRef(new Set<AgentKind>());
+  const [exhaustedCapabilities, setExhaustedCapabilities] = useState<readonly AgentKind[]>([]);
+  const setCapabilitiesExhausted = useCallback((agent: AgentKind, exhausted: boolean) => {
+    const agents = exhaustedCapabilityAgents.current;
+    if (agents.has(agent) === exhausted) return;
+    if (exhausted) agents.add(agent);
+    else agents.delete(agent);
+    setExhaustedCapabilities([...agents]);
+  }, []);
+  const capabilityPresentation = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    capabilityPresentation.current = {};
+    setExhaustedCapabilities([]);
+    return () => {
+      capabilityPresentation.current = null;
+      exhaustedCapabilityAgents.current.clear();
+    };
+  }, [p.visible, p.unified.scope, capabilityDeviceId, rememberRemote]);
   const clearCapabilityRetryTimers = useCallback(() => {
     for (const timer of capabilityRetryTimersRef.current.values()) clearTimeout(timer);
     capabilityRetryTimersRef.current.clear();
@@ -708,8 +728,10 @@ function UnifiedModelPickerSheetBody(
           }
           capabilityRetryAttemptsRef.current.delete(agent);
           permanentCapabilityErrorAgentsRef.current.delete(agent);
+          setCapabilitiesExhausted(agent, false);
           setCaps((current) => (current[agent] === next ? current : { ...current, [agent]: next }));
         } else {
+          setCapabilitiesExhausted(agent, false);
           setCaps((current) => (current[agent] ? { ...current, [agent]: undefined } : current));
           loadedCapabilityAgentsRef.current.delete(agent);
           setCapabilityRetryNonce((value) => value + 1);
@@ -719,64 +741,70 @@ function UnifiedModelPickerSheetBody(
     return () => {
       for (const stop of unsubscribes) stop();
     };
-  }, [p.visible, p.unified.scope, capabilityDeviceId, agentsKey]);
+  }, [p.visible, p.unified.scope, capabilityDeviceId, agentsKey, setCapabilitiesExhausted]);
   useEffect(() => {
     if (!p.visible || !p.capabilities) return;
+    setCapabilitiesExhausted(p.agentKind, false);
     setCaps((current) =>
       current[p.agentKind] === p.capabilities ? current : { ...current, [p.agentKind]: p.capabilities },
     );
-  }, [p.visible, p.agentKind, p.capabilities]);
+  }, [p.visible, p.agentKind, p.capabilities, setCapabilitiesExhausted]);
+  const loadCapability = useCallback((agent: AgentKind, manual = false) => {
+    if (loadedCapabilityAgentsRef.current.has(agent) || permanentCapabilityErrorAgentsRef.current.has(agent)) return;
+    if (manual && !exhaustedCapabilityAgents.current.has(agent)) return;
+    const identity = capabilityPresentation.current;
+    const openGen = opening.current;
+    if (!identity) return;
+    const isCurrent = () => capabilityPresentation.current === identity && opening.current === openGen;
+    const existingTimer = capabilityRetryTimersRef.current.get(agent);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      capabilityRetryTimersRef.current.delete(agent);
+    }
+    loadedCapabilityAgentsRef.current.add(agent);
+    setCapabilitiesExhausted(agent, false);
+    void loadCapabilitiesRef.current(agent, isCurrent)
+      .then((value) => {
+        if (!isCurrent()) return;
+        capabilityRetryAttemptsRef.current.delete(agent);
+        permanentCapabilityErrorAgentsRef.current.delete(agent);
+        setCaps((current) => ({ ...current, [agent]: value }));
+      })
+      .catch((err: unknown) => {
+        if (!isCurrent()) return;
+        loadedCapabilityAgentsRef.current.delete(agent);
+        if (!isRetryableAgentCapabilitiesError(err)) {
+          permanentCapabilityErrorAgentsRef.current.add(agent);
+          return;
+        }
+        const attempt = capabilityRetryAttemptsRef.current.get(agent) ?? 0;
+        if (manual || attempt >= CAPABILITY_RETRY_DELAYS_MS.length) {
+          setCapabilitiesExhausted(agent, true);
+          return;
+        }
+        capabilityRetryAttemptsRef.current.set(agent, attempt + 1);
+        const timer = setTimeout(() => {
+          capabilityRetryTimersRef.current.delete(agent);
+          if (!isCurrent()) return;
+          setCapabilityRetryNonce((value) => value + 1);
+        }, CAPABILITY_RETRY_DELAYS_MS[attempt]!);
+        capabilityRetryTimersRef.current.set(agent, timer);
+      });
+  }, [setCapabilitiesExhausted]);
   useEffect(() => {
     if (!p.visible) return;
-    const openGen = opening.current;
-    const pendingAgents = p.unified.agents.filter(
-      (agent) =>
-        !loadedCapabilityAgentsRef.current.has(agent)
-        && !permanentCapabilityErrorAgentsRef.current.has(agent),
-    );
-    if (!pendingAgents.length) return;
-    for (const agent of pendingAgents) {
-      const existingTimer = capabilityRetryTimersRef.current.get(agent);
-      if (existingTimer !== undefined) {
-        clearTimeout(existingTimer);
-        capabilityRetryTimersRef.current.delete(agent);
-      }
-      loadedCapabilityAgentsRef.current.add(agent);
-      void loadCapabilitiesRef
-        .current(agent, () => opening.current === openGen)
-        .then((value) => {
-          if (opening.current !== openGen) return;
-          capabilityRetryAttemptsRef.current.delete(agent);
-          permanentCapabilityErrorAgentsRef.current.delete(agent);
-          setCaps((current) => ({ ...current, [agent]: value }));
-        })
-        .catch((err: unknown) => {
-          if (opening.current !== openGen) return;
-          loadedCapabilityAgentsRef.current.delete(agent);
-          if (!isRetryableAgentCapabilitiesError(err)) {
-            permanentCapabilityErrorAgentsRef.current.add(agent);
-            return;
-          }
-          const attempt = capabilityRetryAttemptsRef.current.get(agent) ?? 0;
-          if (attempt >= CAPABILITY_RETRY_DELAYS_MS.length) return;
-          capabilityRetryAttemptsRef.current.set(agent, attempt + 1);
-          const timer = setTimeout(() => {
-            capabilityRetryTimersRef.current.delete(agent);
-            if (opening.current !== openGen) return;
-            setCapabilityRetryNonce((value) => value + 1);
-          }, CAPABILITY_RETRY_DELAYS_MS[attempt]!);
-          capabilityRetryTimersRef.current.set(agent, timer);
-        });
-    }
+    for (const agent of p.unified.agents) loadCapability(agent);
   }, [
     p.visible,
     p.unified.scope,
+    capabilityDeviceId,
     rememberRemote,
     agentsKey,
     p.capabilities,
     p.providersReady,
     hasHostProviders,
     capabilityRetryNonce,
+    loadCapability,
   ]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
@@ -1307,6 +1335,8 @@ function UnifiedModelPickerSheetBody(
       memory: rowMemory,
       fastCapable,
     });
+    const missingCapabilities = !caps[config.agent];
+    const disabledByRequiredKey = budgetRowDisabled(config.modelId, p.apiKeyStatus ?? "unknown", provider);
     return {
       key: favorite?.uid ?? modelKey(entry.providerId, entry.modelId),
       entry,
@@ -1324,13 +1354,8 @@ function UnifiedModelPickerSheetBody(
         ? { originLabel: `${sourceRouteShortNames.get(provider.name)} · ${t("models.modelGroups.routing")}` }
         : {}),
       selected: !favorite && selected && !otherChoiceActive,
-      disabled:
-        !caps[config.agent] ||
-        budgetRowDisabled(
-          config.modelId,
-          p.apiKeyStatus ?? "unknown",
-          provider,
-        ),
+      disabled: missingCapabilities || disabledByRequiredKey,
+      capabilityCheckNeeded: missingCapabilities && !disabledByRequiredKey,
       subtitle: describe(entry, config),
       windowNotice: windowNotice(entry, config, provider),
       sourceUnavailableReason: sourceUnavailableReason(provider, null),
@@ -3526,6 +3551,19 @@ function UnifiedModelPickerSheetBody(
           .filter((group) => group.rows.length > 0);
     return { shownGroups: filteredGroups, brandTabs: tabs, activeBrand: active };
   }, [brandFilterId, groups, subPicks]);
+  const retryAgents = useMemo(() => new Set(
+    [...shownGroups, ...(showOther ? otherGroups : [])]
+      .flatMap((group) => group.rows)
+      .filter((item) => item.capabilityCheckNeeded && exhaustedCapabilities.includes(item.config.agent))
+      .map((item) => item.config.agent),
+  ), [shownGroups, showOther, otherGroups, exhaustedCapabilities]);
+  const retryPresentation = capabilityPresentation.current;
+  const retryExhaustedCapabilities = () => {
+    if (!retryPresentation || capabilityPresentation.current !== retryPresentation || pendingAction || p.disabled) return;
+    for (const agent of retryAgents) {
+      if (p.unified.agents.includes(agent)) loadCapability(agent, true);
+    }
+  };
   const hasSmartRouteSubTabs =
     !deferredTrimmed
     && shownFilter === MODEL_GROUPS_FILTER_ID
@@ -3803,6 +3841,11 @@ function UnifiedModelPickerSheetBody(
         : {})}
       {...(shownFallbackOption ? { fallbackOption: shownFallbackOption } : {})}
       warningNotice={p.unified.warningNotice ?? null}
+      capabilityRetry={p.visible && retryAgents.size > 0 && !pendingAction && !p.disabled ? {
+        message: t("models.picker.capabilitiesRetryExhausted"),
+        label: t("message.attachmentPreview.retry"),
+        onPress: retryExhaustedCapabilities,
+      } : undefined}
       catalogDeviceLabel={knownMobileDeviceName(
         hostDeviceId ?? '',
         p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName,

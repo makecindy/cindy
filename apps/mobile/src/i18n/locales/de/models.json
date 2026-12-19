@@ -12,6 +12,7 @@
     "searchAccessibility": "Modelle suchen",
     "searchPlaceholder": "Modelle suchen…",
     "noResults": "Keine passenden Modelle",
+    "capabilitiesRetryExhausted": "Es konnte nicht geprüft werden, welche Modelle der Aufgabencomputer ausführen kann. Versuche es erneut.",
     "emptyDefault": "Keine Modelle verfügbar",
     "loadingDefault": "Modelle werden geladen…",
     "subscriptionBadge": "Abo",
