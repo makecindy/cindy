@@ -7335,12 +7335,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     Keyboard.dismiss();
     shareSelectionStore.enter(sessionId, clientId);
   }, [sessionId]);
-  const cancelShareSelection = useCallback(() => {
+  const cancelShareExport = useCallback(() => {
     shareOperationSeqRef.current += 1;
     shareImages.cancel();
     setConversationShareBusy(false);
-    shareSelectionStore.exit();
   }, [shareImages.cancel]);
+  useFocusEffect(useCallback(() => cancelShareExport, [cancelShareExport]));
+  const cancelShareSelection = useCallback(() => {
+    cancelShareExport();
+    shareSelectionStore.exit();
+  }, [cancelShareExport]);
   const exportConversationSharePng = useCallback(async () => {
     const messages = await shareImages.prepare();
     if (messages.length === 0) throw new Error('conversation share selection changed');
@@ -7378,6 +7382,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const shareSelectedConversation = useCallback(async () => {
     if (
       conversationShareBusy
+      || !navigation.isFocused()
       || !shareSelectionActive
       || selectedShareMessages.length === 0
     ) return;
@@ -7386,6 +7391,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const operationSelectionRevision = shareSelectionRevisionRef.current;
     const isShareOperationActive = () =>
       shareOperationSeqRef.current === operationSeq
+      && navigation.isFocused()
       && shareSelectionActiveRef.current
       && shareSelectionRevisionRef.current === operationSelectionRevision;
     let localUri: string | null = null;
@@ -7406,7 +7412,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       await sharing.shareAsync(localUri, { mimeType: 'image/png' });
       shareCompleted = true;
     } catch (error) {
-      if (shareOperationSeqRef.current !== operationSeq) return;
+      if (shareOperationSeqRef.current !== operationSeq || !navigation.isFocused()) return;
       if (restoreShareSelection ? !restoreShareSelection() : !isShareOperationActive()) return;
       console.warn('[conversation-share] failed to generate or open share image', error);
       Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed'));
@@ -7414,7 +7420,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!shareCompleted && localUri) await deleteConversationSharePngTemp(localUri);
       if (shareOperationSeqRef.current === operationSeq) setConversationShareBusy(false);
     }
-  }, [conversationShareBusy, exportConversationSharePng, selectedShareMessages.length, shareSelectionActive, shareSelectionRevision, t]);
+  }, [conversationShareBusy, exportConversationSharePng, navigation, selectedShareMessages.length, shareSelectionActive, shareSelectionRevision, t]);
   async function send(options: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
