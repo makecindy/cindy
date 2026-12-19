@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { openBrowserAsync } from 'expo-web-browser';
+import { shareAsync } from 'expo-sharing';
 import { Alert } from 'react-native';
 import { writeClipboardText } from '@/session/messageActions';
 import { downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
@@ -16,6 +17,7 @@ import {
 } from '@/session/BotGroupTextAttachmentPreview';
 
 const downloadState = vi.hoisted(() => ({ text: '', tooLargeCount: 0, failedCount: 0 }));
+const deleteTemp = vi.hoisted(() => vi.fn());
 const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
 
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
@@ -36,7 +38,11 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('expo-file-system', () => ({ File: class {} }));
+vi.mock('expo-file-system', () => ({ File: class {
+  readonly exists = true;
+  constructor(private readonly uri: string) {}
+  delete() { deleteTemp(this.uri); }
+} }));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: any) => visible ? children : null }));
@@ -122,6 +128,8 @@ beforeEach(() => {
   vi.mocked(Alert.alert).mockClear();
   vi.mocked(downloadRemoteMediaShareTemp).mockReset();
   vi.mocked(openBrowserAsync).mockClear();
+  vi.mocked(shareAsync).mockReset();
+  deleteTemp.mockClear();
   vi.mocked(withDownloadedRemoteMediaFile).mockReset().mockImplementation(async (
     _url,
     _mimeType,
@@ -185,6 +193,74 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+
+  it.each(['retry-success', 'retry-error', 'outside-error'] as const)('retires a detached share and does not unlock its replacement (%s)', async (action) => {
+    downloadState.tooLargeCount = 1;
+    const { container, resolve } = await renderPreview('json', 'report.json', '{"ok":true}');
+    if (action === 'retry-error') downloadState.failedCount = 1;
+    if (action === 'outside-error') vi.mocked(openBrowserAsync).mockRejectedValueOnce(new Error('cannot open'));
+    const share = () => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    const secondAction = container.querySelector<HTMLButtonElement>(action === 'outside-error'
+      ? '[data-testid="groupChat.server.attachmentPreviewOpenOutside"]' : '[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
+    let resolveOld!: (value: BotGroupAttachment) => void;
+    let resolveNew!: (value: BotGroupAttachment) => void;
+    resolve.mockImplementationOnce(() => new Promise(done => { resolveOld = done; }));
+    await act(async () => share().click());
+    const oldSignal = resolve.mock.calls[1]?.[1];
+    expect(share().disabled).toBe(true);
+    await act(async () => secondAction.click());
+    expect(oldSignal?.aborted).toBe(true);
+    expect(share().disabled).toBe(false);
+    resolve.mockImplementationOnce(() => new Promise(done => { resolveNew = done; }));
+    await act(async () => share().click());
+    expect(share().disabled).toBe(true);
+    await act(async () => resolveOld(makeAttachment('old', 'report.json', 'https://files.example.test/old.json')));
+    expect(share().disabled).toBe(true);
+    expect(downloadRemoteMediaShareTemp).not.toHaveBeenCalled();
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValueOnce('file:///new.json');
+    await act(async () => resolveNew(makeAttachment('new', 'report.json', 'https://files.example.test/new.json')));
+    expect(share().disabled).toBe(false);
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledTimes(1);
+    expect(shareAsync).toHaveBeenCalledTimes(1);
+    expect(shareAsync).toHaveBeenCalledWith('file:///new.json', { mimeType: 'application/octet-stream' });
+  });
+
+  it('deletes an obsolete share download after retry without handing it to the native share sheet', async () => {
+    downloadState.failedCount = 1;
+    const { container } = await renderPreview('json', 'report.json', '{"ok":true}');
+    const share = container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    const retry = container.querySelector<HTMLButtonElement>('[data-testid="groupChat.server.attachmentPreviewRetry"]')!;
+    let finish!: (uri: string) => void;
+    vi.mocked(downloadRemoteMediaShareTemp).mockImplementationOnce(() => new Promise(done => { finish = done; }));
+    await act(async () => share.click());
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledTimes(1);
+    await act(async () => retry.click());
+    await act(async () => finish('file:///obsolete.json'));
+    expect(shareAsync).not.toHaveBeenCalled();
+    expect(deleteTemp).toHaveBeenCalledWith('file:///obsolete.json');
+    expect(share.disabled).toBe(false);
+  });
+
+  it.each(['replace', 'unmount'] as const)('does not hand off a pending share on attachment %s', async (action) => {
+    const { container, resolve, onClose } = await renderPreview('json', 'report.json', '{"ok":true}');
+    let resolveOld!: (value: BotGroupAttachment) => void;
+    resolve.mockImplementationOnce(() => new Promise(done => { resolveOld = done; }));
+    const share = () => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.share"]')!;
+    await act(async () => share().click());
+    const oldSignal = resolve.mock.calls[1]?.[1];
+    await act(async () => {
+      if (action === 'unmount') { root!.unmount(); root = undefined; }
+      else root!.render(createElement(BotGroupTextAttachmentPreview, {
+        attachmentId: 'replacement', fileName: 'new.json', kind: 'json', resolve, onClose,
+      }));
+    });
+    expect(oldSignal?.aborted).toBe(true);
+    await act(async () => resolveOld(makeAttachment('old', 'report.json', 'https://files.example.test/old.json')));
+    expect(shareAsync).not.toHaveBeenCalled();
+    expect(downloadRemoteMediaShareTemp).not.toHaveBeenCalled();
+    if (action === 'replace') expect(share().disabled).toBe(false);
+  });
+
   it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
     downloadState.failedCount = 1;
     expect(hasActiveNativeModal()).toBe(false);
