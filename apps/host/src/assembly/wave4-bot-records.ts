@@ -112,7 +112,7 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
       withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
       restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
-      tasksChanged: unavailable, detachConnections: unavailable,
+      tasksChanged: unavailable,
       captureAssignments: () => writer.lifecycle.captureAssignments(payload =>
         ctx.publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload, ownerStamp })),
       prepareImportDeletion: unavailable, retireCompanion: unavailable,

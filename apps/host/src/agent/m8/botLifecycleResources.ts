@@ -23,6 +23,11 @@ import type { captureCompanionSchedules } from './companionSchedulesCore.js';
 type Check = () => void;
 type Compensate = (check: Check) => Promise<void>;
 type Detach = (botId: string, check: Check) => Promise<Compensate>;
+interface CompanionConnections {
+  assertCurrent(): void;
+  preflight(check: Check): Promise<void>;
+  detach(check: Check, undoCheck: Check): Promise<Compensate>;
+}
 type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'assertMovable' | 'remove' | 'migrate'>;
 type CompanionAssignments = Pick<ReturnType<typeof captureCompanionOfficialAssignments>, 'detach'>;
 
@@ -33,7 +38,7 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   restartRuntime(id: string, check: Check): Promise<void>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: readonly BotProfileDeletionSessionState[]): void;
-  detachConnections: Detach;
+  captureConnections?(botId: string, check: Check): CompanionConnections;
   captureAssignments(): CompanionAssignments;
   prepareImportDeletion: Detach;
   retireCompanion(id: string, check: Check, options?: { keepLocalProject?: boolean }): Promise<void>;
@@ -71,8 +76,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       }).from(botProfiles).where(eq(botProfiles.id, botId)).get();
       const original = identity();
       if (!original || original instanceof Promise) throwIpcError('NOT_FOUND', 'Companion unavailable');
-      const workspace = await captureWorkspaceResources(root, botId);
-      if (keepLocalProject) await schedules?.assertMovable(logical);
+      let workspace: Awaited<ReturnType<typeof captureWorkspaceResources>> | null = null;
       let deleted = false;
       const sessionCurrent = (session: string | null) =>
         session === original.session || (action === 'delete' && session === null);
@@ -88,13 +92,34 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           const promotedGone = keepLocalProject && !node;
           if (!promotedGone && (initial?.dev !== node?.dev || initial?.ino !== node?.ino))
             throwIpcError('PRECONDITION_FAILED', 'Companion workspace replaced');
-          if (!promotedGone) workspace.assertCurrent();
+          if (!promotedGone) workspace?.assertCurrent();
         }
       };
+      let connections: CompanionConnections | null = null;
       const check = () => {
         companionCurrent();
-        if (!deleted) schedules?.assertCurrent();
+        if (deleted) return;
+        schedules?.assertCurrent();
+        connections?.assertCurrent();
       };
+      const outcome = () => {
+        try {
+          const row = identity();
+          return row instanceof Promise ? 'unknown' : row ? 'present' : 'deleted';
+        } catch { return 'unknown'; }
+      };
+      if (action === 'delete') {
+        if (!ports.captureConnections) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion connections unavailable');
+        connections = ports.captureConnections(botId, check);
+        check();
+      }
+      workspace = await captureWorkspaceResources(root, botId);
+      if (keepLocalProject) await schedules?.assertMovable(logical);
+      if (connections) {
+        check();
+        await connections.preflight(check);
+        check();
+      }
       const rollback: Compensate[] = [];
       const core = createBotLifecycleCore({
         db: () => client, activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath,
@@ -112,9 +137,10 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         } : {}),
         restartRuntime: (id, assertCurrent) => ports.restartRuntime(id, assertCurrent),
         async onBeforeDelete(id) {
-          if (!assignments) throwIpcError('PRECONDITION_FAILED', 'Companion assignments unavailable');
+          const captured = connections;
+          if (!assignments || !captured || id !== botId) throwIpcError('PRECONDITION_FAILED', 'Companion detach unavailable');
           for (const detach of [
-            () => ports.detachConnections(id, check),
+            () => captured.detach(check, companionCurrent),
             () => assignments.detach(id, check, companionCurrent),
             () => ports.prepareImportDeletion(id, check),
           ]) {
@@ -136,6 +162,9 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
               ...(options?.oldProjectDir ? { oldProjectDir: options.oldProjectDir } : {}),
               ...(options?.retainedProjectDir ? { retainedProjectDir: options.retainedProjectDir } : {}),
               assertCurrent: check,
+            }).catch((error: unknown) => {
+              if (outcome() === 'deleted') deleted = true;
+              throw error;
             });
             deleted = true;
             request.assertDelivery();
@@ -174,10 +203,13 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         request.assertDelivery();
         return result;
       } catch (error) {
-        if (!deleted) for (const undo of rollback.reverse()) {
+        const settled = deleted ? 'deleted' : outcome();
+        if (settled === 'present') for (const undo of rollback.reverse()) {
           try { companionCurrent(); await undo(companionCurrent); }
           catch (cause) { ports.log.warn('Companion detach rollback pending', { botId, error: String(cause) }); }
         }
+        else if (!deleted && rollback.length)
+          ports.log.warn('Companion delete outcome unknown; detached resources await settlement', { botId, outcome: settled });
         throw error;
       }
     },
