@@ -9,9 +9,11 @@ import type { HostIpcOwnerView } from './host-ipc-proxy.js';
 import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, type RegionalCommand } from './im/regionalControlProtocolCore.js';
 
 import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
+import { contributionHandoffMessage, type ContributionHandoffReceipt } from './plugin-contributions/contributionHandoffProofCore.js';
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
+export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 
 type Role = 'main' | 'secondary';
 type SenderEvent = IpcMainEvent | IpcMainInvokeEvent;
@@ -54,15 +56,15 @@ export function stripWindowMetadata(args: readonly unknown[]) {
 }
 
 export function createHostWindowRoles(source: WindowSource) {
-  type Target = { id: string; frame: WebFrameMain; role: Role; check(): void; revoke(): void };
+  type Target = { id: string; senderId: number; frame: WebFrameMain; role: Role; check(): void; revoke(): void };
   const targets = new WeakMap<AbortSignal, Target>();
   let main: Target | undefined;
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
 
-  function capture({ sender, senderFrame }: SenderEvent, doc: Document) {
+  function capture({ sender, senderFrame }: SenderEvent, doc: Document, waitsForConnection = false) {
     const signal = doc.abort.signal;
-    if (!ready || signal.aborted) return;
+    if (signal.aborted || (!ready && !waitsForConnection)) return;
     const previous = targets.get(signal);
     if (previous) {
       if (senderFrame !== previous.frame) expired();
@@ -73,7 +75,7 @@ export function createHostWindowRoles(source: WindowSource) {
     if (!original) return;
     const { window, role, frame } = original;
     const revoke = () => doc.abort.abort(createIpcError('CONNECTION_CANCELLED', 'Window replaced'));
-    const target: Target = { id: doc.id, frame, role, revoke,
+    const target: Target = { id: doc.id, senderId: sender.id, frame, role, revoke,
       check() {
         const current = identify(source, sender, frame);
         if (signal.aborted || targets.get(signal) !== target || current?.window !== window || current.role !== role) {
@@ -112,6 +114,7 @@ export function createHostWindowRoles(source: WindowSource) {
       target.check();
     };
     return {
+      signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
@@ -126,6 +129,21 @@ export function createHostWindowRoles(source: WindowSource) {
         const connectionId = regionalConnectionId(streamId, documentId, documentTicket);
         const bytes = regionalSigningBytes({ instanceId, streamId, documentId, connectionGeneration, connectionId }, request);
         return { ...request, proof: sign(null, bytes, identity.privateKey).toString('base64url') };
+      },
+      contributionHandoff: {
+        assertCurrent: check,
+        binding: () => ({ instance: instanceId, streamId, connectionGeneration, documentId, windowRole: target.role,
+          dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration }),
+        signContributionHandoff(unsigned: Omit<ContributionHandoffReceipt, 'proof'>) {
+          check();
+          if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
+            || !matchesHostIpcOwnerStamp(stream.owner, ownerStamp) || unsigned.version !== 1
+            || unsigned.instance !== instanceId || unsigned.streamId !== streamId
+            || unsigned.connectionGeneration !== connectionGeneration || unsigned.documentId !== documentId
+            || unsigned.windowRole !== target.role || unsigned.dataOwnerId !== ownerStamp.dataOwnerId
+            || unsigned.ownerGeneration !== ownerStamp.ownerGeneration) expired();
+          return sign(null, Buffer.from(contributionHandoffMessage(unsigned)), identity.privateKey).toString('base64url');
+        },
       },
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {

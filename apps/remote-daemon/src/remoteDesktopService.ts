@@ -1,3 +1,7 @@
+import { DesktopFileHost } from '../../desktop/src/main/remote-desktop/desktopFilesTransportCore.js';
+import type { ExplorerFiles } from '../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
+import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../../desktop/src/main/remote-desktop/fileClipboardCore.js';
+import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
   selectDesktopAnswerIce,
@@ -57,6 +61,7 @@ export interface ExternalVideoSink {
 
 export interface PlatformDesktopAdapter {
   privacy?: SessionPrivacy;
+  clipboard?: StandbyClipboard;
   canCapture?: () => Promise<boolean>;
   hostMute?: {
     available(): Promise<boolean>;
@@ -69,6 +74,8 @@ export interface PlatformDesktopAdapter {
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
   editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  dropFolder?(displayId: string, point: { x: number; y: number }): Promise<string>;
+  explorerFiles?: ExplorerFiles;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -93,6 +100,7 @@ export interface PlatformDesktopAdapter {
 }
 
 export interface RemoteDesktopServiceOptions {
+  directFiles?(peer: string): boolean;
   adapter: PlatformDesktopAdapter;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   getSettings: () => RemoteDaemonSettings;
@@ -142,9 +150,9 @@ export class RemoteDesktopService {
       new NativeMediaClient({
         binaryPath: options.mediaBinaryPath,
         callbacks: {
-          onInput: (lease, sequence, events) => {
+          onInput: (lease, sequence, events, unordered) => {
             try {
-              this.controller.input(lease, sequence, events);
+              this.controller.input(lease, sequence, events, unordered);
             } catch {
             }
           },
@@ -171,7 +179,18 @@ export class RemoteDesktopService {
       });
 
     const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
+    const clipboard = this.adapter.clipboard;
+    const nativeFileBoard = clipboard && this.adapter.platform === 'win32'
+      ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
+    let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
+      directFiles: options.directFiles,
+      files: fileClipboardSupported && this.adapter.platform === process.platform && this.adapter.injectInput
+        ? new DesktopFileHost(
+          (args, check) => (clipboardAvailable && nativeFileBoard ? nativeFileBoard : fileClipboard)(args, check),
+          this.adapter.dropFolder,
+          this.adapter.explorerFiles,
+        ) : undefined,
       ...(privacy ? {
         privacyScreen: (enabled: boolean, current: () => boolean) =>
           privacy.set(enabled, current, (local) => {
@@ -183,6 +202,10 @@ export class RemoteDesktopService {
           }),
         stopPrivacyScreen: () => { void privacy.stop(); },
       } : {}),
+      get clipboard() { return clipboardAvailable ? clipboard?.ports.clipboard : undefined; },
+      get clipboardContent() { return clipboardAvailable ? clipboard?.ports.clipboardContent : undefined; },
+      get clipboardVersion() { return clipboardAvailable ? clipboard?.ports.clipboardVersion : undefined; },
+      stopClipboardVersion: clipboard?.ports.stopClipboardVersion,
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
@@ -195,6 +218,7 @@ export class RemoteDesktopService {
         const enabled = settings.remoteControlEnabled && settings.remoteDesktopEnabled;
         const displays = enabled ? await this.adapter.listDisplays() : [];
         const canControl = enabled ? await this.adapter.canControl() : false;
+        clipboardAvailable = !!(canControl && await clipboard?.supported());
         return {
           version: 1,
           enabled,
@@ -221,6 +245,12 @@ export class RemoteDesktopService {
           channelRequests: true,
           signalingContinuity: true,
           viewerHidden: true,
+          ...(clipboardAvailable ? {
+            clipboardText: true,
+            clipboardContent: true,
+            clipboardSync: true,
+            clipboardInline: true,
+          } : {}),
         };
       },
       frame: async (displayId, cursorOverlay) => {
@@ -244,6 +274,7 @@ export class RemoteDesktopService {
         return this.adapter.injectInput(events);
       },
       stopInput: () => {
+        clipboard?.stop();
         this.adapter.stopInput?.();
       },
       releaseInput: this.adapter.releaseInput

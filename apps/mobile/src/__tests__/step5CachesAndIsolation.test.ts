@@ -263,6 +263,38 @@ describe('Step 5 caches and account/relay isolation', () => {
     installUsageWidgetFallbackStorage(null);
   });
 
+  it('keeps old lists across restart without reviving online status or treating project paths as current', async () => {
+    const owner = getMobileAuthOwner();
+    const relayKey = coldStartRelayKey(null);
+    const relayGen = getSelfHostedRelayRouteGeneration();
+    const old = Date.now() - 365 * 24 * 60 * 60_000;
+    await activateDeviceDirectoryScope(owner.accountKey, relayKey);
+    await activateRegisteredProjectsScope(owner.accountKey, relayKey);
+    putCachedDeviceDirectory(owner, relayGen, [makeDevice('dev-1', 'Studio')], old);
+    putCachedRegisteredProjects(captureRegisteredProjectsScope(), 'dev-1', [
+      { path: '/repo', lastUsedAt: '2025-01-01', exists: true },
+    ], old);
+    putCachedSideChats(captureSideChatsCacheScope('dev-1'), 'dev-1', 'parent', {
+      rows: [makeSession({ id: 'child', source: 'side-chat', parentSessionId: 'parent' })], count: 1,
+    }, old);
+    expect(getCachedSideChats('dev-1', 'parent')?.rows.map(row => row.id)).toEqual(['child']);
+    await Promise.all([flushDeviceDirectoryCache(), flushRegisteredProjectsCache()]);
+    clearDeviceDirectoryCache();
+    await activateRegisteredProjectsScope('', '');
+    await activateDeviceDirectoryScope(owner.accountKey, relayKey);
+    await activateRegisteredProjectsScope(owner.accountKey, relayKey);
+    expect(getCachedDeviceDirectory()).toBeNull();
+    expect(getCachedDeviceDirectory(Date.now(), true)?.[0]).toMatchObject({
+      name: 'Studio', online: false, busy: false, remoteControlEnabled: false, remoteDesktopEnabled: false,
+    });
+    expect(getCachedRegisteredProjects('dev-1')).toMatchObject({ stale: true, rows: [{ path: '/repo' }] });
+    expect(getCachedRegisteredProjects('dev-1')?.allRows[0].exists).toBeUndefined();
+    putCachedRegisteredProjects(captureRegisteredProjectsScope(), 'dev-1', []);
+    expect(getCachedRegisteredProjects('dev-1')?.rows).toEqual([]);
+    putCachedDeviceDirectory(owner, relayGen, []);
+    expect(getCachedDeviceDirectory(Date.now(), true)).toEqual([]);
+  });
+
   describe('deviceDirectoryCache', () => {
     it('persists, hydrates, scrubs secret fields, mutates, and isolates across account and relay switches', async () => {
       const ownerA = getMobileAuthOwner();
@@ -523,6 +555,18 @@ describe('Step 5 caches and account/relay isolation', () => {
       await activateAutomationsCacheScope(owner.accountKey, relayKey);
       const hydrated = readAutomationsMemoryCache(owner, relayKey, relayGen);
       expect(hydrated?.byDevice['dev-1']?.schedules.map((s) => s.id)).toEqual(['sched-1']);
+
+      clearAutomationsMemoryCache();
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.now() + 366 * 24 * 60 * 60_000);
+        await activateAutomationsCacheScope(owner.accountKey, relayKey);
+        const old = readAutomationsMemoryCache(owner, relayKey, relayGen);
+        expect(old?.targets[0]).toMatchObject({ deviceName: 'Mac', online: false });
+        expect(old?.byDevice['dev-1']?.schedules.map(s => s.id)).toEqual(['sched-1']);
+      } finally {
+        vi.useRealTimers();
+      }
 
       setActiveSelfHostedRelay(RELAY_A);
       expect(readAutomationsMemoryCache(getMobileAuthOwner(), coldStartRelayKey(RELAY_A), getSelfHostedRelayRouteGeneration())).toBeNull();

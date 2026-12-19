@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "从这里开始使用话题模式",
     "chatModeSwitchedToStandard": "从这里恢复普通对话",
     "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
-    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
+    "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话",
+    "openOriginalSession": "查看原对话"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -834,7 +835,9 @@
     "loadReactorsFailed": "暂时看不到回应成员",
     "unknownMember": "群成员",
     "you": "你",
-    "formerMember": "已退出"
+    "formerMember": "已退出",
+    "remaining_one": "及另外 {{count}} 人",
+    "remaining_other": "及另外 {{count}} 人"
   },
   "failureHint": {
     "title": "回复失败",

@@ -22,6 +22,8 @@ export interface DbSlimmingScanResult {
   archivedTaskCount: number;
   messageCount: number;
   estimatedMessageBytes: number;
+  auxReclaimableCount?: number;
+  auxReclaimableBytes?: number;
   databaseBytes: number;
   temporaryBytesRequired: number;
   databaseVolumeFreeBytes: number | null;

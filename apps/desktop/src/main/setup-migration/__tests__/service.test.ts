@@ -356,6 +356,27 @@ describe('setup migration service', () => {
     expect(await upgraded.service.firstRunGuide()).toMatchObject({ show: true, legacyMigrated: true });
   });
 
+  it.each(['owner-b', 'owner-a:next-generation', null])('rejects a stale migration summary when the owner changes to %s during a checklist read', async next => {
+    let finish!: (done: boolean) => void;
+    const checking = new Promise<boolean>(resolve => { finish = resolve; });
+    const check = vi.fn(() => checking);
+    const seeded = harness({ checklistItemDone: check });
+    seeded.state().lastRun = {
+      sourceName: 'Original computer',
+      finishedAt: 1,
+      checklist: [{ id: 'skill-manual:original', kind: 'skill-manual', label: 'Original skill' }],
+    };
+    const pending = seeded.service.state();
+    expect(check).toHaveBeenCalledTimes(1);
+    seeded.setOwner(next);
+    finish(true);
+    const error = await pending.then(() => null, (reason: unknown) => reason as Error);
+    expect(error).toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    expect(`${error?.message} ${JSON.stringify(error)}`).not.toMatch(/Original/);
+    seeded.state().lastRun = null;
+    await expect(seeded.service.state()).resolves.toEqual({ lastRun: null });
+  });
+
   it('marks checklist items done from live state or by the user', async () => {
     const seeded = harness({ checklistItemDone: (item) => (item.kind === 'plugin-setup' ? true : null) });
     seeded.state().lastRun = {

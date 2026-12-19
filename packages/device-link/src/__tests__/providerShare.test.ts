@@ -7,6 +7,7 @@ import {
   encodeScopedEnvelope,
 } from '../providerShareEnvelope.js';
 import {
+  PROVIDER_SHARE_LINK_TTL_MS,
   buildProviderShareLink,
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
@@ -175,6 +176,25 @@ describe('provider share api', () => {
       hostDeviceId: 'desktop', createdAt: expiresAt, members: [], requests: [{ requestId: 'r1', linkId,
         displayName: 'Guest', avatarUrl: null, region: 'global', pairingCode: '0042', createdAt: expiresAt, expiresAt }] }] })
       .listOwned()).rejects.toThrow('Invalid provider share link id');
+  });
+
+  it('uses a 24h link ttl, parses optional unused links on owned shares, and revokes links by digest', async () => {
+    expect(PROVIDER_SHARE_LINK_TTL_MS).toBe(24 * 60 * 60_000);
+    const createdAt = '2026-12-18T00:00:00.000Z';
+    const expiresAt = '2026-12-19T00:00:00.000Z';
+    const digest = 'b'.repeat(64);
+    const withLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [],
+      links: [{ linkId: digest, createdAt, expiresAt }] }] }).listOwned();
+    expect(withLinks[0].links).toEqual([{ linkId: digest, createdAt, expiresAt }]);
+    const withoutLinks = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt, members: [], requests: [] }] }).listOwned();
+    expect(withoutLinks[0].links).toBeUndefined();
+    const calls: Array<{ path: string; body?: unknown }> = [];
+    const revoked = await api({ linkId: digest, status: 'withdrawn' }, calls).revokeLink(digest);
+    expect(revoked).toEqual({ linkId: digest, status: 'withdrawn' });
+    expect(calls[0]).toEqual({ path: `/api/device-link/provider-shares/links/${digest}/revoke`, body: {} });
+    await expect(api({ linkId: digest, status: 'withdrawn' }).revokeLink('not-a-digest')).rejects.toThrow('Invalid provider share link id');
   });
 });
 
