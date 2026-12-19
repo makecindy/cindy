@@ -19,6 +19,7 @@ import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistor
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 type Frame = { left: number; top: number; width: number; height: number };
 type Entry = { key: string; owner: string; children: ReactNode; frame: Frame;
+  viewport: Pick<Frame, 'width' | 'height'>;
   focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean;
   navigation: React.ContextType<typeof NavigationContext>;
   route: React.ContextType<typeof NavigationRouteContext> };
@@ -37,6 +38,7 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
   return previous.owner === next.owner
     && previous.children === next.children
     && previous.frame === next.frame
+    && previous.viewport === next.viewport
     && previous.focused === next.focused
     && previous.ready === next.ready
     && previous.topInset === next.topInset
@@ -73,7 +75,9 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
       <HomePresentationFocus active={active}>
         <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
           <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-            <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
+            <MessageHistoryActive.Provider value={active && entry.ready}>
+              <PaneViewportProvider value={entry.viewport}>{entry.children}</PaneViewportProvider>
+            </MessageHistoryActive.Provider>
           </MessageHistoryPositioning.Provider>
         </RemoteSessionStoreSubscriptionGate>
       </HomePresentationFocus>
@@ -172,7 +176,12 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
         if (key !== entry.key && other.focused) next.set(key, { ...other, focused: false });
       }
       next.set(entry.key, cached && !entry.ready
-        ? { ...cached, owner: entry.owner, focused: entry.focused, navigation: entry.navigation, route: entry.route, ready: false, interactive: false }
+        ? {
+            ...cached,
+            ...(Platform.OS === 'android' && entry.focused ? { frame: entry.frame, viewport: entry.viewport } : {}),
+            owner: entry.owner, focused: entry.focused, navigation: entry.navigation, route: entry.route,
+            ready: false, interactive: false,
+          }
         : entry);
       return next;
     });
@@ -256,15 +265,11 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     () => ({ width: viewport.width, height: viewport.height }),
     [viewport.width, viewport.height],
   );
-  const wrappedChildren = useMemo(
-    () => <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider>,
-    [viewportValue, children],
-  );
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
     publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
-      children: wrappedChildren });
-  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren]);
+      viewport: viewportValue, children });
+  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, viewportValue, children]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>

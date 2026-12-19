@@ -2,11 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { act, createContext, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { act, createContext, createElement, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
+const state = vi.hoisted(() => ({ focused: true, onTask: true, paneLeft: 0, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
 const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
@@ -47,11 +48,14 @@ vi.mock('expo-router', () => ({ useIsFocused: () => state.focused, useRouter: ()
   useGlobalSearchParams: () => state.sheetParams }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused,
   NavigationContext: createContext(null), NavigationRouteContext: createContext(null) }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({
-  usePaneViewport: () => ({ width: state.width, height: state.height }),
-  useAdaptiveWindow: () => ({ width: state.width, height: state.height, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
-  PaneViewportProvider: ({ children }: { children: ReactNode }) => children,
-}));
+vi.mock('@/platform/AdaptiveWindowContext', () => {
+  const Pane = createContext<{ width: number; height: number } | null>(null);
+  return {
+    usePaneViewport: () => useContext(Pane) ?? { width: state.width, height: state.height, x: state.paneLeft },
+    useAdaptiveWindow: () => ({ width: state.paneLeft + state.width, height: state.height, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
+    PaneViewportProvider: Pane.Provider,
+  };
+});
 vi.mock('@/session/useHomeMode', () => ({ useHomeMode: () => ({ mode: 'tasks' }) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/sessionPaneLayout', () => ({ sessionPaneLayout: () => ({ persistent: true, detail: { x: 0 }, resizeBounds: null }) }));
@@ -91,7 +95,7 @@ vi.mock('react-native', () => ({
     children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
   }) => {
     useImperativeHandle(ref, () => ({
-      measureInWindow: (fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
+      measureInWindow: (fn: (...args: number[]) => void) => fn(onLayout ? state.paneLeft : 0, 0, state.width, state.height),
       measureLayout: (_host: unknown, fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
     }), []);
     useEffect(() => { onLayout?.(); }, [onLayout]);
@@ -138,13 +142,14 @@ describe('resident five-task message lists outside route lifetimes', () => {
   const unmounts: string[] = [];
   function History({ id, text }: { id: string; text: string }) {
     const active = useMessageHistoryActive();
+    const viewport = usePaneViewport();
     const positioning = useMessageHistoryPositioning();
     const [position, setPosition] = useState(0);
     useEffect(() => {
       mounts.set(id, (mounts.get(id) ?? 0) + 1);
       return () => { unmounts.push(id); };
     }, [id]);
-    return <button data-task={id} data-active={active} data-positioning={positioning} onClick={() => setPosition(420)}>{text}:{position}</button>;
+    return <button data-task={id} data-width={viewport.width} data-active={active} data-positioning={positioning} onClick={() => setPosition(420)}>{text}:{position}</button>;
   }
   function DrawerHomeProbe() {
     const resident = useResidentHomeList();
@@ -168,7 +173,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
-    state.width = 390; state.height = 844;
+    state.paneLeft = 0; state.width = 390; state.height = 844;
     state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
     state.sheetParams = {};
@@ -324,6 +329,30 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('a:420');
     expect(original.closest('[data-layout*="844"]')).not.toBeNull();
     expect(mounts.get('a')).toBe(1);
+  });
+  it.each([
+    { before: { paneLeft: 0, width: 600 }, after: { paneLeft: 400, width: 680 } },
+    { before: { paneLeft: 400, width: 680 }, after: { paneLeft: 0, width: 600 } },
+  ])('fits a cached Android history to the new pane while reopening at $after.width', async ({ before, after }) => {
+    Object.assign(state, before);
+    await show('a', 'cached');
+    const original = container.querySelector<HTMLButtonElement>('[data-task="a"]')!;
+    await act(async () => original.click());
+    await show('b');
+    Object.assign(state, after);
+    await show('b');
+    await show('a', 'loading', false);
+    const clip = original.closest<HTMLElement>('[data-layout*="opacity"]')!;
+    expect(JSON.parse(clip.dataset.layout!)[1]).toMatchObject({ left: after.paneLeft, width: after.width, top: 90, opacity: 1 });
+    expect(original.dataset.width).toBe(String(after.width));
+    expect(original.textContent).toBe('cached:420');
+    expect(original.dataset.positioning).toBe('false');
+    expect(clip.dataset.input).toBe('none');
+    await show('a', 'fresh');
+    expect(container.querySelector('[data-task="a"]')).toBe(original);
+    expect(original.textContent).toBe('fresh:420');
+    expect(original.dataset.positioning).toBe('true');
+    expect(clip.dataset.input).toBe('auto');
   });
   it('keeps the covered parent visible without activating hidden histories', async () => {
     await show('b'); await show('a');
