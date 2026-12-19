@@ -454,86 +454,81 @@ export function ShortcutsForegroundBridge() {
   useEffect(() => {
     if (!readyToNavigate) return;
     let active = true;
-    let processing = false;
+    let generation = 0;
     const owner = getMobileAuthOwner();
-    const current = () => active && isMobileAuthOwnerCurrent(owner);
-
-    const drain = async () => {
-      if (!current() || processing) return;
-      processing = true;
-      try {
-        while (current()) {
-          const action = consumePendingShortcutAction();
-          if (!action) break;
-          const cur = latestRef.current;
-          await executeShortcutForegroundAction(action, {
-            navigate: ({ pathname, params }) => {
-              if (!current()) return;
-              const currentPath = `/${latestRef.current.segments.join('/')}`;
-              const hasParams = params && Object.keys(params).length > 0;
-              if (currentPath === pathname && !hasParams) return;
-              if (pathname === '/devices' || pathname === '/usage' || pathname === '/automations') {
-                cur.router.navigate({ pathname: pathname as never, params: params as never });
-                return;
-              }
-              if (pathname === '/sessions/new') {
-                const shortcutVoiceId = params?.shortcutVoiceId;
-                if (currentPath !== pathname) {
-                  cur.router.push({ pathname: pathname as never, params: params as never });
-                } else if (params?.deviceExplicit === '1' || !!params?.draft) {
-                  cur.router.replace({ pathname: pathname as never, params: params as never });
-                } else if (shortcutVoiceId) {
-                  cur.router.setParams({ shortcutVoiceId });
-                }
-                if (shortcutVoiceId && current()) {
-                  armShortcutAutoVoice({
-                    id: shortcutVoiceId,
-                    deviceId: params?.deviceExplicit === '1' ? params.deviceId : undefined,
-                  });
-                }
-                return;
-              }
+    const dispatch = () => {
+      if (!active || !isMobileAuthOwnerCurrent(owner)) return;
+      const action = consumePendingShortcutAction();
+      if (!action) return;
+      const request = ++generation;
+      const current = () => active && request === generation && isMobileAuthOwnerCurrent(owner);
+      const cur = latestRef.current;
+      void executeShortcutForegroundAction(action, {
+        navigate: ({ pathname, params }) => {
+          if (!current()) return;
+          const currentPath = `/${latestRef.current.segments.join('/')}`;
+          const hasParams = params && Object.keys(params).length > 0;
+          if (currentPath === pathname && !hasParams) return;
+          if (pathname === '/devices' || pathname === '/usage' || pathname === '/automations') {
+            cur.router.navigate({ pathname: pathname as never, params: params as never });
+            return;
+          }
+          if (pathname === '/sessions/new') {
+            const shortcutVoiceId = params?.shortcutVoiceId;
+            if (currentPath !== pathname) {
               cur.router.push({ pathname: pathname as never, params: params as never });
-            },
-            cancelColdStartRestore,
-            readDeviceList: async () => {
-              const res = await cur.deviceLink.readDeviceList?.();
-              return res?.devices ?? [];
-            },
-            getPreferredDeviceId: () => {
-              const store = readUsageWidgetStore();
-              const uid = cur.auth.user?.id;
-              return store && uid && store.accountId === uid ? store.autoDeviceId : null;
-            },
-            readHomeSessions: () => remoteSessionStore.getHomeSessions(),
-            getSessionActivity: (session) =>
-              remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
-            buildSessionLink: buildSessionDeepLink,
-            listActors: async () => {
-              if (!cur.chatApi.enabled) return [];
-              return cur.chatApi.client.actors();
-            },
-            cindyPresetIds: (actors) => cur.chatApi.client.cindyCompanionIds(actors, [], current),
-            openLink: (deviceId) => cur.deviceLink.openLink(deviceId),
-            invokeBotGet: (deviceId, botId) =>
-              cur.deviceLink.invoke<RemoteBotLookupResult | null>(
-                deviceId,
-                'local-db:bots:get',
-                [botId],
-                { noResultCache: true },
-              ),
-            startVoiceCall: (target) => current() && mobileVoiceCallStore.startCall(target),
-          });
-        }
-      } finally {
-        processing = false;
-      }
+            } else if (params?.deviceExplicit === '1' || !!params?.draft) {
+              cur.router.replace({ pathname: pathname as never, params: params as never });
+            } else if (shortcutVoiceId) {
+              cur.router.setParams({ shortcutVoiceId });
+            }
+            if (shortcutVoiceId && current()) {
+              armShortcutAutoVoice({
+                id: shortcutVoiceId,
+                deviceId: params?.deviceExplicit === '1' ? params.deviceId : undefined,
+              });
+            }
+            return;
+          }
+          cur.router.push({ pathname: pathname as never, params: params as never });
+        },
+        cancelColdStartRestore,
+        readDeviceList: async () => {
+          const res = await cur.deviceLink.readDeviceList?.();
+          return res?.devices ?? [];
+        },
+        getPreferredDeviceId: () => {
+          if (!current()) return null;
+          const store = readUsageWidgetStore();
+          const uid = cur.auth.user?.id;
+          return store && uid && store.accountId === uid ? store.autoDeviceId : null;
+        },
+        readHomeSessions: () => current() ? remoteSessionStore.getHomeSessions() : [],
+        getSessionActivity: (session) =>
+          remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
+        buildSessionLink: buildSessionDeepLink,
+        listActors: async () => {
+          if (!cur.chatApi.enabled) return [];
+          return cur.chatApi.client.actors();
+        },
+        cindyPresetIds: (actors) => current()
+          ? cur.chatApi.client.cindyCompanionIds(actors, [], current)
+          : Promise.resolve([]),
+        openLink: (deviceId) => current() ? cur.deviceLink.openLink(deviceId) : Promise.resolve(),
+        invokeBotGet: (deviceId, botId) => current()
+          ? cur.deviceLink.invoke<RemoteBotLookupResult | null>(
+              deviceId,
+              'local-db:bots:get',
+              [botId],
+              { noResultCache: true },
+            )
+          : Promise.resolve(null),
+        startVoiceCall: (target) => current() && mobileVoiceCallStore.startCall(target),
+      }).catch(() => undefined);
     };
 
-    void drain();
-    const unsub = subscribePendingShortcutAction(() => {
-      void drain();
-    });
+    const unsub = subscribePendingShortcutAction(dispatch);
+    dispatch();
     return () => {
       active = false;
       unsub();
