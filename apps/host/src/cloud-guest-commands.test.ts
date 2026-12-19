@@ -10,8 +10,11 @@ import {
   CLOUD_GUEST_OUTPUT_LIMIT,
   CLOUD_GUEST_RETRY_MS,
   cloudGuestUnitReport,
+  createCloudGuestCommandController,
   createCloudGuestCommands,
+  matchesCloudGuestToken,
   readCloudGuestTake,
+  type CloudGuestIdentity,
   type CloudGuestReport,
 } from './cloud-guest-commands.ts';
 
@@ -217,4 +220,323 @@ test('stops polling when the Host shuts down', async t => {
   m.commands.start();
   m.commands.stop();
   assert.equal(m.timers.length, 0);
+});
+
+function jwtWithPayload(payload: unknown): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)).toString('base64url');
+  return `${header}.${body}.sig`;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test('matchesCloudGuestToken verifies enrolled org membership and fails closed on malformed tokens', () => {
+  const guest: CloudGuestIdentity = { membershipId: 'mem-1', organizationId: 'org-1' };
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-1', ctx: 'org', org: 'org-1' }), guest), true);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-2', ctx: 'org', org: 'org-1' }), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-1', ctx: 'org', org: 'org-2' }), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-1', ctx: 'personal', org: 'org-1' }), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-1', org: 'org-1' }), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload('not-json'), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload([1, 2, 3]), guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload(null), guest), false);
+  assert.equal(matchesCloudGuestToken('not-a-jwt', guest), false);
+  assert.equal(matchesCloudGuestToken('a..c', guest), false);
+  assert.equal(matchesCloudGuestToken(null, guest), false);
+  assert.equal(matchesCloudGuestToken(undefined, guest), false);
+  assert.equal(matchesCloudGuestToken(jwtWithPayload({ sub: 'mem-1', ctx: 'org', org: 'org-1' }), { membershipId: '', organizationId: 'org-1' }), false);
+});
+
+async function waitForTimer(timers: { run: () => void; ms: number }[]): Promise<number | undefined> {
+  const deadline = Date.now() + 10_000;
+  while (timers.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(timers.length > 0, 'expected timer to be scheduled');
+  return timers[0]?.ms;
+}
+
+test('preserves pending receipts and skips polling when account readiness drops mid-flight', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cloud guest switch '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'commands');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, `${ID}.json`), JSON.stringify({ id: ID, name: 'cindy-host-update', startedAt: 999_000, timeoutSeconds: 10800 }));
+  await writeFile(path.join(dir, `${ID}.log`), `${RESULT}\n`);
+
+  let ready = true;
+  let takeCalls = 0;
+  const reports: { id: string; report: CloudGuestReport }[] = [];
+  const timers: { run: () => void; ms: number }[] = [];
+  let reportEntered: ReturnType<typeof deferred<void>> | null = null;
+  let reportGate: ReturnType<typeof deferred<void>> | null = null;
+  let showEntered: ReturnType<typeof deferred<void>> | null = null;
+  let showGate: ReturnType<typeof deferred<void>> | null = null;
+
+  const commands = createCloudGuestCommands({
+    dir,
+    cgroupRoot: path.join(root, 'cgroup'),
+    ready: () => ready,
+    now: () => 1_000_000,
+    async take() {
+      takeCalls += 1;
+      return { command: null, pollSeconds: 60 };
+    },
+    async report(id, report) {
+      if (reportGate) {
+        reportEntered?.resolve();
+        await reportGate.promise;
+        throw new StatusError(403);
+      }
+      reports.push({ id, report });
+      return { recorded: true };
+    },
+    async run(_file, args) {
+      if (args.includes('show')) {
+        if (showGate) {
+          showEntered?.resolve();
+          await showGate.promise;
+        }
+        return { code: 0, stdout: 'LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nExecMainStatus=0\n' };
+      }
+      return { code: 0, stdout: '' };
+    },
+    schedule(run, ms) {
+      const timer = { run, ms };
+      timers.push(timer);
+      return () => { timers.splice(timers.indexOf(timer), 1); };
+    },
+    log: { info() {}, warn() {} },
+  });
+
+  showEntered = deferred<void>();
+  showGate = deferred<void>();
+  commands.start();
+  timers.shift()!.run();
+  await showEntered.promise;
+  ready = false;
+  showGate.resolve();
+  showGate = null;
+  showEntered = null;
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+  assert.equal(reports.length, 0);
+  assert.equal(takeCalls, 0);
+  assert.ok(await readFile(path.join(dir, `${ID}.json`), 'utf8'));
+
+  ready = true;
+  reportEntered = deferred<void>();
+  reportGate = deferred<void>();
+  timers.shift()!.run();
+  await reportEntered.promise;
+  ready = false;
+  reportGate.resolve();
+  reportGate = null;
+  reportEntered = null;
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+  assert.ok(await readFile(path.join(dir, `${ID}.json`), 'utf8'));
+
+  ready = true;
+  reportEntered = deferred<void>();
+  reportGate = deferred<void>();
+  timers.shift()!.run();
+  await reportEntered.promise;
+  commands.stop();
+  commands.start();
+  reportGate.resolve();
+  reportGate = null;
+  reportEntered = null;
+  assert.equal(await waitForTimer(timers), 0);
+  assert.ok(await readFile(path.join(dir, `${ID}.json`), 'utf8'));
+
+  timers.shift()!.run();
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]!.id, ID);
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test('does not latch finished, launch, or apply 30m backoff when readiness drops or generation changes during take', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cloud guest take '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'commands');
+  let ready = true;
+  let runCalls = 0;
+  const timers: { run: () => void; ms: number }[] = [];
+  let takeEntered = deferred<void>();
+  let takeGate = deferred<unknown>();
+
+  const commands = createCloudGuestCommands({
+    dir,
+    cgroupRoot: path.join(root, 'cgroup'),
+    ready: () => ready,
+    now: () => 1_000_000,
+    take: () => {
+      takeEntered.resolve();
+      return takeGate.promise;
+    },
+    report: async () => ({ recorded: true }),
+    run: async () => {
+      runCalls += 1;
+      return { code: 0, stdout: '' };
+    },
+    schedule(run, ms) {
+      const timer = { run, ms };
+      timers.push(timer);
+      return () => { timers.splice(timers.indexOf(timer), 1); };
+    },
+    log: { info() {}, warn() {} },
+  });
+
+  commands.start();
+  timers.shift()!.run();
+  await takeEntered.promise;
+  ready = false;
+  takeGate.resolve({ command: null, pollSeconds: null });
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+
+  ready = true;
+  takeEntered = deferred<void>();
+  takeGate = deferred<unknown>();
+  timers.shift()!.run();
+  await takeEntered.promise;
+  commands.stop();
+  commands.start();
+  takeGate.resolve({ command: null, pollSeconds: null });
+  assert.equal(await waitForTimer(timers), 0);
+
+  ready = true;
+  takeEntered = deferred<void>();
+  takeGate = deferred<unknown>();
+  timers.shift()!.run();
+  await takeEntered.promise;
+  ready = false;
+  takeGate.resolve({ command: update, pollSeconds: 60 });
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+  assert.equal(runCalls, 0);
+
+  ready = true;
+  takeEntered = deferred<void>();
+  takeGate = deferred<unknown>();
+  timers.shift()!.run();
+  await takeEntered.promise;
+  ready = false;
+  takeGate.reject(new StatusError(403));
+  assert.equal(await waitForTimer(timers), CLOUD_GUEST_RETRY_MS);
+
+  ready = true;
+  takeEntered = deferred<void>();
+  takeGate = deferred<unknown>();
+  timers.shift()!.run();
+  await takeEntered.promise;
+  commands.stop();
+  commands.start();
+  takeGate.reject(new StatusError(403));
+  assert.equal(await waitForTimer(timers), 0);
+});
+
+test('persists terminal failure for failed systemd-run and retries without relying on systemctl show', async t => {
+  const m = await machine(t);
+  m.state.startCode = 1;
+  m.state.showCode = 1;
+  m.state.reportError = new StatusError(503);
+  m.takes.push({ command: update, pollSeconds: 60 });
+  m.commands.start();
+  assert.equal(await m.next(), CLOUD_GUEST_CHECK_MS);
+  const saved = JSON.parse(await readFile(path.join(m.dir, `${ID}.json`), 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(saved.terminalReport, { status: 'FAILED', exitCode: null, output: '' });
+
+  m.state.reportError = null;
+  m.calls.length = 0;
+  assert.equal(await m.next(), CLOUD_GUEST_RETRY_MS);
+  assert.equal(m.calls.some(call => call.includes('show')), false);
+  assert.deepEqual(m.reports, [{ id: ID, report: { status: 'FAILED', exitCode: null, output: '' } }]);
+  assert.deepEqual(await readdir(m.dir), []);
+});
+
+test('cloud guest command controller coalesces reads, sanitizes and throttles read errors, and gates runner on enrolled account', async () => {
+  const guest: CloudGuestIdentity = { membershipId: 'mem-1', organizationId: 'org-1' };
+  let readAttempts = 0;
+  let active = false;
+  let starts = 0;
+  let stops = 0;
+  let currentNow = 1_000_000;
+  const warnings: unknown[][] = [];
+  let readGate = deferred<CloudGuestIdentity | null>();
+
+  const controller = createCloudGuestCommandController({
+    readGuest: () => {
+      readAttempts += 1;
+      return readGate.promise;
+    },
+    isReady: () => active,
+    now: () => currentNow,
+    createRunner: () => ({
+      start() { starts += 1; },
+      stop() { stops += 1; },
+    }),
+    log: { warn(...args: unknown[]) { warnings.push(args); } },
+  });
+
+  controller.start();
+  controller.start();
+  assert.equal(readAttempts, 1);
+  readGate.reject(new SyntaxError('Unexpected token in {"receipt":"secret-receipt-value"}'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 0);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0], ['cloud_guest_commands.unavailable', 'code=invalid_json']);
+
+  readGate = deferred<CloudGuestIdentity | null>();
+  controller.start();
+  readGate.reject(new SyntaxError('secret-receipt-value-2'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(warnings.length, 1);
+
+  currentNow += CLOUD_GUEST_RETRY_MS;
+  readGate = deferred<CloudGuestIdentity | null>();
+  active = true;
+  controller.start();
+  assert.equal(readAttempts, 3);
+  controller.stop();
+  readGate.resolve(guest);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts, 0);
+
+  active = false;
+  controller.start();
+  assert.equal(readAttempts, 3);
+  assert.equal(starts, 0);
+  assert.equal(stops, 1);
+
+  active = true;
+  controller.start();
+  assert.equal(starts, 1);
+
+  controller.stop();
+  assert.equal(stops, 2);
+
+  let absentReads = 0;
+  const absentController = createCloudGuestCommandController({
+    readGuest: async () => {
+      absentReads += 1;
+      return null;
+    },
+    isReady: () => true,
+    createRunner: () => {
+      throw new Error('should not construct runner when enrollment is absent');
+    },
+    log: { warn() {} },
+  });
+  absentController.start();
+  await new Promise(resolve => setImmediate(resolve));
+  absentController.start();
+  assert.equal(absentReads, 1);
 });
