@@ -3597,6 +3597,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    const bypassedPausedQueue = state.activeTurn?.bypassQueuePause === true;
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
@@ -3657,7 +3658,16 @@ export class AgentInputCoordinator {
     clearErrorProjectionSignals(state);
     state.stickyError = null;
     state.recovery = null;
-    this.cancelPreSendActiveTurn(sessionId, state, preserveQueue && !opts?.discardActiveInput);
+    const restoreActiveInQueue = preserveQueue && !opts?.discardActiveInput;
+    const activeItem = state.activeTurn?.item;
+    const cancelUnreservedSend = restoreActiveInQueue && !bypassedPausedQueue
+      && activeItem !== null && activeItem !== undefined && !activeItem.autoResume;
+    this.cancelPreSendActiveTurn(
+      sessionId,
+      state,
+      restoreActiveInQueue,
+      cancelUnreservedSend ? { allowUnreservedHostSend: true } : undefined,
+    );
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
       state.activeTurn.continuationOwnerClientId = null;
     }
