@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { isCommitReadyRewindState, rewindCommitBindOpts } from '@/session/rewindPreview';
 
 const page = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findNode<T extends ts.Node>(find: (node: ts.Node) => node is T): T {
@@ -126,6 +127,47 @@ describe('mobile session page async controls', () => {
     bindings.targetAvailableForDispatch = false; run();
     bindings.targetAvailableForDispatch = true; run(); run();
     expect(bindings.load).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['success', 'commit failed', 'refresh failed'])('keeps rewind confirmation separate from the history refresh: %s', async (outcome) => {
+    const draftDocument = { version: 1, nodes: [{ type: 'text', text: 'draft' }] };
+    const rewindState = { kind: 'empty', clientId: 'm1', draftText: 'draft', draftQuotes: [], draftDocument };
+    const updated = { id: 'task' };
+    const rewindCommit = vi.fn(async () => {
+      if (outcome === 'commit failed') throw new Error(outcome);
+      return updated;
+    });
+    const requestSync = vi.fn(async () => {
+      if (outcome === 'refresh failed') throw new Error(outcome);
+    });
+    const setRewindState = vi.fn();
+    const setMessageActionBusy = vi.fn();
+    const setError = vi.fn();
+    const applySessionPatch = vi.fn();
+    const applyComposerDocument = vi.fn();
+    await callback('confirmRewind', {
+      sessionId: 'task', deviceId: 'pc', messageActionBusy: null, rewindState,
+      isCommitReadyRewindState, rewindCommitBindOpts, rewindRequestSeqRef: { current: 0 },
+      maker: { rewindCommit }, remoteSessionStore: { applySessionPatch },
+      voiceDictationMarks: { clear: vi.fn() }, voiceDictationScope: () => 'task',
+      setRewindState, setMessageActionBusy, setError, applyComposerDocument,
+      clearQuotes: vi.fn(), requestSync, formatRemoteError: (error: Error) => error.message,
+    })();
+    expect(rewindCommit).toHaveBeenCalledExactlyOnceWith('task', 'm1', { allowFileRestore: false });
+    expect(setMessageActionBusy).toHaveBeenLastCalledWith(null);
+    if (outcome === 'commit failed') {
+      expect(setRewindState).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error', errorText: outcome }));
+      expect(setError).toHaveBeenLastCalledWith(outcome);
+      expect(applySessionPatch).not.toHaveBeenCalled();
+      expect(applyComposerDocument).not.toHaveBeenCalled();
+      expect(requestSync).not.toHaveBeenCalled();
+    } else {
+      expect(applySessionPatch).toHaveBeenCalledExactlyOnceWith('pc', 'task', updated);
+      expect(applyComposerDocument).toHaveBeenCalledExactlyOnceWith(draftDocument);
+      expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'rewind-commit', replaceMessages: true });
+      expect(setRewindState).toHaveBeenCalledExactlyOnceWith({ kind: 'idle' });
+      expect(setError).toHaveBeenCalledExactlyOnceWith(null);
+    }
   });
 
   it.each([false, true])('restricts fork and rewind actions for shared-task peers=%s', (shared) => {

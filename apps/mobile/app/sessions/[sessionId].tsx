@@ -13260,7 +13260,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ));
       clearQuotes(sessionId);
       setRewindState({ kind: 'idle' });
-      await requestSync({ reason: 'rewind-commit', replaceMessages: true });
+      await requestSync({ reason: 'rewind-commit', replaceMessages: true }).catch(() => undefined);
     } catch (err) {
       if (rewindRequestSeqRef.current !== seq) return;
       setError(formatRemoteError(err));
