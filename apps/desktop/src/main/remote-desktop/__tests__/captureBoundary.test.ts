@@ -77,6 +77,7 @@ const h = vi.hoisted(() => ({
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
+  privacyFailed: vi.fn(async (_terminate: boolean) => {}),
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
@@ -179,7 +180,7 @@ vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({
 }));
 vi.mock('../viewerDisplay', () => ({
   viewerDisplaySupported: vi.fn(async () => false),
-  createViewerDisplay: vi.fn(),
+  viewerDisplayDeps: { createViewerDisplay: vi.fn() },
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
@@ -276,6 +277,7 @@ vi.mock('../controller', () => ({
       return h.controllerState;
     }
     request = h.controllerRequest;
+    privacyFailed = h.privacyFailed;
     displayId = '1';
     changingDisplay = false;
     displayGeometryMatches = h.geometryMatches;
@@ -520,6 +522,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(['display-added', 'display-removed', 'display-metrics-changed'])(
+  'terminates a protected Windows session without a lock on %s', async (event) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    h.privacyFailed.mockClear();
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend');
+    h.screenHandlers.get(event)({}, { id: 1 }, ['bounds']);
+    expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(extend).not.toHaveBeenCalled();
+    expect(h.stop).not.toHaveBeenCalled();
+    await flush();
+  },
+);
+
 it('binds the Windows mute helper for dictation without an active remote session', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
   const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
@@ -686,6 +702,23 @@ it.each(['screenRecording', 'accessibility'])('opens system settings for missing
   expect(desktopPermissions).toHaveBeenCalledOnce();
 });
 
+it('points to the stable macOS bundle and never requests main-app access for a granted service permission', async () => {
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: false, macSupervisor: true });
+  h.daemonBridge.mockReturnValue({ isDesktopStandby: true, desktopPermissions });
+  const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  expect(result).toMatchObject({
+    screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Desktop',
+    appBundlePath: expect.stringMatching(/state[\\/]CindyRemoteDaemon\.app$/),
+  });
+  await expect(h.permissionDeps.request('screenRecording', () => true, new AbortController().signal)).resolves.toBe(true);
+  await expect(h.permissionDeps.request('accessibility', () => true, new AbortController().signal)).resolves.toBe(false);
+  desktopPermissions.mockRejectedValue(new Error('disconnected'));
+  h.screenPermission = 'granted';
+  expect(await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }))).toMatchObject({
+    screenRecording: 'unknown', accessibility: 'unknown',
+  });
+});
+
 it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
   const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
@@ -695,7 +728,7 @@ it('reports standby daemon permissions as granted on macOS without falling back 
   expect(result).toMatchObject({
     screenRecording: 'granted',
     accessibility: 'granted',
-    permissionAppName: 'Cindy Remote Daemon',
+    permissionAppName: 'Cindy Remote Desktop',
     separateWindowRetries: [],
   });
 });
@@ -1336,6 +1369,12 @@ it('negotiates cursor-free capture on darwin only when requested', async () => {
   }
   h.powerHandlers.get('unlock-screen')!();
   expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
+});
+
+it('keeps protected startup disabled on the Windows host until the release gate opens', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const caps = await h.deps.capabilities();
+  expect(caps.privacyScreenOnStart).toBe(false);
 });
 
 it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {

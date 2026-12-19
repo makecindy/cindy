@@ -9,7 +9,8 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL,
+  checkHostIpcArgs, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
@@ -126,8 +127,12 @@ try {
     ['desktop:remote-outbox:remove', [{ sessionId: 'e2e-session', clientId: 'e2e-input', kind: 'message' }]],
     ['desktop:remote-outbox:remove-session', ['e2e-session']],
     ['desktop:remote-outbox:upsert', [{ kind: 'message', sessionId: 'e2e-session', clientId: 'e2e-input' }]],
+    ['ghosts:mail-preview', ['e2e-session', 'https://mail.example.test/draft', false]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
+    ['local-db:sessions:discard-unused', ['e2e-session']],
+    ['local-db:sessions:patch-meta', ['e2e-session', { title: 'e2e' }]],
+    ['local-db:sessions:project-archive', [{ directory: '/e2e', operation: 'apply', action: 'archive' }]],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:get-session-tree', ['e2e-session']],
@@ -149,7 +154,12 @@ try {
     modelConnection: () => currentStream, readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
   const moveEntry = registry.get('maker:input:move');
+  const providerUpdate = registry.get('maker:provider:custom:update');
+  const providerConfig = { id: 'e2e-provider', name: 'E2E provider', runtimes: {} };
+  const providerEditArgs = [providerConfig, {}, { listingReceipts: {} }];
   assert.ok(moveEntry);
+  assert.ok(providerUpdate);
+  assert.equal(checkHostIpcArgs(providerUpdate, providerEditArgs), null);
   await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
   assert.deepEqual(sent, []);
 
@@ -169,14 +179,23 @@ try {
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
       continue;
     }
-    if (entry.documentScope === 'connection') {
+    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? (entry === providerUpdate ? providerEditArgs : []);
+    if (HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(entry.channel, connectionProbeArgs)) {
       const requestsBefore = sent.length;
-      const args = connectionArgs.get(entry.channel) ?? [];
+      const args = connectionProbeArgs;
       if (connectionArgs.has(entry.channel)) {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
-        const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const mailPreview = entry.channel === 'ghosts:mail-preview';
+        const invalidCode = entry.awaitsAcceptedWork === 'write' || entry.channel.startsWith('local-db:') || mailPreview
+          ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
+        if (mailPreview) {
+          const writeArgs = [args[0], args[1], true];
+          assert.equal(checkHostIpcArgs(entry, writeArgs), null, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PERMISSION_DENIED' }, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, writeArgs, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+        }
         await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
         currentOwner = desktopOwner;
         try {
@@ -227,8 +246,14 @@ try {
       } finally {
         currentOwner = signedOut();
       }
+    } else if (entry.channel === 'analytics:consent-accept' || entry.channel === 'analytics:legal-terms-accept') {
+      const consentArgs = [{ role: 'main', ticket: 'e2e-ticket', proof: 'A'.repeat(86) }];
+      assert.equal(checkHostIpcArgs(entry, consentArgs), null, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, consentArgs), error =>
+        error.code === 'PRECONDITION_FAILED' || error.code === 'PERMISSION_DENIED', entry.channel);
     } else {
-      const invokeArgs = entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];
+      const invokeArgs = entry === providerUpdate ? providerEditArgs
+        : entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];
       await assert.rejects(pinnedProxy.invoke(entry, invokeArgs), { code: 'PRECONDITION_FAILED' }, entry.channel);
     }
   }
@@ -245,6 +270,18 @@ try {
     }),
   ]);
   assert.ok(sent.every(request => request.instance === endpoint.instanceId));
+
+  const providerRefreshArgs = [providerConfig, {}, { listingReceipts: { codex: 'fixture-receipt' } }];
+  assert.equal(checkHostIpcArgs(providerUpdate, providerRefreshArgs), null);
+  const requestsBeforeRefresh = sent.length;
+  currentOwner = desktopOwner;
+  try {
+    await assert.rejects(pinnedProxy.invoke(providerUpdate, providerRefreshArgs), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(pinnedProxy.invoke(providerUpdate, providerRefreshArgs, modelDocument), { code: 'CONNECTION_CANCELLED' });
+  } finally {
+    currentOwner = signedOut();
+  }
+  assert.equal(sent.length, requestsBeforeRefresh, 'provider refresh waits for a native window connection');
 
   sent.length = 0;
   const legacyScheduleProxy = createHostIpcProxy({

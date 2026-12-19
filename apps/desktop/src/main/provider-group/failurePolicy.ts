@@ -4,6 +4,7 @@ import {
   ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
+  isAcpSourceUnavailableError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -265,7 +266,7 @@ export function decideProviderGroupFailure(
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (

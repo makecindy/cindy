@@ -6,8 +6,13 @@ import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
-import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from './temporaryTurnPermission';
+import { beginTemporaryImPermission, withImPermissionAttempt } from './temporaryTurnPermission';
 import { imText } from './imText';
+import { imChatIdOfLane } from './chatLanes.js';
+import { imChatMemberSettingsBotId, imCompanionChatSettingsBotId } from './guestGate.js';
+import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore.js';
+import { imChatSource } from './chatSources.js';
+import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
@@ -29,7 +34,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
+import { SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
 
 function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
   return {
@@ -233,7 +238,7 @@ import {
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
-import { needsAskMultiCard } from './interactionCardModel';
+import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -340,6 +345,7 @@ interface QueuedSend {
   onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
   prePersistedUserMessage?: { sessionId: string; clientId: string };
   guestCapped?: boolean;
+  companionGroup?: { botId: string; companionId: string; chatId: string };
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
@@ -644,7 +650,9 @@ export function createTurnRunner(
         prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
           claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
       });
-      const result = await (channel === 'dingtalk' ? withDingTalkPermissionAttempt(session, dispatch) : dispatch());
+      const result = await (item.companionGroup || channel === 'dingtalk'
+        ? withImPermissionAttempt(session, dispatch)
+        : dispatch());
       accepted = result.accepted;
       return result;
     } finally {
@@ -990,8 +998,9 @@ export function createTurnRunner(
   }
 
   function isPersonalGuest(args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'notificationSessionId'>): boolean {
-    return deps.personalGuests !== undefined && args.requesterIsOwner !== true
-      && !args.notificationSessionId && !companionBotIdFor(args.botContextId, args.userId);
+    if (!deps.personalGuests || args.requesterIsOwner === true || args.notificationSessionId) return false;
+    return !companionBotIdFor(args.botContextId, args.userId) ||
+      (isImChatSettingsChannel(channel) && imChatIdOfLane(channel, args.userId) !== null);
   }
 
   async function dispatchAgentTurnInternal(
@@ -1013,7 +1022,7 @@ export function createTurnRunner(
 
     const routed = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
-      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped });
+      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped && !companionBotIdFor(botContextId, userId) });
     if (routed && 'kind' in routed) {
       const notice = companionUnavailableText(routed);
       if (args.queueMode === 'internal') {
@@ -1260,8 +1269,9 @@ export function createTurnRunner(
     },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
-    const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
-      && !args.notificationSessionId && !target.botOwned;
+    const guestCapped = isPersonalGuest(args);
+    const companionChatId = deps.personalGuests && target.botOwned?.lane === 'channel' &&
+      isImChatSettingsChannel(channel) ? imChatIdOfLane(channel, userId) : null;
     const row = target.row;
     const cold = Boolean(preWire.row);
     let activeRow = preWire.row ?? row;
@@ -1691,6 +1701,9 @@ export function createTurnRunner(
         : {}),
       ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
+      ...(companionChatId && target.botOwned ? {
+        companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
+      } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
       ...(args.protectedContent === true ? { protectedContent: true } : {}),
       ...(args.groupHistoryAccess ? { groupHistoryAccess: args.groupHistoryAccess } : {}),
@@ -1923,6 +1936,36 @@ export function createTurnRunner(
             authoredText: item.text,
           });
         },
+      },
+    };
+  }
+
+  function companionGroupPermission(
+    userId: string,
+    item: QueuedSend,
+    policy: TurnPermissionPolicy | undefined,
+  ): Parameters<typeof beginTemporaryImPermission>[3] {
+    if (!item.companionGroup || !isImChatSettingsChannel(channel)) return;
+    const { botId, companionId, chatId } = item.companionGroup;
+    const groupChannel = channel;
+    const memberBotId = imChatMemberSettingsBotId(groupChannel, botId);
+    const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
+    const groupMode = () => {
+      const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
+      if (configured === 'ask' || configured === 'auto') return configured;
+      return item.guestCapped ? 'auto' : undefined;
+    };
+    const mode = groupMode();
+    return {
+      mode,
+      enforceTurnPolicy: Boolean(policy),
+      isCurrent: () => {
+        const current = im.getStatus();
+        if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
+            companionId !== companionBotIdFor(botId, userId) || mode !== groupMode() ||
+            imCompanionChatSettingsBotId(groupChannel, botId) !== companionSettingsBotId) return false;
+        return !item.guestCapped || (imChatSource(groupChannel)?.members?.get(chatId) ??
+          imChatMembersAllowed(groupChannel, memberBotId, chatId));
       },
     };
   }
@@ -2309,12 +2352,13 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          if (!effectiveTurnPolicy) return;
+          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
             item.turn.hostTurnLeaseRelease = cleanup;
           }, err => {
             log.warn(`temporary IM permission cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
+          }, limit);
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
@@ -5287,7 +5331,8 @@ export function createTurnRunner(
         ...retryAutoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          if (!effectiveTurnPolicy) return;
+          const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
+          if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(
             state.makerSession,
             (cleanup) => {
@@ -5296,6 +5341,7 @@ export function createTurnRunner(
             (err) => {
               log.warn(`temporary IM permission cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
             },
+            limit,
           );
         },
         beforeProviderStart: async () => {
@@ -5928,7 +5974,7 @@ export function createTurnRunner(
           resolved: (decision) => cards.buildResolvedPermissionCard(
             { title: permissionSpec.title ?? '', body: permissionSpec.body },
             decision.kind === 'permission' && decision.behavior === 'allow'
-              ? hasSessionPermissionUpdates(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
+              ? isAlwaysAllowPermissionDecision(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
               : isExpiredPermissionDecision(decision) ? permissionExpiredText() : permissionUi.resolvedDeny,
           ),
           update: (messageId, card) => output.im.updateInteractiveCard(messageId, card),

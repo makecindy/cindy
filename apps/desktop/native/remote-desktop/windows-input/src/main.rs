@@ -7,11 +7,14 @@ use std::{
 };
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+mod clipboard;
 mod desktop;
 mod mute;
 mod editable;
+mod scroll;
 mod selection;
 mod privacy;
+mod standby;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -207,6 +210,10 @@ fn main() {
             let _ = write_line(answer);
             return;
         }
+        Some("--privacy-screen-check") => return standby::run(true),
+        Some("--privacy-screen") => return standby::run(false),
+        Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
+        Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");
@@ -282,6 +289,7 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let mut scroll = scroll::ScrollAccumulator::new();
     let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
@@ -308,6 +316,9 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
+        if desktop_changed {
+            scroll.reset();
+        }
         let probe_button = report_desktop
             && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
         let normal_before = probe_button && selection::require_normal_desktop().is_ok();
@@ -317,11 +328,15 @@ fn main() {
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
                 release(&mut keys, &mut buttons);
+                scroll.reset();
                 break;
             }
             let kind = e["kind"].as_str().unwrap_or("");
             match kind {
-                "release" => release(&mut keys, &mut buttons),
+                "release" => {
+                    release(&mut keys, &mut buttons);
+                    scroll.reset();
+                }
                 "move" | "button" => {
                     if let (Some(x), Some(y)) = (e["x"].as_f64(), e["y"].as_f64()) {
                         unsafe {
@@ -374,8 +389,10 @@ fn main() {
                     }
                 }
                 "scroll" => {
-                    let dy = e["dy"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
-                    let dx = e["dx"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
+                    let (dx, dy) = scroll.step(
+                        e["dx"].as_f64().unwrap_or(0.0),
+                        e["dy"].as_f64().unwrap_or(0.0),
+                    );
                     if dy != 0 {
                         mouse(MOUSEEVENTF_WHEEL, 0, 0, (-dy) as u32);
                     }

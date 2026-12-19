@@ -105,6 +105,7 @@ async function setup(t: TestContext) {
           status: () => ({ enabled: true, connected: state.connected }),
           ownedBots: () => ({ bots: [{ actorId: 'a', name: 'A' }] }),
           projections: {
+            async reactorsPage() { return { reactors: [] }; },
             async mask() { return { state: mask }; },
             async mentions() { return { mentions: [], hasMore: false }; },
             async thread() { return { root: detail.messages[0], replies: [], hasMore: false }; },

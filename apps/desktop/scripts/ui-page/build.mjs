@@ -132,6 +132,10 @@ function boundaries(stubs, replaced, overlay) {
   };
 }
 
+const isPageSource = (file) =>
+  !file.startsWith('(disabled):') && !file.startsWith('ui-stub:') &&
+  !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts';
+
 const sourcePath = (file) =>
   path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
 
@@ -176,7 +180,7 @@ function workerModules(definition, overlay, inputs, outputs) {
           ...common(definition, [boundaries(new Map(), {}, overlay)], overlay),
           entryPoints: [args.path], entryNames: 'worker-[hash]',
         });
-        for (const file of Object.keys(result.metafile.inputs)) inputs.add(sourcePath(file));
+        for (const file of Object.keys(result.metafile.inputs).filter(isPageSource)) inputs.add(sourcePath(file));
         outputs.push(...result.outputFiles);
         const script = result.outputFiles.find(file => file.path.endsWith('.js'));
         if (!script) throw new Error(`Worker did not emit JavaScript: ${args.path}`);
@@ -345,7 +349,7 @@ export async function scanPage(definition) {
   return {
     inputs: [
       ...Object.keys(result.metafile.inputs)
-        .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
+        .filter(isPageSource)
         .map(sourcePath),
       ...workerInputs,
       ...(await sharedStyleInputs()),
@@ -354,7 +358,7 @@ export async function scanPage(definition) {
   };
 }
 
-export async function buildPage(definition, overlay) {
+export async function buildPage(definition, overlay, engine = 'electron') {
   const replaced = {};
   const workerInputs = new Set();
   const workerOutputs = [];
@@ -363,9 +367,10 @@ export async function buildPage(definition, overlay) {
     ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), viteSourceModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
+    minifyWhitespace: engine === 'chromium',
   });
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)
-    .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
+    .filter(isPageSource)
     .map(sourcePath), ...workerInputs])];
   const config = loadConfig(configPath);
   const scanned = inputs.filter(

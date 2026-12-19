@@ -48,6 +48,7 @@ import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
+import { settleBackgroundSidebarOpen, settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const TASK_PREVIEW = 5;
 const OUTPUT_PREVIEW = 3;
@@ -520,11 +521,11 @@ export function BotGlanceButton({
     ensuredSessionRef.current = sessionId;
     const currentBot = botIdentityRef.current;
     const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
-    void ensureBotGlanceOverviewTab({
+    void settleBackgroundSidebarOpen(ensureBotGlanceOverviewTab({
       sessionId,
       bot: currentBot,
       ...(availabilityInput ? { availabilityInput } : {}),
-    });
+    }));
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
@@ -542,13 +543,13 @@ export function BotGlanceButton({
           aria-label={label}
           aria-pressed={panelActive}
           onClick={() => {
-            void toggleBotGlanceTab({
+            void settleUserSidebarOpen(toggleBotGlanceTab({
               sessionId,
               bot,
               cloudHome,
               rightSidebarCollapsed,
               visibleTabId,
-            });
+            }));
           }}
           className={cn(
             'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

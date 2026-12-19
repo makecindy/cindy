@@ -15,6 +15,9 @@ const planResult = {
   } satisfies ResultFields<BotGroupFailure>,
 } as const;
 const fields = {
+  'maker:bot-group:get': {
+    'result|0': { ok: 'required', group: 'required' }, 'result|1': failure,
+  },
   'maker:bot-group:plan-continue': planResult,
   'maker:bot-group:plan-dismiss': planResult,
   'maker:bot-group:plan-edit': planResult,
@@ -34,6 +37,11 @@ const fields = {
   },
   'maker:chat-server:reactors': {
     'result|0': { ok: 'required', reactors: 'required' } satisfies Success<'reactors'>,
+    'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
+    'result|1': failure,
+  },
+  'maker:chat-server:reactors-page': {
+    'result|0': { ok: 'required', reactors: 'required' } satisfies Success<'reactorsPage'>,
     'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
     'result|1': failure,
   },
@@ -70,9 +78,12 @@ export const wave4GroupRoomsFamily = {
   ports: { captureGroupRoom: 'lazy' },
   resultFields: fields,
   bind(ctx) {
-    const bind = (channel: Channel): HostIpcBinding => async ([input], request) => {
+    const bind = (channel: Channel): HostIpcBinding => async (args, request) => {
       const operation = ctx.captureGroupRoom(request, channel);
       if (!operation) throwIpcError('PERMISSION_DENIED', 'Original group document required');
+      const input = channel === 'maker:bot-group:get'
+        ? { groupId: args[0], ...(args[1] === undefined ? {} : { options: args[1] }) }
+        : args[0];
       try { return await operation(input); }
       catch (error) {
         if (error instanceof ChatReadDeferred) return { ok: false, errorCode: 'RATE_LIMITED', retryAt: error.retryAt };

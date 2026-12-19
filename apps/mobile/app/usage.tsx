@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, useIsFocused, useRouter } from 'expo-router';
-import { AppState, Platform, RefreshControl, ScrollView, StyleSheet } from 'react-native';
+import { AppState, Platform, Pressable, RefreshControl, ScrollView, StyleSheet } from 'react-native';
+import { ChevronDown } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { RecapTicket } from '@/recap/RecapTicket';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   AllComputersUsageDashboard,
@@ -12,18 +14,57 @@ import {
 } from '@/widgets/UsageDashboard';
 import { buildAllComputersUsageView } from '@/widgets/allComputersUsage';
 import {
-  automaticUsageState,
-  refreshAllUsageWidgetComputers,
+  type UsageComputerScope,
+  type UsageWidgetStore,
+  refreshUsageWidgets,
   usageWidgetsSupported,
 } from '@/widgets/usageWidgetSync';
 import { UsageWidgetGuide } from '@/widgets/UsageWidgetGuide';
-import { MainWindowEmptyState, MainWindowOptionButton } from '@/components/MobilePrimitives';
+import { Text } from '@/components/AppText';
+import { MainWindowEmptyState } from '@/components/MobilePrimitives';
+import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
+import { NativePullDownMenu, usesNativePullDownMenu, type NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { useTheme } from '@/theme';
-import { spacing } from '@/theme/tokens';
+import { fontWeight, iconSize, spacing, textStyles } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 
-const ALL_SCOPE = 'all';
+function UsageComputerMenu({ computers, scope, autoName, onSelect }: {
+  computers: UsageWidgetStore['computers'];
+  scope: UsageComputerScope;
+  autoName?: string;
+  onSelect(scope: UsageComputerScope): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const Menu = usesNativePullDownMenu() ? NativePullDownMenu : AnchoredPullDownMenu;
+  const selected = typeof scope === 'string' ? scope : `device:${scope.deviceId}`;
+  const actions: NativePullDownAction[] = [
+    { id: 'auto', title: t('devices.usageAutomatic'), subtitle: autoName },
+    ...computers.map(computer => ({ id: `device:${computer.id}`, title: computer.name })),
+    { id: 'all', title: t('devices.usageAllComputers') },
+  ];
+  const current = actions.find(action => action.id === selected)!;
+  const label = current.subtitle ?? current.title;
+  return (
+    <Menu testID="usage.scopeSwitcher" style={styles.menu}
+      actions={actions.map(action => ({ ...action, state: action.id === selected ? 'on' : 'off' }))}
+      onAction={id => {
+        if (id === selected) return;
+        if (id === 'auto' || id === 'all') onSelect(id);
+        else {
+          const computer = computers.find(item => `device:${item.id}` === id);
+          if (computer) onSelect({ deviceId: computer.id });
+        }
+      }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={[current.title, current.subtitle].filter(Boolean).join(', ')}
+        style={styles.trigger}>
+        <Text style={[styles.computerName, { color: colors.textPrimary }]} numberOfLines={1}>{label}</Text>
+        <ChevronDown size={iconSize.sm} color={colors.textSecondary} accessible={false} />
+      </Pressable>
+    </Menu>
+  );
+}
 
 export default function UsageScreen() {
   const { t } = useTranslation();
@@ -34,7 +75,11 @@ export default function UsageScreen() {
   const { invoke, readDeviceList, status } = useDeviceLink();
   const userId = user?.id ?? null;
   const store = useUsageWidgetStore();
-  const [selectedScope, setSelectedScope] = useState<string>(ALL_SCOPE);
+  const [selectedScope, setSelectedScope] = useState<UsageComputerScope>('auto');
+  const computers = store?.computers ?? [];
+  const showScopeSwitcher = computers.length >= 2;
+  const scope = showScopeSwitcher && (typeof selectedScope === 'string'
+    || computers.some(computer => computer.id === selectedScope.deviceId)) ? selectedScope : 'auto';
   const [refreshing, setRefreshing] = useState(false);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
@@ -78,8 +123,12 @@ export default function UsageScreen() {
   }, []);
 
   useEffect(() => {
-    setSelectedScope(ALL_SCOPE);
+    setSelectedScope('auto');
   }, [accountGeneration, userId]);
+
+  useEffect(() => {
+    if (scope !== selectedScope) setSelectedScope('auto');
+  }, [scope, selectedScope]);
 
   const runRefresh = useCallback(async (showSpinner: boolean) => {
     const current = latestRef.current;
@@ -97,10 +146,11 @@ export default function UsageScreen() {
     const seq = ++refreshSeqRef.current;
     if (showSpinner) setRefreshing(true);
     try {
-      await refreshAllUsageWidgetComputers(
+      await refreshUsageWidgets(
         latestRef,
         generation,
         () => mountedRef.current && seq === refreshSeqRef.current,
+        { scope },
       );
     } catch {
     } finally {
@@ -108,7 +158,7 @@ export default function UsageScreen() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     if (
@@ -128,51 +178,21 @@ export default function UsageScreen() {
     };
   }, [isAuthenticated, accountGeneration, userId, status, screenFocused, appActive, runRefresh]);
 
+  const [recapRefresh, setRecapRefresh] = useState(0);
   const handlePullRefresh = useCallback(() => {
+    setRecapRefresh(n => n + 1);
     void runRefresh(true);
   }, [runRefresh]);
 
-  const computers = store?.computers ?? [];
-  const showScopeSwitcher = computers.length >= 2;
-  const effectiveScope = showScopeSwitcher
-    && selectedScope !== ALL_SCOPE
-    && computers.some(computer => computer.id === selectedScope)
-    ? selectedScope
-    : ALL_SCOPE;
-
-  const allView = useMemo(() => buildAllComputersUsageView(store), [store]);
-
-  const autoState = automaticUsageState(store, isAuthenticated ? userId ?? undefined : undefined);
-  const singleEntry = (() => {
-    if (!showScopeSwitcher) {
-      const onlyComputer = computers[0];
-      const onlyState = onlyComputer ? (store?.states[onlyComputer.id] ?? null) : null;
-      if (onlyState) {
-        return {
-          state: onlyState,
-          name: onlyComputer?.name ?? (onlyState.kind === 'snapshot' ? onlyState.deviceName : undefined),
-        };
-      }
-      if (autoState) {
-        const autoComputer = store?.autoDeviceId
-          ? computers.find(computer => computer.id === store.autoDeviceId)
-          : undefined;
-        return {
-          state: autoState,
-          name: autoComputer?.name ?? (autoState.kind === 'snapshot' ? autoState.deviceName : undefined),
-        };
-      }
-      return { state: null, name: onlyComputer?.name };
-    }
-    const selectedComputer = computers.find(computer => computer.id === effectiveScope);
-    const selectedState = store?.states[effectiveScope] ?? null;
-    return {
-      state: selectedState,
-      name: selectedComputer?.name ?? (selectedState?.kind === 'snapshot' ? selectedState.deviceName : undefined),
-    };
-  })();
-  const singleState = singleEntry.state;
-  const singleName = singleEntry.name;
+  const allView = useMemo(() => scope === 'all' ? buildAllComputersUsageView(store) : null, [store, scope]);
+  const autoId = store?.autoDeviceId ?? (computers.length === 1 ? computers[0]?.id : undefined);
+  const autoState = autoId ? store?.states[autoId] : undefined;
+  const autoName = computers.find(computer => computer.id === autoId)?.name
+    ?? (autoState?.kind === 'snapshot' ? autoState.deviceName : undefined);
+  const singleId = typeof scope === 'object' ? scope.deviceId : autoId;
+  const singleState = singleId ? store?.states[singleId] : undefined;
+  const singleName = typeof scope === 'object'
+    ? computers.find(computer => computer.id === scope.deviceId)?.name : autoName;
 
   const title = t('devices.usageTitle');
   const iosVersion = Platform.OS === 'ios' ? Number.parseInt(String(Platform.Version), 10) : 0;
@@ -186,7 +206,7 @@ export default function UsageScreen() {
   } : undefined;
 
   const renderBody = () => {
-    if (showScopeSwitcher && effectiveScope === ALL_SCOPE) {
+    if (allView) {
       if (allView.snapshotCount > 0) {
         return <AllComputersUsageDashboard view={allView} />;
       }
@@ -208,7 +228,7 @@ export default function UsageScreen() {
       );
     }
     if (singleState?.kind === 'snapshot') {
-      return <UsageDashboard snapshot={singleState.snapshot} name={singleName} />;
+      return <UsageDashboard key={singleId} snapshot={singleState.snapshot} name={singleName} />;
     }
     if (singleState?.kind === 'update-desktop') {
       return (
@@ -250,36 +270,12 @@ export default function UsageScreen() {
           />
         }
       >
-        {showScopeSwitcher && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            accessibilityRole="tablist"
-            style={styles.switcherScroll}
-            contentContainerStyle={styles.switcherRow}
-            testID="usage.scopeSwitcher"
-          >
-            <MainWindowOptionButton
-              accessibilityRole="tab"
-              density="compact"
-              label={t('devices.usageAllComputers')}
-              selected={effectiveScope === ALL_SCOPE}
-              onPress={() => setSelectedScope(ALL_SCOPE)}
-              testID="usage.scope.all"
-            />
-            {computers.map(computer => (
-              <MainWindowOptionButton
-                key={computer.id}
-                accessibilityRole="tab"
-                density="compact"
-                label={computer.name}
-                selected={effectiveScope === computer.id}
-                onPress={() => setSelectedScope(computer.id)}
-                testID={`usage.scope.${computer.id}`}
-              />
-            ))}
-          </ScrollView>
-        )}
+        {showScopeSwitcher
+          ? <UsageComputerMenu computers={computers} scope={scope} autoName={autoName} onSelect={setSelectedScope} />
+          : singleName && singleState?.kind === 'snapshot'
+            ? <Text style={[styles.computerName, { color: colors.textPrimary }]} numberOfLines={1}>{singleName}</Text>
+            : null}
+        <RecapTicket device={typeof scope === 'object' ? scope.deviceId : undefined} refresh={recapRefresh} />
         {renderBody()}
       </ScrollView>
       {canShowWidgetGuide && <UsageWidgetGuide visible={guideVisible} instructions={instructions}
@@ -293,15 +289,7 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.lg,
   },
-  switcherScroll: {
-    marginHorizontal: -spacing.lg,
-    marginVertical: -spacing.xs,
-  },
-  switcherRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xs,
-  },
+  menu: { alignSelf: 'flex-start', maxWidth: '100%', marginVertical: -spacing.sm },
+  trigger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  computerName: { ...textStyles.body, fontWeight: fontWeight.semibold, flexShrink: 1 },
 });
