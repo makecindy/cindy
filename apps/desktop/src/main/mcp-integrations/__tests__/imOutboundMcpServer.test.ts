@@ -720,6 +720,36 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect((await h.call('send_file', args)).body.ok).toBe(true);
   });
 
+  it('streams the authorized Telegram handle only when a negotiated limit allows it', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-telegram-stream-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    const length = 50 * 1024 ** 2 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    let bytes = 0;
+    let maximum = 50 * 1024 ** 2;
+    const h = await createHarness({ workingDir: root, adapter: {
+      maxFileBytes: () => maximum,
+      async sendFile(target, params) {
+        expect(params.bytes.length).toBe(0);
+        const stream = params.fileStream!;
+        for await (const part of stream.open()) {
+          expect(part.length).toBeLessThanOrEqual(1024 ** 2);
+          bytes += part.length;
+        }
+        stream.verify();
+        return { ok: true, deliveryState: 'sent', channel: target.channel, transport: target.transport,
+          messageId: 'file', target_id: encodeImTargetId(target) };
+      },
+    } });
+    const args = { path: file, target_id: 'official:telegram:bind:dm:123' };
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    maximum = 2_000_000_000;
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+    expect(bytes).toBe(length);
+  });
+
   it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
     cleanups.push(() => fs.rm(root, { recursive: true, force: true }));

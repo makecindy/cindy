@@ -10237,7 +10237,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     chooseDuplicate: saveMcpDuplicateChoice,
     listMcpServers: listBotRuntimeMcpServers,
     resolveBotContext: async (sessionId, chain) => {
-      const route = await reconcileBotModelRoute.preview(sessionId, chain);
+      const route = await reconcileBotModelRoute.preview(sessionId, chain, 'mcp-catalog');
       if (!route) return null;
       const meta = await maker.getSessionMeta(sessionId);
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
