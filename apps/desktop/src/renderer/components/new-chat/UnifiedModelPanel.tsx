@@ -1117,14 +1117,6 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
-  const liveRecommendation = scope === 'session' && liveEngineAgent
-    ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
-    : null;
-  const recommendationKey = liveRecommendation
-    ? `${liveRecommendation.agent}\n${liveRecommendation.providerId ?? ''}\n${liveRecommendation.modelId}`
-    : '';
-  const recommendation = useMemo(() => liveRecommendation, [recommendationKey]);
-
   const listedSections = useMemo(
     () =>
       deferCatalog ? [] : routeAllEntries ? buildUnifiedListSections({
@@ -1170,9 +1162,8 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-        ...(recommendation ? { recommendation } : {}),
       }),
-    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, recommendation, foldedProviderIds],
+    [deferCatalog, entries, boundPluginEntries, providers, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, resolveBoundPluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, catalogProviderOrder, t, foldedProviderIds],
   );
   const hiddenSections = useMemo(
     () =>
@@ -1620,11 +1611,9 @@ function UnifiedModelPanelContent({
       ? t('newChat.modelSelector.unified.favoritesGroup')
       : section.kind === 'recent'
         ? t('newChat.modelSelector.unified.recentGroup')
-        : section.kind === 'recommended'
-        ? t('newChat.modelSelector.unified.recommended')
-      : section.group
-        ? providerHeading(section.group.providerId)
-        : '', [providerHeading, t]);
+        : section.group
+          ? providerHeading(section.group.providerId)
+          : '', [providerHeading, t]);
 
   const quotaProviderOf = (section: (typeof sections)[number]): string | null => {
     if (section.group?.type === 'provider') return section.group.providerId;
