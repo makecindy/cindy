@@ -13,6 +13,7 @@ import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
 import { OwnedSharedTasksContext } from '@/session/ownedSharedTasks';
 import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
+import { RewindPreviewPanel } from '@/session/RewindPreviewPanel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
@@ -740,6 +741,34 @@ it.each(['plugin_setup', 'issue_confirm', 'ghost_grant_confirm', 'rename_session
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.readOnlyCard"]')).not.toBeNull();
   expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['confirm', 'confirm'],
+  ['confirm', 'cancel'],
+  ['cancel', 'confirm'],
+] as const)('accepts only the first rewind choice: %s then %s', (first, second) => {
+  const onConfirm = vi.fn();
+  const onCancel = vi.fn();
+  const state = { kind: 'empty' as const, clientId: 'm1', draftText: 'old', draftQuotes: [] };
+  const render = (next = state, committing = false) => {
+    act(() => root.render(<RewindPreviewPanel state={next} committing={committing}
+      onConfirm={onConfirm} onCancel={onCancel} />));
+  };
+  const button = (name: string) => host.querySelector<HTMLButtonElement>(`[data-testid="rewind.${name}Button"]`)!;
+  render();
+  act(() => {
+    button(first).click();
+    button(second).click();
+  });
+  expect(onConfirm).toHaveBeenCalledTimes(first === 'confirm' ? 1 : 0);
+  expect(onCancel).toHaveBeenCalledTimes(first === 'cancel' ? 1 : 0);
+  render({ ...state });
+  act(() => button('confirm').click());
+  expect(onConfirm).toHaveBeenCalledTimes(first === 'confirm' ? 2 : 1);
+  render(state, true);
+  expect(button('confirm').disabled).toBe(true);
+  expect(button('cancel').disabled).toBe(true);
 });
 
 it('reviews and submits feedback on mobile, retaining edits after a failed receipt', async () => {

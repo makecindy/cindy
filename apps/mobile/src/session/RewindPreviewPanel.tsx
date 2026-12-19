@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -36,7 +37,18 @@ export function RewindPreviewPanel({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const { height: screenHeight, width: screenWidth } = useWindowDimensions();
+  const awaitingChoice = useRef<RewindPreviewState | null>(null);
+  useLayoutEffect(() => {
+    awaitingChoice.current = committing ? null : state;
+    return () => { awaitingChoice.current = null; };
+  }, [committing, state]);
   if (state.kind === 'idle') return null;
+
+  const choose = (action: () => void) => {
+    if (awaitingChoice.current !== state) return;
+    awaitingChoice.current = null;
+    action();
+  };
 
   const canConfirm = state.kind === 'default' || state.kind === 'empty';
   const title = titleForState(state, t);
@@ -120,14 +132,15 @@ export function RewindPreviewPanel({
             cancelAction={{
               accessibilityLabel: state.kind === 'error' ? t('interaction.rewind.gotIt') : t('interaction.rewind.cancelAccessibility'),
               label: state.kind === 'error' ? t('interaction.rewind.gotIt') : t('interaction.rewind.cancel'),
-              onPress: onCancel,
+              disabled: committing,
+              onPress: () => choose(onCancel),
               testID: state.kind === 'error' ? 'rewind.dismissButton' : 'rewind.cancelButton',
             }}
             primaryActions={canConfirm ? [{
               accessibilityLabel: t('interaction.rewind.confirm'),
               disabled: committing,
               label: committing ? t('interaction.rewind.confirming') : t('interaction.rewind.confirm'),
-              onPress: onConfirm,
+              onPress: () => choose(onConfirm),
               testID: 'rewind.confirmButton',
               tone: 'primary',
             }] : []}
