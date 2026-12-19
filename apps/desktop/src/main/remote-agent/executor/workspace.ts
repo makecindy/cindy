@@ -182,10 +182,10 @@ function quotedWordContinues(text: string, index: number, inBacktick = false): b
   return !/['"\\]/.test(char);
 }
 
-function matchingExpansionClose(text: string, open: number): number {
+function matchingExpansionClose(text: string, open: number, limit = text.length): number {
   let depth = 0;
   let quote: '"' | "'" | null = null;
-  for (let position = open + 2; position < text.length; position += 1) {
+  for (let position = open + 2; position < limit; position += 1) {
     const char = text[position];
     if (char === '\\' && quote !== "'") { position += 1; continue; }
     if (quote) { if (char === quote) quote = null; continue; }
@@ -200,10 +200,11 @@ function matchingExpansionClose(text: string, open: number): number {
 }
 
 function closesParameterExpansion(text: string, index: number): boolean {
-  if (text[index] !== '}') return false;
-  let open = text.lastIndexOf('${', index);
+  if (index < 2 || text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index - 2);
   while (open >= 0) {
-    if (matchingExpansionClose(text, open) === index) return true;
+    if (matchingExpansionClose(text, open, index + 1) === index) return true;
+    if (open === 0) return false;
     open = text.lastIndexOf('${', open - 1);
   }
   return false;
