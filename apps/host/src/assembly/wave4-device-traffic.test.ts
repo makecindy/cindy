@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -14,13 +14,17 @@ import {
   HOST_IPC_ENTRIES,
   HOST_IPC_FAMILIES,
   HOST_WINDOW_KEY_HEADER,
+  captureTrafficOpenSigningMessage,
+  captureTrafficRetireSigningMessage,
   createHostIpcDocumentPolicy,
   hostIpcFingerprint,
+  type CaptureTrafficStreamSpec,
   type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostFrameDecoder } from '@cindy/maker-shared/host-event-stream';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { createTrafficHourStore } from '../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
+import { captureReporterKey, createTrafficHourStore } from '../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
 import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import {
@@ -1192,4 +1196,263 @@ test('wave4-device-traffic capture-window endorsement and plugin-ui original-win
   assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190 + 40);
   assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330 + 75);
   assert.equal(f.state.businessCalls, 0);
+});
+
+test('wave4-device-traffic allows restarted desktop process with fresh window key to resume at generation 1 and rejects superseded key', async (context: TestContext) => {
+  const binding = createHostWindowKeyBinding();
+  const f = await setupProductionLoopback(context, { windowKeyBinding: binding });
+  const now = f.getNow();
+  const owner = getActiveDataOwnerPushStamp();
+
+  async function attachRawDesktop(pair = generateKeyPairSync('ed25519')) {
+    const { publicKey, privateKey } = pair;
+    const windowKeySpki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+    const streamId = randomUUID();
+    const baseHeaders = {
+      authorization: `Bearer ${f.token}`,
+      [HOST_INSTANCE_HEADER]: f.instanceId,
+      [HOST_WINDOW_KEY_HEADER]: windowKeySpki,
+      'x-cindy-model-connection': streamId,
+      'x-cindy-host-owner': owner.dataOwnerId!,
+      'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+    };
+    const sse = await fetch(`${f.url}/events?protocol=2&confirmations=1`, { headers: baseHeaders });
+    assert.equal(sse.status, 200);
+    const challenge = sse.headers.get('x-cindy-window-challenge');
+    assert.ok(challenge);
+    const reader = sse.body!.getReader();
+    const frames: Array<{ phase?: string }> = [];
+    const decode = createHostFrameDecoder(frame => frames.push(frame as { phase?: string }));
+    while (!frames.some(frame => frame.phase === 'ready')) {
+      const part = await reader.read();
+      assert.equal(part.done, false);
+      decode(part.value);
+    }
+    context.after(async () => {
+      await reader.cancel().catch(() => {});
+    });
+
+    async function openCapture(role: 'capture-direct' | 'capture-files', streams: readonly CaptureTrafficStreamSpec[]) {
+      const docId = makeUuidV7();
+      const born = Date.now();
+      const message = captureTrafficOpenSigningMessage({
+        instanceId: f.instanceId,
+        streamId,
+        challenge: challenge!,
+        connectionGeneration: 1,
+        documentId: docId,
+        born,
+        owner,
+        windowRole: role,
+        streams,
+      });
+      const proof = sign(null, Buffer.from(message), privateKey).toString('base64url');
+      const openResp = await fetch(`${f.url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
+        method: 'POST',
+        headers: {
+          ...baseHeaders,
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: docId,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          owner,
+          operation: 'open',
+          born,
+          windowBinding: {
+            version: 1,
+            kind: 'capture-traffic',
+            windowRole: role,
+            streamId,
+            connectionGeneration: 1,
+            documentId: docId,
+            ownerStamp: owner,
+            streams,
+            proof,
+          },
+        }),
+      });
+      assert.equal(openResp.status, 200);
+      const opened = await openResp.json() as { ok?: boolean; result?: string };
+      assert.equal(opened.ok, true);
+      assert.ok(opened.result);
+      return {
+        docId,
+        ticket: opened.result,
+        async post(channel: string, frame: Record<string, unknown>) {
+          const resp = await fetch(`${f.url}/api/ipc/${encodeURIComponent(channel)}`, {
+            method: 'POST',
+            headers: {
+              ...baseHeaders,
+              [HOST_IPC_CALLER_DOCUMENT_HEADER]: docId,
+              [HOST_IPC_CONTRACT_HEADER]: fingerprints.get(channel)!,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ owner, documentTicket: opened.result, args: [frame] }),
+          });
+          return { status: resp.status, body: await resp.json() };
+        },
+        async markRetiring() {
+          const retireMsg = captureTrafficRetireSigningMessage({
+            instanceId: f.instanceId,
+            streamId,
+            challenge: challenge!,
+            connectionGeneration: 1,
+            documentId: docId,
+            ticket: opened.result!,
+            owner,
+            windowRole: role,
+          });
+          const retireProof = sign(null, Buffer.from(retireMsg), privateKey).toString('base64url');
+          const resp = await fetch(`${f.url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
+            method: 'POST',
+            headers: {
+              ...baseHeaders,
+              [HOST_IPC_CALLER_DOCUMENT_HEADER]: docId,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              owner,
+              operation: 'mark-retiring',
+              ticket: opened.result,
+              captureRetireProof: {
+                version: 1,
+                kind: 'capture-traffic-retire',
+                windowRole: role,
+                streamId,
+                connectionGeneration: 1,
+                documentId: docId,
+                ownerStamp: owner,
+                proof: retireProof,
+              },
+            }),
+          });
+          assert.equal(resp.status, 200);
+        },
+      };
+    }
+
+    return { pair, openCapture, close: () => reader.cancel() };
+  }
+
+  const desktop1 = await attachRawDesktop();
+  const d1Direct1Streams: CaptureTrafficStreamSpec[] = [
+    { transport: 'direct-link', reporter: `capture-direct:${randomUUID()}`, generation: 1, stream: randomUUID() },
+    { transport: 'agent-net-rtc', reporter: `capture-direct:${randomUUID()}`, generation: 1, stream: randomUUID() },
+  ];
+  const d1Direct1 = await desktop1.openCapture('capture-direct', d1Direct1Streams);
+  const d1Direct1Source = captureReporterKey({ owner: owner.dataOwnerId!, ownerGeneration: owner.ownerGeneration, ...d1Direct1Streams[0]! });
+  assert.equal((await d1Direct1.post('direct-link:host:traffic', { source: d1Direct1Source, time: now, sequence: 1, sent: 100, received: 110 })).status, 200);
+  await d1Direct1.markRetiring();
+  assert.equal((await d1Direct1.post('direct-link:host:traffic', { source: d1Direct1Source, time: now, sequence: 1, sent: 100, received: 110, final: true })).status, 200);
+
+  const d1Direct2Streams: CaptureTrafficStreamSpec[] = [
+    { transport: 'direct-link', reporter: `capture-direct:${randomUUID()}`, generation: 2, stream: randomUUID() },
+    { transport: 'agent-net-rtc', reporter: `capture-direct:${randomUUID()}`, generation: 2, stream: randomUUID() },
+  ];
+  const d1Direct2 = await desktop1.openCapture('capture-direct', d1Direct2Streams);
+  const d1Direct2Source = captureReporterKey({ owner: owner.dataOwnerId!, ownerGeneration: owner.ownerGeneration, ...d1Direct2Streams[0]! });
+  assert.equal((await d1Direct2.post('direct-link:host:traffic', { source: d1Direct2Source, time: now, sequence: 1, sent: 200, received: 220 })).status, 200);
+  await d1Direct2.markRetiring();
+  assert.equal((await d1Direct2.post('direct-link:host:traffic', { source: d1Direct2Source, time: now, sequence: 1, sent: 200, received: 220, final: true })).status, 200);
+
+  const d1FilesStreams: CaptureTrafficStreamSpec[] = [
+    { transport: 'file-peer', reporter: `capture-files:${randomUUID()}`, generation: 1, stream: randomUUID() },
+  ];
+  const d1Files = await desktop1.openCapture('capture-files', d1FilesStreams);
+  const d1FilesSource = captureReporterKey({ owner: owner.dataOwnerId!, ownerGeneration: owner.ownerGeneration, ...d1FilesStreams[0]! });
+  assert.equal((await d1Files.post('file-peer:host:traffic', { source: d1FilesSource, time: now, sequence: 1, sent: 50, received: 60 })).status, 200);
+
+  const strayProbeKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  const strayProbe = await fetch(`${f.url}/control/attachment`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${f.token}`,
+      [HOST_INSTANCE_HEADER]: f.instanceId,
+      [HOST_WINDOW_KEY_HEADER]: strayProbeKey,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ capabilities: [] }),
+  });
+  assert.equal(strayProbe.status, 200);
+  assert.equal((await d1Files.post('file-peer:host:traffic', { source: d1FilesSource, time: now, sequence: 2, sent: 65, received: 75 })).status, 200);
+
+  await desktop1.close();
+  for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
+
+  const desktop2 = await attachRawDesktop();
+  const d2DirectStreams: CaptureTrafficStreamSpec[] = [
+    { transport: 'direct-link', reporter: `capture-direct:${randomUUID()}`, generation: 1, stream: randomUUID() },
+    { transport: 'agent-net-rtc', reporter: `capture-direct:${randomUUID()}`, generation: 1, stream: randomUUID() },
+  ];
+  const d2Direct = await desktop2.openCapture('capture-direct', d2DirectStreams);
+  const d2DirectSource = captureReporterKey({
+    owner: owner.dataOwnerId!,
+    ownerGeneration: owner.ownerGeneration,
+    ...d2DirectStreams[0]!,
+  });
+  const d2Sample = await d2Direct.post('direct-link:host:traffic', {
+    source: d2DirectSource, time: now, sequence: 1, sent: 40, received: 44,
+  });
+  assert.equal(d2Sample.status, 200, JSON.stringify(d2Sample));
+  await d2Direct.markRetiring();
+  const d2Final = await d2Direct.post('direct-link:host:traffic', {
+    source: d2DirectSource, time: now, sequence: 1, sent: 40, received: 44, final: true,
+  });
+  assert.equal(d2Final.status, 200, JSON.stringify(d2Final));
+
+  const d2FilesStreams: CaptureTrafficStreamSpec[] = [
+    { transport: 'file-peer', reporter: `capture-files:${randomUUID()}`, generation: 1, stream: randomUUID() },
+  ];
+  const d2Files = await desktop2.openCapture('capture-files', d2FilesStreams);
+  const d2FilesSource = captureReporterKey({
+    owner: owner.dataOwnerId!,
+    ownerGeneration: owner.ownerGeneration,
+    ...d2FilesStreams[0]!,
+  });
+  const d2FileSample = await d2Files.post('file-peer:host:traffic', {
+    source: d2FilesSource, time: now, sequence: 1, sent: 15, received: 17,
+  });
+  assert.equal(d2FileSample.status, 200, JSON.stringify(d2FileSample));
+  await d2Files.markRetiring();
+  const d2FileFinal = await d2Files.post('file-peer:host:traffic', {
+    source: d2FilesSource, time: now, sequence: 1, sent: 15, received: 17, final: true,
+  });
+  assert.equal(d2FileFinal.status, 200, JSON.stringify(d2FileFinal));
+
+  const desktop1Return = await attachRawDesktop(desktop1.pair);
+  const d1ReturnStreams: CaptureTrafficStreamSpec[] = [
+    { transport: 'direct-link', reporter: `capture-direct:${randomUUID()}`, generation: 3, stream: randomUUID() },
+    { transport: 'agent-net-rtc', reporter: `capture-direct:${randomUUID()}`, generation: 3, stream: randomUUID() },
+  ];
+  const d1Return = await desktop1Return.openCapture('capture-direct', d1ReturnStreams);
+  const d1ReturnSource = captureReporterKey({ owner: owner.dataOwnerId!, ownerGeneration: owner.ownerGeneration, ...d1ReturnStreams[0]! });
+  const d1ReturnResp = await d1Return.post('direct-link:host:traffic', { source: d1ReturnSource, time: now, sequence: 1, sent: 90, received: 99 });
+  assert.equal(d1ReturnResp.status, 403, JSON.stringify(d1ReturnResp));
+  await desktop1Return.close();
+
+  const d2Direct2Streams: CaptureTrafficStreamSpec[] = [
+    { transport: 'direct-link', reporter: `capture-direct:${randomUUID()}`, generation: 2, stream: randomUUID() },
+    { transport: 'agent-net-rtc', reporter: `capture-direct:${randomUUID()}`, generation: 2, stream: randomUUID() },
+  ];
+  const d2Direct2 = await desktop2.openCapture('capture-direct', d2Direct2Streams);
+  const d2Direct2Source = captureReporterKey({
+    owner: owner.dataOwnerId!,
+    ownerGeneration: owner.ownerGeneration,
+    ...d2Direct2Streams[0]!,
+  });
+  const d2Sample2 = await d2Direct2.post('direct-link:host:traffic', {
+    source: d2Direct2Source, time: now, sequence: 1, sent: 12, received: 13,
+  });
+  assert.equal(d2Sample2.status, 200, JSON.stringify(d2Sample2));
+  await d2Direct2.markRetiring();
+  const d2Final2 = await d2Direct2.post('direct-link:host:traffic', {
+    source: d2Direct2Source, time: now, sequence: 1, sent: 12, received: 13, final: true,
+  });
+  assert.equal(d2Final2.status, 200, JSON.stringify(d2Final2));
+
+  await desktop2.close();
+
+  const hours = await f.readTrafficStore();
+  assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 100 + 200 + 65 + 40 + 15 + 12);
+  assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 110 + 220 + 75 + 44 + 17 + 13);
 });

@@ -210,6 +210,7 @@ interface CaptureTrafficWindowRecord {
   readonly role: CaptureTrafficWindowRole;
   readonly connectionGeneration: number;
   readonly streams: readonly CaptureTrafficStreamSpec[];
+  readonly windowKey: string;
   readonly isRetiring: () => boolean;
   readonly wasStreamDisconnectOnly?: () => boolean;
   readonly assertActive?: () => void;
@@ -1353,6 +1354,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         !binding
         || binding.binding.windowRole !== record.role
         || binding.binding.connectionGeneration !== record.connectionGeneration
+        || binding.binding.windowKey !== record.windowKey
       ) {
         return null;
       }
@@ -1366,6 +1368,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         generation: spec.generation,
         stream: spec.stream,
         windowMode: transport === 'file-peer' ? 'files' : 'direct',
+        windowKey: record.windowKey,
         connectionGeneration: record.connectionGeneration,
         wasStreamDisconnectOnly: record.wasStreamDisconnectOnly,
         get retiring() {
@@ -1379,6 +1382,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
             !live
             || live.binding.windowRole !== record.role
             || live.binding.connectionGeneration !== record.connectionGeneration
+            || live.binding.windowKey !== record.windowKey
             || readCaptureTrafficWindow(scope.registration) !== record
           ) {
             retired();
@@ -2075,6 +2079,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     if (!isCaptureTrafficWindowRole(endorsement.windowRole)) retired();
     const streams = validateCaptureTrafficStreams(endorsement.windowRole, endorsement.streams);
     if (!streams || !Number.isSafeInteger(endorsement.connectionGeneration) || endorsement.connectionGeneration < 1 ||
+        typeof endorsement.windowKey !== 'string' || !endorsement.windowKey ||
         typeof endorsement.isRetiring !== 'function') retired();
     const generation = captureDocuments;
     generation.set(registration.document, registration);
@@ -2085,6 +2090,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       role: endorsement.windowRole,
       connectionGeneration: endorsement.connectionGeneration,
       streams,
+      windowKey: endorsement.windowKey,
       isRetiring: endorsement.isRetiring,
       wasStreamDisconnectOnly: endorsement.wasStreamDisconnectOnly,
       assertActive: endorsement.assertActive,
