@@ -47,6 +47,7 @@ import { useChatRailResize } from './hooks/useChatRailResize';
 import { useChatRailCollapsed } from './hooks/useChatRailCollapsed';
 import { FileBodyView, type FileBodyHandle } from './FileBodyView';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { documentFileBodyScope, registerDocumentFileBodyRef } from './lib/activeFileBodyHandle';
 import { FileTabsBar } from './FileTabsBar';
 import { SessionTabsBar } from './SessionTabsBar';
 import { addTab as storeAddTab } from './lib/openTabsStore';
@@ -90,6 +91,14 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const deviceId = currentSession?.deviceLinkDeviceId ?? requestedDeviceId;
   const remoteHostId = deviceId ? null : currentSession?.remoteHostId ?? null;
   const browsableWorkdir = workdir;
+
+  useEffect(() => {
+    if (!sessionId || !browsableWorkdir) return;
+    return registerDocumentFileBodyRef(
+      documentFileBodyScope(sessionId, browsableWorkdir, remoteHostId, deviceId),
+      fileBodyRef,
+    );
+  }, [sessionId, browsableWorkdir, remoteHostId, deviceId]);
 
   useEffect(() => {
     if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession) || isArchivedOrcaWorkerSession(currentSession)) return;
