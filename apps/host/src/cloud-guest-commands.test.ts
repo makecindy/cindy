@@ -76,7 +76,8 @@ async function machine(t: test.TestContext) {
     const timer = timers.shift();
     assert.ok(timer, 'a tick is scheduled');
     timer.run();
-    for (let i = 0; i < 50 && timers.length === 0; i++) await new Promise(resolve => setImmediate(resolve));
+    const deadline = Date.now() + 10_000;
+    while (timers.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 2));
     return timers[0]?.ms;
   };
   return { dir, cgroupRoot, calls, reports, takes, timers, state, populated, commands, next };
@@ -202,6 +203,9 @@ test('waits while signed out, backs off when refused, and stops asking where the
   m.takes.push({ command: null, pollSeconds: null });
   const last = m.timers.shift()!;
   last.run();
+  const deadline = Date.now() + 10_000;
+  while (m.takes.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(m.takes.length, 0, 'the last answer was read');
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(m.timers.length, 0);
   m.commands.start();
