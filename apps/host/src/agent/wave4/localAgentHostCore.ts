@@ -234,7 +234,12 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
       if (!value || typeof value !== 'object') return deny();
       if ('wait' in value && value.wait === true) {
         const result = await consent.next(access.origin, access.signal);
-        access.write();
+        try {
+          access.write();
+        } catch (error) {
+          if (typeof result === 'object') consent.withdraw(access.origin, result.ticket);
+          throw error;
+        }
         return result;
       }
       if (!('ticket' in value) || typeof value.ticket !== 'string' ||

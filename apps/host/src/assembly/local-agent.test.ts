@@ -61,6 +61,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
 
   const state = {
     active: true, held: false, draining: false, generation: 0, after: undefined as (() => void) | undefined,
+    copied: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.active); },
@@ -192,7 +193,7 @@ async function fixture(t: TestContext, packaged = false, visible = false) {
         images: true, isDefault: true, efforts: [],
       }] : [],
       routing: async () => ({ resolve: async route => route, track: () => () => {} }),
-      version: 'test', t: key => key, warn: () => {},
+      version: 'test', t: key => { state.copied?.(); return key; }, warn: () => {},
     },
     instance: { info: { kind: 'development', region: 'dev' }, packaged, personalRuntime: false },
   };
@@ -417,6 +418,32 @@ for (const loss of ['hold', 'closed', 'replacement', 'owner', 'retired'] as cons
     assert.equal(f.read().length, 1);
   });
 }
+
+test('a poll that loses write authority after taking a prompt refuses it and frees the next poll', async t => {
+  const f = await fixture(t);
+  await f.main.send(list.channel);
+  const waiting = f.waiting();
+  const stale = f.main.control({ wait: true });
+  await Promise.race([waiting, stale.then(() => assert.fail())]);
+  f.state.copied = () => {
+    f.state.copied = undefined;
+    queueMicrotask(() => { f.state.active = false; });
+  };
+  const refused = f.main.send(revoke.channel, ['one']).then(value => value, () => false);
+  await assert.rejects(stale);
+  f.state.active = true;
+  const next = f.waiting();
+  const prompt = f.main.control({ wait: true });
+  await Promise.race([next, prompt.then(() => assert.fail())]);
+  const operation = f.main.send(revoke.channel, ['one']);
+  const { ticket } = await prompt as { ticket: string };
+  assert.ok(ticket);
+  assert.equal(await refused, false);
+  assert.equal(f.read().length, 1);
+  assert.equal(await f.main.control({ ticket, accepted: true }), true);
+  assert.equal(await operation, true);
+  assert.equal(f.read().length, 0);
+});
 
 test('a separate process cannot take the profile while pairing through the original signed document', async t => {
   const f = await fixture(t);

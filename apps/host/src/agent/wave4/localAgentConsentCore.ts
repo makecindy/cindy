@@ -51,7 +51,8 @@ export function createLocalAgentConsent() {
       const end = AbortSignal.any([signal, origin.signal, AbortSignal.timeout(120_000)]);
       const stop = () => result.resolve(false);
       end.addEventListener('abort', stop, { once: true });
-      pending = { origin, ticket, decide: result.resolve };
+      const entry = { origin, ticket, decide: result.resolve };
+      pending = entry;
       waiter = undefined;
       listener.send({ ...copy, ticket });
       try {
@@ -60,8 +61,15 @@ export function createLocalAgentConsent() {
         return true;
       } finally {
         end.removeEventListener('abort', stop);
-        pending = undefined;
+        if (pending === entry) pending = undefined;
       }
+    },
+    withdraw(origin: Origin, ticket: string) {
+      const target = pending;
+      if (!ticket || !target || target.origin !== origin || target.ticket !== ticket) return;
+      pending = undefined;
+      target.ticket = '';
+      target.decide(false);
     },
     answer(registration: DocumentRegistration, ticket: string, accepted: boolean) {
       const target = pending;
