@@ -141,6 +141,7 @@ export type ApplySessionRuntimeSelection = (
 
 export interface SessionRuntimeSelectionPorts {
   maker: Maker;
+  hasCodexHandoffPool?(providerId: string | null): boolean;
   needsSubscriptionAccountHandoff: typeof import('../subscription-accounts/runtime.js').needsSubscriptionAccountHandoff | undefined;
   agentSwitchPending: PendingAgentSwitchRegistry;
   broadcastSessionRuntimeProjection: (sessionId: string, baselineOverride?: SessionRuntimeProfile) => Promise<void>;
@@ -208,6 +209,18 @@ type BuiltinSessionsMaker = {
   getSessionMeta(sessionId: string): Promise<(SessionMeta & { agentKind: AgentKind }) | null>;
 } & Maker;
 
+export function isUserCodexSourceSwitch(input: {
+  source: string;
+  agentKind?: string | null;
+  currentProviderId?: string | null;
+  nextProviderId?: string | null;
+  local: boolean;
+  handoffPool: boolean;
+}): boolean {
+  return input.source === 'user' && input.agentKind === 'codex' && input.local && input.handoffPool
+    && (input.nextProviderId ?? null) !== (input.currentProviderId ?? null);
+}
+
 export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPorts) {
   const handleSetModel = async (
     sessionId: unknown,
@@ -219,6 +232,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
   ): ReturnType<ApplySessionRuntimeSelection> => {
     const {
       maker: makerPort,
+      hasCodexHandoffPool,
       needsSubscriptionAccountHandoff,
       agentSwitchPending,
       broadcastSessionRuntimeProjection: publishProjection,
@@ -1060,6 +1074,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         internalOptions.configStaged === true &&
         (runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex');
       const targetRouteProviderId = targetProviderId;
+      const userSourceSwitch = isUserCodexSourceSwitch({
+        source: internalOptions.source,
+        agentKind: runtimeAgentKind,
+        currentProviderId,
+        nextProviderId: targetRouteProviderId,
+        local: !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId,
+        handoffPool: hasCodexHandoffPool?.(targetRouteProviderId) === true,
+      });
       let currentRuntimeModel = liveSessionBeforeRouteChange?.model ??
         internalOptions.previousPiRoute?.model ?? persistedSessionMeta?.model;
       let runtimeRouteChanged =
@@ -1550,7 +1572,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? codexSourceReselectionReceipt(codexReselection) : undefined;
         const modelChoiceCommit = pendingCommit && reselectionReceipt
           ? { ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit;
-        const retainedCodexThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
+        const retainedCodexThread = !codexReselection && !userSourceSwitch && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
         const deferForAccountHandoff = retainedCodexThread && internalOptions.applyingUserSelectionOnSend &&
           !transferStatus.agentDeviceId && await needsSubscriptionAccountHandoff?.(sessionId, {
@@ -1654,6 +1676,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               sessionId,
               model,
               providerId: effectiveProviderId,
+              handOffCodexThread: userSourceSwitch,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
@@ -2130,9 +2153,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               })
             : undefined;
         if (result.status !== 'deferred') {
+          const committedProviderId = getSessionProvider(sessionId);
           agentInputCoordinatorHolder?.refreshQueuedRoute(sessionId, {
             model,
-            providerId: getSessionProvider(sessionId),
+            providerId: committedProviderId,
             effort: getSessionEffort(sessionId) ?? undefined,
             fastMode: getSessionFastMode(sessionId),
           });
