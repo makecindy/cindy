@@ -999,4 +999,116 @@ describe('skill files on take-over', () => {
     expect(local.host.insertHistory).not.toHaveBeenCalled();
     expect(state.bot(actor.externalId)).toBeNull();
   });
+
+  it('rechecks a clear that completes during attachment download and preserves later messages', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'keep', now + 1),
+      { ...roomMessage('old', 1, 'human', 'old attachment', now - 1),
+        content: [{ type: 'media', mediaId: 'old-photo', caption: 'old photo' }] },
+    ]);
+    const enteredDownload = Promise.withResolvers<void>();
+    const resumeDownload = Promise.withResolvers<void>();
+    let clearedAt: number | null = null;
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt });
+    const pending = importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+      download: async () => {
+        enteredDownload.resolve();
+        await resumeDownload.promise;
+        return { name: 'old.jpg', category: 'image', mimeType: 'image/jpeg', size: 10, url: 'cindy-media://old', path: null };
+      },
+    });
+    await enteredDownload.promise;
+    clearedAt = now;
+    resumeDownload.resolve();
+    expect(await pending).toEqual({ inserted: 1, hasMoreOlder: false, maxInsertedCreatedAt: now + 1 });
+    expect(local.host.insertHistory).toHaveBeenCalledOnce();
+    expect(local.host.insertHistory).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear', expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
+
+  it('does not count a historical insert rejected by a newer clear boundary at commit', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [roomMessage('old', 1, 'human', 'before clear', now - 1)]);
+    let clearedAt: number | null = null;
+    const insert = vi.fn(async () => {
+      clearedAt = now;
+      throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM, mode: 'full',
+    });
+    expect(outcome).toEqual({ inserted: 0, hasMoreOlder: false, maxInsertedCreatedAt: null });
+    expect(insert).toHaveBeenCalledWith('session-1', expect.objectContaining({ expectedClearBoundaryMs: null }), expect.anything());
+  });
+
+  it('skips messages at or before sessionClearedAt and reports maxInsertedCreatedAt in full import mode', async () => {
+    const now = 1_800_000_000_000;
+    const room = [
+      roomMessage('m3', 3, 'actor-1', 'after clear', now),
+      roomMessage('m2', 2, 'human', 'at clear boundary', now - 10_000),
+      roomMessage('m1', 1, 'human', 'before clear', now - 20_000),
+    ];
+    const { api } = cloud([], room);
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: {
+        ...local.host,
+        sessionClearedAt: async () => now - 10_000,
+      },
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now,
+    });
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:m3',
+    ]);
+  });
+
+  it('retries a post-clear message with the refreshed clear boundary after a concurrent clear race', async () => {
+    const now = 1_800_000_000_000;
+    const { api } = cloud([], [
+      roomMessage('after-clear', 2, 'actor-1', 'new message after clear', now + 5_000),
+      roomMessage('before-clear', 1, 'human', 'old message before clear', now - 5_000),
+    ]);
+    let clearedAt: number | null = null;
+    const seenBoundaries: Array<number | null | undefined> = [];
+    const insert = vi.fn(async (_sessionId: string, entry: { clientId: string; expectedClearBoundaryMs?: number | null }) => {
+      seenBoundaries.push(entry.expectedClearBoundaryMs);
+      if (entry.expectedClearBoundaryMs === null) {
+        clearedAt = now;
+        throw Object.assign(new Error('clear boundary changed'), { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' });
+      }
+    });
+    const local = fakeLocal({ sessionClearedAt: async () => clearedAt, insertHistory: insert });
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now + 5_000,
+    });
+    expect(seenBoundaries).toEqual([null, now]);
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(insert).toHaveBeenLastCalledWith('session-1', expect.objectContaining({
+      clientId: 'cloud-history:after-clear',
+      expectedClearBoundaryMs: now,
+    }), expect.anything());
+  });
 });

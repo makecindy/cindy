@@ -10,6 +10,7 @@ import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmat
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
 import type { GhostInstallConsentRequest } from '../../desktop/src/shared/ghostInstallConsent.js';
 import type { RegionalPushFrame, SendToDocument } from './agent/wave4/imRegionalPush.js';
+import type { PluginUiStateChange } from '../../desktop/src/shared/pluginUi.js';
 
 type Confirm = Omit<GhostConfirmPush, 'requestId'>;
 type Install = Omit<GhostInstallConsentRequest, 'requestId'>;
@@ -30,8 +31,14 @@ export interface HostCaptureTrafficEndorsement {
   readonly assertActive?: () => void;
 }
 
+export interface PluginUiDocumentFrame {
+  readonly epoch: string;
+  readonly updates: readonly PluginUiStateChange[];
+}
+
 interface DocumentSender {
   (event: Event): boolean;
+  pluginUi?(frame: PluginUiDocumentFrame): boolean;
   bindWindow?(registration: DocumentRegistration, active: () => boolean): HostWindowEndorsement;
   bindCaptureTrafficWindow?(registration: DocumentRegistration, active: () => boolean): HostCaptureTrafficEndorsement;
   retireWindow?(): void;
@@ -215,6 +222,19 @@ export function createHostConfirmations(options: {
     return connection.send({ type: 'plugin_push', channel, payload });
   }
 
+  function pluginUiConnection(registration: DocumentRegistration) {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return null;
+    const connection = connections.get(target.id);
+    const send = connection?.send as DocumentSender | undefined;
+    return connection?.document === registration && connection.windowRole && typeof send?.pluginUi === 'function'
+      ? send as DocumentSender & { pluginUi(frame: PluginUiDocumentFrame): boolean } : null;
+  }
+
+  function sendPluginUiToDocument(registration: DocumentRegistration, frame: PluginUiDocumentFrame): boolean {
+    return pluginUiConnection(registration)?.pluginUi(frame) === true;
+  }
+
   function documentConnectionId(registration: DocumentRegistration): number | null {
     const target = targets.get(registration);
     if (!target || !current() || registration.signal.aborted) return null;
@@ -244,6 +264,8 @@ export function createHostConfirmations(options: {
   return {
     sendToDocument,
     sendPromptToDocument,
+    sendPluginUiToDocument,
+    acceptsPluginUi: (registration: DocumentRegistration) => pluginUiConnection(registration) !== null,
     documentConnectionId,
     assertEndorsed(registration: DocumentRegistration) {
       const id = documentConnectionId(registration);

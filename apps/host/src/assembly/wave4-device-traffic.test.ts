@@ -12,6 +12,7 @@ import {
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_ENTRIES,
+  HOST_IPC_FAMILIES,
   HOST_WINDOW_KEY_HEADER,
   createHostIpcDocumentPolicy,
   hostIpcFingerprint,
@@ -26,6 +27,7 @@ import {
   createDesktopHostTrafficBridge,
   DEVICE_TRAFFIC_HOST_CHANNELS,
 } from '../../../desktop/src/main/host-window-adapters/deviceTrafficHostBridgeCore.js';
+import { HOST_PLUGIN_UI_ALIAS } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
 import {
   createHostWindowRoles,
   nativeWindowPublicKey,
@@ -33,6 +35,7 @@ import {
 } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { MCP_APPS_INVOKE } from '../../../desktop/src/shared/mcpApps.js';
 import type { ModelPageConnection } from '../../../desktop/src/shared/officialModelPaging.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -41,13 +44,16 @@ import { createHostWindowKeyBinding, createWave4RuntimeOwners, type BatchThreePo
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import type { PluginNativeUiDocument } from '../plugins/pluginNativeUiCore.js';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext, type HostAssemblySources } from './context.js';
 import { createHostReplyScopes } from './manifest.js';
+import { pluginUiFamily } from './plugin-ui.js';
 import { wave4DeviceTrafficFamily } from './wave4-device-traffic.js';
 import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
+import { createPluginUiSubscriber } from './wiring/plugins.js';
 import { wireWave4DeviceTraffic } from './wiring/wave4-device-traffic.js';
 
 const productionEntries: readonly HostIpcEntry[] = DEVICE_TRAFFIC_CHANNELS.map(channel => {
@@ -70,7 +76,8 @@ const businessProbeEntry: HostIpcEntry = {
 };
 
 const routeEntries: readonly HostIpcEntry[] = [...productionEntries, businessProbeEntry];
-const fingerprints = new Map(routeEntries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+const pluginUiEntry = HOST_IPC_FAMILIES['plugin-ui']![0]!;
+const fingerprints = new Map([...routeEntries, pluginUiEntry].map(entry => [entry.channel, hostIpcFingerprint(entry)]));
 
 function makeUuidV7(): string {
   const time = Date.now().toString(16).padStart(12, '0');
@@ -85,8 +92,10 @@ async function setupProductionLoopback(
     readonly omitWindowPublicKey?: boolean;
     readonly windowKeyBinding?: ReturnType<typeof createHostWindowKeyBinding>;
     readonly fetchDecorator?: (base: typeof fetch) => typeof fetch;
+    readonly pluginUi?: boolean;
   } = {},
 ) {
+  const entries: readonly HostIpcEntry[] = options.pluginUi ? [...routeEntries, pluginUiEntry] : routeEntries;
   const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-device-traffic-prod-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -195,8 +204,39 @@ async function setupProductionLoopback(
       },
     },
   });
+  const pluginUi = {
+    current: true,
+    documents: [] as PluginNativeUiDocument[],
+    frames: [] as Array<{ document: string; streamId: string; epoch: string; updates: unknown[] }>,
+    waiters: [] as Array<() => void>,
+    senders: new Map<string, Record<string, unknown>>(),
+    async frame(count: number) {
+      while (pluginUi.frames.length < count) await new Promise<void>(resolve => pluginUi.waiters.push(resolve));
+      return pluginUi.frames[count - 1]!;
+    },
+  };
+  const pluginRuntime = {
+    current: () => pluginUi.current,
+    nativeUi: {
+      subscribe(document: PluginNativeUiDocument) {
+        pluginUi.documents.push(document);
+        return { updates: [] };
+      },
+    },
+  };
+  const pluginUiBindings = options.pluginUi
+    ? pluginUiFamily.bind(createHostAssemblyContext({
+        subscribePluginUi: createPluginUiSubscriber({
+          plugins: pluginRuntime,
+          targetedConfirmations: confirmations,
+          captureDocument: (request: Parameters<typeof confirmations.captureDocument>[0]) =>
+            (state.held ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease)),
+        } as never),
+      } as never, [pluginUiFamily]))
+    : {};
   const bindings = {
     ...wave4DeviceTrafficFamily.bind(assemblyCtx),
+    ...pluginUiBindings,
     [businessChannel]: () => {
       state.businessCalls += 1;
       return true;
@@ -205,7 +245,7 @@ async function setupProductionLoopback(
   const captureReplyScope = createHostReplyScopes(assemblyCtx);
   const route = createHostIpcRoute({
     instanceId,
-    entries: routeEntries,
+    entries,
     bindings,
     captureReplyScope,
     assertWritable: () => {
@@ -231,7 +271,10 @@ async function setupProductionLoopback(
       const close = confirmations.connect(caller, send);
       const registerDoc = close.registerDocument;
       return Object.assign(close, {
-        registerDocument: (doc: string, deliver: () => boolean) => registerDoc(doc, getActiveDataOwnerPushStamp(), deliver),
+        registerDocument: (doc: string, deliver: () => boolean) => {
+          pluginUi.senders.set(doc, deliver as unknown as Record<string, unknown>);
+          return registerDoc(doc, getActiveDataOwnerPushStamp(), deliver);
+        },
       });
     },
     ipcRoute: route,
@@ -274,6 +317,12 @@ async function setupProductionLoopback(
     owner: () => getActiveDataOwnerPushStamp(),
     broadcast() {},
     onPluginPush() {},
+    ...(options.pluginUi ? {
+      onPluginUiState(frame: { document: string; streamId: string; epoch: string; updates: unknown[] }) {
+        pluginUi.frames.push({ document: frame.document, streamId: frame.streamId, epoch: frame.epoch, updates: frame.updates });
+        for (const wake of pluginUi.waiters.splice(0)) wake();
+      },
+    } : {}),
     onModelConnection(next) {
       stream = next;
       if (next) {
@@ -294,7 +343,7 @@ async function setupProductionLoopback(
     instanceId,
     windows: roles,
     modelConnection: () => stream,
-    documentPolicy: createHostIpcDocumentPolicy(routeEntries),
+    documentPolicy: createHostIpcDocumentPolicy(entries),
     fetch: customFetch,
     readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
     isOwnerBoundaryPending: () => state.pending,
@@ -309,8 +358,9 @@ async function setupProductionLoopback(
     | ((sender: TrafficInvokeEvent['sender']) => { id: string; signal: AbortSignal })
     | undefined;
   registerHostIpcProxies({
-    entries: routeEntries,
+    entries,
     proxy,
+    ...(options.pluginUi ? { aliases: [HOST_PLUGIN_UI_ALIAS] } : {}),
     ipcMain: {
       removeHandler(ch) { ipcHandlers.delete(ch); },
       handle(ch, fn) { ipcHandlers.set(ch, fn); },
@@ -406,7 +456,7 @@ async function setupProductionLoopback(
     markCaptureRetiring: document => proxy.markCaptureTrafficRetiring!(document),
     awaitCaptureDocumentRetired: documentId => proxy.awaitCaptureTrafficDocumentRetired?.(documentId) ?? Promise.resolve(),
     invoke(channel, frame, document) {
-      const entry = routeEntries.find(item => item.channel === channel);
+      const entry = entries.find(item => item.channel === channel);
       assert.ok(entry, `missing entry ${channel}`);
       return proxy.invoke(entry, [frame], document) as Promise<void>;
     },
@@ -455,6 +505,7 @@ async function setupProductionLoopback(
     warnings,
     wave4,
     confirmations,
+    pluginUi,
     roles,
     proxy,
     stream: stream!,
@@ -1032,4 +1083,113 @@ test('wave4-device-traffic SSE reconnect preserves exact accounting across pre-d
   await f.desktopBridge.sample(direct2.event, 'direct-link', 5, 7);
   const finalTotals = sumRows(await f.readTrafficStore());
   assert.deepEqual(finalTotals, [200, 214, 65, 67]);
+});
+
+test('wave4-device-traffic capture-window endorsement and plugin-ui original-window subscription share one Host event stream without crossing authority', async (context: TestContext) => {
+  const tickets = new Map<string, string>();
+  const f = await setupProductionLoopback(context, {
+    pluginUi: true,
+    fetchDecorator: base => async (input, init) => {
+      const response = await base(input, init);
+      if (String(input).includes(encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)) && typeof init?.body === 'string') {
+        const parsed = JSON.parse(init.body) as { operation?: string };
+        const documentId = ((init.headers ?? {}) as Record<string, string>)[HOST_IPC_CALLER_DOCUMENT_HEADER];
+        if (parsed.operation === 'open' && documentId) {
+          const opened = await response.clone().json() as { result?: unknown };
+          if (typeof opened.result === 'string') tickets.set(documentId, opened.result);
+        }
+      }
+      return response;
+    },
+  });
+  const interest = { instanceId: 'ui-plugin', id: 'status', sessionId: null };
+  const filePeerEntry = productionEntries.find(item => item.channel === 'file-peer:host:traffic')!;
+  const trafficFrame = () => ({ source: 'cross-use', time: f.getNow(), sequence: 1, sent: 1, received: 1 });
+  const update = (title: string) => [{ key: 'status', revision: 1, state: { title } }];
+  const settle = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  const files = f.createCaptureWindow('files');
+  f.desktopBridge.register(files.port, files.event, 'file-peer');
+  await f.desktopBridge.sample(files.event, 'file-peer', 100, 200);
+  const filesDoc = f.trackAnyDoc()(files.sender);
+
+  const mainWin = f.createAppWindow('main');
+  const secondaryWin = f.createAppWindow('secondary');
+  assert.deepEqual(await mainWin.invokeChannel(MCP_APPS_INVOKE, [null, { op: 'native-interest', epoch: '1', entries: [interest] }]), { updates: [] });
+  assert.deepEqual(await secondaryWin.invokeChannel(MCP_APPS_INVOKE, [null, { op: 'native-interest', epoch: '1', entries: [interest] }]), { updates: [] });
+  const mainDoc = f.trackAnyDoc()(mainWin.sender);
+  const secondaryDoc = f.trackAnyDoc()(secondaryWin.sender);
+  assert.equal(f.pluginUi.documents.length, 2);
+  assert.equal(typeof f.pluginUi.senders.get(mainDoc.id)?.pluginUi, 'function');
+  assert.equal(typeof f.pluginUi.senders.get(secondaryDoc.id)?.pluginUi, 'function');
+  assert.equal(typeof f.pluginUi.senders.get(filesDoc.id)?.bindCaptureTrafficWindow, 'function');
+  assert.equal(f.pluginUi.senders.get(filesDoc.id)?.pluginUi, undefined, 'a capture window stream sender carries no plugin-ui writer');
+  assert.equal(f.pluginUi.senders.get(filesDoc.id)?.bindWindow, undefined);
+  const [mainUi, secondaryUi] = f.pluginUi.documents as [PluginNativeUiDocument, PluginNativeUiDocument];
+  assert.equal((mainUi.key as { document?: string }).document, mainDoc.id);
+  assert.equal((secondaryUi.key as { document?: string }).document, secondaryDoc.id);
+
+  assert.equal(mainUi.send('1', update('main')), true);
+  const mainFrame = await f.pluginUi.frame(1);
+  assert.equal(mainFrame.document, mainDoc.id);
+  assert.equal(mainFrame.streamId, f.getStream().id);
+  assert.deepEqual(mainFrame.updates, update('main'));
+  assert.equal(secondaryUi.send('1', update('secondary')), true);
+  assert.equal((await f.pluginUi.frame(2)).document, secondaryDoc.id);
+
+  f.advanceNow(15_000);
+  await f.desktopBridge.sample(files.event, 'file-peer', 160, 280);
+
+  await assert.rejects(f.proxy.invoke(pluginUiEntry, [{ epoch: '2', entries: [interest] }], filesDoc), /PERMISSION_DENIED/);
+  const captureTicket = tickets.get(filesDoc.id);
+  assert.ok(captureTicket, 'the capture window document opened through the Host route');
+  assert.notEqual((await f.rawCall(pluginUiEntry.channel, filesDoc.id, captureTicket, [{ epoch: '2', entries: [interest] }])).status, 200);
+  const mainTicket = tickets.get(mainDoc.id)!;
+  assert.notEqual((await f.rawCall(pluginUiEntry.channel, filesDoc.id, mainTicket, [{ epoch: '2', entries: [interest] }])).status, 200);
+  assert.equal(f.pluginUi.documents.length, 2, 'a capture window document never reaches the plugin-ui subscriber');
+
+  await assert.rejects(f.proxy.invoke(filePeerEntry, [trafficFrame()], mainDoc), /PERMISSION_DENIED/);
+  await assert.rejects(f.proxy.invoke(filePeerEntry, [trafficFrame()], secondaryDoc), /PERMISSION_DENIED/);
+  assert.notEqual((await f.rawCall(filePeerEntry.channel, mainDoc.id, mainTicket, [trafficFrame()])).status, 200);
+  assert.equal(f.confirmations.selectPromptDocument()?.registration.document, mainDoc.id);
+
+  files.markRetiring();
+  await f.desktopBridge.takeFinal(files.sender)!.flush({ sent: 190, received: 330 });
+  files.destroy();
+  assert.doesNotThrow(() => mainUi.assertCurrent());
+  assert.equal(mainUi.send('1', update('after capture close')), true);
+  assert.equal((await f.pluginUi.frame(3)).document, mainDoc.id);
+
+  const replacement = f.createCaptureWindow('files');
+  f.desktopBridge.register(replacement.port, replacement.event, 'file-peer');
+  await f.desktopBridge.sample(replacement.event, 'file-peer', 10, 20);
+
+  const mainClosed = mainUi.signal.aborted ? Promise.resolve() : new Promise<void>(resolve => mainUi.signal.addEventListener('abort', () => resolve(), { once: true }));
+  mainWin.destroy();
+  await mainClosed;
+  assert.equal(mainUi.send('1', update('after main close')), false);
+  assert.throws(() => mainUi.assertCurrent(), /MCP_APP_VIEW_UNAVAILABLE/);
+  assert.doesNotThrow(() => secondaryUi.assertCurrent());
+  f.advanceNow(15_000);
+  await f.desktopBridge.sample(replacement.event, 'file-peer', 35, 65);
+
+  f.pluginUi.current = false;
+  assert.throws(() => secondaryUi.assertCurrent(), /MCP_APP_VIEW_UNAVAILABLE/);
+  await f.desktopBridge.sample(replacement.event, 'file-peer', 38, 70);
+  f.pluginUi.current = true;
+  assert.equal(secondaryUi.send('1', update('secondary still bound')), true);
+  assert.equal((await f.pluginUi.frame(4)).document, secondaryDoc.id);
+
+  replacement.markRetiring();
+  await f.desktopBridge.takeFinal(replacement.sender)!.flush({ sent: 40, received: 75 });
+  replacement.destroy();
+  await settle();
+  assert.equal(f.pluginUi.frames.length, 4);
+  assert.equal(f.pluginUi.frames.some(frame => frame.document === filesDoc.id), false);
+  const hours = await f.readTrafficStore();
+  assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190 + 40);
+  assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330 + 75);
+  assert.equal(f.state.businessCalls, 0);
 });

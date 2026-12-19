@@ -1175,6 +1175,7 @@ export function registerHostIpcProxies(input: {
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
+  readonly aliases?: readonly HostIpcChannelAlias[];
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -1294,7 +1295,7 @@ export function registerHostIpcProxies(input: {
       continue;
     }
     input.ipcMain.removeHandler(entry.channel);
-    rawHandle(entry.channel, async (event, ...args) => {
+    const handle = async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       admit(event);
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
@@ -1342,8 +1343,24 @@ export function registerHostIpcProxies(input: {
         });
       }
       return privacyDispatch(entry.channel, args, dispatch);
-    });
+    };
+    rawHandle(entry.channel, handle);
     registered.push(entry.channel);
+    for (const alias of input.aliases ?? []) {
+      if (alias.entry !== entry.channel) continue;
+      input.ipcMain.removeHandler(alias.channel);
+      rawHandle(alias.channel, async (event, ...args) => {
+        admit(event);
+        return handle(event, ...alias.map(args));
+      });
+      registered.push(alias.channel);
+    }
   }
   return registered;
+}
+
+export interface HostIpcChannelAlias {
+  readonly channel: string;
+  readonly entry: string;
+  readonly map: (args: readonly unknown[]) => unknown[];
 }
