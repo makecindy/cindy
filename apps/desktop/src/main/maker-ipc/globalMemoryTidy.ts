@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
 
-import { CORE_MEMORY_INDEX_MAX_BYTES, readProjectCoreMemoryIndex } from '@cindy/maker-core';
+import { readProjectCoreMemorySnapshot } from '@cindy/maker-core';
 import { teammateProjectMemoryDir } from './botProjectMemory.js';
 
 export const MEMORY_TIDY_CADENCES = ['weekly', 'biweekly', 'monthly', 'off'] as const;
@@ -285,10 +285,9 @@ export async function evaluateGlobalMemoryTidyPlan(
       : fallbackBaseline;
 
     const memoryDir = teammateProjectMemoryDir(bot.workspace);
-    const coreIndex = bot.memoryEnabled
-      ? await readProjectCoreMemoryIndex(memoryDir, CORE_MEMORY_INDEX_MAX_BYTES)
-      : '';
-    const coreIndexBytes = Buffer.byteLength(coreIndex, 'utf8');
+    const { index: coreIndex, sourceBytes: coreIndexBytes } = bot.memoryEnabled
+      ? await readProjectCoreMemorySnapshot(memoryDir)
+      : { index: '', sourceBytes: 0 };
     if (coreIndex) {
       allCoreOutlines.push({
         botId: bot.botId,

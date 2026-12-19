@@ -867,21 +867,64 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
-function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+export function coreCommentState(line: string, inComment = false): 'none' | 'open' | 'closed' {
+  if (!inComment && !line.includes('<!--')) return 'none';
+  const lastRun = new Map<number, number>();
+  for (const run of line.matchAll(/`+/g)) lastRun.set(run[0].length, run.index);
+  let codeWidth = 0;
+  let state: 'none' | 'open' | 'closed' = inComment ? 'open' : 'none';
+  for (const match of line.matchAll(/`+|<!--|-->/g)) {
+    const token = match[0];
+    if (state === 'open') {
+      if (token === '-->') state = 'closed';
+      continue;
+    }
+    if (codeWidth) {
+      if (token[0] === '`' && token.length === codeWidth) codeWidth = 0;
+      continue;
+    }
+    let start = match.index;
+    while (line[start - 1] === '\\') start--;
+    const escaped = (match.index - start) % 2 === 1;
+    if (token === '<!--' && !escaped) state = 'open';
+    if (token[0] === '`') {
+      const width = token.length - Number(escaped);
+      if ((lastRun.get(width) ?? -1) > match.index) codeWidth = width;
+    }
+  }
+  return state;
+}
+
+export function* coreLinesOutsideFences(body: string, { skipMetadata = false } = {}) {
+  const frontmatterEnd = skipMetadata && /^---\r?\n/.test(body) ? body.search(/\n---[ \t]*(?=\r?\n|$)/) : -1;
+  let inComment = false;
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
+    if (match.index < frontmatterEnd) continue;
     const line = match[0];
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
         fence = null;
+        yield match;
       }
       continue;
     }
-    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+    if (!inComment && marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
       fence = marker[1];
       continue;
     }
+    if (skipMetadata) {
+      inComment = coreCommentState(line, inComment) === 'open';
+      if (inComment) continue;
+    }
+    yield match;
+  }
+}
+
+function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  for (const match of coreLinesOutsideFences(body)) {
+    const line = match[0];
     const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {

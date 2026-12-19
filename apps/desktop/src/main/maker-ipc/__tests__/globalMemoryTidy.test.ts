@@ -46,6 +46,22 @@ describe('globalMemoryTidy', () => {
     return { botId, displayName, workspace, memoryEnabled };
   }
 
+  it('schedules an oversized core index by source bytes even when its preview only contains a heading and a pointer', async () => {
+    const bot = await makeBot('long-index', 'Buddy');
+    const raw = `# Core\n${'行'.repeat(2000)}\n- topic.md`;
+    await fs.writeFile(path.join(teammateProjectMemoryDir(bot.workspace), 'MEMORY.md'), raw);
+    const now = Date.now();
+    const state = defaultTidyState();
+    state.bots[bot.botId] = { reviewedAt: now - 1, filesSince: now };
+    const plan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [bot], state, now, manual: false, countHumanMessages: async () => 0,
+    });
+    expect(plan.reason).toBe('backlog');
+    expect(plan.candidates[0]?.coreIndexBytes).toBe(Buffer.byteLength(raw));
+    expect(buildGlobalMemoryTidyPrompt(plan)).toContain(`core_memory_bytes: ${Buffer.byteLength(raw)}`);
+    expect(plan.candidates[0]?.coreIndexPreview.length).toBeLessThanOrEqual(600);
+  });
+
   it('skips memory-disabled buddies, gates idle runs to zero LLM calls, caps to top 4, and gathers global context', async () => {
     const disabled = await makeBot('bot-off', 'Silent', false);
     const idle = await makeBot('bot-idle', 'Idle', true);

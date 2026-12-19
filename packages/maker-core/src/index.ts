@@ -153,7 +153,7 @@ export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
 export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
 export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
-export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
+export { loadMemoryContext, readProjectCoreMemoryIndex, readProjectCoreMemorySnapshot } from './memory/context.js';
 
 export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from './agents/shared/library-native-read.js';
 export {
