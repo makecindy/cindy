@@ -16,6 +16,14 @@ export interface UseContextSheetDragInput {
 
 const isStoreClient = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
+function sheetDragOrigin(height: number, heights: ContextSheetSnapHeights) {
+  'worklet';
+  return {
+    startHeight: Math.min(height, heights.full),
+    heights: { half: Math.min(height, heights.half), full: heights.full },
+  };
+}
+
 function hasDragMoved(start: number, current: number): boolean {
   'worklet';
   return Math.abs(current - start) >= 3;
@@ -26,7 +34,7 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
   latest.current = input;
   const reduceMotion = useReduceMotionEnabled();
   const height = useSharedValue(input.heights[input.snap]);
-  const startHeight = useSharedValue(height.value);
+  const origin = useSharedValue({ startHeight: input.heights[input.snap], heights: input.heights });
   const active = useSharedValue(false);
   const settledSnap = useSharedValue(input.snap);
   const gestureId = useSharedValue(0);
@@ -50,10 +58,7 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
       'worklet';
       if (next.snap !== geometry.value.snap && observed === gestureId.value) settledSnap.value = next.snap;
       geometry.value = next;
-      if (active.value) {
-        height.value = Math.min(height.value, next.heights.full);
-        return;
-      }
+      if (active.value) return;
       height.value = withTiming(next.heights[settledSnap.value], {
         duration: durationMs,
         easing: Easing.bezier(...motionEasing.move),
@@ -76,19 +81,19 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
       cancelAnimation(height);
       gestureId.value += 1;
       active.value = true;
-      startHeight.value = height.value;
+      origin.value = sheetDragOrigin(height.value, geometry.value.heights);
     })
     .onUpdate((event) => {
       'worklet';
-      height.value = applyContextSheetDrag({ heights: geometry.value.heights, startHeight: startHeight.value, translationY: event.translationY });
+      height.value = applyContextSheetDrag({ ...origin.value, translationY: event.translationY });
     })
     .onFinalize((_event, successful) => {
       'worklet';
       active.value = false;
       const current = geometry.value;
       const id = gestureId.value;
-      const target = successful && hasDragMoved(startHeight.value, height.value)
-        ? settleContextSheetDrag({ draggedHeight: height.value, heights: current.heights })
+      const target = successful && hasDragMoved(origin.value.startHeight, height.value)
+        ? settleContextSheetDrag({ draggedHeight: height.value, heights: origin.value.heights })
         : settledSnap.value;
       if (target === 'dismiss') {
         runOnJS(notify)(target, id);
@@ -100,17 +105,17 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
         duration: reduceMotion === false ? motionDuration.fast : 0,
         easing: Easing.bezier(...motionEasing.move),
       });
-    }), [active, geometry, gestureId, height, notify, reduceMotion, settledSnap, startHeight]);
+    }), [active, geometry, gestureId, height, notify, origin, reduceMotion, settledSnap]);
 
   const panHandlers = useMemo(() => {
     if (!isStoreClient) return {};
     const settle = (successful: boolean) => {
       active.value = false;
-      if (!successful || !hasDragMoved(startHeight.value, height.value)) {
+      if (!successful || !hasDragMoved(origin.value.startHeight, height.value)) {
         height.value = withTiming(latest.current.heights[settledSnap.value], { duration: reduceMotion === false ? motionDuration.fast : 0 });
         return;
       }
-      const target = settleContextSheetDrag({ draggedHeight: height.value, heights: latest.current.heights });
+      const target = settleContextSheetDrag({ draggedHeight: height.value, heights: origin.value.heights });
       if (target === 'dismiss') notify(target, gestureId.value);
       else {
         settledSnap.value = target;
@@ -123,18 +128,18 @@ export function useContextSheetDrag(input: UseContextSheetDragInput) {
       onPanResponderGrant: () => {
         cancelAnimation(height);
         gestureId.value += 1;
-        startHeight.value = height.value;
+        origin.value = sheetDragOrigin(height.value, latest.current.heights);
         active.value = true;
       },
       onPanResponderMove: (_event, event) => {
-        height.value = applyContextSheetDrag({ heights: latest.current.heights, startHeight: startHeight.value, translationY: event.dy });
+        height.value = applyContextSheetDrag({ ...origin.value, translationY: event.dy });
       },
       onPanResponderRelease: () => settle(true),
       onPanResponderTerminate: () => settle(false),
       onPanResponderTerminationRequest: () => false,
     }).panHandlers;
-  }, [active, gestureId, height, notify, reduceMotion, settledSnap, startHeight]);
+  }, [active, gestureId, height, notify, origin, reduceMotion, settledSnap]);
 
-  const animatedStyle = useAnimatedStyle(() => ({ height: height.value }));
+  const animatedStyle = useAnimatedStyle(() => ({ height: Math.min(height.value, geometry.value.heights.full) }));
   return { animatedStyle, gesture, panHandlers };
 }
