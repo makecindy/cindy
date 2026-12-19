@@ -166,7 +166,10 @@ function AccountTicket({
         invoke(id, 'maker:subscription-accounts', [{ action: 'read', providerId }]),
     }));
     const { counts, partial } = await readRecapConnections(sources, live);
-    if (!live()) return;
+    if (!live()) {
+      if (mounted.current) setOpening(false);
+      return;
+    }
     setOpening(false);
     setOpen({
       history,

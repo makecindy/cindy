@@ -870,7 +870,7 @@ export function emptyUsageHistoryPayload(): UsageHistoryPayload {
   };
 }
 
-const DISK_CACHE_VERSION = 12;
+const DISK_CACHE_VERSION = 13;
 const MEMORY_FRESH_MS = 10_000;
 
 interface DiskCachePayload {

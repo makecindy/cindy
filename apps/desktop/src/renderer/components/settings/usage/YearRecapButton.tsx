@@ -97,7 +97,13 @@ export function YearRecapButton({
           setSnapshot({ years, partial });
           void readDesktopRecapConnections(device, devices, live).then(
             ({ counts, partial: missing }) => {
-              if (!live()) return;
+              if (attempt !== opening.current) return;
+              if (!isDataOwnerGenerationCurrent(owner)) {
+                setSnapshot(null);
+                setIndex(0);
+                setLoading(false);
+                return;
+              }
               setSnapshot({
                 years: years.map((data) =>
                   prepareYearRecap(data, history, counts, deviceKind !== 'all'),

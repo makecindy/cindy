@@ -1099,7 +1099,7 @@ describe('readUsageHistoryWith', () => {
 });
 
 describe('production cache and empty payload', () => {
-  it.each([5, 6, 7, 8, 9, 10, 11, 12])('recomputes old caches and reuses v12 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9, 10, 11, 12, 13])('recomputes old caches and reuses v13 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -1111,8 +1111,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 12 ? 67 : 10);
-    expect(result.stale).toBe(version === 12);
+    expect(result.totals.today.amount).toBe(version === 13 ? 67 : 10);
+    expect(result.stale).toBe(version === 13);
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
 
@@ -1182,7 +1182,7 @@ describe('production cache and empty payload', () => {
         ),
       );
       expect(raw).toMatchObject({
-        version: 12,
+        version: 13,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {
