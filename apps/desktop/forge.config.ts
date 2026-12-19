@@ -2298,6 +2298,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/preload/catMiniPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/preload/quotaTrayPreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',

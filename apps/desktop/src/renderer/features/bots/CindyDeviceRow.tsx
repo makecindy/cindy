@@ -1,3 +1,4 @@
+import { canonicalBotSessionId } from './botStore';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -90,6 +91,7 @@ export function CindyDeviceRow({
         <BotAvatar
           bot={bot}
           size="row"
+          miniSessionId={'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot)}
           liveState={catState ?? resolveCompanionCatState({ status, online: !('deviceId' in bot) || bot.online })}
           livePriority={selected ? 'high' : 'normal'}
           sidebarPresenceKey={companionPresenceKey(bot.id, 'deviceId' in bot ? bot.deviceId : undefined)}

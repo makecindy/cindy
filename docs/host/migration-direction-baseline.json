@@ -3,6 +3,11 @@
   "allowanceLines": 20,
   "exemptions": [
     {
+      "file": "apps/desktop/src/main/cat-mini/window.ts",
+      "check": "profile",
+      "reason": "desktop-cat.json 仅保存本机悬浮猫窗口的显示开关和屏幕位置，不包含账号或会话数据。"
+    },
+    {
       "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
       "check": "sqlite",
       "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
