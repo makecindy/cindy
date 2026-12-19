@@ -2637,4 +2637,58 @@ describe('adoptDbSlimmingBackup', () => {
     expect(JSON.stringify(meta)).not.toContain(tmpDir);
     expect(JSON.stringify(meta)).not.toContain('keep visible history');
   });
+
+  it('preserves rich media/card tool_result rows and stream-compacts large pre-boundary batches during offline slimming', async () => {
+    const db = new Database(dbFilePath);
+    const richCard = JSON.stringify({
+      ok: true,
+      xdt_image_url: 'cindy-media://blobs/offline-img',
+      xdt_card_id: 'offline-card-1',
+      verbosePayload: 'V'.repeat(14 * 1024),
+    });
+    const richRaw = `xdt_video_url: cindy-media://blobs/vid ${'W'.repeat(12 * 1024)}`;
+    const plainBig = JSON.stringify({ stdout: 'P'.repeat(12 * 1024) });
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'desktop', updated_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+        INSERT INTO sessions VALUES ('bot-rich', 'active', 'bot', 9000);
+      `);
+      const insertMsg = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)');
+      for (let i = 0; i < 65; i += 1) {
+        insertMsg.run(`plain-${i}`, `c-plain-${i}`, 'bot-rich', 'tool_result', plainBig, 100 + i);
+      }
+      insertMsg.run('rich-card', 'c-rich-card', 'bot-rich', 'tool_result', richCard, 300);
+      insertMsg.run('rich-raw', 'c-rich-raw', 'bot-rich', 'tool_result', richRaw, 301);
+      insertMsg.run('ctx-1', 'c-ctx-1', 'bot-rich', 'context_rebuild', '{}', 500);
+    } finally {
+      db.close();
+    }
+
+    const req = request({ archivedBeforeMs: 1_000, scannedAt: 10_000, messageCount: 0, deletedTaskCount: 0, archivedTaskCount: 0 });
+    writeDbSlimmingRequest(tmpDir, req);
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      log,
+    });
+    expect(outcome.result.status).toBe('completed');
+
+    const verify = new Database(dbFilePath, { readonly: true });
+    try {
+      for (let i = 0; i < 65; i += 1) {
+        const content = verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(`plain-${i}`) as string;
+        expect(JSON.parse(content)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+      }
+      const projectedCardRaw = verify.prepare("SELECT content FROM messages WHERE id = 'rich-card'").pluck().get() as string;
+      const projectedCard = JSON.parse(projectedCardRaw) as Record<string, unknown>;
+      expect(projectedCard.xdt_image_url).toBe('cindy-media://blobs/offline-img');
+      expect(projectedCard.xdt_card_id).toBe('offline-card-1');
+      expect(Buffer.byteLength(projectedCardRaw, 'utf8')).toBeLessThan(Buffer.byteLength(richCard, 'utf8'));
+      expect(verify.prepare("SELECT content FROM messages WHERE id = 'rich-raw'").pluck().get()).toBe(richRaw);
+    } finally {
+      verify.close();
+    }
+  });
 });

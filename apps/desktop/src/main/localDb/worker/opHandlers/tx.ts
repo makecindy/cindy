@@ -16,6 +16,7 @@ import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../../../shared/toolResultPersistCap.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
@@ -3102,6 +3103,7 @@ function compactSessionToolResults(
     || payload.afterRowid !== undefined
     || payload.maxScanRows !== undefined
     || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
     || payload.skipMessageScan === true
     || payload.pruneSubagentTranscripts === true
     || payload.maxDeleteTranscriptRows !== undefined;
@@ -3117,11 +3119,13 @@ function compactSessionToolResults(
         afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
         maxScanRows: Math.max(1, Math.min(2_000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
         maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
         skipMessageScan: payload.skipMessageScan === true,
         pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      compactToolCardResult,
     );
   }
 

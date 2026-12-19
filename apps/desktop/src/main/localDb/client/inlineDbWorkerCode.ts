@@ -23,6 +23,7 @@ import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activ
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { runChatCacheTransaction } from '../worker/opHandlers/chatCacheTx.js';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runPruneCompanionHotWindow } from '../worker/opHandlers/companionHotWindowPruneTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
@@ -128,6 +129,7 @@ const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)}
 const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
 const ATTACHED_OWNED_REMOTE_WORKER_SQL = ${JSON.stringify(ATTACHED_OWNED_REMOTE_WORKER_SQL)};
 const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
+const runChatCacheTransaction = ${runChatCacheTransaction.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
@@ -572,6 +574,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return readyDb.transaction(() => writeModelUsage(readyDb, request.args))();
     case 'usage.recordPiUsage':
       return recordPiUsage(readyDb, request.args, writeModelUsage);
+    case 'chatCache.execute':
+      return runChatCacheTransaction(readyDb, request.args);
     case 'authorization.readProjection':
       return readAutoReviewProjection(readyDb, request.args, createAutoReviewIntentProjection);
     case 'rewind.commit':
@@ -1539,6 +1543,7 @@ function compactSessionToolResults(readyDb, args) {
     || payload.afterRowid !== undefined
     || payload.maxScanRows !== undefined
     || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
     || payload.skipMessageScan === true
     || payload.pruneSubagentTranscripts === true
     || payload.maxDeleteTranscriptRows !== undefined;
@@ -1554,11 +1559,13 @@ function compactSessionToolResults(readyDb, args) {
         afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
         maxScanRows: Math.max(1, Math.min(2000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
         maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
         skipMessageScan: payload.skipMessageScan === true,
         pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      compactToolCardResult,
     );
   }
   readyDb.function('tool_result_diagnostics', { deterministic: true }, content => {

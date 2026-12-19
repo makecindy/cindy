@@ -318,6 +318,27 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))
       .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId,
         ...(row.rewindAt !== null || row.role === 'message_tombstone' ? { removed: true } : {}) })),
+    sessionClearedAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
+    },
+    latestContextRebuildAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ createdAt: messages.createdAt })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          inArray(messages.role, ['context_rebuild', 'agent_switch']),
+          eq(messages.role, 'context_rebuild'),
+        ))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      return typeof row?.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : null;
+    },
     insertHistory: async (sessionId, row, fence) => {
       fence.assertCurrent();
       const files = row.attachments ?? [];

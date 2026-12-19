@@ -999,4 +999,34 @@ describe('skill files on take-over', () => {
     expect(local.host.insertHistory).not.toHaveBeenCalled();
     expect(state.bot(actor.externalId)).toBeNull();
   });
+
+  it('skips messages at or before sessionClearedAt and reports maxInsertedCreatedAt in full import mode', async () => {
+    const now = 1_800_000_000_000;
+    const room = [
+      roomMessage('m3', 3, 'actor-1', 'after clear', now),
+      roomMessage('m2', 2, 'human', 'at clear boundary', now - 10_000),
+      roomMessage('m1', 1, 'human', 'before clear', now - 20_000),
+    ];
+    const { api } = cloud([], room);
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: {
+        ...local.host,
+        sessionClearedAt: async () => now - 10_000,
+      },
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(outcome).toEqual({
+      inserted: 1,
+      hasMoreOlder: false,
+      maxInsertedCreatedAt: now,
+    });
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:m3',
+    ]);
+  });
 });

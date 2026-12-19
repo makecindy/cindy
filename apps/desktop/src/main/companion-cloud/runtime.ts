@@ -1,4 +1,4 @@
-import type { DeliverToCanonical } from './directRoom.js';
+import { directRoomSourceId, type DeliverToCanonical } from './directRoom.js';
 import { randomUUID } from 'node:crypto';
 import {
   COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
@@ -32,7 +32,7 @@ import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
-import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
+import { COMPANION_HISTORY_CLIENT_PREFIX, createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { COMPANION_HOT_WINDOW_PRUNE_INITIAL_DELAY_MS, COMPANION_HOT_WINDOW_PRUNE_INTERVAL_MS, logHotWindowPruneError, pruneCompanionHotWindowTick, type CompanionHotWindowPruneTickResult } from './hotWindowPrune.js';
 import type { PruneCompanionHotWindowArgs, PruneCompanionHotWindowResult } from '../localDb/worker/opHandlers/companionHotWindowPruneTx.js';
 import {
@@ -1496,12 +1496,22 @@ export function startCompanionCloud(input: {
       ...(input.log ? { log: input.log } : {}),
     });
     assertCurrent();
+    const latestRebuildAt = host.latestContextRebuildAt
+      ? await host.latestContextRebuildAt(sessionId)
+      : null;
+    assertCurrent();
+    const needsRebuild = imported.inserted > 0
+      && (latestRebuildAt === null || (imported.maxInsertedCreatedAt ?? Number.POSITIVE_INFINITY) > latestRebuildAt);
     state.update(botId, actorId, next => {
       delete next.localPrunedBefore;
-      if (imported.inserted > 0) next.pendingRebuild = true;
+      if (needsRebuild) next.pendingRebuild = true;
     });
-    if (imported.inserted > 0) {
-      await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } }).catch(() => undefined);
+    if (needsRebuild) {
+      const outcome = await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } })
+        .catch(() => 'busy' as const);
+      if (outcome === 'busy') {
+        state.update(botId, actorId, next => { delete next.pendingRebuild; });
+      }
     }
   }
 
@@ -2030,15 +2040,57 @@ export function startCompanionCloud(input: {
       const actor = actorOf(botId);
       if (!actor) throw new Error('COMPANION_NOT_FOUND');
       const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name, assertWritable);
+      let page: CompanionTranscriptPage;
       if (input.transcriptPage) {
         assertWritable?.();
-        return input.transcriptPage(roomId, actor.id, before, !before);
+        page = await input.transcriptPage(roomId, actor.id, before, !before);
+      } else {
+        const api: CompanionApi = assertWritable
+          ? <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+            withCompanionRequestGuard(assertWritable, () => input.api<T>(route, method, data, targetActorId))
+          : input.api;
+        page = await readTranscriptPage(api, roomId, actor.id, before);
       }
-      const api: CompanionApi = assertWritable
-        ? <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
-          withCompanionRequestGuard(assertWritable, () => input.api<T>(route, method, data, targetActorId))
-        : input.api;
-      return readTranscriptPage(api, roomId, actor.id, before);
+      if (
+        page.messages.length === 0
+        || actor.homeDeviceId !== input.selfDeviceId
+        || !input.host.materializer?.localMessageTimes
+      ) {
+        return page;
+      }
+      const sessionId = await input.host.canonicalSession(botId);
+      assertWritable?.();
+      if (!sessionId) return page;
+      const oldestCreatedAt = page.messages.reduce(
+        (min, msg) => Math.min(min, msg.createdAt),
+        page.messages[0]!.createdAt,
+      );
+      const [localRows, clearedAt] = await Promise.all([
+        input.host.materializer.localMessageTimes(sessionId, oldestCreatedAt),
+        input.host.materializer.sessionClearedAt
+          ? input.host.materializer.sessionClearedAt(sessionId)
+          : Promise.resolve(null),
+      ]);
+      assertWritable?.();
+      const removedIds = new Set<string>();
+      const removedTimes = new Set<number>();
+      for (const row of localRows) {
+        if (!row.removed) continue;
+        const id = row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+          ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length)
+          : directRoomSourceId(row.clientId);
+        if (id) removedIds.add(id);
+        removedTimes.add(row.createdAt);
+      }
+      if (removedIds.size === 0 && removedTimes.size === 0 && clearedAt === null) {
+        return page;
+      }
+      const filtered = page.messages.filter(msg =>
+        (clearedAt === null || msg.createdAt > clearedAt)
+        && !removedIds.has(msg.id)
+        && !removedTimes.has(msg.createdAt),
+      );
+      return filtered.length === page.messages.length ? page : { ...page, messages: filtered };
     },
 
     async profileConfigSnapshot(botId) {

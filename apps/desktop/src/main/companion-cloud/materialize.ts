@@ -73,6 +73,8 @@ export interface CompanionMaterializeHost {
     options?: { allowMissingModel?: boolean },
   ) => Promise<string | { sessionId: string; missingModel?: boolean }>;
   localMessageTimes: (sessionId: string, fromMs: number) => Promise<Array<{ role: string; createdAt: number; clientId: string; removed?: boolean }>>;
+  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
+  latestContextRebuildAt?: (sessionId: string) => Promise<number | null>;
   insertHistory: (sessionId: string, row: {
     clientId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
     attachments?: CompanionHistoryAttachment[];
@@ -458,7 +460,7 @@ export type CloudHistoryImportMode = 'hot-window' | 'incremental' | 'full';
 
 export interface CloudHistoryImportInput {
   api: CompanionApi;
-  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory'>;
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory' | 'sessionClearedAt'>;
   sessionId: string;
   botActorId: string;
   roomId: string;
@@ -477,6 +479,7 @@ export interface CloudHistoryImportInput {
 export interface CloudHistoryImportOutcome {
   inserted: number;
   hasMoreOlder: boolean;
+  maxInsertedCreatedAt: number | null;
 }
 
 export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
@@ -516,14 +519,20 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
     }, { required: true });
   }
-  if (!messages.length) return { inserted: 0, hasMoreOlder };
-  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
+  if (!messages.length) return { inserted: 0, hasMoreOlder, maxInsertedCreatedAt: null };
+  const [local, clearedAt] = await Promise.all([
+    input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt),
+    input.host.sessionClearedAt ? input.host.sessionClearedAt(input.sessionId) : Promise.resolve(null),
+  ]);
+  fence.assertCurrent();
   const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
     ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
   const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
     : row.removed ? [`user:${row.createdAt}`, `assistant:${row.createdAt}`] : [`${row.role}:${row.createdAt}`]));
   let inserted = 0;
+  let maxInsertedCreatedAt: number | null = null;
   for (const message of messages) {
+    if (clearedAt !== null && message.createdAt <= clearedAt) continue;
     if (known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
     fence.assertCurrent();
     const attachments: CompanionHistoryAttachment[] = [];
@@ -543,9 +552,12 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
       role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}) }, fence);
     inserted += 1;
+    maxInsertedCreatedAt = maxInsertedCreatedAt === null
+      ? message.createdAt
+      : Math.max(maxInsertedCreatedAt, message.createdAt);
   }
   fence.assertCurrent();
-  return { inserted, hasMoreOlder };
+  return { inserted, hasMoreOlder, maxInsertedCreatedAt };
 }
 
 export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {

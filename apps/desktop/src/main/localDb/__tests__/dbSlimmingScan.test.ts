@@ -177,5 +177,28 @@ describe('read-only database preview', () => {
       pruneableSubagentTranscriptCount: 1,
       pruneableSubagentTranscriptBytes: 10,
     });
+
+    const dbWithAllCols = new Database(dbFilePath);
+    try {
+      dbWithAllCols.exec('ALTER TABLE messages ADD COLUMN client_id TEXT; ALTER TABLE messages ADD COLUMN tool_use_id TEXT; ALTER TABLE messages ADD COLUMN agent_meta TEXT; ALTER TABLE messages ADD COLUMN agent_kind TEXT;');
+      dbWithAllCols.exec("UPDATE messages SET client_id = id");
+    } finally {
+      dbWithAllCols.close();
+    }
+
+    expect(readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 500, includeActiveTasks: false })).toEqual({
+      activeTaskCount: 0,
+      archivedTaskCount: 0,
+      deletedTaskCount: 0,
+      messageCount: 0,
+      estimatedMessageBytes: 0,
+      auxReclaimableCount: 4,
+      auxReclaimableBytes: 10 * 1024 + 21,
+    });
+
+    const activeIncluded = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 950, includeActiveTasks: true });
+    expect(activeIncluded.activeTaskCount).toBe(2);
+    expect(activeIncluded.auxReclaimableCount).toBe(3);
+    expect(activeIncluded.auxReclaimableBytes).toBe(21);
   });
 });
