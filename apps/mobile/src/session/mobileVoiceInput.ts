@@ -101,6 +101,25 @@ export function insertVoiceTranscriptDraftWithRange(
   };
 }
 
+export function resolveVoiceDraftAtFinish(
+  snapshot: { initialDraft: string; initialSelection: MobileVoiceSelection },
+  current: string,
+  action: { type: 'send' | 'edit' | 'restore'; text: string },
+  contextChanged: boolean,
+) {
+  const changed = contextChanged || current !== snapshot.initialDraft;
+  const selection = changed ? { start: current.length, end: current.length } : snapshot.initialSelection;
+  const merged = changed && current.trim()
+    ? appendVoiceTranscriptDraftWithRange(current, action.text)
+    : insertVoiceTranscriptDraftWithRange(current, action.text, selection);
+  return {
+    ...merged,
+    selection,
+    replacement: merged.insertion ? merged.draft.slice(selection.start, merged.insertion.end) : '',
+    shouldSend: action.type === 'send' && !changed && !!merged.insertion,
+  };
+}
+
 interface VoicePresignResult {
   putUrl: string;
   key: string;

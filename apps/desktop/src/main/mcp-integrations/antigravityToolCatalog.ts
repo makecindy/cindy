@@ -27,6 +27,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['ghost_info', 'Inspect a Cindy plugin and its tools.'],
     ['ghost_call', 'Call a Cindy plugin tool.'],
     ['ghost_manual', 'Read a Cindy plugin manual.'],
+    ['ghost_market_search', 'Search plugin market.'],
     ['ghost_list', 'List installed Cindy plugins.'],
     ['connect_account', 'Show the sign-in button for a plugin or service account.'],
   ],

@@ -152,6 +152,7 @@ export function PeerFileTransport() {
         size: number;
         offset: number;
         originalImage: boolean;
+        largeFile: boolean;
         baseOffset: number;
         totalSize: number;
         onProgress?: (loaded: number, total: number) => void;
@@ -254,16 +255,19 @@ export function PeerFileTransport() {
         return result;
       });
       void (async () => {
-        const original = sinks.current.get(sink)?.originalImage;
+        const target = sinks.current.get(sink);
+        const largeFile = target?.largeFile && !target.originalImage;
         let window: ReturnType<typeof createMediaReadWindow> | undefined;
         const queue: Array<{ offset: number; bytes: number; data: Promise<string>; window: typeof window; started: number }> = [];
         let next = 0, queuedEnd = false;
         const fill = () => {
           const observedPath = peerStreamPath(stream.device);
           stream.path = observedPath;
-          if (original && window?.path !== observedPath) window = createMediaReadWindow(observedPath);
+          if ((target?.originalImage || largeFile) && window?.path !== observedPath)
+            window = createMediaReadWindow(observedPath, largeFile);
           const limit = window?.limit ?? filePeerStreamReadsInFlight(observedPath);
-          while (queue.length < limit && !queuedEnd && !done) {
+          const pipelineEof = largeFile && observedPath === "relay";
+          while (!queuedEnd && !done && (queue.length < limit || (pipelineEof && next === size && queue.length === limit))) {
             const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
             const started = window ? Date.now() : 0;
             const data = read(next, Math.max(1, bytes));
@@ -889,6 +893,7 @@ export function PeerFileTransport() {
           handle,
           size: file.size,
           offset: 0,
+          largeFile: !preview && !range && !file.preview && file.size >= 4 * 1024 * 1024,
           originalImage: !preview && !range && !file.preview && /^image\//i.test(file.mimeType),
           baseOffset: resumeBase,
           totalSize,

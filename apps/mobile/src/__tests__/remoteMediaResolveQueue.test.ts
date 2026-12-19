@@ -49,6 +49,26 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('keeps adaptive playback out of original exports and evicts both versions together', async () => {
+    const url = 'xdt-video://local/movie.mp4';
+    const resolve = vi.fn(async (media: RemoteMediaRequest) => resolvedMedia(
+      media.adaptivePlayback ? 'preview' : 'original',
+      { mimeType: 'video/mp4', ...(media.adaptivePlayback ? { playbackPreview: 'mobile' as const } : {}) },
+    ));
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url };
+    const adaptive = { ...media, adaptivePlayback: true };
+    const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
+    expect(preview.playbackPreview).toBe('mobile');
+    expect(original.playbackPreview).toBeUndefined();
+    expect(queue.peekFresh(url)).toEqual(original);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    queue.evict(url);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+
   it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
     const { resolve, pending } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });
@@ -736,4 +756,29 @@ it('does not deliver the previous account’s pending disk or transfer result af
   const fresh = resolvedMedia('fresh.png');
   pending[1]!.resolve(fresh);
   await expect(current).resolves.toBe(fresh);
+});
+
+it.each(['abort', 'release', 'cached'])('keeps a shared stream until its last recipient is done (%s)', async mode => {
+  const { recordPeerMediaPlayback } = await import('@/device-link/peerFileRegistry');
+  const { resolveMobileRemoteMedia } = await import('@/session/remoteMedia');
+  const fetched = { ossKey: '', size: 2_000_000, mimeType: 'video/mp4' };
+  const close = vi.fn(async () => {});
+  recordPeerMediaPlayback(fetched, { url: 'http://127.0.0.1:10000/opaque', isOpen: () => !close.mock.calls.length, close });
+  const media = { kind: 'video' as const, url: 'xdt-file://open?path=/movie.mp4' };
+  const resolve = vi.fn(() => resolveMobileRemoteMedia(media,
+    { fetchRemoteMedia: async () => fetched, presignGet: vi.fn() }));
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const first = queue.request(media);
+  if (mode === 'cached') await first;
+  const [left, right] = await Promise.all([first, queue.request(media)]);
+  expect(resolve).toHaveBeenCalledOnce();
+  if (mode === 'release') left.protectLocalFile!()();
+  else left.closeUnusedStream!();
+  left.closeUnusedStream!();
+  expect(close).not.toHaveBeenCalled();
+  expect(right.isAvailable!()).toBe(true);
+  const release = right.protectLocalFile!();
+  release();
+  release();
+  expect(close).toHaveBeenCalledOnce();
 });

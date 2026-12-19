@@ -707,7 +707,7 @@ it('points to the stable macOS bundle and never requests main-app access for a g
   h.daemonBridge.mockReturnValue({ isDesktopStandby: true, desktopPermissions });
   const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
   expect(result).toMatchObject({
-    screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Daemon',
+    screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Desktop',
     appBundlePath: expect.stringMatching(/state[\\/]CindyRemoteDaemon\.app$/),
   });
   await expect(h.permissionDeps.request('screenRecording', () => true, new AbortController().signal)).resolves.toBe(true);
@@ -728,7 +728,7 @@ it('reports standby daemon permissions as granted on macOS without falling back 
   expect(result).toMatchObject({
     screenRecording: 'granted',
     accessibility: 'granted',
-    permissionAppName: 'Cindy Remote Daemon',
+    permissionAppName: 'Cindy Remote Desktop',
     separateWindowRetries: [],
   });
 });

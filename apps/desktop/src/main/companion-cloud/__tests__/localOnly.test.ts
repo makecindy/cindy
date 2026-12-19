@@ -153,6 +153,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     await options.writeCloudSync?.(botId, enabled, at, assertCurrent);
   });
   const rows = (options.rows ?? []).map(row => ({ ...row, clientId: `c-${row.id}`, role: 'user', content: `said ${row.id}`, agentMeta: null }));
+  const local = fakeLocal();
   const host: CompanionCloudHost = {
     homes: createCompanionHomeRegistry(), openState: () => state,
     readValues: async () => [{ key: 'companion.profile.v1', value: { name: 'Mia' } }],
@@ -160,7 +161,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     rowsAfter: async (_sid, cursor) => rows.filter(row => row.createdAt > cursor.createdAt),
     latestRows: async () => [...rows].reverse(),
     deliverToCanonical: async () => ({ ok: true }),
-    materializer: fakeLocal().host, listDevices: async () => [],
+    materializer: local.host, listDevices: async () => [],
     writeCloudSync, ...(options.retireLocalCopy ? { retireLocalCopy: options.retireLocalCopy } : {}),
     ...(options.installationId ? { installationId: () => options.installationId! } : {}),
   };
@@ -176,7 +177,7 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: refresh, log: { warn: vi.fn(), info: vi.fn() },
     cloudSync: { read: () => sync, set: (_botId, next) => { sync = next; }, offIds: () => sync.off ? ['bot_mia'] : [] } });
-  return { runtime, actors, calls, state, order, writeCloudSync, refresh, sync: () => sync,
+  return { runtime, actors, calls, state, order, writeCloudSync, refresh, local, sync: () => sync,
     removeProfile: () => { sync = { off: false }; } };
 }
 
@@ -1773,5 +1774,201 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(t.sync()).toEqual({ off: false, since: 5 });
     expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
     expect(t.runtime.isShadowed('bot_mia')).toBe(true);
+  });
+
+  it('rehydrates pruned cloud history before disabling cloud sync and aborts clear if rehydration fails', async () => {
+    let failHistory = true;
+    const cloudMessages = [
+      { id: 'c2', seq: '2', authorId: 'actor-1', createdAt: '2026-10-02T00:00:00Z', content: [{ type: 'text', text: 'newer' }] },
+      { id: 'c1', seq: '1', authorId: 'human', createdAt: '2026-08-01T00:00:00Z', content: [{ type: 'text', text: 'pruned history' }] },
+    ];
+    const deletedIds: string[] = [];
+    const t = setup({
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) {
+          if (failHistory) throw new Error('NETWORK_DOWN');
+          return cloudMessages;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          deletedIds.push(route.split('/').at(-1)!);
+          return {};
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+    });
+
+    const failed = await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    expect(failed.ok).toBe(false);
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(deletedIds).toEqual([]);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse('2026-09-01T00:00:00Z'));
+
+    failHistory = false;
+    const succeeded = await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    expect(succeeded).toEqual({ ok: true });
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:c1', 'cloud-history:c2']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    await vi.waitFor(() => expect(deletedIds).toEqual(['c2', 'c1']));
+  });
+
+  it('blocks background roomClears deletion until pruned cloud history is rehydrated', async () => {
+    vi.useFakeTimers();
+    let failHistory = true;
+    const deletedIds: string[] = [];
+    const cloudMessages = [
+      { id: 'c1', seq: '1', authorId: 'human', createdAt: '2026-08-01T00:00:00Z', content: [{ type: 'text', text: 'archived in cloud' }] },
+    ];
+    const t = setup({
+      sync: { off: true },
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes('/messages?')) {
+          if (failHistory) throw new Error('REHYDRATE_TEMP_FAIL');
+          return cloudMessages;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          deletedIds.push(route.split('/').at(-1)!);
+          return {};
+        }
+        return {};
+      },
+    });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = Date.parse('2026-09-01T00:00:00Z');
+      entry.cloudClear = { stage: 'room' };
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(deletedIds).toEqual([]);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse('2026-09-01T00:00:00Z'));
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'room' });
+
+    failHistory = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:c1']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+    expect(deletedIds).toEqual(['c1']);
+    expect(t.state.bot('bot_mia')?.cloudCleared).toBe(true);
+  });
+
+  it('uses incremental import for receivePrivateReport without resurrecting pruned older messages', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    let messageCalls = 0;
+    const t = setup({
+      rows: [{ id: 'local-latest', createdAt: now - 60_000 }],
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          messageCalls += 1;
+          return [
+            { id: 'r-new', seq: '200', authorId: 'actor-1', createdAt: new Date(now).toISOString(), content: [{ type: 'text', text: 'fresh report' }] },
+            { id: 'r-old', seq: '100', authorId: 'human', createdAt: new Date(now - 86_400_000).toISOString(), content: [{ type: 'text', text: 'old pruned msg' }] },
+          ];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+
+    expect(await t.runtime.receivePrivateReport('bot_mia')).toBe(true);
+    expect(messageCalls).toBe(1);
+    expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:r-new']);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
+  });
+
+  it('backfills history omitted by an incremental report before clearing its cloud room', async () => {
+    vi.useFakeTimers();
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const messages = Array.from({ length: 250 }, (_, index) => ({
+      id: `report-${250 - index}`, seq: String(250 - index), authorId: 'actor-1',
+      createdAt: new Date(now - index * 1_000).toISOString(), content: [{ type: 'text', text: 'report' }],
+    }));
+    const deleted = new Set<string>();
+    const requestedPages: string[] = [];
+    const reportPageStarted = Promise.withResolvers<void>();
+    const releaseReportPage = Promise.withResolvers<void>();
+    let pauseReportPage = true;
+    let failHistory = false;
+    const t = setup({
+      rows: [{ id: 'local-latest', createdAt: now - 300_000 }],
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          requestedPages.push(route);
+          if (failHistory) throw new Error('NETWORK_DOWN');
+          const before = /before=(\d+)/.exec(route)?.[1];
+          const page = messages.filter(row => !deleted.has(row.id) && (!before || BigInt(row.seq) < BigInt(before))).slice(0, 100);
+          if (before && pauseReportPage) {
+            pauseReportPage = false;
+            reportPageStarted.resolve();
+            return releaseReportPage.promise.then(() => page);
+          }
+          return page;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          expect(t.local.rows).toHaveLength(250);
+          deleted.add(route.split('/').at(-1)!);
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+
+    const report = t.runtime.receivePrivateReport('bot_mia');
+    await reportPageStarted.promise;
+    expect(requestedPages).toHaveLength(2);
+    const rejectedClear = t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    failHistory = true;
+    releaseReportPage.resolve();
+    expect(await report).toBe(true);
+    expect(t.local.rows).toHaveLength(200);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 199_000);
+
+    expect(await rejectedClear).toMatchObject({ ok: false });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(deleted.size).toBe(0);
+
+    failHistory = false;
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deleted.size).toBe(250);
+    expect(new Set(t.local.rows.map(row => row.clientId))).toEqual(new Set(messages.map(row => `cloud-history:${row.id}`)));
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+  });
+
+  it('includes pruned local-home companions in searchOtherRooms and supports searchLocalRooms while excluding localOnly', async () => {
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [{ id: 's-old', seq: '100', authorId: 'human', createdAt: new Date(now - 86_400_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] }];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await t.runtime.searchOtherRooms('needle', {})).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+    expect((await t.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits.map(hit => [hit.teammateId, hit.messageId])).toEqual([['bot_mia', 's-old']]);
+
+    const off = setup({ sync: { off: true } });
+    off.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.localPrunedBefore = now - 3_600_000;
+    });
+    expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
+    expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
   });
 });
