@@ -1,4 +1,5 @@
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 
 import { ConflictDetector } from './conflictDetector.js';
@@ -100,7 +101,79 @@ export function resetInboundDedupeForTest(): void {
 const DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 1500;
 export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 
-const FEISHU_WS_PING_TIMEOUT_SECONDS = 30;
+const FEISHU_WS_PING_TIMEOUT_SECONDS = 15;
+const FEISHU_WS_MIN_PING_INTERVAL_MS = 20_000;
+const FEISHU_WS_MAX_PING_INTERVAL_MS = 30_000;
+const FEISHU_WS_MIN_RECONNECT_INTERVAL_MS = 5_000;
+const FEISHU_WS_MAX_RECONNECT_INTERVAL_MS = 15_000;
+const FEISHU_WS_MAX_RECONNECT_NONCE_MS = 5_000;
+
+interface SdkWsTimingPatch {
+  pingInterval?: number;
+  reconnectInterval?: number;
+  reconnectNonce?: number;
+  [key: string]: unknown;
+}
+
+interface SdkWsConfigHandle {
+  getWS?: () => SdkWsTimingPatch | undefined;
+  updateWs?: (patch: SdkWsTimingPatch) => void;
+}
+
+function clampPositiveMs(value: unknown, minMs: number, maxMs: number, fallbackMs: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallbackMs;
+  return Math.min(maxMs, Math.max(minMs, Math.round(value)));
+}
+
+function clampNonNegativeMs(value: unknown, maxMs: number, fallbackMs: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallbackMs;
+  return Math.min(maxMs, Math.round(value));
+}
+
+export function clampFeishuWsConfigPatch(patch: SdkWsTimingPatch): SdkWsTimingPatch {
+  const next: SdkWsTimingPatch = { ...patch };
+  if ('pingInterval' in next) {
+    next.pingInterval = clampPositiveMs(
+      next.pingInterval,
+      FEISHU_WS_MIN_PING_INTERVAL_MS,
+      FEISHU_WS_MAX_PING_INTERVAL_MS,
+      FEISHU_WS_MAX_PING_INTERVAL_MS,
+    );
+  }
+  if ('reconnectInterval' in next) {
+    next.reconnectInterval = clampPositiveMs(
+      next.reconnectInterval,
+      FEISHU_WS_MIN_RECONNECT_INTERVAL_MS,
+      FEISHU_WS_MAX_RECONNECT_INTERVAL_MS,
+      FEISHU_WS_MAX_RECONNECT_INTERVAL_MS,
+    );
+  }
+  if ('reconnectNonce' in next) {
+    next.reconnectNonce = clampNonNegativeMs(
+      next.reconnectNonce,
+      FEISHU_WS_MAX_RECONNECT_NONCE_MS,
+      FEISHU_WS_MAX_RECONNECT_NONCE_MS,
+    );
+  }
+  return next;
+}
+
+function bindBoundedWsTimings(client: Lark.WSClient): void {
+  const wsConfig = (client as unknown as { wsConfig?: SdkWsConfigHandle }).wsConfig;
+  if (!wsConfig || typeof wsConfig.updateWs !== 'function') return;
+  const rawUpdateWs = wsConfig.updateWs.bind(wsConfig);
+  wsConfig.updateWs = (patch: SdkWsTimingPatch) => {
+    rawUpdateWs(clampFeishuWsConfigPatch(patch));
+  };
+  const current = typeof wsConfig.getWS === 'function' ? wsConfig.getWS() : undefined;
+  rawUpdateWs(
+    clampFeishuWsConfigPatch({
+      pingInterval: current?.pingInterval,
+      reconnectInterval: current?.reconnectInterval,
+      reconnectNonce: current?.reconnectNonce,
+    }),
+  );
+}
 
 export function emitRendererStatus(): void {
   feishuEvents.emit('status', {
@@ -353,7 +426,18 @@ export async function start(
   );
   const pendingAccount = { appId: creds.appId, service: creds.service };
   S().pendingStartAccount = pendingAccount;
+  let sdk = getFeishuSdk();
   try {
+    if (!sdk) {
+      const generation = S().lifecycleGeneration;
+      sdk = await loadFeishuSdk();
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
+      if (S().lifecycleGeneration !== generation) {
+        S().pendingStartAccount = null;
+        return 'error';
+      }
+      scope.requestGuard?.assertCurrent();
+    }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
@@ -383,16 +467,16 @@ export async function start(
   const sdkLogger = makeCapturingLogger(startDetector, startedGeneration, creds.appId);
   const httpInstance = scope.redactRestErrors || scope.requestGuard
     ? createFeishuRestHttp(
-        Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+        sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
         { redactRestErrors: scope.redactRestErrors, requestGuard: scope.requestGuard },
       )
     : undefined;
-  const client = new Lark.WSClient({
+  const client = new sdk.WSClient({
     appId: creds.appId,
     appSecret: creds.appSecret,
-    domain: creds.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: creds.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(httpInstance && { httpInstance }),
-    loggerLevel: Lark.LoggerLevel.info,
+    loggerLevel: sdk.LoggerLevel.info,
     autoReconnect: true,
     wsConfig: {
       pingTimeout: FEISHU_WS_PING_TIMEOUT_SECONDS,
@@ -417,11 +501,12 @@ export async function start(
       handleReconnectedSignal(startDetector, startedGeneration, creds.appId);
     }),
   });
+  bindBoundedWsTimings(client);
   S().client = client;
 
   outbound.bindClient(creds);
 
-  const eventDispatcher = new Lark.EventDispatcher({}).register({
+  const eventDispatcher = new sdk.EventDispatcher({}).register({
     'im.message.receive_v1': async (data: unknown) => {
       await runInScope(scope, async () => {
         try {
@@ -1008,7 +1093,7 @@ async function processClaimedMessage(
       ? {
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
-      : {}),
+      : { verifiedOwnerRespondentId: senderOpenId }),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),

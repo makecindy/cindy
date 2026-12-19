@@ -10,18 +10,39 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
-import { captureSenderOutbox, createMediaDraftProtector, type MediaDocument, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
-import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
+import { captureSenderOutbox, createMediaDraftProtector, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
+import type { AppearanceSettings } from '../../../desktop/src/shared/appearanceSettings.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL, type CompanionWallpaperSettings } from '../../../desktop/src/shared/companionWallpapers.js';
+import type { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
 declare module './family-ports.js' {
-  interface HostFamilySources { readonly mediaAdmission?: () => AdmissionLease | null; }
+  interface HostFamilySources {
+    readonly mediaAdmission?: () => AdmissionLease | null;
+    readonly mediaRuntime?: () => {
+      capture: ReturnType<typeof createWave4RuntimeOwners>['capture'];
+      register: ReturnType<typeof createWave4RuntimeOwners>['registerMedia'];
+    };
+  }
 }
 
+const clearChatAttachments = 'cindy-media:chat-attachments-clear';
 const report = 'cindy-media:report-draft-urls';
 const scan = 'cindy-media:storage-scan';
+const companionWallpapers = [
+  'companion-wallpapers:delete-entry', 'companion-wallpapers:remove-wallpaper',
+  'companion-wallpapers:reset', 'companion-wallpapers:set-patch',
+] as const;
+const companionSet = new Set<string>(companionWallpapers);
+const wallpapers = ['appearance-settings:remove-wallpaper', ...companionWallpapers] as const;
+const companionFields = {
+  'result[*]': {
+    wallpaperId: 'optional', wallpaperMotion: 'optional', wallpaperOverlay: 'optional', wallpaperVisibility: 'optional',
+    desktopVisibility: 'optional', wallpaperBlur: 'optional', customWallpaperUrl: 'optional',
+  } satisfies ResultFields<CompanionWallpaperSettings>,
+};
 const log = createLogger('host-media-scan');
 
 function denied(): never {
@@ -31,25 +52,13 @@ function denied(): never {
 function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
   const authority = ctx.localDbAdmission;
   const admission = () => ctx.mediaAdmission?.() ?? null;
-  const documents = new WeakMap<AbortSignal, MediaDocument>();
-  let generation = 0;
   let protector: ReturnType<typeof createMediaDraftProtector> | undefined;
   const publication = createMediaPublicationLock(() => ctx.profileDir);
 
-  function document(request: HostIpcHandlerContext) {
-    const signal = getHostDocumentLifetime(request);
-    const documentId = request.callerDocument;
-    if (!documentId || !request.assertCallerAuthorized || !request.registerReplyCheck) denied();
-    let doc = documents.get(signal);
-    if (!doc) {
-      doc = {
-        signal, documentId, owner: request.owner, generation: ++generation, identity: signal,
-        assertCurrent: () => signal.throwIfAborted(),
-      };
-      documents.set(signal, doc);
-    }
-    if (doc.documentId !== documentId) denied();
-    return doc;
+  const runtime = () => ctx.mediaRuntime?.() ?? denied();
+
+  function capture(request: HostIpcHandlerContext) {
+    return runtime().capture(request) ?? denied();
   }
 
   const captureMedia: MediaDraftPorts['captureMedia'] = (doc, request) => {
@@ -89,24 +98,30 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   };
 
-  function bind(channel: typeof report | typeof scan): HostIpcBinding {
+  function bind(channel: typeof clearChatAttachments | typeof report | typeof scan): HostIpcBinding {
     return async (args, request) => {
-      const doc = document(request);
+      const { scope } = capture(request);
       const db = getCurrentDbClientSnapshot();
       const lease = ctx.admission;
       const check = captureHostTaskWriteAdmission(authority, request);
       const verify = () => {
+        scope.assertBeforeCommit();
         check();
         request.assertCallerAuthorized!();
         if (!db || db.userId !== request.owner.dataOwnerId || getCurrentDbClientSnapshot() !== db ||
             admission() !== lease || realpathSync.native(getUserDataDir()) !== lease.profile) denied();
       };
       verify();
-      const shared = protector ??= createMediaDraftProtector({
-        profile: ctx.profileDir, authority, admission, captureDocument: document, captureMedia,
-        captureOutbox: () => captureSenderOutbox([]),
-      });
-      shared.enrollDocument(doc);
+      if (!protector) {
+        const shared = createMediaDraftProtector({
+          profile: ctx.profileDir, authority, admission, captureDocument: req => capture(req).scope.document, captureMedia,
+          captureOutbox: () => captureSenderOutbox([]),
+        });
+        runtime().register(ctx.profileDir, shared);
+        protector = shared;
+      }
+      const shared = protector;
+      shared.enrollDocument(scope.document);
       const run = async () => {
         verify();
         const result = await shared.bindings[channel]!(args, request);
@@ -117,21 +132,64 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
     };
   }
 
-  return { [report]: bind(report), [scan]: bind(scan) };
+  const bindings: Record<string, HostIpcBinding> = {
+    [clearChatAttachments]: bind(clearChatAttachments),
+    [report]: bind(report),
+    [scan]: bind(scan),
+  };
+  for (const name of wallpapers) {
+    bindings[name] = async (args, request) => {
+      const grant = capture(request);
+      const perform = grant.operation('wallpaper', name) ?? denied();
+      const result = await perform(args);
+      grant.scope.assertCurrent();
+      if (name === 'appearance-settings:remove-wallpaper') {
+        ctx.publish({ type: 'settings_changed', domain: 'appearance', value: result });
+      } else if (companionSet.has(name)) {
+        ctx.publish({
+          type: 'plugin_push',
+          channel: COMPANION_WALLPAPERS_CHANGED_CHANNEL,
+          payload: result,
+          ownerStamp: { ...request.owner },
+        });
+        if (name === 'companion-wallpapers:delete-entry') return undefined;
+      }
+      return result;
+    };
+  }
+  return bindings;
 }
 
 export const wave4MediaFamily = {
   family: 'wave4-media',
-  ports: { mediaAdmission: 'eager' },
+  ports: { mediaAdmission: 'eager', mediaRuntime: 'eager' },
+  nativeOwnerPushChannels: [COMPANION_WALLPAPERS_CHANGED_CHANNEL],
   bind: bindMedia,
-  replyChannels: [report, scan],
-  replyScope: ctx => {
+  replyChannels: [clearChatAttachments, report, scan, ...wallpapers],
+  replyScope: (ctx, channel) => {
     const db = getCurrentDbClientSnapshot();
     const lease = ctx.mediaAdmission?.();
-    return () => !!db && db === getCurrentDbClientSnapshot() && !!lease && lease === ctx.mediaAdmission?.()
+    const media = channel === clearChatAttachments || channel === report || channel === scan;
+    return () => (!media || (!!db && db === getCurrentDbClientSnapshot())) && !!lease && lease === ctx.mediaAdmission?.()
       && !ctx.localDbAdmission.isOwnerBoundaryPending();
   },
   resultFields: {
+    [clearChatAttachments]: { result: { cleared: 'required' } },
+    'companion-wallpapers:reset': companionFields,
+    'companion-wallpapers:set-patch': companionFields,
+    'companion-wallpapers:remove-wallpaper': companionFields,
+    'appearance-settings:remove-wallpaper': {
+      result: {
+        density: 'required', motion: 'required', uiFamily: 'required', codeFamily: 'required', terminalFamily: 'required',
+        uiSize: 'required', codeSize: 'required', terminalSize: 'required', windowZoom: 'required', appIcon: 'required',
+        wallpaperId: 'required', wallpaperOverlay: 'required', wallpaperMotion: 'required', wallpaperBlur: 'optional',
+        wallpaperVisibility: 'optional', desktopVisibility: 'optional', customizedKeys: 'optional',
+        customWallpaperUrl: 'optional', customWallpaperFallbackUrl: 'optional', singleWallpaperUrlDuringPlaylist: 'optional',
+        terminalFontResource: 'optional', uiFontResource: 'optional', codeFontResource: 'optional', bodyFontResource: 'optional',
+        uiFontTraits: 'optional', codeFontTraits: 'optional', bodyFont: 'optional', reading: 'optional',
+        contentStyle: 'optional', themeColors: 'optional',
+      } satisfies ResultFields<AppearanceSettings>,
+    },
     [scan]: {
       result: {
         success: 'required', error: 'optional', protectionComplete: 'optional', zeroRef: 'required', cache: 'required',

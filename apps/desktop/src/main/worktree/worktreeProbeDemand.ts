@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js';
 import { waitForWorktreeProbe, WorktreeProbeSubscribers } from './worktreeProbeQueue.js';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -50,15 +51,84 @@ export const worktreeProbeMetrics = {
   reset: () => totals.clear(),
 };
 
-export function startWorktreeProbeMetric(command: string): (() => void) | undefined {
+const PROBE_BUDGET_WINDOW_MS = 60_000;
+const PROBE_BUDGET_SLICE_MS = 5_000;
+const PROBE_BUDGET_PROCESSES = 300;
+const PROBE_BUDGET_BUSY_MS = 180_000;
+const PROBE_BUDGET_WARN_INTERVAL_MS = 10 * 60_000;
+const PROBE_BUDGET_TOP_KEYS = 5;
+const budgetLog = createLogger('worktree-probe-budget');
+
+type ProbeUsage = { count: number; elapsedMs: number };
+
+export class WorktreeProbeBudget {
+  private readonly slices = new Map<number, Map<string, ProbeUsage>>();
+  private lastWarnAt = Number.NEGATIVE_INFINITY;
+
+  constructor(
+    private readonly now: () => number = () => performance.now(),
+    private readonly warn: (message: string, details: Record<string, unknown>) => void =
+      (message, details) => budgetLog.warn(message, details),
+  ) {}
+
+  record(key: string, elapsedMs: number): void {
+    const at = this.now();
+    const slice = Math.floor(at / PROBE_BUDGET_SLICE_MS);
+    const oldest = slice - PROBE_BUDGET_WINDOW_MS / PROBE_BUDGET_SLICE_MS + 1;
+    for (const index of this.slices.keys()) {
+      if (index < oldest) this.slices.delete(index);
+    }
+    const usage = this.slices.get(slice) ?? new Map<string, ProbeUsage>();
+    this.slices.set(slice, usage);
+    addUsage(usage, key, 1, elapsedMs);
+    if (at - this.lastWarnAt < PROBE_BUDGET_WARN_INTERVAL_MS) return;
+    const window = new Map<string, ProbeUsage>();
+    let processes = 0;
+    let busyMs = 0;
+    for (const sliceUsage of this.slices.values()) {
+      for (const [sliceKey, value] of sliceUsage) {
+        addUsage(window, sliceKey, value.count, value.elapsedMs);
+        processes += value.count;
+        busyMs += value.elapsedMs;
+      }
+    }
+    if (processes < PROBE_BUDGET_PROCESSES && busyMs < PROBE_BUDGET_BUSY_MS) return;
+    this.lastWarnAt = at;
+    this.warn('worktree probes exceeded budget', {
+      windowMs: PROBE_BUDGET_WINDOW_MS,
+      processes,
+      busyMs: Math.round(busyMs),
+      top: Array.from(window)
+        .sort((a, b) => b[1].elapsedMs - a[1].elapsedMs)
+        .slice(0, PROBE_BUDGET_TOP_KEYS)
+        .map(([topKey, value]) => ({ key: topKey, count: value.count, busyMs: Math.round(value.elapsedMs) })),
+    });
+  }
+}
+
+function addUsage(usage: Map<string, ProbeUsage>, key: string, count: number, elapsedMs: number): void {
+  const sample = usage.get(key) ?? { count: 0, elapsedMs: 0 };
+  sample.count += count;
+  sample.elapsedMs += elapsedMs;
+  usage.set(key, sample);
+}
+
+const probeBudget = new WorktreeProbeBudget();
+
+export function startWorktreeProbeMetric(command: string): () => void {
   const entry = entryScope.getStore();
-  if (!entry) return;
-  const key = `${entry}:${command}`;
-  const sample = totals.get(key) ?? { count: 0, elapsedMs: 0 };
-  sample.count += 1;
-  totals.set(key, sample);
+  const key = `${entry ?? 'untagged'}:${command}`;
+  const sample = entry ? totals.get(key) ?? { count: 0, elapsedMs: 0 } : undefined;
+  if (sample) {
+    sample.count += 1;
+    totals.set(key, sample);
+  }
   const start = performance.now();
-  return () => { sample.elapsedMs += performance.now() - start; };
+  return () => {
+    const elapsedMs = performance.now() - start;
+    if (sample) sample.elapsedMs += elapsedMs;
+    probeBudget.record(key, elapsedMs);
+  };
 }
 
 const cursors = new Map<string, { scope: string; after: string }>();

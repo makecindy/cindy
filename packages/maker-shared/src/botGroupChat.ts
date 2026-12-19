@@ -1357,6 +1357,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsMemberRemoval?: boolean;
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
+  supportsTopicLockManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1411,6 +1412,11 @@ export function createBotLanePermissionPolicy() {
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
+    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
+      const pluginLane = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(routeKey);
+      if (pluginLane?.[1] === 'guest' || pluginLane?.[2] === 'ask') return 'ask';
+      if (pluginLane?.[2] === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+    }
     const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
     if (policy === 'ro') return 'ask';
     if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
@@ -1584,6 +1590,7 @@ export interface ChatServerApi {
   react(input: { groupId: string; messageId: string; emoji: string; present: boolean }): Promise<ChatServerResult<Record<never, never>>>;
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
+  reactorsPage(input: Parameters<ChatServerApi['reactors']>[0]): ReturnType<ChatServerApi['reactors']>;
   createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;

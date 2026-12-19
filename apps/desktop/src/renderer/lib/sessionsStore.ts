@@ -62,7 +62,36 @@ interface FilterRequest {
   reject: (reason: unknown) => void;
 }
 const inflight = new Map<ListStatusFilter, FilterRequest>();
+type WorkspacePatch = Partial<Pick<Session, 'workingDir' | 'projectDir' | 'workspaceKind'>>;
+const workspacePatchesByRequest = new WeakMap<FilterRequest, Map<string, WorkspacePatch>>();
 const hiddenSessionIds = new Set<string>();
+
+function recordWorkspacePatch(id: string, patch: WorkspacePatch): void {
+  const { workingDir, projectDir, workspaceKind } = patch;
+  if (workingDir === undefined && projectDir === undefined && workspaceKind === undefined) return;
+  for (const request of inflight.values()) {
+    let pending = workspacePatchesByRequest.get(request);
+    if (!pending) {
+      pending = new Map();
+      workspacePatchesByRequest.set(request, pending);
+    }
+    pending.set(id, {
+      ...pending.get(id),
+      ...(workingDir !== undefined ? { workingDir } : {}),
+      ...(projectDir !== undefined ? { projectDir } : {}),
+      ...(workspaceKind !== undefined ? { workspaceKind } : {}),
+    });
+  }
+}
+
+function applyPendingWorkspacePatches(rows: Session[], request: FilterRequest): Session[] {
+  const pending = workspacePatchesByRequest.get(request);
+  if (!pending) return rows;
+  return rows.map((row) => {
+    const patch = pending.get(row.id);
+    return patch ? mergeSession(row, patch) : row;
+  });
+}
 
 function withoutHiddenSessions(list: Session[]): Session[] {
   if (hiddenSessionIds.size === 0) return list;
@@ -753,7 +782,7 @@ export const sessionsStore = {
       inflight.set(filter, request);
       void fetchFilter(filter, opts)
         .then((fetched) => {
-          const data = withoutHiddenSessions(fetched);
+          const data = withoutHiddenSessions(applyPendingWorkspacePatches(fetched, request));
           if (inflight.get(filter) === request) {
             const current = !opts?.isCurrent || opts.isCurrent();
             let changed = false;
@@ -1035,6 +1064,7 @@ export const sessionsStore = {
       return;
     }
     if (patch.hiddenAt === null) hiddenSessionIds.delete(id);
+    recordWorkspacePatch(id, patch);
     const pendingBeforePatch =
       patch.status !== undefined ? pendingStatusTransitions.get(id) : undefined;
     const sourceSession = patch.status !== undefined ? this.findById(id) : null;

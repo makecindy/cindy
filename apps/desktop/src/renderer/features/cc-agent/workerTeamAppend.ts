@@ -36,14 +36,14 @@ export function snapshotWorkerTeamAppend(
       const workingDir = session?.workingDir || (execution ? undefined : worker.workingDir);
       const leadDir = workingDirComparisonKey(lead?.workingDir, { windows: true });
       const normalizedDir = workingDirComparisonKey(workingDir, { windows: true });
-      const leadPrefix = leadDir?.endsWith('/') ? leadDir : leadDir && leadDir + '/';
+      const leadPrefix = leadDir?.endsWith('/') ? leadDir : leadDir ? leadDir + '/' : null;
       const followsLeadTaskDirectory = lead?.workspaceKind === 'dialogue' && leadDir && normalizedDir === leadDir;
       const usesTaskDirectory = remoteSession?.workspaceKind === 'dialogue' || (
-        session?.workspaceKind === 'dialogue' && leadDir && leadPrefix
-        && normalizedDir && normalizedDir !== leadDir && !normalizedDir.startsWith(leadPrefix)
+        session?.workspaceKind === 'dialogue' && (!leadPrefix || !normalizedDir
+          || (normalizedDir !== leadDir && !normalizedDir.startsWith(leadPrefix)))
       );
       const directoryLabelKey = followsLeadTaskDirectory ? 'orca.teamView.followLeadProject'
-        : usesTaskDirectory ? 'orca.teamView.taskDirectory' : undefined;
+        : usesTaskDirectory ? 'newChat.folderPicker.dialogue' : undefined;
       const projectPath = execution?.workingDir ?? remoteSession?.workingDir
         ?? (directoryLabelKey ? workingDir : session?.projectDir ?? workingDir) ?? undefined;
       return {
@@ -54,7 +54,9 @@ export function snapshotWorkerTeamAppend(
         agentDeviceId: worker.agentDeviceId,
         providerId: worker.providerId,
         modelId: worker.model,
-        modelLabel: worker.modelGroupRouteName,
+        status: worker.status,
+        worktreeBranch: worker.worktreeBranch,
+        modelGroupRouteName: worker.modelGroupRouteName,
         effort: worker.effort,
         executionDeviceId: worker.executionDevice?.deviceId ?? null,
         ...(isOrcaWorkerPermissionMode(permissionMode) ? { permissionMode } : {}),

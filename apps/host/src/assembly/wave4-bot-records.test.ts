@@ -290,7 +290,7 @@ async function records(context: TestContext) {
     local: () => ({ profileDir: profile, readEffectiveBotModelChain: async () => [], validateTaskModel: async () => true,
       listMcpServers: async () => [], projectIo: {}, memory: () => null, remoteControlEnabled: () => false }),
     coordination: { listDevices: async () => [], receiveVersion: () => 0, uploadAvatar: unused },
-    supportsProjectAutomation: () => false, changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {},
+    supportsProjectAutomation: () => false, changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     media: () => ({}), log: { warn() {}, info() {} },
   } as unknown as Parameters<typeof createHostCompanionAssembly>[0]);
   t.after(() => companion.stop());

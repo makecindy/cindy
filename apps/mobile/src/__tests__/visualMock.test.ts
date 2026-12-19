@@ -450,6 +450,26 @@ it('opens the group advertised in the ordinary mock sidebar', async () => {
   expect(second?.messages.some(message => group?.messages.some(first => first.id === message.id))).toBe(false);
 });
 
+it('derives mock project folders from repository URLs and display names', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL } = await import('@cindy/maker-shared/project-alias-sync');
+  type Snapshot = import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot;
+  const { ownerStamp, creationRoot } = await link.invoke<Snapshot>(mock.VISUAL_MOCK_DEVICE_ID, PROJECT_ALIASES_GET_CHANNEL, []);
+  const create = async (name: string, repositoryUrl?: string) => {
+    const result = await link.invoke<Snapshot>(mock.VISUAL_MOCK_DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      { create: true, projectKey: 'local:', field: 'profile', value: { name }, repositoryUrl, ...ownerStamp },
+    ]);
+    return result.createdProjectKey;
+  };
+
+  expect(await create('Alias', ' https://example.com/org/--Demo--App.GIT/// ')).toBe(`local:${creationRoot}/Demo--App`);
+  expect(await create('Alias', 'git@example.com:lib_v1.2.git')).toBe(`local:${creationRoot}/lib_v1.2`);
+  expect(await create('---My   Project---')).toBe(`local:${creationRoot}/My-Project`);
+  expect(await create('---')).toBe(`local:${creationRoot}/project-1`);
+  expect(await create('Alias', '///')).toBe(`local:${creationRoot}/project-2`);
+});
+
 it('round-trips project profiles and changes image identity on replacement', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();

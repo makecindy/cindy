@@ -210,3 +210,36 @@ it('waits for drawer exit, then dispatches once using the live route owner', () 
   act(() => { queued[0](); queued[0](); });
   expect(state.push).toHaveBeenCalledExactlyOnceWith({ ...href, params: { ...href.params, taskListEntry: 'sidebar' } });
 });
+
+it('does not acknowledge rejected task-creation navigation and acknowledges an accepted deferred dispatch once', () => {
+  let creating = true;
+  const queued: Array<() => void> = [];
+  const accepted = vi.fn();
+  function List() {
+    push = useTaskListNavigation({ sidebar: true, runNavigation: action => { if (!creating) queued.push(action); } });
+    return null;
+  }
+  act(() => root.render(<NavigationContext.Provider value={navigation}><List /></NavigationContext.Provider>));
+  const href = { pathname: '/resources/[collectionId]/[resourceId]' as const, params: { collectionId: 'teammates', resourceId: 'bot' } };
+  act(() => push(href, accepted));
+  expect(queued).toHaveLength(0);
+  expect(accepted).not.toHaveBeenCalled();
+  creating = false;
+  act(() => push(href, accepted));
+  expect(accepted).not.toHaveBeenCalled();
+  act(() => { queued[0](); queued[0](); });
+  expect(state.push).toHaveBeenCalledTimes(1);
+  expect(accepted).toHaveBeenCalledTimes(1);
+});
+
+it('does not acknowledge a deferred navigation after its real route owner loses focus', () => {
+  let dispatch: (() => void) | undefined;
+  const accepted = vi.fn();
+  function List() { push = useTaskListNavigation({ sidebar: true, runNavigation: action => { dispatch = action; } }); return null; }
+  act(() => root.render(<NavigationContext.Provider value={navigation}><List /></NavigationContext.Provider>));
+  act(() => push('/resources/teammates/bot' as never, accepted));
+  state.focused = false;
+  act(() => dispatch!());
+  expect(state.push).not.toHaveBeenCalled();
+  expect(accepted).not.toHaveBeenCalled();
+});

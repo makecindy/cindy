@@ -1098,6 +1098,12 @@ export class GhostManager {
     return { kind: 'ok', instanceKey, relId };
   }
 
+  plannedForgeInstanceKey(ghostId: string, namespace: string | null): string | null {
+    this.ensureCurrentOwnerContextSync();
+    const placement = this.planInstancePlacement(this.syncInstanceRegistry(), ghostId, namespace, 'agent-forge');
+    return placement.kind === 'ok' ? placement.instanceKey : null;
+  }
+
   bareLibraryOffer(ghostId: string, namespace: string | null): 'available' | 'in-use' | 'unavailable' {
     this.ensureCurrentOwnerContextSync();
     const registry = this.syncInstanceRegistry();
@@ -3040,7 +3046,7 @@ export class GhostManager {
     }
   }
 
-  isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+  isReadOnlyRosterTargetCurrent(target: InstalledGhost, allowDisabled = false): boolean {
     return this.withResolvedReadRootsSync(() => {
       const relId = installedGhostPhysicalRelId(target);
       const identity = parsePluginInstallRelId(relId);
@@ -3049,7 +3055,8 @@ export class GhostManager {
       if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
       const approval = this.readApproval(relId);
       if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
-        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+        || (!allowDisabled && !this.effectiveEnabled(dir, approval.receipt.enabled))
+        || findFeatureRetirement(approval.receipt.manifest)) return false;
 
       const read = this.instanceRegistryStore().read();
       let record: PluginInstanceRecord | null = null;

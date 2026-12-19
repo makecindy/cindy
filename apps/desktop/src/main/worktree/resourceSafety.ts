@@ -142,6 +142,22 @@ async function findWorktreeGitLockInDir(gitDir: string): Promise<WorktreeGitLock
 
 const MAX_GITFILE_BYTES = 16_384n;
 
+function sameResolvedPath(left: string, right: string): boolean {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  return process.platform === 'win32'
+    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+    : resolvedLeft === resolvedRight;
+}
+
+function isOutsideTrustedUncRoots(value: string, roots: readonly string[]): boolean {
+  if (path.sep !== '\\' || !value.startsWith('\\\\')) return false;
+  return !roots.some(root => {
+    const relative = path.relative(root, value);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+  });
+}
+
 export async function detectWorktreeGitLock(
   meta: Pick<WorktreeMeta, 'path' | 'baseRepo'>,
 ): Promise<WorktreeGitLockName | null> {
@@ -156,7 +172,45 @@ export async function detectWorktreeGitLock(
   if (!linkStat.isFile() || linkStat.isSymbolicLink() || linkStat.size > MAX_GITFILE_BYTES) return null;
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
   if (!match) return null;
+  const realBaseRepo = await physicalWorktreeKey(meta.baseRepo);
+  const trustedRoots = [path.resolve(meta.baseRepo), realBaseRepo];
+  const expectedCommonDirs = [path.join(realBaseRepo, '.git'), realBaseRepo];
+  const expectedCommonDirPaths = [
+    path.join(path.resolve(meta.baseRepo), '.git'),
+    path.resolve(meta.baseRepo),
+    ...expectedCommonDirs,
+  ];
+  const additionalCommonDirs: string[] = [];
+  try {
+    const baseDotGit = path.join(meta.baseRepo, '.git');
+    const baseDotGitStat = await fs.lstat(baseDotGit, { bigint: true });
+    if (baseDotGitStat.isFile() && !baseDotGitStat.isSymbolicLink() && baseDotGitStat.size <= MAX_GITFILE_BYTES) {
+      const baseMatch = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(baseDotGit, 'utf8'));
+      if (baseMatch) {
+        const candidateBaseDotGitPath = path.resolve(meta.baseRepo, baseMatch[1]);
+        if (!isOutsideTrustedUncRoots(candidateBaseDotGitPath, trustedRoots)) {
+          additionalCommonDirs.push(candidateBaseDotGitPath);
+          if (path.basename(path.dirname(candidateBaseDotGitPath)).toLowerCase() === 'worktrees') {
+            const parent = path.dirname(path.dirname(candidateBaseDotGitPath));
+            if (!isOutsideTrustedUncRoots(parent, trustedRoots)) {
+              additionalCommonDirs.push(parent);
+            }
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const resolvedGitDir = path.resolve(meta.path, match[1]);
+  if (isOutsideTrustedUncRoots(resolvedGitDir, trustedRoots)) return null;
+  for (const commonDir of additionalCommonDirs) {
+    const real = await physicalWorktreeKey(commonDir);
+    expectedCommonDirs.push(real);
+    expectedCommonDirPaths.push(commonDir, real);
+  }
+  if (!expectedCommonDirPaths.some(commonDir =>
+    sameResolvedPath(path.dirname(resolvedGitDir), path.join(commonDir, 'worktrees')))) return null;
   let gitDirStat;
   try {
     gitDirStat = await fs.lstat(resolvedGitDir, { bigint: true });
@@ -177,7 +231,10 @@ export async function detectWorktreeGitLock(
     throw error;
   }
   if (!commonDirRaw) return null;
-  const realCommonDir = await physicalWorktreeKey(path.resolve(resolvedGitDir, commonDirRaw));
+  const resolvedCommonDir = path.resolve(resolvedGitDir, commonDirRaw);
+  if (isOutsideTrustedUncRoots(resolvedCommonDir, trustedRoots)
+    || !expectedCommonDirPaths.some(commonDir => sameResolvedPath(resolvedCommonDir, commonDir))) return null;
+  const realCommonDir = await physicalWorktreeKey(resolvedCommonDir);
   if (path.dirname(realGitDir) !== path.join(realCommonDir, 'worktrees')) return null;
   let backLinkRaw: string;
   try {
@@ -190,21 +247,15 @@ export async function detectWorktreeGitLock(
     throw error;
   }
   if (!backLinkRaw) return null;
-  const realBackLink = await physicalWorktreeKey(path.resolve(resolvedGitDir, backLinkRaw));
-  const expectedBackLink = path.join(await physicalWorktreeKey(meta.path), '.git');
+  const resolvedBackLink = path.resolve(resolvedGitDir, backLinkRaw);
+  const realWorktree = await physicalWorktreeKey(meta.path);
+  if (isOutsideTrustedUncRoots(resolvedBackLink, [path.resolve(meta.path), realWorktree])) return null;
+  const expectedBackLink = path.join(realWorktree, '.git');
+  if (![path.join(path.resolve(meta.path), '.git'), expectedBackLink].some(backLink =>
+    sameResolvedPath(resolvedBackLink, backLink))) return null;
+  const realBackLink = await physicalWorktreeKey(resolvedBackLink);
   if (realBackLink !== expectedBackLink) return null;
-  const realBaseRepo = await physicalWorktreeKey(meta.baseRepo);
-  const expectedCommonDirs = [path.join(realBaseRepo, '.git'), realBaseRepo];
-  let baseDotGitReal: string | null = null;
-  try {
-    const baseDotGit = path.join(meta.baseRepo, '.git');
-    const baseDotGitStat = await fs.lstat(baseDotGit, { bigint: true });
-    if (baseDotGitStat.isFile() && !baseDotGitStat.isSymbolicLink() && baseDotGitStat.size <= MAX_GITFILE_BYTES) {
-      const baseMatch = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(baseDotGit, 'utf8'));
-      if (baseMatch) baseDotGitReal = await physicalWorktreeKey(path.resolve(meta.baseRepo, baseMatch[1]));
-    }
-  } catch { }
-  if (!expectedCommonDirs.includes(realCommonDir) && realCommonDir !== baseDotGitReal) return null;
+  if (!expectedCommonDirs.includes(realCommonDir)) return null;
   return findWorktreeGitLockInDir(resolvedGitDir);
 }
 
@@ -248,20 +299,34 @@ async function assertUninitializedSubmodulePath(worktreePath: string, relativePo
 }
 
 export async function gitMetadataUsable(worktreePath: string): Promise<boolean> {
+  return await gitMetadataStatus(worktreePath) === 'present';
+}
+
+export async function gitMetadataStatus(
+  worktreePath: string,
+  probe?: { baseRepo: string; linkOnly?: boolean },
+): Promise<'present' | 'missing' | 'untrusted'> {
   const link = path.join(worktreePath, '.git');
   let stat;
   try { stat = await fs.lstat(link); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw error;
   }
-  if (!stat.isFile()) return true;
+  if (probe && path.sep === '\\' && (stat.isSymbolicLink() || (stat.isFile() && stat.size > MAX_GITFILE_BYTES))) {
+    return 'untrusted';
+  }
+  if (!stat.isFile() || (probe?.linkOnly && path.sep !== '\\')) return 'present';
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
-  if (!match) return true;
+  if (!match) return 'present';
+  const gitDir = path.resolve(worktreePath, match[1]);
+  if (probe && isOutsideTrustedUncRoots(gitDir, [path.resolve(probe.baseRepo)])
+    && isOutsideTrustedUncRoots(gitDir, [await physicalWorktreeKey(probe.baseRepo)])) return 'untrusted';
+  if (probe?.linkOnly) return 'present';
   try {
-    await fs.stat(path.resolve(worktreePath, match[1]));
-    return true;
+    await fs.stat(gitDir);
+    return 'present';
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw error;
   }
 }

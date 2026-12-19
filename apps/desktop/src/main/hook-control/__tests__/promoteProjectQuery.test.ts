@@ -2,6 +2,8 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { rawGet } from '../../localDb/worker/opHandlers/rawGet.js';
+import { run } from '../../localDb/worker/opHandlers/run.js';
 import { promoteProjectQuery } from '../promoteProjectQuery.js';
 import { registerPersistedInboxBinding } from '../inboxBinding.js';
 
@@ -24,8 +26,10 @@ function fixture(warm = true, workDir = from) {
   const close = vi.fn(async () => { session = undefined; return 'closed'; });
   const pending = { readGeneration: () => 1, set: vi.fn() };
   const activated = vi.fn();
+  const beforeDiscard = vi.fn();
   const removed = vi.fn();
   const discard = vi.fn(async (directory: string, { canRemove }: { canRemove(): Promise<boolean> }) => {
+    beforeDiscard();
     if (await canRemove()) removed(directory);
   });
   const controller = new AbortController();
@@ -34,7 +38,7 @@ function fixture(warm = true, workDir = from) {
     maker: { getSession: () => session, closeSessionIfCurrent: close } as never,
     requestedDir: from, pending, discard, activated, worktree: () => ({} as never),
   });
-  return { run, close, pending, activated, discard, removed, controller };
+  return { run, close, pending, activated, discard, beforeDiscard, removed, controller };
 }
 
 describe('regular task input after an IM project query', () => {
@@ -43,10 +47,8 @@ describe('regular task input after an IM project query', () => {
     afterRead = beforeWrite = undefined;
     const proxy = (preSend?: () => void) => createDrizzleProxy({
       async send<R>(op: string, args?: unknown) {
-        const { sql, params } = args as { sql: string; params: unknown[] };
-        const statement = sqlite.prepare(sql);
         if (op === 'rawGet') {
-          const row = statement.raw().get(...params);
+          const row = rawGet(sqlite, args);
           await Promise.resolve();
           afterRead?.();
           return row as R;
@@ -54,7 +56,7 @@ describe('regular task input after an IM project query', () => {
         if (op !== 'run') throw new Error(op);
         beforeWrite?.();
         preSend?.();
-        return statement.run(...params) as R;
+        return run(sqlite, args) as R;
       },
     });
     owner = { client: { drizzle: proxy(), drizzleWithPreSend: proxy } };
@@ -144,16 +146,19 @@ describe('regular task input after an IM project query', () => {
     expect(h.removed).not.toHaveBeenCalled();
   });
 
-  it.each(['revoke', 'owner', 'cancel'])('checks for %s when the queued write is dispatched', async reason => {
+  it.each(['revoke', 'owner', 'cancel', 'reopen'])('checks for %s when the queued write is dispatched', async reason => {
     const h = fixture();
-    beforeWrite = () => {
+    beforeWrite = vi.fn(() => {
       if (reason === 'revoke') allowed = false;
       if (reason === 'owner') owner = undefined;
       if (reason === 'cancel') h.controller.abort();
-    };
+      if (reason === 'reopen' && owner) owner = { ...owner };
+    });
     await expect(h.run()).rejects.toThrow();
+    expect(beforeWrite).toHaveBeenCalledOnce();
     expect(h.activated).not.toHaveBeenCalled();
     expect(h.pending.set).not.toHaveBeenCalled();
+    expect(h.removed).toHaveBeenCalledTimes(reason === 'owner' || reason === 'reopen' ? 0 : 1);
     expect(read()).toMatchObject({ working_dir: from, worktree_path: null, sdk_session_id: 'old' });
   });
 
@@ -231,6 +236,23 @@ describe('regular task input after an IM project query', () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  it.each(['claimed', 'reopened'])('preserves the checkout when %s during cleanup', async reason => {
+    const h = fixture();
+    prepare.mockImplementationOnce(async () => {
+      allowed = false;
+      return { ok: true, sessionId: 'a', meta: { path: to } };
+    });
+    h.beforeDiscard.mockImplementationOnce(() => {
+      if (reason === 'claimed') sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ?').run(to, to);
+      else afterRead = () => { owner = undefined; };
+    });
+    await expect(h.run()).rejects.toThrow('Project authorization changed');
+    expect(h.discard).toHaveBeenCalledOnce();
+    expect(h.removed).not.toHaveBeenCalled();
+    if (reason === 'claimed') expect(read()).toMatchObject({ working_dir: to, worktree_path: to });
+    else expect(owner).toBeUndefined();
+  });
+
   it.each(['cancel', 'revoke', 'owner', 'moved'] as const)('does not bind on a late %s', async reason => {
     const h = fixture();
     prepare.mockImplementationOnce(async () => {
@@ -243,6 +265,7 @@ describe('regular task input after an IM project query', () => {
     await expect(h.run()).rejects.toThrow();
     expect(h.activated).not.toHaveBeenCalled();
     expect(h.discard).toHaveBeenCalledTimes(reason === 'owner' ? 0 : 1);
+    expect(h.removed).toHaveBeenCalledTimes(reason === 'owner' ? 0 : 1);
     expect(read()).toMatchObject({ worktree_path: null, sdk_session_id: 'old' });
   });
 

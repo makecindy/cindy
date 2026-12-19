@@ -77,7 +77,7 @@ export interface LaneTurnScope {
 
 export interface HookTurnScope {
   channel: 'hook';
-  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk';
   botId: string;
   laneUserId: string;
   chatId: string;

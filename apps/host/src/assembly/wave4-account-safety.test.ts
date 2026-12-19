@@ -240,7 +240,7 @@ test('flows stay in the original window and a deletion request is single in flig
   f.state.hook = async route => { if (route.endsWith('/challenge')) { entered.resolve(); await gate.promise; } };
   const first = a.call('auth:account-deletion:request-challenge');
   await entered.promise;
-  await assert.rejects(b.call('auth:account-deletion:request-challenge'));
+  assert.deepEqual(await b.call('auth:account-deletion:request-challenge'), { success: false, code: 'ACCOUNT_DELETION_BUSY' });
   gate.resolve();
   assert.partialDeepStrictEqual(await first, { success: true });
   assert.equal(f.calls.filter(route => route.endsWith('/challenge')).length, 1);

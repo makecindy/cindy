@@ -2,6 +2,7 @@
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -12,6 +13,8 @@ vi.mock('../plugins/PluginModelPicker', () => ({ PluginModelPicker: ({ request, 
   createElement('button', { onClick: () => onAnswer({ ...request.initial, model: 'new-model' }) }, 'Select new model'),
 }));
 
+const previewModule = vi.hoisted(() => ({ retainsPreviewOnBackground: false }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: previewModule }));
 vi.mock('../plugins/PluginNativeIntent', () => ({ PluginNativeIntent: (props: any) => {
   h.preview = props;
   return createElement('button', { 'data-testid': 'plugin-preview', onClick: props.onClose }, props.intent.url);
@@ -135,8 +138,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock("expo-router", () => ({ useIsFocused: () => h.focused }));
+const changes = vi.hoisted(() => ({
+  listen: vi.fn((_listener: (device: string, payload: unknown) => void) => () => {}),
+  subscribe: vi.fn(async () => {}),
+  unsubscribe: vi.fn(async () => {}),
+}));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: h.invoke, status: h.status }),
+  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, onRemoteResourceChanged: changes.listen,
+    subscribe: changes.subscribe, unsubscribe: changes.unsubscribe }),
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => ({ accountKey: "owner" }),
@@ -151,6 +160,7 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
+  previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
 });
 it('shows desktop card text as plain text without its Markdown escapes', () => {
@@ -630,6 +640,47 @@ describe("rich plugin card hints", () => {
     await act(async () => { button.click(); });
     expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://powder-holiday.workers.xd-sites.com/');
     expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('keeps external link buttons usable while the computer is offline or another action is pending', async () => {
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementation((_d: string, _c: string, args: any[]) => args[0]?.actionId === 'retry_after_auth'
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve({ result: { pageId: 'page', confirms: [] } }));
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const render = (revision: string) => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '连接 TapTap Play 账号', data: {
+        pluginId: 'taptap-play', revision, form: null,
+        items: [
+          { id: 'link:0', label: '打开授权页', url: 'https://play.taptap.com/authorize?code=ABCD-1234', disabled: false },
+          { id: 'retry_after_auth', label: '我已确认，继续', disabled: false },
+        ],
+      } }));
+    const link = () => container.querySelector<HTMLButtonElement>('button[role="link"]')!;
+    const retry = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '我已确认，继续')!;
+    const { Linking } = await import('react-native');
+
+    h.status = 'connecting';
+    await act(async () => render('1'));
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    vi.mocked(Linking.openURL).mockClear();
+    await act(async () => link().click());
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith('https://play.taptap.com/authorize?code=ABCD-1234');
+
+    h.status = 'online';
+    await act(async () => render('2'));
+    await act(async () => retry().click());
+    expect(retry().disabled).toBe(true);
+    expect(link().disabled).toBe(false);
+    await act(async () => { finish({ result: { pageId: 'page', confirms: [] } }); });
+
+    vi.mocked(Linking.openURL).mockRejectedValueOnce(new Error('no browser'));
+    await act(async () => link().click());
+    expect(container.textContent).toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(link().disabled).toBe(false);
   });
 
   it('shows and labels the status when a structured card has nothing else in its header', async () => {
@@ -1398,7 +1449,7 @@ it('hides superseded mail entirely instead of showing another draft-updated card
 });
 
 
-it('opens and acknowledges the computer preview requested by a card action', async () => {
+it('keeps a card preview through notification center and acknowledges it after reconnecting', async () => {
   vi.useFakeTimers();
   const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
   h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
@@ -1406,13 +1457,38 @@ it('opens and acknowledges the computer preview requested by a card action', asy
     request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, {
+  const render = () => root.render(createElement(PluginCardActions, {
     deviceId: 'device', sessionId: 's', callId: 'c',
     data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
-  })));
+  }));
+  await act(async () => render());
   await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
   const preview = container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]');
   expect(preview?.textContent).toBe(intent.url);
+  const calls = h.invoke.mock.calls.length;
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  await act(async () => { h.status = 'stopped'; render(); });
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(h.invoke.mock.calls).toHaveLength(calls);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const early = h.preview.readPreview(intent.url, 0);
+  const settled = vi.fn();
+  void early.then(settled, settled);
+  await act(async () => { await Promise.resolve(); });
+  expect(settled).not.toHaveBeenCalled();
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => { h.status = 'online'; render(); });
+  expect(h.preview.reconnecting).toBe(true);
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  await early;
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
   await h.preview.readPreview(intent.url, 49152, 'revision');
   expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
     actionId: 'preview:fetch', resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'design' },
@@ -1425,6 +1501,100 @@ it('opens and acknowledges the computer preview requested by a card action', asy
   })]);
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBeNull();
+});
+
+it('keeps a card preview when its resume confirmation poll fails before the timeout', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  let failPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && failPoll) { failPoll = false; throw new Error('Disconnected'); }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  failPoll = true;
+  await act(async () => h.appStateChange('active'));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(h.preview.reconnecting).toBe(true);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+async function openCardPreview(root: ReturnType<typeof createRoot>, container: HTMLElement) {
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
+  })));
+  await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
+}
+
+it('keeps a card preview when an in-flight poll fails as the app goes to the background', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  const stale = Promise.withResolvers<unknown>();
+  let holdPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId === 'poll' && holdPoll) { holdPoll = false; return stale.promise; }
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  const preview = container.querySelector('[data-testid="plugin-preview"]');
+  expect(preview).not.toBeNull();
+  previewModule.retainsPreviewOnBackground = true;
+  holdPoll = true;
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => {
+    h.appStateChange('background');
+    stale.reject(new Error('Disconnected'));
+    await stale.promise.catch(() => undefined);
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+it('does not fetch a preview resource that was cancelled while waiting for the resume receipt', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
+    request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+    request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  await openCardPreview(root, container);
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  const controller = new AbortController();
+  const cancelled = h.preview.readPreview(intent.url, 0, undefined, undefined, controller.signal);
+  const outcome = vi.fn();
+  void cancelled.then(outcome, outcome);
+  controller.abort();
+  await act(async () => { await Promise.resolve(); });
+  expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'PLUGIN_PAGE_CLOSED' }));
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
+  expect(h.preview.reconnecting).toBe(false);
+  expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })]);
 });
 
 it.each(['background', 'blur', 'offline'])('waits for a fresh preview receipt after %s', async (reason) => {
@@ -1599,4 +1769,46 @@ it.each(['revision', 'click', 'form submit'] as const)('preserves notice deliver
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
   expect(container.textContent).toContain('New notice');
+});
+
+it('opens the current task shortcut once through the card lease and removes stopped previews', async () => {
+  vi.useFakeTimers();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const intent = { id: 'game', kind: 'preview', pluginId: 'studio', ghostName: 'Studio', url: 'http://localhost:1234/game' };
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  let running = true;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1',
+      blocks: running && request.ref.id === 'task' ? [block,
+        { ...block, id: 'invalid', data: { ...block.data, items: [{ ...item, url: 'https://example.com' }] } }] : [] };
+    return { result: request.actionId === 'open-interaction' ? { pageId: 'game-page' } :
+      request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} };
+  });
+  function Task({ id }: { id: string }) {
+    const { shortcuts, overlay } = useTaskPluginShortcuts({ deviceId: 'device', sessionId: id, enabled: true });
+    return <>{shortcuts.map(s => <button key={s.id} onClick={s.onPress}>{s.label}</button>)}{overlay}</>;
+  }
+  await act(async () => root.render(<Task id="task" />));
+  expect(container.textContent).toBe('Play · Moon');
+  await act(async () => { const tap = container.querySelector('button')!; tap.click(); tap.click(); });
+  expect(container.querySelector('[data-testid="plugin-preview"]')?.textContent).toBe(intent.url);
+  const dispatched = h.invoke.mock.calls.filter(([, , [r]]) => r.actionId === 'play');
+  expect(dispatched).toHaveLength(1);
+  expect(dispatched[0]![2][0]).toMatchObject({ resourceRef: { id: JSON.stringify(['task', 'call']) },
+    input: { revision: 'rev', pageId: 'game-page' } });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]')!.click());
+  expect(container.textContent).toBe('Play · Moon');
+  running = false;
+  const notify = changes.listen.mock.lastCall?.[0] as unknown as (device: string, payload: unknown) => void;
+  await act(async () => {
+    notify('device', { collectionId: 'plugin-results', resourceRefs: [{ kind: 'card', id: JSON.stringify(['task', 'call']) }] });
+    await vi.advanceTimersByTimeAsync(201);
+  });
+  expect(container.textContent).toBe('');
+  running = true;
+  await act(async () => root.render(<Task id="other" />));
+  expect(container.textContent).toBe('');
 });

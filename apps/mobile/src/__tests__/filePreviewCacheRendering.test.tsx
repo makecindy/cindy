@@ -8,6 +8,7 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
+  readFile: vi.fn(),
   scroll: vi.fn(),
   pager: null as any,
   renderCurrent: false,
@@ -55,6 +56,7 @@ vi.mock('expo-router', () => {
     },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
+    useNavigation: () => router,
     useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
@@ -72,7 +74,7 @@ vi.mock('@/device-link/useMobileMakerTransport', () => {
     fileBrowser: {
       get cacheScope() { return state.scope; },
       listDir: state.listDir,
-      readFile: async () => ({ ok: true, data: { content: '# Example', mtimeMs: 1 } }),
+      readFile: state.readFile,
     },
   };
   return { useMobileMakerTransport: () => maker };
@@ -151,6 +153,7 @@ beforeEach(() => {
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
   state.scroll.mockClear();
+  state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
   host = document.createElement('div');
   root = createRoot(host);
@@ -186,6 +189,75 @@ function expectVisiblePage(relPath: string, meta: string) {
   });
 }
 describe('cached file preview presentation', () => {
+  async function focus(focused: boolean) {
+    state.focused = focused;
+    await open(false);
+  }
+
+  it.each(['README.md', 'a.txt'])('keeps the completed %s read across repeated focus changes', async relPath => {
+    state.renderCurrent = true;
+    state.params.relPath = relPath;
+    await open();
+    for (let index = 0; index < 2; index++) {
+      await focus(false);
+      await focus(true);
+    }
+    expect(state.readFile).toHaveBeenCalledExactlyOnceWith('/repo', relPath, { acceptGzip: true });
+  });
+
+  it.each([true, false])('reads a changed version once when the listing arrives (focused: %s)', async focused => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    await open();
+    await focus(focused);
+    state.readFile.mockResolvedValue({ ok: true, data: { content: 'Revised', mtimeMs: 2 } });
+    await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, mtimeMs: 2 })) }));
+    expect(state.readFile).toHaveBeenCalledTimes(focused ? 2 : 1);
+    await focus(true);
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Revised');
+    await focus(false);
+    await focus(true);
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['size', 'mtimeMs'] as const)('does not show a cached text body after a failed read with changed %s', async field => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    await open();
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    state.readFile.mockResolvedValueOnce({ ok: false, code: 'NOT_FOUND' });
+    await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
+    expect(host.querySelector('[data-source]')).toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+  });
+
+  it('restarts an interrupted read and ignores a late response from before blur', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    let finish!: (result: unknown) => void;
+    state.readFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await open();
+    await focus(false);
+    await focus(true);
+    await act(async () => finish({ ok: true, data: { content: 'Obsolete', mtimeMs: 1 } }));
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    await focus(false);
+    await focus(true);
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows an explicit retry after a failed text read', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockRejectedValueOnce(new Error('unavailable'));
+    await open();
+    const retry = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupported"] button');
+    expect(retry).not.toBeNull();
+    await act(async () => retry!.click());
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])('retries an explicitly failed original in place (thumbnail: %s)', async (hasThumbnail) => {
     state.thumbUri = hasThumbnail ? 'file:///thumb.png' : null;
     await open();
@@ -402,7 +474,17 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: () => null }));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }: { text: string }) => <span data-source>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+it('keeps images between documents and videos when browsing from a document', async () => {
+  const mixed = ['a.txt', 'b.png', 'c.mp4'].map(name => ({ ...entries[0], name, relPath: name }));
+  state.params.relPath = 'a.txt';
+  storeCachedListing(state.scope, '/repo', '', mixed);
+  await open(false);
+  expect(state.pager.data.map((item: {name: string}) => item.name)).toEqual(['a.txt', 'b.png', 'c.mp4']);
+  await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+  expect(state.pager.initialScrollIndex).toBe(1);
+});

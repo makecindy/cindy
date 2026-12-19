@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput } from '@cindy/device-link';
+import { WindowsEditableClick as NativeEditableClick, type WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -55,6 +56,7 @@ export function resolveNativeInputBinary(
 
 export interface NativeInputBridgeOptions {
   binaryPath?: string;
+  reportEditableFailure?: WindowsEditableFailure;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   serveArgs?: string[];
@@ -72,6 +74,7 @@ export interface NativeInputBridgeOptions {
 }
 
 export class NativeInputBridge {
+  readonly editableClick: NativeEditableClick;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
@@ -89,7 +92,7 @@ export class NativeInputBridge {
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
-  private acknowledge: ((err?: Error) => void) | null = null;
+  private acknowledge: ((err?: Error, clickEligible?: boolean) => void) | null = null;
   private cancelStart: ((err: Error) => void) | null = null;
   private failActive: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -98,6 +101,15 @@ export class NativeInputBridge {
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.explicitBinaryPath = options.binaryPath;
+    this.editableClick = new NativeEditableClick(
+      async () => this.getBinaryPath(),
+      this.platform === 'darwin' ? async (bin, args) => {
+        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128 });
+        return stdout.trim();
+      } : undefined,
+      undefined,
+      options.reportEditableFailure,
+    );
     this.serveArgs = options.serveArgs ? [...options.serveArgs] : [];
     this.resolveServeArgs = options.resolveServeArgs;
     this.resolveCheckArgs = options.resolveCheckArgs;
@@ -165,7 +177,10 @@ export class NativeInputBridge {
         signal,
       }));
     } catch (err) {
-      stdout = String((err as { stdout?: unknown }).stdout ?? '');
+      if (this.platform !== 'win32') stdout = String((err as { stdout?: unknown }).stdout ?? '');
+    }
+    if (this.platform === 'win32' && (signal.aborted || !isCurrent())) {
+      throw new Error('DESKTOP_LEASE_EXPIRED');
     }
     if (stdout.trim() !== 'locked') {
       throw new Error('DESKTOP_LOCK_FAILED');
@@ -192,7 +207,9 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    const child = spawn(bin, spawnArgs, {
+    const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
+    const reportDesktop = this.platform === 'win32' && checkClicks;
+    const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
       windowsHide: true,
@@ -254,10 +271,11 @@ export class NativeInputBridge {
           return;
         }
         const ack = this.acknowledge;
-        if (line === 'ok') {
+        const normalDesktop = reportDesktop && line === 'ok normal-desktop';
+        if (line === 'ok' || normalDesktop) {
           if (ack) {
             this.acknowledge = null;
-            ack();
+            ack(undefined, normalDesktop || (this.platform === 'darwin' && checkClicks));
           }
           continue;
         }
@@ -325,11 +343,17 @@ export class NativeInputBridge {
             y: Math.round(display.y + clampedY * spanY),
           });
         }
+      } else if (ev.kind === 'text' && this.platform === 'win32') {
+        mapped.push({ ...ev, text: ev.text.toWellFormed() });
       } else {
         mapped.push(ev);
       }
     }
 
+    let eligible = false;
+    if (this.platform === 'win32' || this.platform === 'darwin') {
+      this.editableClick.record(display.id, events, mapped, () => eligible);
+    }
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_INPUT_QUEUE_BYTES) {
@@ -357,7 +381,8 @@ export class NativeInputBridge {
             this.ackTimeoutMs,
           );
           timer.unref?.();
-          const finish = (err?: Error) => {
+          const finish = (err?: Error, clickEligible = false) => {
+            eligible = !err && clickEligible;
             clearTimeout(timer);
             if (this.acknowledge === finish) this.acknowledge = null;
             if (err) reject(err);
@@ -392,6 +417,7 @@ export class NativeInputBridge {
   }
 
   stop(): void {
+    this.editableClick.reset();
     this.generation += 1;
     this.activeDisplay = null;
     this.queuedBytes = 0;

@@ -16,10 +16,13 @@ import {
   sanitizeModelGroupSelection,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
+  type ModelGroupResolveResult,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
+import { isOpenAiQuotaShare, type ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
@@ -138,6 +141,41 @@ function parseModelGroupsUpdate(raw: unknown) {
   };
 }
 
+type SharedQuotaAccounts = NonNullable<ModelGroupResolveResult['sharedQuotaAccounts']>;
+type ReadSharedQuota = (shareId: string, providerId: string) => ProviderShareInsights | null;
+
+function withSharedQuotaAccounts(result: ModelGroupResolveResult, read: ReadSharedQuota): ModelGroupResolveResult {
+  const sharedQuotaAccounts: SharedQuotaAccounts = {};
+  const seen = new Set<string>();
+  const now = Date.now();
+  let remainingBytes = 256 * 1024 - 32;
+  for (const { agentDeviceId, providerId, why } of result.trace) {
+    if (!agentDeviceId || why === 'off' || !isOpenAiQuotaShare(providerId) || seen.has(agentDeviceId)) continue;
+    seen.add(agentDeviceId);
+    const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
+    if (!shareId) continue;
+    const view = read(shareId, providerId);
+    if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) continue;
+    const accounts: SharedQuotaAccounts[string] = [];
+    let bytes = Buffer.byteLength(JSON.stringify(agentDeviceId)) + 4;
+    for (const { state, windows, balance } of view.quota.accounts) {
+      const account = {
+        state,
+        windows: state === 'ready' && !balance
+          ? windows.filter(window => window.resetsAt === null || window.resetsAt > now)
+          : [],
+      };
+      bytes += Buffer.byteLength(JSON.stringify(account)) + 1;
+      if (bytes > remainingBytes) break;
+      accounts.push(account);
+    }
+    if (bytes > remainingBytes) continue;
+    remainingBytes -= bytes;
+    sharedQuotaAccounts[agentDeviceId] = accounts;
+  }
+  return Object.keys(sharedQuotaAccounts).length ? { ...result, sharedQuotaAccounts } : result;
+}
+
 export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (ModelGroupAccountRecovery | { pinLocalSource?: never })) {
   const assertCaller = (assertLocal?: () => void) =>
     assertModelGroupsCallerCore({
@@ -180,7 +218,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
       throwIpcError('INVALID_PARAMS', 'routeId is required');
     }
-    return { routeId: request.routeId, planId: request.planId };
+    return { routeId: request.routeId, planId: request.planId, activityWindow: request.activityWindow };
+  }
+
+  function alignmentActivityWindow(value: unknown) {
+    if (value === undefined || value === '1' || value === '3' || value === '7') return value;
+    throwIpcError('INVALID_PARAMS', 'activityWindow must be 1, 3 or 7 days');
   }
 
   function alignmentPlanId(value: unknown): string {
@@ -241,7 +284,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       return autoModelPriorities ? { ...saved, config: { ...saved.config, autoModelPriorities } } : saved;
     },
 
-    async resolve(raw: unknown, assertLocal?: () => void) {
+    async resolve(raw: unknown, assertLocal?: () => void, readSharedQuota?: ReadSharedQuota) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
       const selection = remoteSafeSelection(value.selection);
@@ -273,6 +316,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
+      const previewScope = remote && request.dryRun && request.passiveQuota && readSharedQuota
+        ? captureDataOwnerBroadcastScope() : null;
       const runtime = ports.runtime();
       let result = await runtime.resolver.resolve(request);
       if (result.outcome === 'missing') {
@@ -280,7 +325,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         result = await runtime.resolver.resolve(request);
       }
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
-      return remote ? modelGroupResolveResultForRemote(result) : result;
+      if (!remote) return result;
+      const response = modelGroupResolveResultForRemote(result);
+      return previewScope && readSharedQuota && isDataOwnerBroadcastScopeCurrent(previewScope)
+        ? withSharedQuotaAccounts(response, readSharedQuota) : response;
     },
 
     commit(decisionId: unknown, assertLocal?: () => void) {
@@ -472,13 +520,13 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     },
 
     alignmentPlan(raw: unknown, assertLocal?: () => void) {
-      const { routeId } = alignmentRequest(raw, assertLocal);
-      return alignment().plan(routeId);
+      const { routeId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId, alignmentActivityWindow(activityWindow));
     },
 
     alignmentApply(raw: unknown, assertLocal?: () => void) {
-      const { routeId, planId } = alignmentRequest(raw, assertLocal);
-      return alignment().apply(routeId, alignmentPlanId(planId));
+      const { routeId, planId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId), alignmentActivityWindow(activityWindow));
     },
 
     alignmentUndo(raw: unknown, assertLocal?: () => void) {

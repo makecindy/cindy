@@ -1,5 +1,5 @@
 import { RoutingPrivacy, useRoutingAliases } from './routingPrivacy';
-import { candidateStatus, remoteSourceCreditsStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceQuotaStatus, sourceUsesPoolCredits, sourceQuotaForDisplay, wholeSourceStatus, type SourceAvailabilityContext } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -24,6 +24,7 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import {
   saveModelGroups,
   useModelGroupCandidateNames,
@@ -50,6 +51,7 @@ import {
   modelGroupCandidateRowKey,
   modelGroupRouteEffort,
   modelGroupUniformEffort,
+  modelGroupUsesAlignment,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
@@ -62,7 +64,7 @@ import {
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
-import { ModelGroupAlignment } from './ModelGroupAlignment';
+import { alignmentSourceDisplay, ModelGroupAlignment } from './ModelGroupAlignment';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -72,10 +74,11 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
-import type { ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
-import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsBalance, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -584,6 +587,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       />
     );
   } else if (route) {
+    const alignmentHint = !target && modelGroupUsesAlignment(route.strategy)
+      ? modelGroupAutoSwitchOn(route)
+        ? t('modelGroups.settings.sourceOffAlignmentHint')
+        : t('modelGroups.settings.sourceOffAlignmentManualHint')
+      : null;
     const mergedOf = (candidate: ModelGroupCandidate) => {
       const merged = candidate.merged;
       if (!merged) return null;
@@ -609,6 +617,17 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
+    const alignmentSourceLabel = (candidate: ModelGroupCandidate) => {
+      const merged = mergedOf(candidate);
+      if (merged) return merged.name;
+      const fallback = namesOf(candidate).sourceLabel;
+      if (!taskRouteIndex) return fallback;
+      const deviceId = candidate.agentDeviceId ?? null;
+      const target = describeProviderTaskTarget(taskRouteIndex, deviceId, candidate);
+      const source = recordedProviderTaskSource(taskRouteIndex, { ...candidate, deviceId }, target, fallback);
+      return typeof source === 'string' ? source : source ? providerDisplayName(source, t) : fallback;
+    };
+    const alignmentLabels = new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]));
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -806,8 +825,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   }
                 />
                 <ReservePercentRow
+                  key={route.id}
                   value={route.reservePercent}
-                  onChange={(next) => void updateRoute(route.id, (current) => {
+                  onChange={(next) => updateRoute(route.id, (current) => {
                     const { reservePercent: _was, ...rest } = current;
                     void _was;
                     return next !== undefined ? { ...rest, reservePercent: next } : rest;
@@ -818,8 +838,14 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
+              wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-                sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
+                sourceLabels={alignmentLabels}
+                sourceDisplay={new Map(route.candidates.map(candidate => {
+                  const key = modelGroupCandidateRowKey(candidate);
+                  const deviceName = candidate.agentDeviceId ? taskRouteIndex?.deviceNames?.get(candidate.agentDeviceId) : undefined;
+                  return [key, alignmentSourceDisplay(alignmentLabels.get(key) ?? candidate.providerId, deviceName)];
+                }))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'
@@ -848,10 +874,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                     : undefined;
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
-                  const credits = !merged ? sourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
-                  const remoteCredits = !merged ? remoteSourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
-                  const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
+                  const quota = !merged ? sourceQuotaForDisplay(sourceQuotaStatus(sourceOptions, candidate, candidate.model), reason, t) : null;
+                  const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
                     <SettingsRow
@@ -900,15 +925,14 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <>
-                        <ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}
-                        {credits && <SourceCreditsControl status={credits} checked={candidate.allowCredits === true}
+                        {sourceRowHint(<><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
+                        {quota && <> · <SourceCreditsControl status={{ ...quota, usingCredits: quota.usingCredits && !reason && !candidate.off }} checked={candidate.allowCredits === true}
                           onChange={(checked) => void patchCandidate(key, (item) => ({
                             ...item, allowCredits: checked ? true : undefined,
-                          }))} />}
-                        {remoteCredits && <> · <SourceCreditsBalance status={remoteCredits} /></>}
+                          }))} /></>}
                         {poolUsesCredits && <SourcePoolCreditsNote />}
-                      </>, hintReason)}
-                      className={sourceRowClassName(candidate.off, !!reason || credits?.blocked === true)}
+                      </>, merged ? hintReason : undefined)}
+                      className={sourceRowClassName(candidate.off, !!reason || quota?.blocked === true)}
                       trailing={
                         <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (
@@ -954,16 +978,20 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           <span className="flex shrink-0 items-center gap-1">
                             <RowIconButton label={t('modelGroups.settings.remove')}
                               onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                            <Switch
-                              data-setting-id={modelGroupsSettings.routes.id}
-                              checked={!candidate.off}
-                              aria-label={t('modelGroups.settings.useSource', { name: label })}
-                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                                const { off: _off, ...rest } = item;
-                                void _off;
-                                return on ? rest : { ...rest, off: true };
-                              })}
-                            />
+                            <Tip text={!merged || merged.owner ? alignmentHint : null}>
+                              <span className="inline-flex">
+                                <Switch
+                                  data-setting-id={modelGroupsSettings.routes.id}
+                                  checked={!candidate.off}
+                                  aria-label={t('modelGroups.settings.useSource', { name: label })}
+                                  onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                    const { off: _off, ...rest } = item;
+                                    void _off;
+                                    return on ? rest : { ...rest, off: true };
+                                  })}
+                                />
+                              </span>
+                            </Tip>
                           </span>
                         </span>
                       }

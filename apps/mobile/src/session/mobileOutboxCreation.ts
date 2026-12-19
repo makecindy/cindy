@@ -11,6 +11,9 @@ import {
   OutboxCreationError,
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
+import { fetchDeviceProvidersFresh, getCachedDeviceProviders, getDeviceFetchEpoch, markDeviceFetchEpoch } from '@/device-link/deviceProvidersCache';
+import { boundByokPickerEngines, findPluginEngine, isBoundByokRoute, isBoundByokSelectionAvailable } from './pluginEngines';
+import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from './agentCapabilitiesCache';
 import type { DurableOutboxRecord } from './durableOutbox';
@@ -92,6 +95,22 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
   const createSessionId = deps.createSessionId ?? createOutboxClientId;
   const now = deps.now ?? Date.now;
+
+  const confirmBoundByokCreation = async (record: DurableOutboxRecord, host: MobileMakerTransport) => {
+    const selection = record.creation?.draft.pluginEngine;
+    if (!selection) return true;
+    const unavailable = () => new OutboxCreationError('model', i18n.t('session.common.boundByokReselect'));
+    const { deviceId } = record;
+    if (isScopedPeer(deviceId) || selection.agentDeviceId || record.creation?.draft.agentDeviceId) throw unavailable();
+    const epoch = deps.connectionEpochFor(deviceId);
+    const cached = getDeviceFetchEpoch(deviceId) === epoch ? getCachedDeviceProviders(deviceId) : undefined;
+    const catalog = cached ?? await fetchDeviceProvidersFresh(deviceId, () => host.listProviders());
+    if (deps.connectionEpochFor(deviceId) !== epoch || !deps.canRun(record) || deps.hidden(record)) return false;
+    if (!cached) markDeviceFetchEpoch(deviceId, epoch);
+    const engine = findPluginEngine(boundByokPickerEngines(deviceId, catalog.mobileBoundByok), selection.providerId);
+    if (!isBoundByokSelectionAvailable(engine, selection.model, selection.effort)) throw unavailable();
+    return true;
+  };
 
   const forgetWorktreeLedger = async (
     record: DurableOutboxRecord,
@@ -437,6 +456,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     const projectDir = currentRecord.creation?.worktree?.fallbackToBaseDir
       ? undefined
       : currentRecord.creation?.originalWorkingDir ?? currentRecord.creation?.worktree?.workingDir;
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
     const result = normalizeCreateSessionResult(await host.createSession({
@@ -705,6 +726,13 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         : {}),
     };
 
+    if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
+      && !await confirmBoundByokCreation(record, deps.maker(record))) return { kind: 'paused' };
+    if (request.worktree && !request.modelRoute && !record.creation.hostCreateStarted
+      && !record.enqueueStarted && record.sendAtMs === undefined
+      && (request.agentDeviceId || request.agentKind === 'acp')) {
+      return { kind: 'unsupported' };
+    }
     let currentRecord = record;
     if (!currentRecord.creation?.hostCreateStarted) {
       currentRecord = await updateRecord({
