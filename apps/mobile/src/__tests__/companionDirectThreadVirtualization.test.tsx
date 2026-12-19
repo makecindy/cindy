@@ -47,10 +47,12 @@ describe('companion direct thread rendering', () => {
     await act(async () => root.render(createElement(CompanionDirectMessageList, {
       messages,
       renderMessage: () => null,
+      contentContainerStyle: { gap: 24 },
       testID: 'companion.directThread',
     })));
 
     expect(h.listProps?.data).toBe(messages);
+    expect(h.listProps?.contentContainerStyle).toEqual([{ gap: 24 }, { gap: 0 }]);
     const keyExtractor = h.listProps?.keyExtractor as ((item: BotDirectMessageItem) => string) | undefined;
     expect(keyExtractor?.(messages[123]!)).toBe('m123');
     expect(h.listProps?.estimatedItemSize).toBe(96);
@@ -62,6 +64,7 @@ describe('companion direct thread rendering', () => {
     await act(async () => root.render(createElement(CompanionDirectMessageList, {
       messages: streamingMessages,
       renderMessage: () => null,
+      contentContainerStyle: { gap: 24 },
       testID: 'companion.directThread',
     })));
     expect(h.listProps?.data).toBe(streamingMessages);

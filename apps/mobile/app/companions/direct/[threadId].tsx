@@ -115,9 +115,9 @@ export default function CompanionDirectMessages() {
           {ownSide ? avatar : null}
         </View>;
       }}
-      ListHeaderComponent={hostOffline ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
+      ListHeaderComponent={hostOffline ? <View style={styles.header}><Text style={styles.note}>{t('devices.resources.hostOffline')}</Text></View> : null}
       ListEmptyComponent={thread && messages.length === 0 ? <Text style={[styles.note, styles.empty]}>{t('devices.companions.directEmpty')}</Text> : null}
-      ListFooterComponent={<>
+      ListFooterComponent={<View style={styles.footer}>
         {thread?.closeReason === 'message-limit' ? <View style={styles.limit} testID="companion.directLimit">
           <View style={styles.limitLine} />
           <Text style={styles.limitText}>{t('devices.companions.directLimitReached')}</Text>
@@ -126,15 +126,15 @@ export default function CompanionDirectMessages() {
         {!thread && !hostOffline && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
         {!thread && failed ? <Text style={[styles.note, styles.empty]}>{t(value?.ok === false ? 'devices.companions.directUnavailable' : 'devices.companions.actionFailed')}</Text> : null}
         {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: refresh }} /> : null}
-      </>}
+      </View>}
       refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>
     </CompanionDirectMessageList>
   </SafeAreaView>;
 }
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.surface },
-  content: { padding: spacing.lg, gap: spacing.lg },
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  content: { padding: spacing.lg },
+  row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, paddingBottom: spacing.lg },
   rowOwn: { justifyContent: 'flex-end' },
   rowPeer: { justifyContent: 'flex-start' },
   column: { maxWidth: '74%', minWidth: 0, gap: spacing.xs },
@@ -145,6 +145,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, overflow: 'hidden' },
   bubbleOwn: { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
   bubblePeer: { backgroundColor: colors.surfaceChip, borderColor: colors.border },
+  header: { paddingBottom: spacing.lg },
+  footer: { gap: spacing.lg },
   note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   empty: { color: colors.textTertiary, textAlign: 'center', paddingVertical: spacing.xl },
   limit: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

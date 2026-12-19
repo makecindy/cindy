@@ -7,9 +7,10 @@ type CompanionDirectMessageListProps = Omit<LegendListProps<BotDirectMessageItem
   renderMessage: (message: BotDirectMessageItem) => ReactNode;
 };
 
-export function CompanionDirectMessageList({ messages, renderMessage, ...props }: CompanionDirectMessageListProps) {
+export function CompanionDirectMessageList({ messages, renderMessage, contentContainerStyle, ...props }: CompanionDirectMessageListProps) {
   return <LegendList
     {...props}
+    contentContainerStyle={[contentContainerStyle, { gap: 0 }]}
     data={messages}
     keyExtractor={(message) => message.id}
     renderItem={({ item }) => renderMessage(item)}
