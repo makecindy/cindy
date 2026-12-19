@@ -16754,78 +16754,80 @@ function SessionSearchSheet({
       >
         <BlurBackdrop intensity={32} overlayColor={colors.surfaceGlassPanel} />
         <SheetGrabber style={styles.adhocSheetGrabber} />
-        <View style={styles.adhocSheetHeader}>
-          <View style={styles.adhocSheetHeaderText}>
-            <Text style={styles.adhocSheetTitle}>{t('session.screen.searchTitle')}</Text>
-          </View>
-        </View>
-        <View style={styles.searchPanel} testID="session.searchPanel">
-          <View style={styles.searchInputPill}>
-            <Search color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-            <TextInput
-              accessibilityLabel={t('session.screen.searchPlaceholder')}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoFocus={visible}
-              onChangeText={onChangeQuery}
-              placeholder={t('session.screen.searchPlaceholder')}
-              placeholderTextColor={colors.textPlaceholder}
-              returnKeyType="search"
-              style={styles.searchInput}
-              testID="session.searchInput"
-              value={query}
-            />
-            {query ? (
-              <Pressable
-                accessibilityLabel={t('devices.detail.search.clearA11y')}
-                accessibilityRole="button"
-                onPress={() => onChangeQuery('')}
-                style={({ pressed }) => [styles.searchClearButton, pressed && mobileInteractionStyles.pressed]}
-                testID="session.searchClearButton"
-              >
-                <X color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-              </Pressable>
-            ) : null}
-          </View>
-          <View style={styles.searchToolbar}>
-            <Text style={styles.searchCounter} testID="session.searchCounter">
-              {counter}
-            </Text>
-            <View style={styles.searchButtons}>
-              <RouteActionButton
-                accessibilityLabel={t('session.screen.searchPrevious')}
-                disabled={!hasHits}
-                onPress={() => onMove('previous')}
-                hitSlop={5}
-                style={styles.searchNavButton}
-                testID="session.searchPreviousButton"
-              >
-                <ChevronUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-              </RouteActionButton>
-              <RouteActionButton
-                accessibilityLabel={t('session.screen.searchNext')}
-                disabled={!hasHits}
-                onPress={() => onMove('next')}
-                hitSlop={5}
-                style={styles.searchNavButton}
-                testID="session.searchNextButton"
-              >
-                <ChevronDown color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
-              </RouteActionButton>
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
+          <View style={styles.adhocSheetHeader}>
+            <View style={styles.adhocSheetHeaderText}>
+              <Text style={styles.adhocSheetTitle}>{t('session.screen.searchTitle')}</Text>
             </View>
           </View>
-          {loadEarlierAction.visible ? (
-            <RouteActionButton
-              accessibilityLabel={loadEarlierAction.accessibilityLabel}
-              disabled={loadEarlierAction.disabled}
-              onPress={onLoadEarlier}
-              style={styles.searchLoadEarlierButton}
-              testID="session.searchLoadEarlierButton"
-            >
-              <Text style={styles.searchLoadEarlierText}>{loadEarlierAction.label}</Text>
-            </RouteActionButton>
-          ) : null}
-        </View>
+          <View style={styles.searchPanel} testID="session.searchPanel">
+            <View style={styles.searchInputPill}>
+              <Search color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <TextInput
+                accessibilityLabel={t('session.screen.searchPlaceholder')}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoFocus={visible}
+                onChangeText={onChangeQuery}
+                placeholder={t('session.screen.searchPlaceholder')}
+                placeholderTextColor={colors.textPlaceholder}
+                returnKeyType="search"
+                style={styles.searchInput}
+                testID="session.searchInput"
+                value={query}
+              />
+              {query ? (
+                <Pressable
+                  accessibilityLabel={t('devices.detail.search.clearA11y')}
+                  accessibilityRole="button"
+                  onPress={() => onChangeQuery('')}
+                  style={({ pressed }) => [styles.searchClearButton, pressed && mobileInteractionStyles.pressed]}
+                  testID="session.searchClearButton"
+                >
+                  <X color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                </Pressable>
+              ) : null}
+            </View>
+            <View style={styles.searchToolbar}>
+              <Text style={styles.searchCounter} testID="session.searchCounter">
+                {counter}
+              </Text>
+              <View style={styles.searchButtons}>
+                <RouteActionButton
+                  accessibilityLabel={t('session.screen.searchPrevious')}
+                  disabled={!hasHits}
+                  onPress={() => onMove('previous')}
+                  hitSlop={5}
+                  style={styles.searchNavButton}
+                  testID="session.searchPreviousButton"
+                >
+                  <ChevronUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+                </RouteActionButton>
+                <RouteActionButton
+                  accessibilityLabel={t('session.screen.searchNext')}
+                  disabled={!hasHits}
+                  onPress={() => onMove('next')}
+                  hitSlop={5}
+                  style={styles.searchNavButton}
+                  testID="session.searchNextButton"
+                >
+                  <ChevronDown color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+                </RouteActionButton>
+              </View>
+            </View>
+            {loadEarlierAction.visible ? (
+              <RouteActionButton
+                accessibilityLabel={loadEarlierAction.accessibilityLabel}
+                disabled={loadEarlierAction.disabled}
+                onPress={onLoadEarlier}
+                style={styles.searchLoadEarlierButton}
+                testID="session.searchLoadEarlierButton"
+              >
+                <Text style={styles.searchLoadEarlierText}>{loadEarlierAction.label}</Text>
+              </RouteActionButton>
+            ) : null}
+          </View>
+        </ScrollView>
       </SafeAreaView>
     </SheetModal>
   );
@@ -17579,6 +17581,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.sm,
   },
   adhocSheet: {
+    flexShrink: 1,
     backgroundColor: 'transparent',
     borderTopColor: colors.border,
     borderTopLeftRadius: radius.container,
