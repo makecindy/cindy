@@ -393,6 +393,7 @@ export function startHostCompanionRuntime(ports: {
     });
     return {
       ...ports.host,
+      pruneHotWindowBatch: undefined,
       get writeCloudSync() { return cloudSyncAction.getStore()?.active ? guarded : undefined; },
     };
   }
@@ -681,6 +682,7 @@ export function startHostCompanionRuntime(ports: {
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
         host: cloudSyncWritingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        hotWindowPruneIntervalMs: 0,
         onRetiredCopy: ports.removeRetired && (actor => {
           if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
             void removeRetiredCopy(actor).catch(() => undefined);

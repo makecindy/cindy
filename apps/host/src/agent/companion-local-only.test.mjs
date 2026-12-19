@@ -112,7 +112,7 @@ function rowAt(id, role, createdAt, text) {
 function startRuntime(t, closeDatabase, rows, cloudActor = {},
   { refuseSwitchOff = false, roomGate, latestGate, sessionGate, valuesGate, uploadMedia, cloudEntry = false, core,
     directRoomClaim = false, executions = [], syncProfile: customSyncProfile, deliverClaimed: customDeliverClaimed,
-    coordination = false } = {}) {
+    coordination = false, pruneHotWindowBatch } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const actor = { id: ACTOR, kind: 'bot', externalId: BOT, name: 'Local companion', homeDeviceId: SELF, disabled: false, ...cloudActor };
   const writes = [];
@@ -185,6 +185,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
     if (method === 'POST') return { revision: 1 };
     return [];
   };
+  const state = createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } });
   let runtime;
   let entry;
   t.after(async () => {
@@ -224,7 +225,8 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
     syncProfile: customSyncProfile ?? (async () => { profileSyncs.push(BOT); }),
     host: {
       homes: createCompanionHomeRegistry(),
-      openState: () => createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } }),
+      openState: () => state,
+      ...(pruneHotWindowBatch ? { pruneHotWindowBatch } : {}),
       readCloudSync: core?.readCloudSync ?? readRealCloudSync(),
       writeCloudSync: async (botId, enabled) => { syncSwitches.push({ botId, enabled }); },
       readValues: async () => {
@@ -291,7 +293,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
       changes: [{ type: 'work.available', data: { work: [{ conversationId: ROOM, botId: ACTOR }] } }],
     }));
   };
-  return { runtime, writes, profileSyncs, syncSwitches, claimedDeliveries, actor, settle, advance, turn,
+  return { runtime, state, writes, profileSyncs, syncSwitches, claimedDeliveries, actor, settle, advance, turn,
     latestReads: () => latestReads, sessionReads: () => sessionReads,
     valueReads: () => valueReads, profileReads: () => profileReads,
     holdNextProfilesRead: gate => { profilesGate = gate; },
@@ -930,4 +932,27 @@ test('work claim succeeds after concurrent refresh confirms sync stays on and ca
   assert.equal(f.writes.filter(write => write.route === '/executions/claim').length, 1, 'claim succeeds once sync is confirmed on');
   assert.equal(f.claimedDeliveries.length, 1);
   assert.equal(f.runtime.canRun(BOT), true);
+});
+
+test('host companion runtime disables hot-window pruning while state IPC omits localPrunedBefore', async t => {
+  const { closeDatabase } = await openProfileDatabase({ cloudSync: true });
+  let pruneCalls = 0;
+  const f = startRuntime(t, closeDatabase, [rowAt('m1', 'user', RESUMED_AT - 60_000, 'hello')], {}, {
+    pruneHotWindowBatch: async () => {
+      pruneCalls += 1;
+      return {
+        deletedCount: 0,
+        scannedCount: 0,
+        skippedGate6Count: 0,
+        maxDeletedCreatedAt: null,
+        nextCursor: null,
+        hasMore: false,
+      };
+    },
+  });
+  await f.advance(3_000);
+  await f.advance(20_000);
+  assert.equal(f.state.bot(BOT)?.backfill?.done, true, 'mirror backfill finishes before checking Host pruning');
+  await f.advance(6 * 60 * 1000);
+  assert.equal(pruneCalls, 0);
 });
