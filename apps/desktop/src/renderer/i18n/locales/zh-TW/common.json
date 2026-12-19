@@ -14240,7 +14240,15 @@
       "title": "夥伴",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理任務預設開啟方式",
+        "hint": "在左側欄點擊夥伴下方的待處理任務時，預設於右側分欄展開或直接切入主區。",
+        "options": {
+          "split": "右側分欄",
+          "main": "主區"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 開的",
@@ -16173,6 +16181,7 @@
       "canContinue": "可繼續",
       "prevTask": "上一個任務",
       "nextTask": "下一個任務",
+      "openInSplit": "在右側分欄開啟",
       "summaryNeedsYou_other": "{{count}} 個待處理",
       "summaryInProgress_other": "{{count}} 個進行中",
       "summaryTotal_other": "{{count}} 個近期任務",

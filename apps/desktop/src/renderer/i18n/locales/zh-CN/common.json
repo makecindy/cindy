@@ -14240,7 +14240,15 @@
       "title": "伙伴",
       "rosterNote": "预置阵容会随版本更新。",
       "showReplyTarget": "显示回复对应的消息",
-      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。"
+      "showReplyTargetHint": "伙伴回复上方标出它回的是你哪条消息。较早的回复不显示。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理任务默认打开方式",
+        "hint": "在左侧栏点击伙伴下方的待处理任务时，默认在右侧分栏展开还是直接切入主区。",
+        "options": {
+          "split": "右侧分栏",
+          "main": "主区"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 开的",
@@ -16173,6 +16181,7 @@
       "canContinue": "可继续",
       "prevTask": "上一个任务",
       "nextTask": "下一个任务",
+      "openInSplit": "在右侧分栏打开",
       "summaryNeedsYou_other": "{{count}} 个待处理",
       "summaryInProgress_other": "{{count}} 个进行中",
       "summaryTotal_other": "{{count}} 个近期任务",

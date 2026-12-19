@@ -14308,7 +14308,15 @@
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
-      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
+      "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
+      "pendingTaskOpenTarget": {
+        "label": "Pending session click behavior",
+        "hint": "Choose whether clicking a buddy’s pending session in the sidebar opens it in the right split panel or directly in the main view.",
+        "options": {
+          "split": "Right split",
+          "main": "Main view"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Opened by {{name}}",
@@ -16246,6 +16254,7 @@
       "canContinue": "Ready to continue",
       "prevTask": "Previous session",
       "nextTask": "Next session",
+      "openInSplit": "Open in right split",
       "summaryNeedsYou_one": "{{count}} needs you",
       "summaryNeedsYou_other": "{{count}} needs you",
       "summaryInProgress_one": "{{count}} in progress",

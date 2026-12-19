@@ -14240,7 +14240,15 @@
       "title": "仲間",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
       "showReplyTarget": "返信の対象メッセージを表示",
-      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。"
+      "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。",
+      "pendingTaskOpenTarget": {
+        "label": "未処理タスクの既定の開き方",
+        "hint": "サイドバーで仲間の下にある未処理タスクをクリックしたとき、右側の分割パネルで開くかメイン画面で直接開くかを選びます。",
+        "options": {
+          "split": "右側の分割",
+          "main": "メイン画面"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} が開いたタスク",
@@ -16173,6 +16181,7 @@
       "canContinue": "続行可能",
       "prevTask": "前のタスク",
       "nextTask": "次のタスク",
+      "openInSplit": "右側の分割で開く",
       "summaryNeedsYou_other": "対応待ち {{count}} 件",
       "summaryInProgress_other": "進行中 {{count}} 件",
       "summaryTotal_other": "最近のタスク {{count}} 件",

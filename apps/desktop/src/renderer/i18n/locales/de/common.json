@@ -14309,7 +14309,15 @@
       "title": "Freunde",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
-      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt."
+      "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt.",
+      "pendingTaskOpenTarget": {
+        "label": "Standard-Öffnen für offene Aufgaben",
+        "hint": "Lege fest, ob ein Klick auf eine offene Aufgabe unter einem Freund in der Seitenleiste sie rechts geteilt oder direkt in der Hauptansicht öffnet.",
+        "options": {
+          "split": "Rechts geteilt",
+          "main": "Hauptansicht"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Von {{name}} geöffnet",
@@ -16247,6 +16255,7 @@
       "canContinue": "Kann fortgesetzt werden",
       "prevTask": "Vorherige Aufgabe",
       "nextTask": "Nächste Aufgabe",
+      "openInSplit": "Rechts geteilt öffnen",
       "summaryNeedsYou_one": "{{count}} benötigt dich",
       "summaryNeedsYou_other": "{{count}} benötigen dich",
       "summaryInProgress_one": "{{count}} in Arbeit",

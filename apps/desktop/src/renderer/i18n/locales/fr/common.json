@@ -14427,7 +14427,15 @@
       "title": "Amis",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
-      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas."
+      "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
+      "pendingTaskOpenTarget": {
+        "label": "Ouverture par défaut des tâches à traiter",
+        "hint": "Choisissez si un clic sur une tâche à traiter sous un ami dans la barre latérale l’ouvre dans le volet droit ou directement dans la vue principale.",
+        "options": {
+          "split": "Volet droit",
+          "main": "Vue principale"
+        }
+      }
     },
     "session": {
       "ownedByBot": "Ouverte par {{name}}",
@@ -16386,6 +16394,7 @@
       "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
+      "openInSplit": "Ouvrir dans le volet droit",
       "summaryNeedsYou_one": "{{count}} action requise",
       "summaryNeedsYou_other": "{{count}} actions requises",
       "summaryNeedsYou_many": "{{count}} actions requises",

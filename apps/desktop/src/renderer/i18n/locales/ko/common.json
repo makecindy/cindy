@@ -14240,7 +14240,15 @@
       "title": "동반자",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
-      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
+      "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다.",
+      "pendingTaskOpenTarget": {
+        "label": "처리 대기 작업 기본 열기 방식",
+        "hint": "사이드바에서 동반자 아래의 처리 대기 작업을 클릭할 때 오른쪽 분할 패널에서 열지 메인 화면에서 바로 열지 선택합니다.",
+        "options": {
+          "split": "오른쪽 분할",
+          "main": "메인 화면"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}}이(가) 연 작업",
@@ -16173,6 +16181,7 @@
       "canContinue": "계속할 수 있음",
       "prevTask": "이전 작업",
       "nextTask": "다음 작업",
+      "openInSplit": "오른쪽 분할에서 열기",
       "summaryNeedsYou_other": "확인 필요 {{count}}건",
       "summaryInProgress_other": "진행 중 {{count}}건",
       "summaryTotal_other": "최근 작업 {{count}}건",

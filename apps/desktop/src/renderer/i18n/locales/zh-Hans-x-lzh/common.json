@@ -14240,7 +14240,15 @@
       "title": "同伴",
       "rosterNote": "预置阵容随版本而增。",
       "showReplyTarget": "显回复所应之讯",
-      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。"
+      "showReplyTargetHint": "同伴回复之上，标其所回乃君何讯。较早之回复不显。",
+      "pendingTaskOpenTarget": {
+        "label": "待处理差事默认启法",
+        "hint": "点左栏同伴所辖待处理差事时，默认展于右栏抑或径入主堂。",
+        "options": {
+          "split": "右栏",
+          "main": "主堂"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 所开",
@@ -16173,6 +16181,7 @@
       "canContinue": "可续",
       "prevTask": "前一务",
       "nextTask": "后一务",
+      "openInSplit": "于右栏启之",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
       "summaryInProgress_other": "方行 {{count}} 事",
       "summaryTotal_other": "近务 {{count}} 事",
