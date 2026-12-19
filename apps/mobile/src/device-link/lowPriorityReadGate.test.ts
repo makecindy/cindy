@@ -143,3 +143,43 @@ describe('lowPriorityReadGate', () => {
     await Promise.all(queued);
   });
 });
+
+it('leaves headroom on task resume and restores concurrency even when the first background read is stalled', async () => {
+  vi.useFakeTimers();
+  try {
+    const gate = createLowPriorityReadGate();
+    gate.beginTaskRecovery();
+    const slow = deferred<void>();
+    const start = vi.fn(() => slow.promise);
+    const requests = Array.from({ length: 5 }, () => gate.run(null, start));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).toHaveBeenCalledTimes(1);
+    gate.beginTaskRecovery();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).toHaveBeenCalledTimes(4);
+    slow.resolve();
+    await Promise.all(requests);
+    expect(start).toHaveBeenCalledTimes(5);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('drops queued and not yet dispatched reads when the old client is disposed', async () => {
+  vi.useFakeTimers();
+  try {
+    const gate = createLowPriorityReadGate();
+    gate.beginTaskRecovery();
+    const start = vi.fn(async () => 'old');
+    const results = Promise.allSettled([gate.run(null, start), gate.run('a', start), gate.run('a', start)]);
+    gate.dispose();
+    gate.dispose();
+    expect((await results).map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    await expect(gate.run(null, start)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

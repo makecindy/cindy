@@ -24,7 +24,12 @@ export async function readAcpSendToSessionHint(input: {
     try {
       const discovery = JSON.parse(block.text);
       if (discovery.ok === true && discovery.tool?.name === 'send_to_session') {
-        return resolveAgentSendToSessionHint({ agentKind: 'acp', hasHelperMcp: true, hasSendToSession: true });
+        return resolveAgentSendToSessionHint({
+          agentKind: 'acp',
+          hasHelperMcp: true,
+          hasSendToSession: true,
+          supportsRemote: true,
+        });
       }
     } catch {}
   }

@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, findHostIpcEntry, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../host-ipc-proxy.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../writableDirectoryPickerGrant.js';
+import { captureClientWritablePick, recordClientWritablePick } from '../clientWritableDirectoryPickCore.js';
 
 const owner = { dataOwnerId: 'account', ownerGeneration: 3, canEnterApp: true };
+const legacyLifetime = createHostIpcDocumentPolicy([]);
 const entry: HostIpcEntry = { channel: 'maker:set-writable-dirs', contractVersion: 1, access: 'write',
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], result: { type: 'boolean' } };
 
@@ -22,7 +24,7 @@ it('forwards the native selection once and retires the original window on naviga
   const dir = await directory();
   const calls: { id: string; body: { operation?: string; writableSelections?: unknown[] } }[] = [];
   const ended = Promise.withResolvers<void>();
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
@@ -78,7 +80,7 @@ it('retries transient document renewal failures within lifetime and resumes norm
   onTestFinished(() => { vi.useRealTimers(); });
   let renewCalls = 0;
   const operations: string[] = [];
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
@@ -121,7 +123,7 @@ it('stops retrying after a definitive renewal rejection without reopening a new 
   let renewCalls = 0;
   let writeCalls = 0;
   let retireCalls = 0;
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
@@ -167,7 +169,7 @@ it('stops bounded background retries after dropped replies, resumes renewal on l
   let renewCalls = 0;
   let retireCalls = 0;
   let dropRenew = true;
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
@@ -215,7 +217,7 @@ it('defers renewal across a transient owner-boundary pending state without dropp
   let pending = false;
   let openCalls = 0;
   let renewCalls = 0;
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test',
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test',
     readOwner: () => owner, isOwnerBoundaryPending: () => pending, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
@@ -252,7 +254,7 @@ it('skips sending an expired renewal after clock jump and does not retry non-tra
   let renewCalls = 0;
   let retireCalls = 0;
   let mode: 'sleep' | '204' = 'sleep';
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+  const proxy = createHostIpcProxy({ documentPolicy: legacyLifetime, instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
@@ -289,4 +291,61 @@ it('skips sending an expired renewal after clock jump and does not retry non-tra
   proxy.retireDocument?.(unexpectedStatus.id);
   await Promise.resolve();
   expect(retireCalls).toBe(2);
+});
+
+it('a connected native window forwards only the directory its own picker recorded for the same account, Host and page', async () => {
+  const dir = await directory();
+  const registered = findHostIpcEntry('maker:set-writable-dirs');
+  expect(registered?.documentScope).toBe('connection');
+  const calls: { writableSelections?: { sessionId: string; root: { path: string } }[] }[] = [];
+  const stream = { id: 'stream', instance: 'host', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+    signal: new AbortController().signal };
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner,
+    applyAuthState() {}, modelConnection: () => stream,
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
+      calls.push(body);
+      return Response.json({ ok: true, result: body.args[1] });
+    },
+  });
+  const emitter = new EventEmitter();
+  const sender = emitter as unknown as IpcMainInvokeEvent['sender'];
+  const event = { sender } as IpcMainInvokeEvent;
+  type Register = Parameters<typeof registerHostIpcProxies>[0];
+  let track!: Parameters<NonNullable<Register['trackWebContents']>>[0];
+  let invoke!: Parameters<Register['ipcMain']['handle']>[1];
+  registerHostIpcProxies({ proxy, entries: [registered!], trackWebContents: fn => { track = fn; },
+    ipcMain: { removeHandler() {}, handle(_, fn) { invoke = fn; } },
+    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {}, 'trusted-main-window-main-frame'() {} } });
+  onTestFinished(() => { emitter.emit('destroyed'); });
+  const view = { owner: { ...owner }, instance: 'host' as string | undefined, boundaryPending: false };
+  const window = () => ({ ...view, document: track(sender) });
+  const picked = await recordClientWritablePick(captureClientWritablePick(window(), 'task'), dir, window);
+  expect(picked).toBe(dir);
+  await invoke(event, 'task', [dir]);
+  await invoke(event, 'task', [dir]);
+  expect(calls.map(call => call.writableSelections?.map(item => [item.sessionId, item.root.path]))).toEqual([[['task', dir]], []]);
+  for (const change of ['owner', 'instance', 'boundary', 'page'] as const) {
+    const pick = captureClientWritablePick(window(), 'task');
+    let reads = 0;
+    const moving = () => {
+      if (++reads === 2) {
+        if (change === 'owner') view.owner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 };
+        if (change === 'instance') view.instance = 'replacement';
+        if (change === 'boundary') view.boundaryPending = true;
+        if (change === 'page') emitter.emit('did-navigate');
+      }
+      return window();
+    };
+    await expect(recordClientWritablePick(pick, dir, moving)).rejects.toThrow(/PRECONDITION_FAILED/);
+    Object.assign(view, { owner: { ...owner }, instance: 'host', boundaryPending: false });
+    await invoke(event, 'task', [dir]);
+    expect(calls.at(-1)?.writableSelections, change).toEqual([]);
+  }
+  expect(() => captureClientWritablePick({ ...window(), instance: undefined }, 'task')).toThrow(/PRECONDITION_FAILED/);
+  expect(() => captureClientWritablePick({ ...window(), document: undefined }, 'task')).toThrow(/PRECONDITION_FAILED/);
 });

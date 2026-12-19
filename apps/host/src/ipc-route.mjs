@@ -29,6 +29,11 @@ import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 function matchesPickedProjectPath(channel, args, pickedPath) {
   if (typeof pickedPath !== 'string' || !pickedPath) return false;
   if (channel === 'maker:worker:project-context') return pickedPath === args[1];
+  if (channel === 'maker:worker:create') {
+    const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;
+    const requested = opts?.workingDir ?? opts?.projectPath;
+    return typeof requested === 'string' && pickedPath === requested;
+  }
   if (channel === 'maker:session:enable-orca') {
     const opts = args[1] && typeof args[1] === 'object' ? args[1] : null;
     const requested = opts?.workingDir ?? opts?.projectPath;

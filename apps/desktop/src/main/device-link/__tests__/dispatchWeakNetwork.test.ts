@@ -10,6 +10,8 @@ import { LatestStatePushStage } from '../latestStatePushStage';
 import { ScheduleEventPushStage } from '../scheduleEventPushStage';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  COMPANION_LIVE_CHANNEL,
+  COMPANION_LIVE_VERSION,
   DeviceLinkClient,
   createDirectRuntimeBridge,
   createDirectRuntimeHost,
@@ -120,6 +122,9 @@ import {
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
 import { getDeviceLinkInvokeContext } from '../invoke-context.js';
+import { setHostClientMode } from '../../host-client-mode.js';
+import { desktopCompanionReceiver } from '../../maker-ipc/companionLiveDeviceCore.js';
+import { createCompanionLiveReadCore } from '../../maker-ipc/companionLiveReadCore.js';
 import { memberWriter } from '../memberWriteFence.js';
 import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -339,6 +344,68 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+it.each(['revoked', 'disabled', 'device epoch', 'database', 'attached', 'replaced link', 'unchanged'] as const)(
+  'rechecks standalone companion delivery at the actual device send after %s', async transition => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'companion-owner');
+    const relay = new DispatchTestRelay(true);
+    const route = vi.spyOn(relay, 'route');
+    const host = makeDispatchTestClient(relay, 'host');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const unwire = wireInboundDispatch(host);
+    const open = { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const read = () => phone.invoke('host', {
+      channel: COMPANION_LIVE_CHANNEL, args: [{ version: COMPANION_LIVE_VERSION, kind: 'list' }],
+    }, 2000);
+    const marker = 'fixture-companion-conversation';
+    const serve = createCompanionLiveReadCore({
+      async localView(guard) {
+        guard();
+        return { companions: [], sessions: {}, conversations: { fixture: marker } };
+      },
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(serve)!);
+    const original = host.sendInvokeResult.bind(host);
+    const ready = deferred<Parameters<typeof original>>();
+    const send = vi.spyOn(host, 'sendInvokeResult').mockImplementationOnce((...args) => ready.resolve(args));
+    try {
+      host.start();
+      phone.start();
+      await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+      await phone.openLink('host', open);
+      const pending = read().catch(error => ({ ok: false, error }));
+      const args = await ready.promise;
+      expect(args[2]).toMatchObject({ ok: true, result: { conversations: { fixture: marker } } });
+      if (transition === 'revoked') deviceLinkSettings.value.revokedControllers = ['phone'];
+      if (transition === 'disabled') deviceLinkSettings.value.remoteControlEnabled = false;
+      if (transition === 'device epoch') bumpDeviceAccessGeneration('phone');
+      if (transition === 'database') setCurrentDbClient(db, 'other-owner');
+      if (transition === 'attached') setHostClientMode(true);
+      if (transition === 'replaced link') await phone.openLink('host', open);
+      original(...args);
+      const reply = await pending;
+      const onWire = route.mock.calls.filter(([from]) => from === 'host').some(([, , frame]) => JSON.stringify(frame).includes(marker));
+      expect(onWire).toBe(transition === 'unchanged');
+      expect(reply.ok).toBe(transition === 'unchanged');
+      if (transition !== 'unchanged') expect(args[3]?.isAuthorized()).toBe(false);
+      if (transition === 'device epoch' || transition === 'replaced link')
+        await expect(read()).resolves.toMatchObject({ ok: true, result: { conversations: { fixture: marker } } });
+    } finally {
+      send.mockRestore();
+      unwire();
+      host.stop();
+      phone.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+      setHostClientMode(false);
+    }
+  }, 10000,
+);
 
 it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocation version', 'owner switch'] as const)(
   'preserves direct project access across a relay restart and fences an in-flight reply after %s', async (transition) => {

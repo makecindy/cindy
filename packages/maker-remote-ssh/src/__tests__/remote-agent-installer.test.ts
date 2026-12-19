@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -162,6 +162,56 @@ printf '#!/bin/sh\\necho ${PINNED_CLAUDE_CODE_VERSION}\\n' > node_modules/.bin/c
 chmod +x node_modules/.bin/claude`);
       expect((await installRemoteAgent(host, 'claude-code')).ready).toBe(true);
       expect((await automatic()).ready).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['keeps a valid claude.exe binary during upgrade', 'kept', '#!/bin/sh\nprintf "0.0.1\\n"\n'],
+    ['wipes a placeholder claude.exe script during upgrade', 'wiped', 'echo "Error: claude native binary not installed." >&2\n'],
+  ] as const)('%s', async (_name, expected, fixture) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-claude-exe-'));
+    try {
+      const dir = path.join(root, '.xdt-server', 'v1');
+      const nodeBin = path.join(dir, 'node', 'bin');
+      mkdirSync(nodeBin, { recursive: true });
+      const stub = (name: string, script: string) => {
+        const file = path.join(nodeBin, name);
+        writeFileSync(file, '#!/bin/sh\n' + script + '\n');
+        chmodSync(file, 0o755);
+      };
+      stub('node', 'echo 22.13.0');
+      stub('npm', [
+        `if [ -f node_modules/@anthropic-ai/claude-code/bin/claude.exe ]; then echo kept > "$HOME/observed"; else echo wiped > "$HOME/observed"; fi`,
+        'mkdir -p node_modules/@anthropic-ai/claude-code/bin node_modules/.bin',
+        `printf '#!/bin/sh\\nprintf "${PINNED_CLAUDE_CODE_VERSION}\\\\n"\\n' > node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
+        'chmod +x node_modules/@anthropic-ai/claude-code/bin/claude.exe',
+        'ln -sf ../@anthropic-ai/claude-code/bin/claude.exe node_modules/.bin/claude',
+      ].join('\n'));
+      const packageDir = path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin');
+      mkdirSync(packageDir, { recursive: true });
+      const target = path.join(packageDir, 'claude.exe');
+      writeFileSync(target, fixture);
+      chmodSync(target, 0o755);
+      const binDir = path.join(dir, 'node_modules', '.bin');
+      mkdirSync(binDir, { recursive: true });
+      symlinkSync('../@anthropic-ai/claude-code/bin/claude.exe', path.join(binDir, 'claude'));
+      writeFileSync(path.join(dir, '.installed-claude-code'), '');
+      const host: Pick<RemoteHost, 'exec'> = {
+        async exec(command, opts) {
+          const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+          const result = spawnSync(bash, ['-s', '--', ...args], {
+            cwd: root, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+            input: 'export HOME="$PWD"\n' + opts?.input,
+          });
+          if (result.error) throw result.error;
+          return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+        },
+      };
+      const result = await installRemoteAgent(host, 'claude-code');
+      expect(readFileSync(path.join(root, 'observed'), 'utf8').trim()).toBe(expected);
+      expect(result.ready).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

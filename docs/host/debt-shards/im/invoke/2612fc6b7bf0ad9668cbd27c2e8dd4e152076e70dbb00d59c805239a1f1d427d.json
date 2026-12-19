@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:feishu-registration-begin",
+  "row": "| `botImConnection:feishu-registration-begin` | invoke | contract | — | 0 | `im/shared/botImFeishuRegistrationIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -554,7 +554,7 @@ export function DiscordBotSettings() {
       toCompanion={toCompanion}
       receive={<ImReplyTargetField target={replyTarget} setting="discord" />}
       defaults={<ImBotDefaultsCard channel="discord" appName={name} settingId={imBotSettings.discord.id} />}
-      chats={<ImChatSettingsCard channel="discord" />}
+      chats={<ImChatSettingsCard channel="discord" companionId={replyTarget.companionBotId} />}
       more={(
         <>
           <SettingsRow title={t('settings.imBot.rows.discordChannels')} hint={t('settings.imBot.rows.discordChannelsHint')}

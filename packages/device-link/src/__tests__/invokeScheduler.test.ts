@@ -470,3 +470,50 @@ it('lets one session list borrow idle capacity behind stuck refreshes without by
   }
   expect(list).toHaveBeenCalledTimes(2);
 });
+
+it.each(['mobile', 'renderer'] as const)('keeps the latest page and send responsive for %s while prioritizing one detail in the ordinary queue', async source => {
+  const scheduler = new InvokeScheduler();
+  const gates = Array.from({ length: 12 }, deferred);
+  const active = gates.map(gate => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const started: string[] = [];
+  const gate = deferred();
+  const run = (request: string, channel: string, priority: 'foreground' | 'interactive' | 'background' = 'foreground', latestHistory = false) =>
+    scheduler.run('host', priority, 30_000, () => { started.push(request); return gate.promise; },
+      { channel, request, source, latestHistory });
+  const get = 'local-db:sessions:get';
+  const view = 'local-db:messages:view';
+  const waiting = [run('older', view), run('prefetch', get, 'background'), run('file', 'file-browser:remote-op'),
+    run('details', get), run('more details', get), run('latest', view, 'foreground', true), run('send', 'maker:send', 'interactive')];
+  try {
+    expect(started).toEqual(['latest', 'send']);
+    gates.slice(0, 3).forEach(entry => entry.resolve());
+    await flush();
+    expect(started).toEqual(['latest', 'send', 'details']);
+    gates[3]!.resolve();
+    await flush();
+    expect(started.at(-1)).toBe('older');
+  } finally {
+    gates.forEach(entry => entry.resolve());
+    gate.resolve();
+    await Promise.all([...active, ...waiting]);
+  }
+});
+
+it('gives older work the next free slot even when a promoted detail finishes immediately', async () => {
+  const scheduler = new InvokeScheduler();
+  const gates = Array.from({ length: 12 }, deferred);
+  const active = gates.map(gate => scheduler.run('host', 'foreground', 30_000, () => gate.promise));
+  const started: string[] = [];
+  const waiting = ['older', 'first', 'second'].map(request => scheduler.run('host', 'foreground', 30_000,
+    async () => { started.push(request); }, {
+      request, channel: request === 'older' ? 'local-db:messages:view' : 'local-db:sessions:get', source: 'renderer',
+    }));
+  try {
+    gates[0]!.resolve();
+    await Promise.all(waiting);
+    expect(started).toEqual(['first', 'older', 'second']);
+  } finally {
+    gates.forEach(gate => gate.resolve());
+    await Promise.all(active);
+  }
+});

@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
+import { findHostIpcEntry, createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
@@ -13,6 +14,7 @@ import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy.js';
 import { startHostEventBridge } from '../host-delegation.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../hostWindowRoleCore.js';
+import { contributionHandoffMessage } from '../plugin-contributions/contributionHandoffProofCore.js';
 import { isTrustedAppRendererWindowForLocation } from '../security/trustedAppRenderer.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 
@@ -25,6 +27,9 @@ const entries = [image, video, other].map((channel): HostIpcEntry => ({
   channel, contractVersion: 1, access: 'write', documentScope: 'connection', nativeOnly: true,
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'boolean' },
 }));
+const quota = 'maker:provider:qianfan-quota-connection';
+const quotaChannels = [quota, 'maker:provider:account-usage', 'maker:provider:bailian-quota-connection'];
+entries.push(...quotaChannels.map(channel => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
@@ -88,6 +93,11 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       calls.push(call);
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
+      if (decodeURIComponent(String(url)).endsWith(quota)) {
+        const target = call.args?.[1] as { receipt?: string };
+        return Response.json({ ok: true, result: target.receipt ? { kind: 'accepted' } :
+          { kind: 'native', ticket: 'one', binding: 'current', generation: 0, plan: 'qianfan' } });
+      }
       if (call.args && decodeURIComponent(String(url)).includes('ensure-wallpaper')) {
         const gate = Promise.withResolvers<void>();
         pending.push(gate);
@@ -103,7 +113,7 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
   function page(role: 'main' | 'secondary' | 'unknown' = 'main', url = role === 'secondary' ? app + '?secondaryWindow=1' : app) {
     let destroyed = false;
     const frame = { url, parent: null, detached: false, send: vi.fn(), isDestroyed: () => destroyed };
-    const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => destroyed });
+    const sender = Object.assign(new EventEmitter(), { id: windows.size + 1, mainFrame: frame, isDestroyed: () => destroyed });
     const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as BrowserWindow;
     markAppContentWindow(win);
     windows.set(win.webContents, win);
@@ -124,7 +134,10 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
         documentId: call.documentId, downloadId: call.downloadId, progress: { ...progress, kind: channel === image ? 'image' : 'video' } };
       return { packet, finish() { gate.resolve(); return result; } };
     }
-    return { sender, frame, event, invoke, download, destroy };
+    const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
+    const quotaCall = (channel: string) => handlers.get(channel)!(event, channel.endsWith('usage')
+      ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
+    return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
   }
   return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
 }
@@ -182,6 +195,26 @@ it.each(['', 'malformed', 'x'.repeat(43)])('never signs without a canonical stre
   const f = await fixture(true, challenge);
   await f.page().invoke();
   expect(f.calls[0]).not.toHaveProperty('windowBinding');
+});
+
+it('lets only the original document sign a contribution handoff bound to its Host stream and account generation', async () => {
+  const f = await fixture();
+  const page = f.page();
+  await page.invoke();
+  const opened = f.open.mock.results[0]!;
+  const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
+  const binding = handoff.binding();
+  expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
+  const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
+    journalDigest: 'none', sealedAt: 1 };
+  const proof = handoff.signContributionHandoff(unsigned);
+  expect(verify(null, Buffer.from(contributionHandoffMessage(unsigned)), nativeWindowPublicKey, Buffer.from(proof, 'base64url'))).toBe(true);
+  for (const forged of [{ documentId: 'other' }, { streamId: 'other' }, { instance: 'other' }, { ownerGeneration: 8 },
+    { windowRole: 'secondary' as const }, { connectionGeneration: binding.connectionGeneration + 1 }]) {
+    expect(() => handoff.signContributionHandoff({ ...unsigned, ...forged })).toThrow('Original Host window retired');
+  }
+  page.destroy();
+  expect(() => handoff.signContributionHandoff(unsigned)).toThrow();
 });
 
 it('keeps the legacy document body when the stream has not negotiated progress', async () => {
@@ -287,4 +320,62 @@ it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'clos
   expect(a.frame.send).not.toHaveBeenCalled();
   if (!['close', 'owner', 'invalidate'].includes(change)) expect(b.frame.send).toHaveBeenCalledOnce();
   await Promise.allSettled([left.finish(), right.finish()]);
+});
+
+it('injects the quota target from the attested original window, never the renderer', async () => {
+  const f = await fixture();
+  const a = f.page(), b = f.page('secondary');
+  const cleared = vi.fn(async () => true), changed = vi.fn();
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const input = { providerId: 'q', action: 'connect' };
+  installQuotaProxy({
+    open: () => ({
+      async connect() {
+        started.resolve();
+        await release.promise;
+        return { status: 'unavailable', error: 'no-credentials' };
+      },
+      async read() { throw new Error('Unexpected read'); },
+      clear: cleared,
+    }),
+    changed,
+  });
+  await expect(a.connect(input, { sender: b.sender.id })).rejects.toThrow();
+  const pending = Promise.resolve(a.connect(input));
+  await Promise.race([started.promise, pending]);
+  expect(f.calls[0]?.windowBinding?.windowRole).toBe('main');
+  expect(f.calls[1]?.args).toEqual([input, { sender: a.sender.id }]);
+  a.destroy();
+  release.resolve();
+  await expect(pending).rejects.toThrow();
+  expect(cleared).toHaveBeenCalledTimes(1);
+  expect(changed).not.toHaveBeenCalled();
+  await expect(b.connect(input)).resolves.toMatchObject({ error: 'no-credentials' });
+  expect(f.calls.at(-1)?.args).toEqual([input, { sender: b.sender.id, receipt: 'one' }]);
+  expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it.each(quotaChannels)('refuses absent, expired and revoked authority before dispatch for %s', async channel => {
+  const f = await fixture();
+  const entry = findHostIpcEntry(channel)!;
+  const open = vi.fn(() => { throw new Error('Unexpected native operation'); });
+  const changed = vi.fn();
+  installQuotaProxy({ open, changed });
+  const denied = { code: 'PERMISSION_DENIED' };
+  await expect(f.proxy.invoke(entry, [])).rejects.toMatchObject(denied);
+  await expect(f.page('unknown').quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toEqual([]);
+  const a = f.page();
+  await a.invoke();
+  const count = f.calls.length;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+  try {
+    await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  } finally { now.mockRestore(); }
+  expect(f.calls).toHaveLength(count);
+  f.owner.ownerGeneration++;
+  await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toHaveLength(count);
+  expect(open).not.toHaveBeenCalled();
+  expect(changed).not.toHaveBeenCalled();
 });

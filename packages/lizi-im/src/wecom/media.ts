@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { WECOM_MAX_MEDIA_BYTES } from "../outboundLimits.js";
 import type { IMHostFileStaging } from "../types.js";
 
-export const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = WECOM_MAX_MEDIA_BYTES;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const WINDOWS_RESERVED_FILENAME_STEMS = new Set([
   "CON",
