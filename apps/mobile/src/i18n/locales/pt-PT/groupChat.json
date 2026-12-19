@@ -589,7 +589,8 @@
     "chatModeSwitchedToTopic": "O modo tópico começa aqui",
     "chatModeSwitchedToStandard": "A conversa normal continua aqui",
     "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
-    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal"
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para a conversa normal",
+    "openOriginalSession": "Ver conversa original"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",

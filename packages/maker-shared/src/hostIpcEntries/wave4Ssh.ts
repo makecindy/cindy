@@ -14,6 +14,18 @@ const pubkeyPath = { ...text, maxLength: 4096, nonBlank: true } as const;
 const bool = { type: 'boolean' } as const;
 
 const [statPath, listDirectory, makeDirectory] = SSH_PROJECT_DIRECTORY_IPC;
+const requestId = { ...text, maxLength: 36, nonBlank: true } as const;
+const phase = (...values: string[]) => ({ ...text, enum: values });
+const keyAction = { ...write, timeoutMs: 45_000,
+  params: [{ type: 'object', properties: {} }, { type: 'oneOf', variants: [
+    { type: 'object', properties: { phase: phase('offer') } },
+    { type: 'object', properties: { phase: phase('begin', 'settle'), requestId } },
+  ] }],
+  result: { type: 'oneOf', variants: [
+    { type: 'object', properties: { requestId } },
+    { type: 'object', properties: { requestId, begun: { ...bool, literal: true } } },
+    { type: 'object', properties: { requestId, settled: { ...bool, literal: true } } },
+  ] } } as const;
 
 export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...native, access: 'read', channel: 'git-context:get-for-ssh-draft',
@@ -30,6 +42,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
         shortSha: { ...text, nullable: true },
       },
     } },
+  { ...keyAction, channel: 'maker:remote-ssh:add-key-to-agent' },
   { ...read, channel: 'maker:remote-ssh:build-install-cmd',
     params: [{ type: 'object', properties: { id, pubkeyPath } }],
     result: { type: 'object', properties: { command: text, platform: text } } },
@@ -39,6 +52,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'maker:remote-ssh:check-codex-auth',
     params: [{ type: 'object', properties: { id } }],
     result: { type: 'object', properties: { localExists: bool, remoteExists: bool, remoteMtime: nullable } } },
+  { ...keyAction, channel: 'maker:remote-ssh:generate-key' },
   { ...read, channel: 'maker:remote-ssh:list-local-keys', params: [],
     result: { type: 'object', properties: {
       keys: { type: 'array', items: { type: 'object', properties: {

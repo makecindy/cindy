@@ -24,6 +24,7 @@ import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-rep
 import { assertPublicSessionOptions } from '../create-session-request.ts';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
+import { recordRestoredSession } from './sessionRestoreClaimCore.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
 import { createHostSilentStop } from './silent-stop.ts';
@@ -429,6 +430,11 @@ export function createTurnExecutor(deps) {
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
         } : undefined;
+        if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
+          && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
+          deps.onPluginTerminal?.(sessionId, { instanceId: turn.session.instanceId, generation: turn.generation },
+            event, error, consumed ?? undefined);
+        }
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
           turn.terminalHandedOver === true, groupTerminal);
       }
@@ -1694,6 +1700,7 @@ export function createTurnExecutor(deps) {
         const settling = assertCurrent();
         await settling;
         session = await maker.createSession({ ...start }, undefined, observer);
+        recordRestoredSession(session);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);

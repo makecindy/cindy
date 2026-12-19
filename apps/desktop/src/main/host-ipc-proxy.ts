@@ -1300,7 +1300,7 @@ export function registerHostIpcProxies(input: {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
       }
       const current = currentDocument(event.sender);
-      input.proxy.captureWindow?.(event, current);
+      input.proxy.captureWindow?.(event, current, entry.channel === 'setup-migration:first-run-guide');
       if (entry === outboxCommand) {
         const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
         if (command?.action === 'claim') current.outboxOwner = command.owner;

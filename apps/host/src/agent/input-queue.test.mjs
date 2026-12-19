@@ -127,7 +127,7 @@ import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-ho
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker } from '@cindy/maker-core';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
@@ -3428,7 +3428,7 @@ test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO'
   await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
   await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   const generation = session.getTurnGeneration();
   session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
     ? { kind: 'done', generation } : { kind: 'none' };
@@ -3461,6 +3461,36 @@ test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO'
   assert.deepEqual(h.queue.projection(id).pendingQueue, []);
 });
 
+test('FB-1022 Host resumes a queued steer after the send lock releases', async t => {
+  const h = createHarness();
+  t.after(async () => { await h.queue.dispose(); });
+  const id = 'lost-host-terminal-send-lock';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+  session.running = false;
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
+  const release = await acquireSendToSessionLock(id);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+    }
+    assert.deepEqual(session.sent, ['first']);
+  } finally {
+    release();
+  }
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'head']);
+  session.emit({ type: 'done', source: 'claude-code', data: {}, sessionInstanceId: session.instanceId,
+    sessionTurnGeneration: session.getTurnGeneration() });
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(session.sent, ['first', 'head', 'tail']);
+});
+
 for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-generation', 'closing', 'replaced']) {
   test(`FB-1022 Host leaves queued work intact at the ${boundary} boundary`, async t => {
     let ended = 0;
@@ -3477,7 +3507,7 @@ for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-ge
       : { kind: 'done', generation: boundary === 'old-generation' ? generation - 1 : generation };
     session.running = false;
     const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-      hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+      hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
     assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
     if (boundary === 'resumed') session.running = true;
@@ -3515,7 +3545,7 @@ test('FB-1022 Host respects an execution pause and head edit lock after idle rec
   session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
   session.running = false;
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
   for (let i = 0; i < 8; i++) { await settle(); t.mock.timers.tick(250); }
@@ -4092,7 +4122,7 @@ test('FB-1022 a lost Host terminal seals the original change record while the qu
   session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
   session.running = false;
   const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
-    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false, getCoordinator: h.queue.orcaCoordinator });
   assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
   await waitFor(() => !h.queue.isTurnRunning(id));
   const entries = await f.entries(id);

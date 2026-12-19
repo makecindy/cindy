@@ -121,10 +121,16 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const planId = randomUUID();
   const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
+  const directId = randomUUID();
+  const peer = { id: randomUUID(), externalId: 'peer', kind: 'human', name: 'Peer' };
+  const direct = { id: directId, kind: 'direct', name: 'Peer', state: 'joined', revision: 1, archived: false };
+  const directMembers = [person, peer].map(actor => ({ ...actor, ownerActorId: actor.id, state: 'joined', role: 'member' }));
+  const directMessages = [{ ...topicRoot, id: randomUUID(), conversationId: directId, seq: '3' }];
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
   const hooks: {
     retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    read?(route: string): void | Promise<void>;
     preview?(allowedCodes: readonly string[]): unknown;
   } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
@@ -161,6 +167,17 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route.startsWith(base + '/messages/')) return messages.find(m => route === base + '/messages/' + m.id);
     if (route === base + '/executions') return [];
     if (route === base + '/plans?ids=' + planId) return [structuredClone(plan)];
+    if (route === base + '/plans') return [structuredClone(plan)];
+    if (route.startsWith(base + '/execution-failures?')) return [];
+    if (route === '/conversations/' + directId + '/snapshot') return structuredClone({ room: direct, members: directMembers,
+      messages: directMessages, cursor: '1' });
+    if (route.startsWith('/conversations/' + directId + '/messages?')) return structuredClone(directMessages).reverse();
+    if (route.startsWith('/changes?scope=conversation:' + directId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
+    if (route.startsWith('/changes?scope=conversation:' + groupId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
     if (route === base + '/plans/' + planId) {
       assert.equal(body.expectedRevision, plan.revision);
       assert.match(String(body.operationId), /^[0-9a-f-]{36}$/);
@@ -190,6 +207,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
       return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
     }
     const mutation = options.method !== 'GET' && route.startsWith('/conversations');
+    if (!mutation) await hooks.read?.(route);
     if (mutation) hooks.before?.();
     options.beforeDispatch?.();
     const body = options.body as Record<string, unknown>;
@@ -332,9 +350,17 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, person, issuer, ownerId, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, directId, rootId, planId, plan, bots, person, issuer, ownerId, members, hooks, writes, calls, warnings, profile, self, endpoint,
+    releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
+    release() { state.held = false; },
+    async push(frame: object) {
+      const received = once(ws, 'message');
+      const [client] = socketServer.clients;
+      client.send(JSON.stringify(frame));
+      await received;
+    },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
       changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self,
         ...(demote ? { role: 'guest', guestAccess: 'none', accessRevision: 2 } : { state: 'removed' }) } }] })); },

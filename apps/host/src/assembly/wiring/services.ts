@@ -12,6 +12,7 @@ import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cin
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
+import { createSqliteChatHistoryStore } from '../../../../desktop/src/main/maker-ipc/chatHistoryStore.js';
 import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupProjection,
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
@@ -192,7 +193,8 @@ type DeviceLink = ReturnType<typeof createHostDeviceLink>;
 type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
   captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
-};
+} & Partial<Pick<DeviceLink,
+  'canAuthorize' | 'getRemoteLinkCloseEpoch' | 'invokeRemoteAgent' | 'listAccountDevices' | 'invokeGuardedProviderCatalog'>>;
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
 type RuntimeBinding = { credentials: Credentials; current(): boolean; accountSnapshot?(): {
@@ -382,6 +384,9 @@ export function createLiveRuntimePorts(source: {
         } }),
       } });
       return () => { check(); return c.instance.answerPluginCall(caller, session, original, scoped); };
+    },
+    readPluginInteractionSources() {
+      return { device: source.device(), gateway: source.gateway() };
     },
     captureWorktreeProtection() {
       const c = capture(source.protection, () => {});
@@ -833,6 +838,14 @@ export function batchThreeSources(s: BatchSource, source: {
       },
     },
     groupEntry: source.groupEntry,
+    groupReads: {
+      endpoint,
+      chatHistoryStore(url, human, reader, current) {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner) missing();
+        return createSqliteChatHistoryStore(owner.client, url, human, reader, current);
+      },
+    },
     reads: { request, shares, log: message => s.hostLog.warn(message), untitledAttachment },
     async readIdentity(check, signal) {
       const api: ChatRequest = (route, method, body, actor) => request(route, signal, method, body, actor, check, true, undefined, check);
