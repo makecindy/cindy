@@ -8851,6 +8851,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para ser atualizado online. Reinstale uma vez na consola web para ativar as atualizações online. A reinstalação apaga o disco do sistema.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",

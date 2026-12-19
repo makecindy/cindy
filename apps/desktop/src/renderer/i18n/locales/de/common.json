@@ -8761,6 +8761,7 @@
           "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
           "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
           "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
+          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Installiere ihn einmal über die Web-Konsole neu, danach sind Online-Updates möglich. Die Neuinstallation setzt das Systemlaufwerk zurück.",
           "outcomeUpdated": "Auf {{version}} aktualisiert.",
           "outcomeAlreadyCurrent": "Bereits auf dem neuesten Stand.",
           "outcomeBusy": "Es lief eine Aufgabe, daher wurde nicht aktualisiert.",
