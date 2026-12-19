@@ -2328,7 +2328,7 @@ async function resolveSessionUsageResetAt(
   const agentKind = row?.agentKind && row.agentKind !== 'acp' ? dbToMakerAgentKind(row.agentKind) : null;
   if (!row || !agentKind) return null;
   const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
-  return resolveSessionUsageReset({ agentKind, providerId, modelId,
+  return resolveSessionUsageReset({ sessionId, agentKind, providerId, modelId,
     agentDeviceId: row.agentDeviceId ?? null, remoteHostId: row.remoteHostId ?? null,
     sdkSessionId: row.sdkSessionId ?? null }, signals, {
     now: () => Date.now(),
