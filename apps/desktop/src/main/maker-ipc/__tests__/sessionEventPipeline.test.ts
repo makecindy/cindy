@@ -1490,6 +1490,38 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  it('reads live subagents only from local Codex sessions without making the main turn busy', async () => {
+    const activity = await vi.importActual<typeof import('../../maker-host/claude-session-background-activity.js')>(
+      '../../maker-host/claude-session-background-activity.js',
+    );
+    const local = harness();
+    const probe = vi.fn(() => true);
+    local.handle.hasRunningSubagents = probe;
+    const unbind = activity.bindCodexSubagentActivity(local.session);
+    try {
+      expect(activity.listSessionBackgroundDisplayActivity()).toEqual(['task']);
+      expect(local.session.isTurnRunning()).toBe(false);
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      unbind();
+      await local.dispose();
+    }
+    expect(activity.listSessionBackgroundDisplayActivity()).toEqual([]);
+    for (const [engine, field] of [['codex', 'remoteHostId'], ['codex', 'agentDeviceId'], ['acp', null]] as const) {
+      const other = harness(undefined, engine);
+      if (field) Object.defineProperty(other.session, field, { value: 'remote' });
+      other.handle.hasRunningSubagents = probe;
+      try {
+        const dispose = activity.bindCodexSubagentActivity(other.session);
+        expect(activity.listSessionBackgroundDisplayActivity()).toEqual([]);
+        dispose();
+      } finally {
+        await other.dispose();
+      }
+    }
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
   it('lets ACP settle only the plan owned by the terminal event', async () => {
     const h = harness(undefined, 'acp');
     try {

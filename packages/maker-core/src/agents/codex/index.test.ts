@@ -39285,6 +39285,37 @@ describe('Codex idle reclamation probe', () => {
     await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(false);
   });
 
+  it('counts native subagents after a completed-only spawn and drops a reassigned child without probing terminals', async () => {
+    const terminals = vi.fn(() => ({ data: [{ itemId: 'dev-server' }], nextCursor: null }));
+    const { host, handle } = await setup(terminals);
+    try {
+      expect(handle.hasRunningSubagents?.()).toBe(false);
+      await handle.send({ type: 'user', content: 'Start a child' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      const spawn = {
+        type: 'collabAgentToolCall', id: 'spawn-a', tool: 'spawnAgent', status: 'completed',
+        senderThreadId: handle.id, receiverThreadIds: ['child'], prompt: 'Keep working', agentsStates: {},
+      } as const;
+      h.itemCompleted!({ threadId: handle.id, turnId: 'turn-1', item: { ...spawn, receiverThreadIds: ['child'] } });
+      expect(handle.hasRunningSubagents?.()).toBe(true);
+      h.itemStarted!({ threadId: handle.id, turnId: 'turn-1', item: {
+        ...spawn, id: 'spawn-b', status: 'inProgress', receiverThreadIds: ['child'],
+      } });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+      expect(handle.hasRunningSubagents?.()).toBe(true);
+      h.descendantNotification?.('child', 'turn/completed', {
+        threadId: 'child', turn: { id: 'turn-child', status: 'completed' },
+      });
+      await waitForExpectation(() => expect(handle.hasRunningSubagents?.()).toBe(false));
+      expect(terminals).not.toHaveBeenCalled();
+      await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('surfaces a failed terminal probe so Session keeps the runtime', async () => {
     const { handle } = await setup(() => { throw new Error('method not found'); });
     await expect(handle.hasLiveBackgroundWork!()).rejects.toThrow('method not found');

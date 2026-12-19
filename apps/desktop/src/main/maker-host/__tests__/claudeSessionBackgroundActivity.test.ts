@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@cindy/maker-core/events';
 import {
+  bindCodexSubagentActivity,
   clearClaudeSessionBackgroundActivity,
   clearPluginEngineBackgroundActivity,
   createClaudeSessionActivityResponseObserver,
   getClaudeSessionBackgroundActivity,
+  getSessionBackgroundDisplayActivity,
   hasWorkingBackgroundCommand,
   listActiveClaudeBackgroundActivitySessions,
   listClaudeBackgroundCommandWorkSessions,
+  listSessionBackgroundDisplayActivity,
   noteClaudeSessionBackgroundCommandWork,
   noteClaudeSessionTurnState,
   noteExecutorBackgroundCommandWork,
@@ -26,6 +29,7 @@ vi.mock('../../logger.js', () => ({
 
 const ACTIVITY_WINDOW_MS = 30_000;
 const TURN_END_GRACE_MS = 2_500;
+const PLUGIN_ENGINE_OPEN_WORK_CAP_MS = 31 * 60_000;
 
 describe('claude-session-background-activity', () => {
   let broadcasts: Array<{ sessionId: string; active: boolean }>;
@@ -586,6 +590,133 @@ describe('claude-session-background-activity', () => {
         data: { provider: 'acp', taskId: 'acp-subagent-b', status: 'completed' },
       });
       expect(getClaudeSessionBackgroundActivity(sidSub)).toBe(false);
+    });
+  });
+
+  describe('Codex 原生子代理仍在运行', () => {
+    function runtime(id: string, initial = false) {
+      let active = initial;
+      let listener: (event: AgentEvent) => void;
+      const unsubscribe = vi.fn();
+      const hasRunningSubagents = vi.fn(() => active);
+      const session = {
+        id, agentKind: 'codex' as const, agentDeviceId: null, remoteHostId: null,
+        hasRunningSubagents,
+        onEvent(fn: (event: AgentEvent) => void) {
+          listener = fn;
+          return unsubscribe;
+        },
+      };
+      const dispose = bindCodexSubagentActivity(session);
+      return {
+        dispose, unsubscribe, hasRunningSubagents,
+        emit(next: boolean, event: AgentEvent) {
+          active = next;
+          listener(event);
+        },
+      };
+    }
+
+    const task = (taskId: string, status: 'running' | 'completed' | 'failed' | 'stopped'): AgentEvent => ({
+      type: 'agent_task_update',
+      source: 'codex',
+      data: { provider: 'codex', taskId, status },
+      turnScope: 'background',
+    });
+
+    it('主轮结束后按实际子代理状态展示，最后一个结束才熄灭，不参与后台唤醒', () => {
+      const sid = 'codex-main';
+      const rt = runtime(sid);
+      noteClaudeSessionTurnState(sid, true);
+      rt.emit(true, task('agent-a', 'running'));
+      rt.emit(true, task('agent-b', 'running'));
+      noteClaudeSessionTurnState(sid, false);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      expect(broadcasts).toEqual([{ sessionId: sid, active: true }]);
+      rt.emit(true, task('agent-a', 'completed'));
+      vi.advanceTimersByTime(PLUGIN_ENGINE_OPEN_WORK_CAP_MS + ACTIVITY_WINDOW_MS);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+      expect(listActiveClaudeBackgroundActivitySessions()).toEqual([]);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      rt.emit(false, task('agent-b', 'failed'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      expect(broadcasts).toEqual([
+        { sessionId: sid, active: true },
+        { sessionId: sid, active: false },
+      ]);
+      rt.dispose();
+    });
+
+    it('派生工具先返回完成时使用仍在运行的子线程，忽略没有运行实例的迟到更新', () => {
+      const sid = 'codex-rebind';
+      const rt = runtime(sid);
+      rt.emit(false, task('unbound', 'running'));
+      rt.emit(false, { type: 'tool_use', source: 'codex', data: { toolUseId: 'terminal', toolName: 'Bash' } });
+      expect(broadcasts).toEqual([]);
+      rt.emit(true, task('spawn', 'completed'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      rt.emit(false, task('rebound', 'stopped'));
+      rt.emit(false, task('spawn', 'running'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      expect(broadcasts).toHaveLength(2);
+      rt.emit(true, task('resumed', 'running'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      rt.dispose();
+    });
+
+    it('只剩原生子代理时重新打开会话，单条快照与列表和推送保持一致', () => {
+      const sid = 'codex-reopen';
+      const rt = runtime(sid);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(false);
+      rt.emit(true, task('agent-a', 'running'));
+      noteClaudeSessionTurnState(sid, false);
+      rt.emit(true, task('agent-a', 'running'));
+      expect(broadcasts).toEqual([{ sessionId: sid, active: true }]);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(true);
+      expect(getSessionBackgroundDisplayActivity('other')).toBe(false);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+      rt.emit(false, task('agent-a', 'completed'));
+      expect(broadcasts.at(-1)).toEqual({ sessionId: sid, active: false });
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      expect(getSessionBackgroundDisplayActivity(sid)).toBe(false);
+      rt.dispose();
+    });
+
+    it('重新绑定时读取快照，旧实例解绑后不影响新实例', () => {
+      const sid = 'codex-recover';
+      const previous = runtime(sid, true);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      previous.dispose();
+      expect(previous.unsubscribe).toHaveBeenCalledOnce();
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      const current = runtime(sid, true);
+      previous.emit(false, task('stale', 'stopped'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      clearClaudeSessionBackgroundActivity(sid);
+      current.dispose();
+      current.emit(true, task('late', 'running'));
+      expect(listSessionBackgroundDisplayActivity()).toEqual([]);
+      expect(broadcasts.map(b => b.active)).toEqual([true, false, true, false]);
+    });
+
+    it('与 Claude 后台活动合并展示，任一方仍在就不熄灭', () => {
+      const sid = 'mixed';
+      runTurn(sid, 'sdk-mixed');
+      vi.advanceTimersByTime(TURN_END_GRACE_MS + 100);
+      recordClaudeApiActivity('sdk-mixed', sid);
+      const rt = runtime(sid, true);
+      expect(broadcasts).toEqual([{ sessionId: sid, active: true }]);
+      vi.advanceTimersByTime(ACTIVITY_WINDOW_MS + 1_000);
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+      expect(listSessionBackgroundDisplayActivity()).toEqual([sid]);
+      expect(broadcasts).toEqual([{ sessionId: sid, active: true }]);
+      rt.emit(false, task('agent-a', 'completed'));
+      expect(broadcasts).toEqual([
+        { sessionId: sid, active: true },
+        { sessionId: sid, active: false },
+      ]);
+      rt.dispose();
     });
   });
 

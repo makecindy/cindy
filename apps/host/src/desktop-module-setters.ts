@@ -108,6 +108,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-host/claude-auto-permission-fallback.ts#setClaudeAutoClassifierUnavailableListener': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/maker-host/claude-native-cli-status.ts#setClaudeCliLoginStatusListenerErrorHandler': { status: 'internal', reason: 'Called by maker-host/claude-native-cli.ts, which the Host provider config uses' },
   'apps/desktop/src/main/maker-host/claude-rate-limit-headers-observer.ts#setClaudeRateLimitHeadersListener': { status: 'internal', reason: 'No production caller (only its own module and tests)' },
+  'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#bindCodexSubagentActivity': { status: 'not-applicable', reason: 'Tracks live local Codex subagents for the desktop sidebar. The headless Host has no desktop session bindings.' },
   'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setClaudeBackgroundActivityBroadcaster': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setClaudeBackgroundCommandWorkBroadcaster': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-host/claude-session-background-activity.ts#setPluginEngineBackgroundWorkListener': { status: 'bound', where: 'apps/host/src/main.ts' },
