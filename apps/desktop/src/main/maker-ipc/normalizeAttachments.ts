@@ -1,4 +1,5 @@
 import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from './attachmentReplay.js';
+import { QUEUED_PEER_ATTACHMENT_GRANTS, type QueuedPeerAttachmentGrant } from './queuedPeerAttachmentAuthorization.js';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
 import path from 'node:path';
 import { constants, type Stats } from 'node:fs';
@@ -45,6 +46,8 @@ export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   isRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').isRemoteAttachmentRef;
   parseRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').parseRemoteAttachmentRef;
   captureIO?(sessionId: string): AttachmentNormalizerIO;
+  captureQueuedPeerIO?(assertCurrent: () => void): AttachmentNormalizerIO;
+  captureQueuedPeerAttachment?: typeof import('../device-link/peerAttachmentStore.js').captureQueuedPeerAttachment;
 }
 
 export function createAttachmentNormalizer(ports: AttachmentNormalizerPorts) {
@@ -545,6 +548,11 @@ function persistedContentNeedsMaterialize(json: string, deferRemoteOss = false):
 }
 
 type MaterializedRef = { url: string; absPath: string };
+type QueuedMaterializationOptions = {
+  deferRemoteOssMaterialization?: boolean;
+  deferPeerRefs?: ReadonlySet<string>;
+  queuedPeerGrants?: readonly QueuedPeerAttachmentGrant[];
+};
 
 async function materializePersistedContent(
   json: string,
@@ -599,13 +607,14 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean },
+  options?: QueuedMaterializationOptions,
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
+  assertQueuedAttachmentsCurrent?: () => void;
 }> {
   if (!item || typeof item !== 'object') return { item };
   const it = item as { files?: unknown; contextFiles?: unknown; persistedContent?: unknown };
@@ -650,10 +659,18 @@ async function materializeQueuedOssAttachmentsInternal(
       return ref !== null && (!deferRemoteOss || !isOssRefField(ref));
     }) ?? false;
   if (!filesNeedMaterialize && !(pcStr && persistedContentNeedsMaterialize(pcStr, deferRemoteOss))) return { item };
-  const { imageCacheStore, cindyMediaBlobStore, cindyMediaLedger, ingestMedia,
-    materializeRemoteAttachment, removeRemote } = ports.captureIO?.(sessionId) ?? legacyIO;
-
   const byRef = new Map<string, MaterializedRef>();
+  const queuedPeerGuards: Array<() => void> = [];
+  const assertQueuedPeersCurrent = () => {
+    for (const check of queuedPeerGuards) {
+      try { check(); }
+      catch (error) { rejectAttachmentTransfer(error); }
+    }
+  };
+  const { imageCacheStore, cindyMediaBlobStore, cindyMediaLedger, ingestMedia,
+    materializeRemoteAttachment, removeRemote } =
+    (options?.queuedPeerGrants?.length ? ports.captureQueuedPeerIO?.(assertQueuedPeersCurrent) : undefined)
+    ?? ports.captureIO?.(sessionId) ?? legacyIO;
   const ossKeys = new Set<string>();
   let cleanedUp = false;
   const cleanupOss = () => {
@@ -720,9 +737,12 @@ async function materializeQueuedOssAttachmentsInternal(
     refStr: string,
     mimeHint?: string,
   ): Promise<MaterializedRef | null> => {
-    if (deferRemoteOss && isOssRefField(refStr)) return null;
+    if ((deferRemoteOss && isOssRefField(refStr)) || options?.deferPeerRefs?.has(refStr)) return null;
     const cached = byRef.get(refStr);
-    if (cached) return cached;
+    if (cached) {
+      assertQueuedPeersCurrent();
+      return cached;
+    }
     if (isLocalImagePathField(refStr)) {
       const taskLocation = await getLocation();
       if (taskLocation === 'ssh') return null;
@@ -753,14 +773,25 @@ async function materializeQueuedOssAttachmentsInternal(
     }
     let tmp: string | null = null;
     try {
+      const queuedPeer = ref.peer && options?.queuedPeerGrants !== undefined
+        ? (() => {
+            const grant = options.queuedPeerGrants.find(candidate => candidate.ref === refStr);
+            if (!grant || !ports.captureQueuedPeerAttachment) throw new Error('FILE_PEER_DENIED');
+            const captured = ports.captureQueuedPeerAttachment(ref.peer!, grant);
+            queuedPeerGuards.push(captured.assertCurrent);
+            return captured;
+          })()
+        : undefined;
       tmp = await ensureTempPath(sessionId, ref.mimeType ?? mimeHint);
       try {
-        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref));
+        if (queuedPeer) await queuedPeer.copy(tmp);
+        else await materializeRemoteAttachment(ref, tmp, integrityForRef(ref));
       } catch (error) {
         if (!isLegacyUncheckedFile(refStr, ref, mimeHint) || isIntegrityMismatch(error)) throw error;
         log.warn('legacy attachment download failed, leaving ref', { error: String(error) });
         return null;
       }
+      assertQueuedPeersCurrent();
       const mime = ref.mimeType ?? mimeHint;
       let entry: MaterializedRef;
       if (
@@ -789,6 +820,7 @@ async function materializeQueuedOssAttachmentsInternal(
           refs.push(entry.absPath);
         }
       }
+      assertQueuedPeersCurrent();
       byRef.set(refStr, entry);
       if (ref.ossKey) ossKeys.add(ref.ossKey);
       return entry;
@@ -838,6 +870,7 @@ async function materializeQueuedOssAttachmentsInternal(
           inlinePaths.has(ref) && !byRef.has(ref) ? Promise.resolve(null) : materialize(ref, mime))
       : it.persistedContent;
 
+    assertQueuedPeersCurrent();
     const materializedItem = {
       ...(it as object),
       ...(files ? { files: nextFiles } : {}),
@@ -845,6 +878,7 @@ async function materializeQueuedOssAttachmentsInternal(
     };
     return {
       item: materializedItem,
+      ...(queuedPeerGuards.length ? { assertQueuedAttachmentsCurrent: assertQueuedPeersCurrent } : {}),
       ...(ossKeys.size > 0 || localParts.length > 0
         ? {
             cleanupAfterAcceptance: cleanupOss,
@@ -867,7 +901,7 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean },
+  options?: QueuedMaterializationOptions,
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -888,6 +922,7 @@ async function materializeDirectSendOssAttachments(
   cleanupAfterAcceptance?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
+  assertQueuedAttachmentsCurrent?: () => void;
 }> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) {
     return { message, sendOpts };
@@ -940,6 +975,8 @@ async function materializeDirectSendOssAttachments(
       ...(typeof persistedContent === 'string' ? { persistedContent } : {}),
     },
     acceptedAttachmentReplay(sendOpts),
+    { queuedPeerGrants: (sendOpts as { [QUEUED_PEER_ATTACHMENT_GRANTS]?: readonly QueuedPeerAttachmentGrant[] } | undefined)
+      ?.[QUEUED_PEER_ATTACHMENT_GRANTS] },
   );
   const projected = materialized.item as { files?: unknown; persistedContent?: unknown };
   const materializedFiles = Array.isArray(projected.files) ? projected.files : projectedFiles;
@@ -996,6 +1033,9 @@ async function materializeDirectSendOssAttachments(
   return {
     message: { ...msg, content: nextContent },
     sendOpts: nextSendOpts,
+    ...(materialized.assertQueuedAttachmentsCurrent
+      ? { assertQueuedAttachmentsCurrent: materialized.assertQueuedAttachmentsCurrent }
+      : {}),
     ...(materialized.cleanupAfterAcceptance
       ? { cleanupAfterAcceptance: materialized.cleanupAfterAcceptance }
       : {}),

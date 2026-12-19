@@ -109,6 +109,11 @@ import {
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
+  QUEUED_PEER_ATTACHMENT_GRANTS, clearProjectedPeerAttachmentGrants, combineQueuedPeerAttachmentGrants,
+  preserveQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs, readQueuedPeerAttachmentGrants,
+  setQueuedPeerAttachmentGrants, type QueuedPeerAttachmentGrant,
+} from './queuedPeerAttachmentAuthorization.js';
+import {
   ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   acpTransientRebuildMaxAttemptsForReason,
@@ -305,6 +310,7 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
 }
 
 export interface AgentInputSendOpts {
+  [QUEUED_PEER_ATTACHMENT_GRANTS]?: readonly QueuedPeerAttachmentGrant[];
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
@@ -2025,13 +2031,14 @@ export class AgentInputCoordinator {
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, queuedPeerAttachmentGrants, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
-        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = pendingEdit || ownedAttachmentReceipts || queuedPeerAttachmentGrants || acceptedReplay || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        if (queuedPeerAttachmentGrants?.length) setQueuedPeerAttachmentGrants(queued, queuedPeerAttachmentGrants);
         const restoredGuard = restoredTaskActionGuards.get(entry);
         if (restoredGuard) bindTaskActionInput(sessionId, queued, restoredGuard);
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
@@ -4755,6 +4762,7 @@ export class AgentInputCoordinator {
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
+    preserveQueuedPeerAttachmentGrants(current, replacement);
     const retry = this.localAcpStartupRetries.get(current);
     if (retry && current !== replacement) this.queueHeadWaits.delete(retry);
     const requiresPersistence = requiresOrcaReportPersistence(current);
@@ -4882,6 +4890,7 @@ export class AgentInputCoordinator {
       ...(replacement.mergedDeliveryClientIds ?? []), ...mergedDeliveryIds,
     ])].filter(id => id !== replacement.clientId);
     if (mergedDeliveryIds.length) replacement.durableDelivery = true;
+    setQueuedPeerAttachmentGrants(replacement, combineQueuedPeerAttachmentGrants(presentTargets));
     state.pendingQueue = [
       ...state.pendingQueue.slice(0, firstIndex),
       this.preserveRestoredQueueProvenance(survivor, replacement),
@@ -5921,12 +5930,18 @@ export class AgentInputCoordinator {
       requiresOrcaReportPersistence(item) && item.durableDelivery
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
-      const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
+      const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts, queuedPeerAttachmentGrants: _peerGrants,
         pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, localTaskActionAuth: _untrustedAuth, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
-      return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
+      const peerGrants = readQueuedPeerAttachmentGrants(item);
+      clearProjectedPeerAttachmentGrants(sanitized);
+      return {
+        ...sanitized,
+        ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}),
+        ...(peerGrants.length ? { queuedPeerAttachmentGrants: peerGrants } : {}),
+      };
     };
     return [...queued, ...steeringReports]
       .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
@@ -6137,6 +6152,8 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).dispatchRefusal;
     delete (projected as SnapshotQueueItem).unsentGeneration;
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
+    delete (projected as SnapshotQueueItem).queuedPeerAttachmentGrants;
+    clearProjectedPeerAttachmentGrants(projected);
     delete (projected as SnapshotQueueItem).acceptedReplay;
     delete (projected as SnapshotQueueItem).pendingEdit;
     delete (projected as SnapshotQueueItem).orcaBatchDispatch;
@@ -7149,6 +7166,9 @@ export class AgentInputCoordinator {
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
       const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(items.some(item => queuedPeerAttachmentRefs(item).size) ? {
+          [QUEUED_PEER_ATTACHMENT_GRANTS]: combineQueuedPeerAttachmentGrants(items),
+        } : {}),
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
             sessionId, retryRun, retryToken, head.clientId, head.autoResume === true, turn,
