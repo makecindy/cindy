@@ -23,6 +23,9 @@ import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
 
+export const INDENTED_SESSIONS_CLASS =
+  '[--grouped-task-indent:16px] [&_.sidebar-title-marquee>span]:font-normal';
+
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
   if (!activeSessionId) return false;
   if (entry.kind === 'session') return entry.session.id === activeSessionId;

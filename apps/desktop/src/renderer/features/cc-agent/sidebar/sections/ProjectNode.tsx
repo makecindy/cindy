@@ -31,7 +31,7 @@ import { buildProjectDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { useProjectLocated } from '@/state/pendingProjectFocus';
 import { SectionCollapse } from '../SectionCollapse';
-import { SessionEntryList } from '../SessionEntryList';
+import { INDENTED_SESSIONS_CLASS, SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
 import type { ProjectNode as ProjectNodeData } from '../../lib/projectGrouping';
 import type {
@@ -64,6 +64,7 @@ const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
 
 export interface ProjectNodeProps {
   project: ProjectNodeData;
+  indentSessions?: boolean;
   displaySessions?: ProjectNodeData['sessions'];
   inboxMode?: boolean;
   hideInboxActions?: boolean;
@@ -101,6 +102,7 @@ export interface ProjectNodeProps {
 
 export const ProjectNode = memo(function ProjectNode({
   project,
+  indentSessions = false,
   displaySessions,
   inboxMode = false,
   hideInboxActions = false,
@@ -143,6 +145,7 @@ export const ProjectNode = memo(function ProjectNode({
     >
       <ProjectHeader
         project={project}
+        indentSessions={indentSessions}
         statusFilter={statusFilter}
         isCollapsed={isCollapsed}
         collapsedAttentionTone={collapsedAttentionTone}
@@ -160,7 +163,12 @@ export const ProjectNode = memo(function ProjectNode({
       />
 
       <SectionCollapse collapsed={isCollapsed} data-no-drag>
-        <div className="flex flex-col gap-0.5 pt-0.5">
+        <div
+          className={cn(
+            'flex flex-col gap-0.5 pt-0.5',
+            indentSessions && INDENTED_SESSIONS_CLASS,
+          )}
+        >
           <SessionEntryList
             sessions={displaySessions ?? project.sessions}
             inboxMode={inboxMode}
@@ -195,6 +203,7 @@ export const ProjectNode = memo(function ProjectNode({
 type ProjectHeaderProps = Pick<
   ProjectNodeProps,
   | 'project'
+  | 'indentSessions'
   | 'statusFilter'
   | 'isCollapsed'
   | 'collapsedAttentionTone'
@@ -216,6 +225,7 @@ type ProjectRenamePhase = 'idle' | 'editing' | 'saving';
 const ProjectHeader = memo(function ProjectHeader({
   lamp,
   project,
+  indentSessions,
   statusFilter,
   isCollapsed,
   collapsedAttentionTone = null,
@@ -384,7 +394,12 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span className={cn(
+              'min-w-0 max-w-full shrink truncate',
+              indentSessions && 'font-semibold text-[var(--text-secondary-mid)]',
+            )}>
+              {project.displayName}
+            </span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon

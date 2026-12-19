@@ -34,19 +34,21 @@ const sidebarSettingsSnapshot = {
   hiddenProjectKeys: [],
   hiddenMainViewGhostIds: [],
 };
-const isList = ctx.case === 'list' || ctx.case === 'devices-list';
+const isChatGroup = ctx.case.startsWith('chat-indent');
+const isIndent = isChatGroup || ctx.case.startsWith('project-indent');
+const isList = ctx.case.includes('-indent-list') || ctx.case === 'list' || ctx.case === 'devices-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
 const isRemoteRows = ctx.case === 'remote-rows';
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
-  localStorage.setItem(GROUP_DIALOGUE_KEY, 'true');
+  localStorage.setItem(GROUP_DIALOGUE_KEY, String(isChatGroup || !isIndent));
   localStorage.setItem(GROUP_AUTOMATION_KEY, String(!isDevices));
   localStorage.setItem(GROUP_DEVICE_KEY, String(isDevices));
 
   const scopeKey = isDevices ? 'local' : DIALOGUE_GROUP_ALL_KEY;
   persistDialogueGroupCollapsedKeys(
-    new Set([
+    new Set(isChatGroup ? [] : [
       scopeKey,
       `${AUTOMATIONS_GROUP_KEY}:${scopeKey}`,
       `${CINDY_MAKE_GROUP_KEY}:${scopeKey}`,
@@ -55,6 +57,7 @@ function seedSidebarStorage() {
     ]),
   );
   persistDeviceGroupCollapsedKeys(new Set(isDevices ? ['local', 'remote-collapsed'] : []));
+  if (isIndent) persistTaskInfoFields(['time', 'harness']);
   if (isRemoteRows) persistTaskInfoFields(['time', 'project', 'remote']);
 }
 
@@ -160,14 +163,35 @@ const remoteSessions = isDevices || isRemoteRows
     ]
   : [];
 
-const allSessions = [
+const allSessions = isIndent ? [
+  makeSession('local-plan', '梳理发布清单', { preview: '核对本周的版本范围' }),
+  makeSession('local-long', '检查桌面端和移动端的发布说明与截图', { preview: '还需补充深色模式截图' }),
+  makeSession('remote-build', '构建测试版本', {
+    deviceLinkDeviceId: 'remote-open',
+    deviceLinkDeviceName: 'Workstation',
+    workingDir: '/Remote/Cindy',
+    preview: '已完成打包',
+  }),
+  makeSession('remote-test', '回归测试', {
+    deviceLinkDeviceId: 'remote-open',
+    deviceLinkDeviceName: 'Workstation',
+    workingDir: '/Remote/Cindy',
+    preview: '验证更新流程',
+  }),
+  { ...dialogueSessions[0]!, preview: '讨论侧栏排版' },
+  ...(isChatGroup ? [makeSession('chat-notes', '整理会议记录', {
+    workspaceKind: 'dialogue',
+    workingDir: '/dialogues/notes',
+    preview: '提取下周待办',
+  })] : []),
+] : [
   ...localProjectSessions,
   ...automationSessions,
   ...dialogueSessions,
   ...remoteSessions,
 ];
 
-const notifications = new Set(allSessions.map((s) => s.id));
+const notifications = new Set(isIndent ? ['remote-test'] : allSessions.map((s) => s.id));
 const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   [
     'auto-group-1',
@@ -187,7 +211,7 @@ const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   ],
 ]);
 
-const remoteDeviceIndex = isDevices || isRemoteRows
+const remoteDeviceIndex = isIndent || isDevices || isRemoteRows
   ? new Map([
       ['remote-collapsed', { name: 'Studio', online: true }],
       ['remote-open', { name: 'Workstation', online: true }],
@@ -197,7 +221,7 @@ const remoteDeviceIndex = isDevices || isRemoteRows
 function SidebarSpecimen() {
   const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot);
   const [collapsed, setCollapsed] = useState<Set<string>>(
-    () => new Set(['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo']),
+    () => new Set(isIndent ? [] : ['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo']),
   );
   const grouped = useMemo(() => groupSessions(allSessions), []);
   const projects = grouped.projects;
@@ -209,8 +233,9 @@ function SidebarSpecimen() {
       className="flex h-screen flex-col gap-2 overflow-y-auto bg-sidebar pt-2 pb-4 text-foreground"
       style={{ scrollbarGutter: 'stable' }}
     >
-      <SidebarTopNav section="scrollable" />
+      {!isIndent && <SidebarTopNav section="scrollable" />}
       <ProjectsSection
+        activeSessionId={isIndent ? 'local-plan' : undefined}
         unclassified={[]}
         projects={projects}
         dialogues={dialogues}
