@@ -162,4 +162,34 @@ describe('mobile structured diagnostics wiring', () => {
     }
     expect(env.consentListeners.size).toBe(0);
   });
+
+  it('queues a pending iOS launch crash when consent is granted during the same run', async () => {
+    const wiring = await import('./mobileStructuredDiagnostics');
+    const native = await import('./nativeCrashDiagnostics');
+    const { DIAGNOSTIC_QUEUE_STORAGE_KEY } = await import('@cindy/maker-shared/diagnostic-events');
+    const crash = { id: 'launch-js:1', timestampMs: Date.now(), kind: 'uncaught', name: 'TypeError' };
+    const readAsync = vi.fn(async () => JSON.stringify([crash]));
+    const updateCrashScene = vi.fn(async () => undefined);
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({ updateCrashScene }),
+      launchStorage: { readAsync, readSync: () => null, writeSync: vi.fn(), remove: vi.fn() },
+    });
+    env.consent = 'denied';
+    const stop = wiring.startMobileStructuredDiagnostics();
+    try {
+      await wiring.setAutoDiagnosticsEnabled(true);
+      wiring.setMobileDiagnosticsAuthScope('ios-account');
+      await vi.dynamicImportSettled();
+      expect(readAsync).not.toHaveBeenCalled();
+      env.consent = 'allowed';
+      env.consentListeners.forEach(listener => listener());
+      await vi.waitFor(() => expect(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toContain('JS_LAUNCH_UNCAUGHT_ERROR'));
+      expect(updateCrashScene).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      await wiring.setAutoDiagnosticsEnabled(false);
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+    expect(env.consentListeners.size).toBe(0);
+  });
 });

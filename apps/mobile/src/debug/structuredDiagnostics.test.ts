@@ -351,6 +351,24 @@ describe('queue lifecycle', () => {
 });
 
 describe('sls transport', () => {
+  it('omits the reporting route from restored Android exits and preserves routes on ordinary events', async () => {
+    const accountScope = 'acct-1';
+    const entries = ['NATIVE_LOW_MEMORY', 'JS_UNCAUGHT_ERROR'].map((code, index) => ({
+      id: `old-${index}`, clientSessionId: 'old', buildVersion: '1.1.0', accountScope,
+      event: { level: 'error', category: 'runtime-error', code, message: 'error', ts: 1_699_999_999_000, route: '/settings' },
+    }));
+    const env = setup({ platform: 'android', preference: true, queue: JSON.stringify({ v: 1, entries }) });
+    env.diagnostics.setAuthScope(accountScope);
+    await env.diagnostics.start();
+    await flushPromises();
+    await env.diagnostics.sendSnapshot();
+    const logs = env.bodies().flatMap(body => body.__logs__);
+    const exit = logs.find(log => log.code === 'NATIVE_LOW_MEMORY')!;
+    expect(exit.route).toBe('');
+    expect(JSON.parse(exit.msg)).not.toHaveProperty('route');
+    expect(logs.find(log => log.code === 'JS_UNCAUGHT_ERROR')?.route).toBe('/settings');
+  });
+
   it('sends the batch to the cindy-diag-event topic with a region-matched upload code', async () => {
     const env = setup({ channel: { isBeta: true } });
     await env.diagnostics.start();

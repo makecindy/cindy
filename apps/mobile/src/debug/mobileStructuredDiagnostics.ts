@@ -182,10 +182,10 @@ export function startMobileStructuredDiagnostics(): () => void {
       sceneSampler.observe(getEffectiveAppState(), currentRoute);
     });
   };
-  const unsubscribeConsent = Platform.OS === 'android' ? subscribeAnalyticsConsent(() => {
+  const unsubscribeConsent = subscribeAnalyticsConsent(() => {
     diagnostics.refreshCrashPermission();
     syncSampling(true);
-  }) : undefined;
+  });
   const unsubscribeStatus = diagnostics.subscribe(() => {
     syncSampling();
     logStatus();
@@ -221,7 +221,7 @@ export function startMobileStructuredDiagnostics(): () => void {
       sceneSampler = undefined;
       setStructuredDiagnosticSink(null);
     }
-    unsubscribeConsent?.();
+    unsubscribeConsent();
     unsubscribeStatus();
     appState.remove();
     unsubscribeBeta();
