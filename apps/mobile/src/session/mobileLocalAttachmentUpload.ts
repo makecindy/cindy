@@ -108,6 +108,7 @@ export interface MobileLocalAttachmentUploadController {
 }
 
 const MAX_CONCURRENT_PREPARES = 2;
+const MAX_CONCURRENT_DIRECT_PREPARES = 2;
 const MAX_CONCURRENT_SMALL_UPLOADS = 4;
 const MAX_CONCURRENT_LARGE_UPLOADS = 2;
 export const MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES = 10 * 1024 * 1024;
@@ -164,6 +165,10 @@ function isTaskActivelyExecuting(state: UploadTask['state']): boolean {
   return state === 'preparing' || state === 'uploading';
 }
 
+function isDirectPrepareCandidate(candidate: MobileLocalAttachmentUploadCandidate): boolean {
+  return candidate.kind !== 'image' || (candidate.skipPreprocess === true && !candidate.resolve);
+}
+
 function attachTokenRejectionGuard(token: string | Promise<string | null>): void {
   if (typeof token !== 'string') {
     void token.catch(() => undefined);
@@ -176,6 +181,7 @@ export function createMobileLocalAttachmentUploadController(
   const tasks = new Map<string, UploadTask>();
   let seq = 0;
   let preparingCount = 0;
+  let directPreparingCount = 0;
   let uploadingSmallCount = 0;
   let uploadingLargeCount = 0;
   let disposed = false;
@@ -200,13 +206,28 @@ export function createMobileLocalAttachmentUploadController(
 
   function pump(): void {
     if (disposed) return;
-    if (preparingCount < MAX_CONCURRENT_PREPARES) {
+    if (
+      preparingCount < MAX_CONCURRENT_PREPARES
+      || directPreparingCount < MAX_CONCURRENT_DIRECT_PREPARES
+    ) {
       for (const task of tasks.values()) {
         if (task.state !== 'queued' || task.discarded) continue;
+        const isDirect = isDirectPrepareCandidate(task.candidate);
+        if (isDirect) {
+          if (directPreparingCount >= MAX_CONCURRENT_DIRECT_PREPARES) continue;
+          directPreparingCount += 1;
+        } else {
+          if (preparingCount >= MAX_CONCURRENT_PREPARES) continue;
+          preparingCount += 1;
+        }
         task.state = 'preparing';
-        preparingCount += 1;
-        void runPrepare(task);
-        if (preparingCount >= MAX_CONCURRENT_PREPARES) break;
+        void runPrepare(task, isDirect);
+        if (
+          preparingCount >= MAX_CONCURRENT_PREPARES
+          && directPreparingCount >= MAX_CONCURRENT_DIRECT_PREPARES
+        ) {
+          break;
+        }
       }
     }
     if (
@@ -366,7 +387,7 @@ export function createMobileLocalAttachmentUploadController(
     return preparation;
   }
 
-  async function runPrepare(task: UploadTask): Promise<void> {
+  async function runPrepare(task: UploadTask, isDirect: boolean): Promise<void> {
     await Promise.resolve();
     let succeeded = false;
     let outcome: TaskOutcome = 'failed';
@@ -422,7 +443,8 @@ export function createMobileLocalAttachmentUploadController(
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      preparingCount -= 1;
+      if (isDirect) directPreparingCount -= 1;
+      else preparingCount -= 1;
       if (succeeded) {
         if (task.discarded || disposed) {
           if (task.handoff) await task.handoff.promise;

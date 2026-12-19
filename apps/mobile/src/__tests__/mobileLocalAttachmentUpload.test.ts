@@ -652,10 +652,10 @@ describe('createMobileLocalAttachmentUploadController', () => {
       { ...candidate('picked.pdf', 'file'), alreadySnapshotted: true },
     ], { token: 't' });
     await controller.waitForIdle();
-    expect(receivedOpts).toEqual([
+    expect([...receivedOpts].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+      { name: 'picked.pdf', alreadySnapshotted: true },
       { name: 'raw.jpg', alreadySnapshotted: undefined },
       { name: 'shrunk.jpg', alreadySnapshotted: true },
-      { name: 'picked.pdf', alreadySnapshotted: true },
     ]);
   });
 
@@ -1554,6 +1554,82 @@ describe('Android upload image work', () => {
     gate.inFlight().forEach(gate.release);
     work.releases.shift()!();
     await Promise.all([first.waitForIdle(), second.waitForIdle()]);
+  });
+
+  it('uploads direct files and skipPreprocess images from the same controller while two images occupy prepare slots', async () => {
+    const work = imageWork();
+    const gate = gatedUpload();
+    const { deps, uploaded } = makeDeps({ preprocess: work.preprocess, upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([
+      candidate('slow1.jpg'),
+      candidate('slow2.jpg'),
+      candidate('doc.pdf', 'file'),
+      { ...candidate('ready.jpg'), skipPreprocess: true },
+    ], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('slow1.jpg').uri]);
+    expect(work.releases).toHaveLength(1);
+    expect(gate.inFlight().sort()).toEqual(['doc.pdf', 'ready.jpg']);
+
+    gate.release('doc.pdf');
+    gate.release('ready.jpg');
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('slow1.jpg').uri, candidate('slow2.jpg').uri]);
+    expect(gate.inFlight()).toEqual(['slow1.jpg']);
+
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.inFlight()).toEqual(['slow1.jpg', 'slow2.jpg']);
+    gate.inFlight().forEach(gate.release);
+    expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+    expect(uploaded.map(item => item.candidate.name).sort()).toEqual(['doc.pdf', 'ready.jpg', 'slow1.jpg', 'slow2.jpg']);
+  });
+
+  it('caps concurrent direct file checks at two while image prepares stay serialized', async () => {
+    const work = imageWork();
+    const gate = gatedUpload();
+    const statStarted: string[] = [];
+    const statReleases = new Map<string, () => void>();
+    const statSize = vi.fn(async (uri: string) => {
+      statStarted.push(uri);
+      await new Promise<void>(resolve => statReleases.set(uri, resolve));
+      return 128;
+    });
+    const { deps } = makeDeps({ preprocess: work.preprocess, statSize, upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([
+      candidate('slow1.jpg'),
+      candidate('slow2.jpg'),
+      { ...candidate('f1.pdf', 'file'), size: 0 },
+      { ...candidate('f2.pdf', 'file'), size: 0 },
+      { ...candidate('f3.pdf', 'file'), size: 0 },
+    ], { token: 't' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(work.started).toEqual([candidate('slow1.jpg').uri]);
+    expect(statStarted).toEqual([candidate('f1.pdf', 'file').uri, candidate('f2.pdf', 'file').uri]);
+
+    statReleases.get(candidate('f1.pdf', 'file').uri)!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statStarted).toEqual([
+      candidate('f1.pdf', 'file').uri,
+      candidate('f2.pdf', 'file').uri,
+      candidate('f3.pdf', 'file').uri,
+    ]);
+    expect(gate.inFlight()).toEqual(['f1.pdf']);
+
+    statReleases.get(candidate('f2.pdf', 'file').uri)!();
+    statReleases.get(candidate('f3.pdf', 'file').uri)!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gate.inFlight()).toEqual(['f1.pdf', 'f2.pdf', 'f3.pdf']);
+    gate.inFlight().forEach(gate.release);
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    work.releases.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    gate.inFlight().forEach(gate.release);
+    expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
   });
 
   it('skips cancelled waiters across controllers and holds the slot until a cancelled render settles', async () => {
