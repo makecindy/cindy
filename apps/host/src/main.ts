@@ -37,7 +37,7 @@ import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
 import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
-import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, deleteUnsentSessionRow, isProvisionalSession, forgetProvisionalSession, removeEmptyDialogueDir, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
@@ -74,16 +74,13 @@ import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peer
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
 import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
-import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from '../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
-import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botGroupPlanDecider.js';
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
@@ -247,9 +244,9 @@ import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
+import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
 import { createWave4RuntimeOwners, createHostWindowKeyBinding, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
-import { startHostProductionOwner } from './assembly/production-owner-startup.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
@@ -2526,7 +2523,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     && originalDatabase.client === client && originalDatabase === getCurrentDbClientSnapshot();
   const wave4Current = () => originalRuntimeCurrent() && account.realm === accountRealm && ownerDatabaseEpoch === databaseEpoch
     && modelAccess === originalModelAccess;
-  productionOwner = startHostProductionOwner(completeWave4Startup, {
+  productionOwner = startHostProductionOwnerWithLocalGroupRooms(completeWave4Startup, {
     current: wave4Current,
     ...wave4Wiring.startupSources({
       current: wave4Current, layout, credentials, modelAccess: originalModelAccess, config: providerConfig,
@@ -2563,6 +2560,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     clearSessionIntent: id => runtimeSelection.clearIntent(id),
     pinned: hostTaskSummary.pinned, markManuallyRenamed: id => hostAutoTitle.markManuallyRenamed(id),
     acknowledgeSessionRead: (id, intent) => deviceLink?.acknowledgeSessionRead(id, intent),
+  }, {
+    translate: groupI18n.t,
+    log: groupLog,
+    deviceId: () => currentDeviceId,
+    bindExecution: () => bindGroupExecution,
   });
   completeLiveStartup({ credentials, accountSnapshot: () => {
     if (accountUser?.id !== ownerId || !account.authenticated || account.realm !== accountRealm ||
@@ -2944,6 +2946,7 @@ const inputQueue = createInputQueue({
   groupCardsActive: () => groupEntry?.executionReady() === true,
   onGroupTerminal: (terminal: Parameters<NonNullable<typeof groupEntry>['settleLaneTurn']>[0]) => {
     void groupEntry?.settleLaneTurn(terminal)?.catch(error => groupLog.warn('Host group terminal failed', chatErrorDiagnostic(error)));
+    void productionOwner?.settleLocalGroupTurn?.(terminal).catch(error => groupLog.warn('Host local group terminal failed', chatErrorDiagnostic(error)));
   },
   mayStartCompanionDispatch: (id: string) => companionAssembly?.mayDispatch(id) !== false,
   assertProviderExecutionSupported,
@@ -3889,7 +3892,31 @@ const wave4 = createWave4RuntimeOwners({
   git: { isTurnRunning: inputQueue.isTurnRunning,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
 });
-let productionOwner: ReturnType<typeof startHostProductionOwner>;
+let productionOwner: ReturnType<typeof startHostProductionOwnerWithLocalGroupRooms>;
+const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
+const bindGroupExecution = createHostGroupExecutionBinder({
+  input: {
+    dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
+    stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
+  },
+  maker: () => agentGraph?.maker ?? null,
+  worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+  requestUtilityText: (prompt, opts) => {
+    const graph = agentGraph;
+    if (!graph) throw new Error('HOST_NOT_READY');
+    return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'group-planning' });
+  },
+  companionCanClaim: hostCompanionCanClaim,
+  readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
+  authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
+  sessionCreated: sessionDraftPorts.emitSessionCreated,
+  sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
+  readLocalActivity: hostSessionControl.readLocalActivity,
+  activeOwnerScopeKey,
+  readAgents: () => agentGraph?.agents ?? [],
+  readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+});
 function stopWave4Ingress() {
   productionOwner = undefined;
   void wave4.retire().catch(error => hostLog.warn('Owner runtime retirement failed', { error }));
@@ -6217,11 +6244,6 @@ function startDeviceLink(): void {
     groupEntry?.refreshExecution();
     void hostBotGroupOutbox.recoverReceipts();
   };
-  const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
-    const graph = agentGraph;
-    if (!graph) throw new Error('HOST_NOT_READY');
-    return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'group-planning' });
-  });
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     assertNewWork: maintenance.assertAccepting,
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
@@ -6247,7 +6269,6 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
-  const hostCompanionCanClaim = (botId: string) => companionAssembly?.runtime()?.canRun(botId) === true;
   const isHostBotProfileVisible = async (botId: string) => {
     if (!(await companionEntry.verifyLocalHome(botId))) return false;
     const snapshot = getCurrentDbClientSnapshot();
@@ -6328,40 +6349,7 @@ function startDeviceLink(): void {
           ? currentDeviceId : null,
         companionCanClaim: hostCompanionCanClaim,
         log: error => groupLog.warn('Host group executor unavailable', error),
-        bind: scope => bindHostGroupExecutionRuntime(scope, {
-          input: {
-            dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
-            stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
-          }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
-          companionCanClaim: hostCompanionCanClaim,
-          readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
-          authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
-          sessionCreated: sessionDraftPorts.emitSessionCreated,
-          sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
-          pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
-          readLocalActivity: hostSessionControl.readLocalActivity,
-          async openDefaults(fallback) {
-            const selected = fallback ? undefined : getSelectedNewMakerRoute(activeOwnerScopeKey());
-            if (selected && !selected.agentDeviceId) {
-              const agentKind = selected.harness === 'claude' ? 'claude-code' : selected.harness;
-              return {
-                agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: selected.model, providerId: selected.providerId,
-                effort: selected.effort ?? '', fastMode: selected.fastMode,
-                permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode),
-              };
-            }
-            if (!fallback && selected?.agentDeviceId) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-            const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-            for (const agentKind of agentGraph?.agents ?? []) {
-              for (const provider of connectedProvidersForAgent(providers, agentKind)) {
-                const model = provider.models[agentKind]?.find(candidate => isModelSelectableForNewRoute(candidate, { userProvider: provider.source === 'user' }));
-                if (model) return { agentKind: agentKind === 'claude-code' ? 'cc' : agentKind, model: model.id,
-                  providerId: provider.id, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode) };
-              }
-            }
-            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
-          },
-        }),
+        bind: bindGroupExecution,
       },
     })),
     companionControl: {
