@@ -806,6 +806,12 @@ describe('provider routes', () => {
       ],
     });
     const agyChildren = childrenOf(config, 'auto:antigravity');
+    const inherited = effectiveModelGroupsConfig(stored, {
+      views: [OTHER], pluginEngines: [agy], agents: AGENTS, available: () => true,
+      localAccounts: new Map([[agyProviderId, accounts.map(account => ({ ...account, declaredModelIds: new Set(['claude-opus-5']) }))]]),
+    });
+    const extra = childrenOf(inherited, 'auto:antigravity').find(route => route.candidates[0]?.model === 'gemini-4-neon');
+    expect(extra?.candidates.map(candidate => candidate.accountId)).toEqual(['a2']);
     const opus = agyChildren.find((r) => r.candidates[0]?.model === 'claude-opus-5')!;
     const gemini = agyChildren.find((r) => r.candidates[0]?.model === 'gemini-4-neon')!;
     expect(opus.candidates).toEqual([

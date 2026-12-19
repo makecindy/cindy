@@ -94,7 +94,10 @@ const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
 let disposers: Array<() => void> = [];
 let caseIndex = 0;
 
-function register(harnesses: PluginHarness[] = [dsh()]) {
+function register(
+  harnesses: PluginHarness[] = [dsh()],
+  accountProviders?: Parameters<typeof registerPluginEnginesIpc>[0]['accountProviders'],
+) {
   host.owner = `account-${caseIndex += 1}`;
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
@@ -105,6 +108,7 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
+    accountProviders: accountProviders ?? { list: () => [], sources: () => null, onChange: () => () => {} },
     notifyRemoteChanged: remoteChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
@@ -423,7 +427,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], onChange: () => () => {} },
+      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], sources: () => null, onChange: () => () => {} },
       readTaskUsage,
     }));
     await setPluginEngineRemoteUse(KEY, true);
@@ -469,6 +473,37 @@ describe('plugin engines with accounts', () => {
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
+  it('supplements a declared catalog alongside fresh inherited accounts only in the selected pool', async () => {
+    const key = 'fixture:agy';
+    const hydrogen = 'gemini-4-hydrogen';
+    const neon = 'gemini-4-neon';
+    const sources: Array<{ admissible: boolean; inheritsEngineModels?: true; supportedModelIds?: Set<string> }> = [
+      { admissible: true, inheritsEngineModels: true },
+      { admissible: true, supportedModelIds: new Set([hydrogen, neon]) },
+      { admissible: false, supportedModelIds: new Set(['blocked']) },
+    ];
+    const { list, set } = register([dsh({
+      key, ghostId: 'fixture', harnessId: 'agy',
+      models: [{ id: hydrogen, name: 'Hydrogen' }],
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })], {
+      list: () => [{ suffix: 'ab12cd34' }],
+      sources: id => id === 'acp-plugin:' + key ? sources : sources.slice(0, 1),
+      onChange: () => () => {},
+    });
+    const models = () => list().map(view => view.models.map(model => model.id));
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[0] = { admissible: true };
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[0] = { admissible: true, supportedModelIds: new Set([hydrogen]) };
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[1]!.admissible = false;
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[1]!.admissible = true;
+    await set({ key, models: { ids: [neon], disabled: true } });
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+  });
+
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
     host.owner = `antigravity-branding-${caseIndex += 1}`;
     const AGY_KEY = 'legacy:cli';
@@ -494,6 +529,7 @@ describe('plugin engines with accounts', () => {
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: {
         list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
+        sources: () => null,
         onChange: () => () => {},
       },
     }));

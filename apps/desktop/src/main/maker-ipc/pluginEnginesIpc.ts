@@ -1,5 +1,7 @@
+import { supportsAccountModels } from '../plugin-engine-accounts/accountModels.js';
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { GHOST_HARNESS_MODELS_MAX } from '@cindy/plugin-protocol';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
 import {
@@ -128,6 +130,11 @@ export interface PluginEngineSettingsAccess {
 let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
+  sources(providerId: string): readonly {
+    admissible?: boolean;
+    supportedModelIds?: ReadonlySet<string>;
+    inheritsEngineModels?: true;
+  }[] | null;
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
   onChange(listener: () => void): () => void;
 }
@@ -145,6 +152,23 @@ function defaultProviderNameOf(harness: PluginHarness): string {
   });
 }
 
+function providerModels(harness: PluginHarness, key: string): PluginEngineView['models'] {
+  const models = engineModels(harness);
+  if (!supportsAccountModels(harness)) return models;
+  const accounts = accountProvidersAccess?.sources(pluginEngineProviderId(key))?.filter(account => account.admissible);
+  if (!accounts?.length || accounts.some(account => !account.supportedModelIds && !account.inheritsEngineModels)) return models;
+  const listed = new Set(models.map(model => model.id));
+  for (const account of accounts) {
+    for (const id of account.supportedModelIds ?? []) {
+      if (models.length >= GHOST_HARNESS_MODELS_MAX) return models;
+      if (id === PLUGIN_ENGINE_DEFAULT_MODEL || listed.has(id)) continue;
+      listed.add(id);
+      models.push({ id, displayName: id });
+    }
+  }
+  return models;
+}
+
 function toView(harness: PluginHarness, key = harness.key, declared = defaultProviderNameOf(harness)): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
   const providerId = pluginEngineProviderId(key);
@@ -155,7 +179,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     iconDataUrl: harness.iconDataUrl,
   };
   const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
-  const listed = engineModels(harness).map(model => {
+  const listed = providerModels(harness, key).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
@@ -345,7 +369,7 @@ export interface RegisterPluginEnginesIpcOpts {
   isDeviceLinkInvoke?(): boolean;
   remoteUse?: PluginEngineRemoteUseAccess;
   settings?: PluginEngineSettingsAccess;
-  accountProviders?: PluginEngineAccountProvidersAccess;
+  accountProviders: PluginEngineAccountProvidersAccess;
   readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
@@ -370,7 +394,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   const remote = () => opts.isDeviceLinkInvoke?.() === true;
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
-  accountProvidersAccess = opts.accountProviders ?? null;
+  accountProvidersAccess = opts.accountProviders;
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
@@ -446,7 +470,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
-      const listed = new Set(engineModels(harness).map((model) => model.id));
+      const listed = new Set(providerModels(harness, key).map((model) => model.id));
       if (patch.models.ids.some((id) => !listed.has(id))) throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
     }
     if (harness && patch.modelEffort?.effort) {
@@ -501,7 +525,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   const offDetails = onReportedPluginEngineModelDetailsChanged(() => publishToWindows(listPluginEngineViews()));
   const offRemoteUse = remoteUseAccess?.onChange(publish);
   const offSettings = settingsAccess?.onChange(publish);
-  const offAccountProviders = accountProvidersAccess?.onChange(publish);
+  const offAccountProviders = opts.accountProviders.onChange(publish);
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -512,7 +536,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     offDetails();
     offRemoteUse?.();
     offSettings?.();
-    offAccountProviders?.();
+    offAccountProviders();
     remoteUseAccess = null;
     settingsAccess = null;
     accountProvidersAccess = null;

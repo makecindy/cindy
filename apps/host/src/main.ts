@@ -23,6 +23,7 @@ import { createHostCodexRuntime, createHostSubscriptionFastPolicies } from './ag
 import type { EngineKind } from '@cindy/maker-core';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
+import { rebuildForAccountChange } from '../../desktop/src/main/maker-ipc/contextOverflowRollover.js';
 import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
@@ -2818,8 +2819,7 @@ const hostModelGroups = createHostModelGroups({
   rebuildForAccountChange: async (id, assertCurrent) => {
     const recovery = inputQueue.contextRecoveryRollover();
     if (!recovery || inputQueue.isTurnRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
-    await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent, undefined,
-      { accountSelection: true, replay: inputQueue.accountSelectionReplay(id) });
+    await rebuildForAccountChange(recovery, id, assertCurrent, inputQueue.accountSelectionReplay(id));
   },
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
