@@ -4,10 +4,13 @@ import { createLspWriteOwner } from '../../agent/wave4/lspWriteOwner.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4CredentialsServices = Pick<SharedWiringServices,
-  'captureWave4' | 'profileDir' | 'admission' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'hostLog'>;
+  'captureWave4' | 'profileDir' | 'admission' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'hostLog'> & {
+  llamaCppOwner: import('../family-ports.js').HostFamilySources['llamaCppOwner'];
+};
 
 export function wireWave4Credentials(ports: Wave4CredentialsServices) {
   return {
+    llamaCppOwner: () => ports.llamaCppOwner(),
     captureCredentialsRequest: (req: HostIpcHandlerContext) => ports.captureWave4(req),
     setLspMode(req: HostIpcHandlerContext, enabled: unknown) {
       const scope = ports.captureWave4(req)?.scope;

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '@/lib/ccAgent.types';
 import { aroundMessagesFor, listMessagesFor } from '@/lib/makerTransport';
+import { createHistoryPreviewCache } from '../sessionHistoryPreview';
 import { searchSessionHistory } from '../sessionHistorySearch';
 
 vi.mock('@/lib/makerTransport', () => ({ listMessagesFor: vi.fn(), aroundMessagesFor: vi.fn() }));
@@ -126,4 +127,161 @@ it('matches rendered assistant prose and preserves literal inline code', async (
   expect(hits.map((hit) => [hit.messageClientId, hit.preview])).toEqual([
     ['client-7', 'foo_bar AT&T and AT&amp;T'],
   ]);
+});
+
+it('never exposes partial page results when cancelled between slices', async () => {
+  const controller = new AbortController();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const previewText = vi.fn((source: string) => {
+    clock.mockReturnValue(12);
+    return source;
+  });
+  try {
+    vi.mocked(listMessagesFor).mockResolvedValueOnce([
+      message(3, 'assistant', 'needle latest'),
+      message(2, 'assistant', 'needle older'),
+    ]);
+    const search = searchSessionHistory('s', 'needle', controller.signal, { previewText });
+    const postTask = vi.fn(async () => controller.abort());
+    vi.stubGlobal('scheduler', { postTask });
+    expect(await search.next()).toEqual({ done: true, value: undefined });
+    expect(postTask).toHaveBeenCalledTimes(1);
+    expect(previewText).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    clock.mockRestore();
+  }
+});
+
+it('preserves hit order across slices and rechecks edited Markdown on the next query', async () => {
+  const cached = createHistoryPreviewCache();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  let elapsed = 0;
+  const previewText = (source: string) => {
+    clock.mockReturnValue((elapsed += 10));
+    return cached(source);
+  };
+  const collect = async (query: string) => {
+    const hits = [];
+    for await (const page of searchSessionHistory('s', query, new AbortController().signal, {
+      previewText,
+    }))
+      hits.push(...page.map((hit) => [hit.messageId, hit.preview]));
+    return hits;
+  };
+  const latest = message(4, 'assistant', 'See **release** today');
+  vi.mocked(listMessagesFor)
+    .mockResolvedValueOnce([latest, message(3, 'assistant', 'old release')])
+    .mockResolvedValueOnce([latest, message(3, 'assistant', 'edited **release** today')]);
+  try {
+    expect(await collect('release')).toEqual([
+      ['4', 'See release today'],
+      ['3', 'old release'],
+    ]);
+    expect(await collect('release today')).toEqual([
+      ['4', 'See release today'],
+      ['3', 'edited release today'],
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('terminates a pending long preview if the search closes before the worker replies', async () => {
+  const controller = new AbortController();
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class {
+    terminate = terminate;
+    postMessage() {
+      controller.abort();
+    }
+  });
+  try {
+    vi.mocked(listMessagesFor).mockResolvedValueOnce([
+      message(4, 'assistant', 'report '.repeat(4_000) + 'needle'),
+    ]);
+    const search = searchSessionHistory('s', 'needle', controller.signal);
+    expect((await search.next()).done).toBe(true);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps tail matches if a worker cannot be started', async () => {
+  const start = vi.fn();
+  vi.stubGlobal('Worker', class {
+    constructor() {
+      start();
+      throw new Error('Worker unavailable');
+    }
+  });
+  try {
+    vi.mocked(listMessagesFor).mockResolvedValueOnce([
+      message(4, 'assistant', 'report '.repeat(4_000) + '**needle**'),
+      message(3, 'assistant', 'draft '.repeat(4_000) + '**needle**'),
+    ]);
+    const hits = [];
+    for await (const page of searchSessionHistory('s', 'needle', new AbortController().signal))
+      hits.push(...page.map((hit) => hit.messageId));
+    expect(hits).toEqual(['4', '3']);
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('reuses one worker per search and releases it on completion', async () => {
+  const start = vi.fn();
+  const terminate = vi.fn();
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: string }) => void;
+    terminate = terminate;
+    constructor() {
+      start();
+    }
+    postMessage(source: string) {
+      this.onmessage?.({ data: source.slice(-10) });
+    }
+  });
+  try {
+    vi.mocked(listMessagesFor).mockResolvedValueOnce([
+      message(4, 'assistant', 'report '.repeat(4_000) + 'needle'),
+      message(3, 'assistant', 'draft '.repeat(4_000) + 'needle'),
+    ]);
+    const hits = [];
+    for await (const page of searchSessionHistory('s', 'needle', new AbortController().signal))
+      hits.push(...page.map((hit) => hit.messageId));
+    expect(hits).toEqual(['4', '3']);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps original server page boundaries, newest-first order and hit counts across slices', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const postTask = vi.fn(async () => {});
+  vi.stubGlobal('scheduler', { postTask });
+  try {
+    let time = 0;
+    const previewText = (source: string) => {
+      clock.mockReturnValue((time += 5));
+      return source;
+    };
+    const ids = Array.from({ length: 100 }, (_, index) => 102 - index);
+    vi.mocked(listMessagesFor)
+      .mockResolvedValueOnce(ids.map(id => message(id, 'assistant', 'needle')))
+      .mockResolvedValueOnce([message(2, 'assistant', 'needle'), message(1, 'assistant', 'other')]);
+    const pages = [];
+    for await (const page of searchSessionHistory('s', 'needle', new AbortController().signal, { previewText })) {
+      pages.push(page.map(hit => hit.messageId));
+    }
+    expect(postTask).toHaveBeenCalled();
+    expect(pages).toEqual([ids.map(String), ['2']]);
+  } finally {
+    vi.unstubAllGlobals();
+    clock.mockRestore();
+  }
 });
