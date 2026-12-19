@@ -1458,17 +1458,20 @@ export function createCardActionHandler(
             const stale = picker
               ? picker.messageId !== event.messageId || picker.chatId !== event.chatId
               : isGroupCardWithLostLane(event);
+            const terminal = event.buttonId !== 'control:pick' && event.buttonId !== 'control:back';
             if (stale) {
+              // 认不出卡片的终态动作: 没有 picker 说明锁只是残留(#13839), 放掉,
+              // 别把用户关在会话外; 有 picker 时锁仍属于当前 picker, 不动。
+              if (terminal && !picker) exitControl(botId, event.senderId);
               await rejectStaleGroupCard(im, event, event.buttonId);
               return;
             }
             if (picker?.finishing) return;
-            const terminal = event.buttonId !== 'control:pick' && event.buttonId !== 'control:back';
             if (picker && terminal) picker.finishing = true;
             try {
               await pickerAction(im, event);
             } finally {
-              if (picker && terminal && getDirectPicker(botId, event.senderId) === picker) {
+              if (terminal && (!picker || getDirectPicker(botId, event.senderId) === picker)) {
                 exitControl(botId, event.senderId);
               }
             }

@@ -1024,9 +1024,11 @@ export function UserMessage({
     return shareSelectionStore.subscribe(exitWhenSharing);
   }, [editing, exitEditing, sessionId]);
 
+  // 普通消息编辑会回退历史，出现更新的用户消息时必须退出，避免一并回退。
+  // 被拦消息从未落库，编辑走普通重发，不受最后一条消息的限制。
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (editing && !isBlocked && (!isLastUserMessage || batchFollower)) setEditing(false);
+  }, [editing, isBlocked, isLastUserMessage, batchFollower]);
 
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource

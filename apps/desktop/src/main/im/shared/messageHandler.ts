@@ -15,6 +15,7 @@ import {
 
 import { exitControl, getDirectPicker, getControlScope, isInControl } from './controlState';
 import { isCommandAuthorized, isStopCommand } from './controlCommands';
+import { isExitControlCommand } from './botCommands';
 import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
 import { tokenizeBotCommand } from './botCommands';
@@ -149,7 +150,10 @@ export function createMessageHandler(
       pureTextCommandInput && looksLikeSlashCommand(event.text)
       ? tokenizeBotCommand(event.text).definition?.command
       : undefined;
-    const recovery = (command === 'ctr' || command === 'exctr') &&
+    // 放锁恢复融合(#13839): /ctr 重入仍限 directChat(上游语义); /exctr 豁免走注册表
+    // 判据 isExitControlCommand, 不限通道 —— 选择卡收口或出错后它是唯一自救入口。
+    const recovery = ((command === 'ctr' && directChat) ||
+        (pureTextCommandInput && isExitControlCommand(event.text))) &&
       !getDirectPicker(event.contextId, event.senderId)?.finishing;
     if (recovery) exitControl(event.contextId, event.senderId);
     if (blockedByControl && !notificationSessionId && !recovery) {
