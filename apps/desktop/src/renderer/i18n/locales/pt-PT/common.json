@@ -1489,11 +1489,24 @@
       "checkFailed": "Não foi possível verificar este computador. Verifique a ligação de rede.",
       "checkInterrupted": "Não foi possível confirmar o estado deste computador neste momento. Será verificado novamente da próxima vez que o visualizar.",
       "unresponsive": "Este computador não está a responder neste momento. Será verificado novamente de forma automática quando recuperar.",
-      "screenRecordingRequired": "No Mac remoto, abra Definições do Sistema → Privacidade e segurança e permita a gravação do ecrã para Cindy. Volte a abrir Cindy se lhe for pedido.",
+      "screenRecordingRequired": "No Mac remoto, permita a gravação do ecrã à aplicação indicada no guia da secretária remota. Volte a abrir a aplicação se lhe for pedido.",
       "noDisplay": "Nenhum ecrã disponível neste computador."
     },
     "viewer": {
       "displayPanel": "Imagem e som",
+      "fileDropHere": "Largue aqui para guardar nas Transferências locais",
+      "fileTransfer": "A transferir ficheiros…",
+      "fileCopied": "Copiado para este computador. Cole numa pasta.",
+      "filePasted": "Enviado para o computador remoto. Verifique o destino.",
+      "fileDownloaded": "Guardado nas Transferências locais",
+      "fileFailed": "Falha na transferência. Verifique a seleção e as permissões e tente novamente.",
+      "filePausedDirect": "Em pausa. Restabeleça a ligação direta e retome a transferência no prazo de 10 minutos.",
+      "filePaused": "Transferência em pausa. Retome dentro de 10 minutos",
+      "fileResume": "Retomar",
+      "fileDropSaved": "Guardado na pasta remota",
+      "fileTargetFailed": "Largue numa pasta ou área vazia no Finder, Explorador de Ficheiros ou ambiente de trabalho",
+      "fileSpace": "Espaço insuficiente no computador de destino",
+      "fileTooLarge": "Por retransmissão ou em versões antigas, o limite por lote é de 1 GiB e 2048 itens. Envie lotes menores ou atualize ambos os dispositivos e ligue-os diretamente.",
       "clipboardPanel": "Área de transferência",
       "securityPanel": "Segurança",
       "controlGroup": "Controlo remoto",
@@ -1587,7 +1600,7 @@
     "credentialSigningRequired": "A compilação de desenvolvimento para Mac não tem a configuração de assinatura. Reinicie Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A palavra-passe de início de sessão do Mac não foi aceite. Introduza-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Não foi enviada nenhuma palavra-passe para um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac, verifique a permissão de controlo da cópia do Cindy em execução e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac em segurança. Selecione a sua conta no ecrã de bloqueio e volte a ligar; se continuar a falhar, desbloqueie o Mac localmente.",
     "disconnecting": "A desligar…",
     "loadingDisplayModes": "A carregar resoluções…",
@@ -1621,8 +1634,16 @@
     },
     "lockOnExitHintPrivacy": "Mostra o ecrã de privacidade ao sair, para a IA continuar a trabalhar; tocar no computador bloqueia-o.",
     "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
-    "standbyDragHint": "Se {{app}} não aparecer, arraste a aplicação da janela de ajuda ou do Finder para a lista de permissões nas Definições do Sistema e ative-a.",
+    "standbyIntro": "A secretária remota é uma aplicação independente e não partilha permissões com a Cindy. Conceda-lhe acesso neste Mac.",
+    "standbyScreenPurpose": "Permite ver o ecrã deste Mac à distância.",
+    "standbyControlPurpose": "Permita o uso remoto do teclado e do rato em Acessibilidade.",
+    "standbyFullControl": "É necessário controlar todo o Mac. Se permitir apenas algumas aplicações, o macOS bloqueia a entrada remota.",
+    "standbyDragHint": "Autorize {{app}} nas Definições do Sistema. Se não aparecer, arraste a aplicação contornada da janela flutuante para a lista e autorize-a.",
+    "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
+    "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
+    "listedAs": "Nas Definições do Sistema, procure",
+    "revealInFinder": "Mostrar no Finder",
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
@@ -8851,6 +8872,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para ser atualizado online. Reinstale uma vez na consola web para ativar as atualizações online. A reinstalação apaga o disco do sistema.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",
@@ -25739,6 +25761,7 @@
       "doneOrca": "Também foram importados {{count}} Workers de colaboração",
       "conflictTitle": "Esta tarefa já existe",
       "conflictBody": "Já existe uma tarefa com o mesmo identificador neste dispositivo (foi importada anteriormente ou teve origem aqui). Importar novamente substituirá a tarefa existente pelo conteúdo deste ficheiro de partilha.",
+      "conflictBodyReplaceUnavailable": "Já existe uma tarefa com o mesmo identificador neste dispositivo. Substituí-la ainda não está disponível neste dispositivo, pelo que a tarefa existente permanece inalterada.",
       "conflictOverwrite": "Substituir e importar",
       "conflictCancel": "Cancelar",
       "failed": "Falha na importação"
@@ -27996,6 +28019,37 @@
       },
       "start": "Começar",
       "next": "A seguir"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Traga o Cindy do seu outro computador",

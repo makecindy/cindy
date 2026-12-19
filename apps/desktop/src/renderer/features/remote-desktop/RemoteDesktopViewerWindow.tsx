@@ -123,6 +123,10 @@ export function RemoteDesktopViewerWindow() {
     const id = toast.info(t(`remoteDesktop.${clipboardNotice}`), { duration: 4000 });
     return () => toast.dismiss(id);
   }, [clipboardNotice, clipboardNoticeVersion, t]);
+  const fileNotice = state?.fileNotice;
+  useEffect(() => {
+    if (fileNotice) toast.info(t(`remoteDesktop.viewer.${fileNotice.key}`), { duration: 4000 });
+  }, [fileNotice, t]);
   const clipboardAttempt = useRef(0);
   const handoffView = !!state?.target?.handoff;
   const showClipboardPanel =
@@ -1088,6 +1092,32 @@ export function RemoteDesktopViewerWindow() {
           spellCheck={false}
           aria-label={t('remoteDesktop.viewer.inputHint')}
         />
+        <div id="file-target" className="remote-file-target" hidden>
+          {t('remoteDesktop.viewer.fileDropHere')}
+        </div>
+        {state?.caps?.desktopFileStream && state.controlling && state.safety.filePaused !== undefined && (
+          <div className="remote-viewer-feedback" role="status">
+            <span>{t(state.safety.filePausedDirect ? 'remoteDesktop.viewer.filePausedDirect' : 'remoteDesktop.viewer.filePaused')} · {Math.floor(state.safety.filePaused * 100)}%</span>
+            <Button variant="secondary" onClick={() => controller.current?.resumeFileTransfer()}>
+              {t('remoteDesktop.viewer.fileResume')}
+            </Button>
+            <Button variant="secondary" onClick={() => controller.current?.cancelFileTransfer()}>
+              {t('commonUi.confirmDialog.cancel')}
+            </Button>
+          </div>
+        )}
+        {state?.caps?.desktopFiles && state.controlling && state.safety.fileProgress !== undefined && (
+          <div className="remote-viewer-feedback" role="status">
+            <span>{t('remoteDesktop.viewer.fileTransfer')}</span>
+            <progress aria-label={t('remoteDesktop.viewer.fileTransfer')} max={1} value={state.safety.fileProgress} />
+            <span>{Math.floor(state.safety.fileProgress * 100)}%</span>
+            {state.safety.fileProgress < 1 && (
+              <Button variant="secondary" onClick={() => controller.current?.cancelFileTransfer()}>
+                {t('commonUi.confirmDialog.cancel')}
+              </Button>
+            )}
+          </div>
+        )}
         <div id="mouse-buttons" hidden>
           <Button variant="secondary" id="mouse-left" />
           <Button variant="secondary" id="mouse-right" />

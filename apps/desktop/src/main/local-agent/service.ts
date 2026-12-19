@@ -320,7 +320,8 @@ async function settingsOperation<T>(action: () => Promise<T>): Promise<T> {
 }
 
 export const { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } = createLocalAgentSettingsCore({
-  current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
+  current: () => currentOwner === activeOwnerScopeKey() ? current : undefined,
+  startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
   boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
 });
 

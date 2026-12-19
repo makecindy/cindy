@@ -15,4 +15,6 @@
 
 官方 Telegram 的正常回复、续跑、仅绑定一个 Telegram 目标的后台回传及主动发文件可复用同一连接。上传进度表示服务端已接收的字节，未收到分块确认时仅重试当前块。最终发送结果未知时先核对聊天再重发。上传不创建公开下载链接。详见[协议约定](../dev-rules/protocol-compatibility/im-outbound-messaging.md)。
 
-个人 Telegram 机器人通过 `cindy_im.send_file` 发送 MP4 时默认使用视频消息，设置 `as_document: true` 可按文件发送。Telegram 明确拒绝 MP4 格式时回退为文件，网络超时或限流不触发回退。
+通过 `cindy_im.send_file` 发送本地媒体时，按源文件识别类型。自定义显示名或截短长文件名时保留媒体扩展名。设置 `as_document: true` 可按文件发送。
+
+个人 Telegram 机器人默认把 MP4 发为视频。能确定播放尺寸时会考虑旋转方向，只有一条启用的视频轨且变换可识别时才填写宽高。GIF 按原顺序单独发送动画，MP3 和 M4A 发为音频，检测到 Opus 的 Ogg 发为语音，其他不支持的音频保留为文件。能读取时长时随音视频一并发送。Telegram 明确拒绝媒体格式时可回退为文件，网络超时或限流不触发回退。
