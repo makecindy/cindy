@@ -12,7 +12,7 @@ import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { readCompanionRowsWithVersions, storedValueHash, type CompanionCloudKeyVersion, type CompanionStore } from './store.js';
-import { errorCode, isOversizedMemoryRestoreError, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
+import { errorCode, isOversizedMemoryRestoreError, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog, structuredErrorCode } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
@@ -73,9 +73,12 @@ export interface CompanionMaterializeHost {
     options?: { allowMissingModel?: boolean },
   ) => Promise<string | { sessionId: string; missingModel?: boolean }>;
   localMessageTimes: (sessionId: string, fromMs: number) => Promise<Array<{ role: string; createdAt: number; clientId: string; removed?: boolean }>>;
+  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
+  latestContextRebuildAt?: (sessionId: string) => Promise<number | null>;
   insertHistory: (sessionId: string, row: {
     clientId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
     attachments?: CompanionHistoryAttachment[];
+    expectedClearBoundaryMs?: number | null;
   }, fence: CompanionWriteFence) => Promise<void>;
   rebuildContext: (sessionId: string, fence: CompanionWriteFence) => Promise<'rebuilt' | 'busy'>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
@@ -458,7 +461,7 @@ export type CloudHistoryImportMode = 'hot-window' | 'incremental' | 'full';
 
 export interface CloudHistoryImportInput {
   api: CompanionApi;
-  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory'>;
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory' | 'sessionClearedAt'>;
   sessionId: string;
   botActorId: string;
   roomId: string;
@@ -477,6 +480,43 @@ export interface CloudHistoryImportInput {
 export interface CloudHistoryImportOutcome {
   inserted: number;
   hasMoreOlder: boolean;
+  maxInsertedCreatedAt: number | null;
+}
+
+function historyRoomId(clientId: string): string | null {
+  return clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+    ? clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) || null
+    : directRoomSourceId(clientId);
+}
+
+export function removedCloudHistoryIds(
+  localRows: Awaited<ReturnType<CompanionMaterializeHost['localMessageTimes']>>,
+  messages: ReadonlyArray<{ id: string; createdAt: number; role: 'user' | 'assistant' }>,
+  incompleteTimes: ReadonlySet<number>,
+): Set<string> {
+  const removedIds = new Set<string>();
+  const legacyRows = localRows.filter(row => {
+    if (!row.removed) return false;
+    const id = historyRoomId(row.clientId);
+    if (id) removedIds.add(id);
+    return !id && !incompleteTimes.has(row.createdAt);
+  });
+  if (legacyRows.length === 0) return removedIds;
+
+  const byTime = new Map<number, typeof messages[number][]>();
+  for (const message of messages) {
+    const atTime = byTime.get(message.createdAt);
+    if (atTime) atTime.push(message);
+    else byTime.set(message.createdAt, [message]);
+  }
+
+  for (const row of legacyRows) {
+    const matches = byTime.get(row.createdAt)?.filter(message =>
+      row.role === 'message_tombstone' || row.role === message.role,
+    );
+    if (matches?.length === 1) removedIds.add(matches[0]!.id);
+  }
+  return removedIds;
 }
 
 export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
@@ -516,15 +556,23 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
     }, { required: true });
   }
-  if (!messages.length) return { inserted: 0, hasMoreOlder };
-  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
-  const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
-    ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
-  const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
-    : row.removed ? [`user:${row.createdAt}`, `assistant:${row.createdAt}`] : [`${row.role}:${row.createdAt}`]));
+  if (!messages.length) return { inserted: 0, hasMoreOlder, maxInsertedCreatedAt: null };
+  const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
+  const [local, initialClearBoundary] = await Promise.all([
+    input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt),
+    readClearBoundary(),
+  ]);
+  fence.assertCurrent();
+  let clearedAt = initialClearBoundary;
+  const isCleared = (createdAt: number) => clearedAt !== null && createdAt <= clearedAt;
+  const known = new Set(local.flatMap(row => historyRoomId(row.clientId) ?? []));
+  const present = new Set(local.flatMap(row => row.removed || historyRoomId(row.clientId) ? [] : [`${row.role}:${row.createdAt}`]));
+  const removed = removedCloudHistoryIds(local, messages, new Set(hasMoreOlder ? [messages[0]!.createdAt] : []));
   let inserted = 0;
+  let maxInsertedCreatedAt: number | null = null;
   for (const message of messages) {
-    if (known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
+    if (isCleared(message.createdAt) || removed.has(message.id)
+      || known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
     fence.assertCurrent();
     const attachments: CompanionHistoryAttachment[] = [];
     const missing: string[] = [];
@@ -539,13 +587,39 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       }
       fence.assertCurrent();
     }
+    if (message.attachments?.length && input.host.sessionClearedAt) {
+      clearedAt = await readClearBoundary();
+      fence.assertCurrent();
+      if (isCleared(message.createdAt)) continue;
+    }
     const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
-    await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
-      role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}) }, fence);
+    let skipCleared = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
+          role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
+          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: clearedAt } : {}) }, fence);
+        break;
+      } catch (error) {
+        if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
+        const previousClearedAt = clearedAt;
+        clearedAt = await readClearBoundary();
+        fence.assertCurrent();
+        if (isCleared(message.createdAt)) {
+          skipCleared = true;
+          break;
+        }
+        if (attempt >= 2 || clearedAt === previousClearedAt) throw error;
+      }
+    }
+    if (skipCleared) continue;
     inserted += 1;
+    maxInsertedCreatedAt = maxInsertedCreatedAt === null
+      ? message.createdAt
+      : Math.max(maxInsertedCreatedAt, message.createdAt);
   }
   fence.assertCurrent();
-  return { inserted, hasMoreOlder };
+  return { inserted, hasMoreOlder, maxInsertedCreatedAt };
 }
 
 export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {

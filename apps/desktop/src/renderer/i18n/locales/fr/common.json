@@ -14751,7 +14751,8 @@
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
-        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+        "openOriginalSession": "Voir la conversation d'origine"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",

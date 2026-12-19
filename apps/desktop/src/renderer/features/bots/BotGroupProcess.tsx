@@ -13,9 +13,12 @@ import { useBotProfiles } from './botStore';
 import { companionRunsHere } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 
-export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
-  const cloud = useCompanionCloud();
-  const profiles = useBotProfiles();
+export function resolveOwnedBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
   const actor = cloud.actors.find(actor => actor.id === member?.botId || actor.externalId === member?.botId);
   if (!member || member.isOwned === false || (!actor && member.isOwned !== true)) return null;
   const runsHere = companionRunsHere(cloud, profiles.map(bot => bot.id), actor?.externalId ?? member.botId);
@@ -23,7 +26,29 @@ export function BotGroupProcess({ process, member }: { process: BotGroupProcessR
     ? process.deviceId === cloud.selfDeviceId ? undefined : process.deviceId
     : runsHere ? undefined : actor?.homeDeviceId ?? member.homeDeviceId ?? undefined;
   if (!process.deviceId && !runsHere && !deviceId) return null;
-  return <BotGroupProcessHistory key={`${deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={deviceId} />;
+  return { deviceId };
+}
+
+export function resolveOpenableBotGroupProcessOrigin(
+  process: BotGroupProcessRef,
+  member: BotGroupMemberView | undefined,
+  cloud: ReturnType<typeof useCompanionCloud>,
+  profiles: ReturnType<typeof useBotProfiles>,
+): { deviceId: string | undefined } | null {
+  const owned = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (owned) return owned;
+  if (process.deviceId && cloud.selfDeviceId && process.deviceId === cloud.selfDeviceId) {
+    return { deviceId: undefined };
+  }
+  return null;
+}
+
+export function BotGroupProcess({ process, member }: { process: BotGroupProcessRef; member?: BotGroupMemberView }) {
+  const cloud = useCompanionCloud();
+  const profiles = useBotProfiles();
+  const origin = resolveOwnedBotGroupProcessOrigin(process, member, cloud, profiles);
+  if (!origin) return null;
+  return <BotGroupProcessHistory key={`${origin.deviceId ?? 'local'}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={origin.deviceId} />;
 }
 function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId?: string }) {
   const { t } = useTranslation();

@@ -14558,7 +14558,8 @@
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
-        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました"
+        "chatModeSwitchedToStandardBy": "{{name}}が通常チャットに切り替えました",
+        "openOriginalSession": "元の会話を見る"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",

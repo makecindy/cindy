@@ -569,6 +569,24 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('maps a nested Bash backtick that closes after a quoted virtual path to the workspace root', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localRoot = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`bash -c 'basename \`echo "${SHADOW}"\`'`))
+        .toBe(`bash -c 'basename \`echo "${localRoot}"\`'`);
+      expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`"`))
+        .toBe(`echo "\`basename '${localRoot}'\`"`);
+      expect(workspace.mapCommand(`bash -c 'collect "${SHADOW}"\`tailpart\`'`))
+        .toBe(`bash -c 'collect "${localSibling}"\`tailpart\`'`);
+      expect(workspace.mapCommand(`echo "\`basename '${SHADOW}'\`tailpart"`))
+        .toBe(`echo "\`basename '${localSibling}'\`tailpart"`);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('maps a quoted virtual path followed by a variable suffix to the sibling the file tools resolve', async () => {
     const { parent, workspace, executor } = setup();
     const localSibling = agentStyle(path.join(parent, 'p'));

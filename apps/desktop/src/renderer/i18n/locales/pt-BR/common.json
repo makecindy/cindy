@@ -14751,7 +14751,8 @@
         "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
         "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
         "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens aparecem como tópicos",
-        "chatModeSwitchedToStandardBy": "{{name}} voltou para o chat padrão"
+        "chatModeSwitchedToStandardBy": "{{name}} voltou para o chat padrão",
+        "openOriginalSession": "Ver conversa original"
       },
       "notice": {
         "memberJoined": "{{name}} entrou no grupo",
