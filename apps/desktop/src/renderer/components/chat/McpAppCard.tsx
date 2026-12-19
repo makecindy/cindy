@@ -427,7 +427,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     let closeRetainedWindow = false;
     let navigationLost = false;
     let sandboxWindowPaused = false;
-    let closingPausedShell: McpAppSandboxShell | undefined;
+    let pausedResumeEpoch = 0;
+    let pausedResumeSucceeded = false;
+    let ordinaryClosing = false;
+    let closeHandshakeSent = false;
     let revealedFrame = false;
     let initialized = false;
     let resultDelivered = Boolean(source || sessionId === null);
@@ -487,7 +490,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       });
       pageReady.current?.(true);
     };
+    const invalidatePausedResume = () => {
+      pausedResumeEpoch++;
+      pausedResumeSucceeded = false;
+    };
     const pauseSandboxWindow = (paused: boolean) => {
+      invalidatePausedResume();
       if (!shell) return;
       sandboxWindowPaused = paused;
       shell.send({ type: mcpAppSandboxCommand.windowPaused, paused });
@@ -518,17 +526,24 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           });
         })
       : undefined;
+    const finishPausedResumeClose = () => {
+      if (!ordinaryClosing || !pausedResumeSucceeded || closeHandshakeSent || closeRetainedWindow ||
+          !sandboxWindowPaused || !shell || navigationLost || !isDataOwnerGenerationCurrent(draftOwner)) return;
+      closeHandshakeSent = true;
+      pausedResumeSucceeded = false;
+      shell.send({ type: mcpAppSandboxCommand.closeRetained });
+    };
     const invoke: AppInvoker = (id, input) => {
-      const resumingShell = input.op === 'resume' && sandboxWindowPaused ? shell : undefined;
+      if (input.op === 'suspend') invalidatePausedResume();
+      const epoch = input.op === 'resume' && sandboxWindowPaused && shell ? pausedResumeEpoch : undefined;
       const result = window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
         : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true }
         : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
-      if (!resumingShell) return result;
+      if (epoch === undefined) return result;
       return result.then(value => {
-        if (closingPausedShell === resumingShell && shell === resumingShell &&
-            !navigationLost && isDataOwnerGenerationCurrent(draftOwner)) {
-          closingPausedShell = undefined;
-          resumingShell.send({ type: mcpAppSandboxCommand.closeRetained });
+        if (epoch === pausedResumeEpoch && sandboxWindowPaused && shell) {
+          pausedResumeSucceeded = true;
+          finishPausedResumeClose();
         }
         return value;
       });
@@ -864,7 +879,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           shell?.send({ type: mcpAppSandboxCommand.closeRetained });
         }
       }
-      if (ordinaryCleanup && sandboxWindowPaused && !closeRetainedWindow) closingPausedShell = shell;
+      if (ordinaryCleanup && !closeRetainedWindow) {
+        ordinaryClosing = true;
+        finishPausedResumeClose();
+      }
       controller.prepareNativeClose();
       unsubscribeContext?.();
       pendingContext = undefined;
@@ -877,6 +895,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         .catch(() => {})
         .finally(() => {
           stopComposerAttachment?.();
+          invalidatePausedResume();
           shell?.dispose();
           shell = undefined;
         });
@@ -915,6 +934,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           updateContextRef.current?.();
         }
       }).catch(() => {
+        if (controllerRef.current !== controller) return;
         forgetRetainedLocalView(retentionKey); setRetained(false); setVisible(false);
       });
     }
