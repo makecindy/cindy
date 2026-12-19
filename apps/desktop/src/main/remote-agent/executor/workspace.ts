@@ -1333,7 +1333,7 @@ export class ExecutorWorkspace {
         const afterExpansion = parameterExpansionEnd(text, index + 1);
         if (pathListSeparatorAt(text, afterExpansion, start, stateAtStart)) return 'separator';
         if (alias && dialect === 'bash' && text[afterExpansion] === '$'
-          && variableSuffixReachesPathBoundary(text, afterExpansion, index, context !== 'none')) {
+          && variableSuffixReachesPathBoundary(text, afterExpansion, index, true)) {
           return 'separator';
         }
         return quotedWordContinues(text, afterExpansion, inBacktick) ? null : 'separator';
