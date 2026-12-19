@@ -381,7 +381,7 @@ async function setupRouteFixture(t: TestContext) {
   };
 }
 
-test('contract registry mounts generate-draft and create:v2 with native connection scope and keeps avatar, lifecycle action, and bot-group:get in A', () => {
+test('contract registry mounts generate-draft and create:v2 with native connection scope and keeps group detail in the read-only rooms contract', () => {
   assert.deepEqual(
     HOST_IPC_FAMILIES['bot-creation-draft'].map((entry) => entry.channel),
     ['local-db:bots:create:v2', 'local-db:bots:generate-draft'],
@@ -397,7 +397,12 @@ test('contract registry mounts generate-draft and create:v2 with native connecti
   assert.equal(ordinaryCreate.documentScope, undefined);
   assert.equal(findHostIpcEntry('local-db:bots:generate-avatar'), undefined);
   assert.equal(findHostIpcEntry('maker:bot-lifecycle:action'), undefined);
-  assert.equal(findHostIpcEntry('maker:bot-group:get'), undefined);
+  const groupDetail = findHostIpcEntry('maker:bot-group:get');
+  assert.ok(groupDetail);
+  assert.ok(HOST_IPC_FAMILIES['wave4-group-rooms'].some(entry => entry.channel === groupDetail.channel));
+  assert.equal(groupDetail.access, 'read');
+  assert.equal(groupDetail.nativeOnly, true);
+  assert.equal(groupDetail.documentScope, 'connection');
 });
 
 test('draft creation enforces real native window SSE document lifetime across positive, bypass, cross-window, reload, same-ID regen, mid-flight revocation, ordinary create, and post-commit hold/recovery', async (t) => {
