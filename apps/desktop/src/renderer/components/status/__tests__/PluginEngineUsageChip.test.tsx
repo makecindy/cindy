@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../../shared/pluginEngines';
 import { usdMoney } from '../../../../shared/regionalMoney';
@@ -14,6 +15,7 @@ import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
 
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -80,6 +82,75 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
 }
 
 describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
+  it('refreshes the visible local Antigravity turn and keeps the last successful reading on failure', async () => {
+    const i18n = await makeI18n('en');
+    vi.useFakeTimers();
+    setDataOwnerGeneration('local-antigravity-refresh');
+    const observation = (remainingPercent: number) => ({
+      updatedAt: Date.now(),
+      windows: [{ label: 'Gemini Models · weekly', remainingPercent, windowMinutes: 10080 }],
+    });
+    const getPluginEngineUsage = vi.fn()
+      .mockResolvedValueOnce(observation(73))
+      .mockImplementationOnce(async () => observation(61))
+      .mockRejectedValueOnce(new Error('usage unavailable'))
+      .mockImplementation(async () => observation(49));
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+    const chip = (running: boolean) => (
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="antigravity:agy" deviceId={null}
+          sessionId="long-turn" modelId="gemini-4-neon" running={running} />
+      </I18nextProvider>
+    );
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const view = render(chip(true));
+    const trigger = () => screen.getByTestId('task-usage-trigger');
+
+    await advance(0);
+    expect(trigger().textContent).toContain('73%');
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS);
+    expect(trigger().textContent).toContain('61%');
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS);
+    expect(trigger().textContent).toContain('61%');
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(3);
+    expect(getPluginEngineUsage).toHaveBeenLastCalledWith('antigravity:agy', { sessionId: 'long-turn' });
+
+    view.rerender(chip(false));
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS);
+    const readsAfterStop = getPluginEngineUsage.mock.calls.length;
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS * 2);
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(readsAfterStop);
+  });
+
+  it('does not read quota when the native window is hidden during the freshness delay', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('minimized-antigravity-refresh');
+    const getPluginEngineUsage = vi.fn(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 250));
+      return {
+        updatedAt: Date.now(),
+        windows: [{ label: 'Gemini Models · weekly', remainingPercent: 73, windowMinutes: 10080 }],
+      };
+    });
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+
+    render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="antigravity:agy" deviceId={null}
+        sessionId="long-turn" modelId="gemini-4-neon" running />
+    </I18nextProvider>);
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS);
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    await act(async () => { document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, ''); });
+    expect(document.hidden).toBe(false);
+    await advance(PLUGIN_USAGE_READ_INTERVAL_MS * 2);
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    await act(async () => { document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR); });
+    await advance(250);
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+  });
+
   it('recovers the remote task quota after its first read fails while the conversation stays open', async () => {
     const i18n = await makeI18n();
     vi.useFakeTimers();

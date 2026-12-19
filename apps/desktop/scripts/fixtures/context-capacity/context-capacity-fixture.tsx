@@ -27,6 +27,13 @@ mountPage({
       getPluginEngineUsage: async () => {
         const updatedAt = Date.now();
         if (ctx.data.usage === 'balance') return { updatedAt, balances: [{ currency: 'CNY', amount: '0.00' }] };
+        if (ctx.data.usage === 'antigravity-active') return {
+          updatedAt: updatedAt - 8 * 60_000,
+          windows: [
+            { label: 'Gemini Models · weekly', remainingPercent: 82, resetsAt: updatedAt + 86_400_000 },
+            { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: updatedAt - 60_000 },
+          ],
+        };
         if (ctx.data.usage === 'quotas') return { updatedAt, windows: [
           { label: 'Gemini · 5h', remainingPercent: 82, resetsAt: updatedAt + 3_600_000 },
           { label: 'Claude/GPT · weekly', remainingPercent: 0, resetsAt: updatedAt + 6 * 86_400_000 },
@@ -178,9 +185,9 @@ mountPage({
   render: (ctx) => (
     <div className="flex h-screen items-end justify-end bg-content-area p-6">
       <div className="flex items-center gap-3" data-testid="context-footer">
-        {Boolean(ctx.data.usage) && <PluginEngineUsageChip engineKey="example:acp"
+        {Boolean(ctx.data.usage) && <PluginEngineUsageChip engineKey={ctx.data.usage === 'antigravity-active' ? 'antigravity:agy' : 'example:acp'}
           name={ctx.data.usage === 'balance' ? 'DeepSeek Harness' : 'Antigravity'}
-          deviceId={ctx.data.usage === 'remote' ? 'quota-host' : null} sessionId="fixture-session" running={false} />}
+          deviceId={ctx.data.usage === 'remote' ? 'quota-host' : null} sessionId="fixture-session" running={ctx.data.usage === 'antigravity-active'} />}
         <ContextCapacityRing
           reportedOnly={Boolean(ctx.data.usage)}
           sessionId="fixture-session"

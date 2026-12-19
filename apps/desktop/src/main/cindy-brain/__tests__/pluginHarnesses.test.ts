@@ -234,13 +234,12 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(3);
 
     now += 2 * 60_000;
-    registry.recordActivity(key);
-    expect(await registry.readUsage(key)).toEqual(afterActivity1);
+    expect(await registry.readUsage(key, undefined, { active: true })).toEqual(afterActivity1);
     expect(read).toHaveBeenCalledTimes(3);
     now += 60_000;
     const afterActivity2 = usage(60);
     read.mockResolvedValueOnce(afterActivity2);
-    expect(await registry.readUsage(key)).toEqual(afterActivity2);
+    expect(await registry.readUsage(key, undefined, { active: true })).toEqual(afterActivity2);
     expect(read).toHaveBeenCalledTimes(4);
 
     now += 10_000;

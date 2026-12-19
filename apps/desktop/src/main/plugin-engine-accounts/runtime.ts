@@ -709,6 +709,7 @@ async function readUsage(
   accountId: string,
   force: boolean | 'usage-only' = false,
   firstReading = force === 'usage-only',
+  active = false,
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
@@ -739,6 +740,7 @@ async function readUsage(
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        active,
         onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
@@ -776,7 +778,8 @@ async function readUsage(
       }
     }
     if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
-    if (blocksUsage(state.status.get(key))) {
+    const blocked = blocksUsage(state.status.get(key));
+    if (blocked) {
       usage = null;
       timedOut = false;
       failed = false;
@@ -784,12 +787,13 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
-    if (!failed) {
+    const observedUsage = !active || blocked || (probeResult !== undefined && usage === probeResult);
+    if (!failed && observedUsage) {
       void writePersistedUsageSnapshot(persistKey, usage, {
         isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
       });
     }
-    if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
+    if (!failed && observedUsage && usage && state.status.get(key)?.capacityPlan === planAtRequest
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
     }
@@ -1682,14 +1686,15 @@ export function readPluginEngineTaskAccount(engineKey: string, sessionId: string
 export async function readPluginEngineTaskUsage(
   key: string,
   sessionId: string,
-  options: { fallbackToOriginal?: boolean } = {},
+  options: { fallbackToOriginal?: boolean; active?: boolean } = {},
 ): Promise<GhostHarnessUsage | null> {
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(key));
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
   const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId);
   if (!binding) return options.fallbackToOriginal ? readPluginHarnessUsage(ref.engineKey) : null;
   const state = currentRuntime();
-  const usage = await readUsage(state, ref, binding.accountId);
+  const active = options.active === true && isAntigravityProviderId(pluginEngineProviderId(key));
+  const usage = await readUsage(state, ref, binding.accountId, false, false, active);
   assertOwner(state);
   return usage;
 }

@@ -126,6 +126,7 @@ export interface PluginHarnessRegistryDeps {
 
 export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
+  active?: boolean;
   onWorkerFailure?(): void;
   force?: boolean;
   onTimeout?(): void;
@@ -499,6 +500,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             now,
             lastRefreshAt: entry?.lastRefreshAt ?? 0,
             hasActivitySinceRefresh: (entry?.activitySeq ?? 0) > (entry?.refreshedActivitySeq ?? 0),
+            treatAsActive: options?.active,
             resetsAtMs: harnessUsageResetTimesMs(entry?.value),
             backoffUntil: entry?.backoffUntil,
             timing,

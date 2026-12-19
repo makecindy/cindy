@@ -12,6 +12,7 @@ export default {
   cases: {
     'remote-task-quota': { about: 'Remote task bound to the second account, original account paused', data: { usage: 'remote' } },
     'plugin-quotas': { about: 'ACP account quotas beside its reported context window', data: { usage: 'quotas' }, viewport: { width: 320, height: 420 } },
+    'antigravity-active': { about: 'Antigravity quota with a last successful reading and an expired window', data: { usage: 'antigravity-active' }, viewport: { width: 320, height: 420 } },
     'plugin-balance': { about: 'Zero available balance', data: { usage: 'balance' } },
     'plugin-missing': { about: 'Engine provides neither account nor context data', data: { usage: 'missing' } },
     default: { about: 'One ring opens usage, manual compaction and window choices' },
@@ -51,6 +52,18 @@ export default {
       const trigger = footer.getByRole('button');
       await trigger.waitFor();
       assert.match(await footer.innerText(), /12%/);
+      if (ui.data.usage === 'antigravity-active') {
+        assert.match(await trigger.innerText(), /82%/);
+        assert.doesNotMatch(await trigger.innerText(), /91%/);
+        await ui.capture('entry', { locator: footer });
+        await trigger.click();
+        const card = page.getByTestId('quota-hover-card');
+        await card.waitFor();
+        assert.match(await card.innerText(), /(?:更新|updated)/i);
+        assert.doesNotMatch(await card.innerText(), /91%/);
+        await ui.capture('details', { locator: card });
+        return;
+      }
       if (ui.data.usage === 'remote') {
         assert.match(await trigger.innerText(), /98%/);
         await ui.capture('entry', { locator: footer });

@@ -9338,6 +9338,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    isLocalTaskRunning: (sessionId) => maker.getSession(sessionId)?.isTurnRunning() === true || isSessionInTurn(sessionId),
     accountProviders: {
       list: listPluginEngineSeparateProviders,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
