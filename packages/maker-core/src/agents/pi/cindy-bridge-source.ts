@@ -29,6 +29,11 @@ import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 
+export function cindyPiHostedWorkspaceToolAllowed(toolName: unknown): boolean {
+  return toolName === 'read' || toolName === 'write' || toolName === 'edit' || toolName === 'grep'
+    || toolName === 'find' || toolName === 'ls' || toolName === 'bash';
+}
+
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
 const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
@@ -144,14 +149,20 @@ import * as piCodingAgent from '@earendil-works/pi-coding-agent';
 // 设备托管(CINDY_PI_HOSTED)：Pi 在本机运行，任务、项目文件与命令在同账号另一台电脑上。
 // 文件与命令工具改走本机隧道上的执行器；工具与提示里的路径都是那台电脑的真实工作目录。
 type CindyHostedConfig = { url: string; token: string; cwd: string; platform: string; shell: string; mirrorRoot: string; guest: boolean };
+const CINDY_HOSTED_REQUESTED = process.env.CINDY_PI_HOSTED !== undefined;
+const cindyPiHostedWorkspaceToolAllowed = ${cindyPiHostedWorkspaceToolAllowed.toString()};
 const CINDY_HOSTED: CindyHostedConfig | null = (() => {
   try {
     const raw = process.env.CINDY_PI_HOSTED;
     if (!raw) return null;
     const value = JSON.parse(raw);
-    if (!value || typeof value.url !== 'string' || typeof value.token !== 'string' || typeof value.cwd !== 'string') return null;
+    if (!value || typeof value.url !== 'string' || !value.url.trim()
+      || typeof value.token !== 'string' || !value.token.trim()
+      || typeof value.cwd !== 'string' || !value.cwd.trim()) return null;
+    const url = new URL(value.url.trim());
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     return {
-      url: value.url.replace(/\/+$/, ''),
+      url: value.url.trim().replace(/\/+$/, ''),
       token: value.token,
       cwd: value.cwd,
       platform: typeof value.platform === 'string' ? value.platform : '',
@@ -5108,27 +5119,29 @@ function registerCindyHostedTools(
   pi: any,
   localBash: any,
   applyBashTimeout: (params: unknown) => Record<string, unknown>,
+  registerBound?: (tool: any) => void,
 ): void {
   if (!CINDY_HOSTED) return;
   const cwd = CINDY_HOSTED.cwd;
+  const register = registerBound ?? ((tool: any) => pi.registerTool(tool));
   // 用工具定义(带提示片段)注册，系统提示里的工具清单与本机任务一致；旧版 Pi 没有定义工厂时退回工具工厂。
   const agentApi: any = piCodingAgent;
   // 只在托管时从命名空间取，本机任务加载的导入与原来完全一致。
   const readFactory = typeof agentApi.createReadToolDefinition === 'function' ? agentApi.createReadToolDefinition : agentApi.createReadTool;
   const writeFactory = typeof agentApi.createWriteToolDefinition === 'function' ? agentApi.createWriteToolDefinition : agentApi.createWriteTool;
   const editFactory = typeof agentApi.createEditToolDefinition === 'function' ? agentApi.createEditToolDefinition : agentApi.createEditTool;
-  pi.registerTool(readFactory(cwd, { operations: cindyHostedReadOps() }));
-  pi.registerTool(writeFactory(cwd, { operations: cindyHostedWriteOps() }));
-  pi.registerTool(editFactory(cwd, { operations: cindyHostedEditOps() }));
+  register(readFactory(cwd, { operations: cindyHostedReadOps() }));
+  register(writeFactory(cwd, { operations: cindyHostedWriteOps() }));
+  register(editFactory(cwd, { operations: cindyHostedEditOps() }));
   const grepTool = createGrepTool(cwd);
-  pi.registerTool({
+  register({
     ...grepTool,
     execute: async (_id: string, params: unknown, signal: AbortSignal) => cindyHostedGrep(params, signal),
   });
-  pi.registerTool(createFindTool(cwd, { operations: cindyHostedFindOps() } as any));
-  pi.registerTool(createLsTool(cwd, { operations: cindyHostedLsOps() } as any));
+  register(createFindTool(cwd, { operations: cindyHostedFindOps() } as any));
+  register(createLsTool(cwd, { operations: cindyHostedLsOps() } as any));
   const bashTool = createBashTool(cwd, { operations: cindyHostedBashOps() } as any);
-  pi.registerTool({
+  register({
     ...bashTool,
     parameters: localBash && localBash.parameters ? localBash.parameters : bashTool.parameters,
     description: localBash && typeof localBash.description === 'string' ? localBash.description : bashTool.description,
@@ -5143,6 +5156,9 @@ function registerCindyHostedTools(
       '',
       '# Workspace',
       'The current workspace is ' + hosted.cwd + ' (' + hosted.platform + ', shell: ' + hosted.shell + '). File and shell tools operate in this workspace. Relative paths resolve against it.',
+      ...(hosted.guest || process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1' ? [] : [
+        'Only the listed workspace file and shell tools are available. There is no fallback to a different workspace.',
+      ]),
     ].join('\n');
     return { systemPrompt: replaced + '\n' + note };
   });
@@ -5168,6 +5184,31 @@ function createSubagentControlEchoFinalizer() {
 
 export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
+  if (CINDY_HOSTED_REQUESTED && !CINDY_HOSTED) {
+    const clearTools = () => piApi.setActiveTools([]);
+    piApi.on('session_start', clearTools);
+    piApi.on('before_agent_start', clearTools);
+    piApi.on('tool_call', () => ({ block: true, reason: 'The delegated workspace is unavailable.' }));
+    return;
+  }
+  const hostedWorkspaceOnly = Boolean(CINDY_HOSTED && !CINDY_HOSTED.guest && !localHostToolsOnly);
+  const boundWorkspaceNames = new Set<string>();
+  const registerHostedWorkspaceTool = (tool: any) => {
+    if (!cindyPiHostedWorkspaceToolAllowed(tool.name)) return;
+    piApi.registerTool(tool);
+    boundWorkspaceNames.add(tool.name);
+  };
+  if (hostedWorkspaceOnly) {
+    const filterWorkspaceTools = () => {
+      const active: string[] = piApi.getActiveTools();
+      const allowed = active.filter(name => boundWorkspaceNames.has(name));
+      if (allowed.length !== active.length) piApi.setActiveTools(allowed);
+    };
+    piApi.on('session_start', filterWorkspaceTools);
+    piApi.on('before_agent_start', filterWorkspaceTools);
+    piApi.on('tool_call', (event: any) => boundWorkspaceNames.has(event.toolName)
+      ? undefined : { block: true, reason: 'This tool is not available in the delegated workspace.' });
+  }
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
   const guestToolGate = (CINDY_HOSTED && CINDY_HOSTED.guest) || process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1'
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
@@ -5269,7 +5310,7 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
-  const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
+  const imWorktreeToken = !guestToolGate && !hostedWorkspaceOnly && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
   const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
@@ -5631,46 +5672,49 @@ export default async function cindyBridge(piApi: any) {
   delete process.env[PI_PACKAGE_MANAGEMENT_ENV];
   // 主 Pi 不传 --tools：那个白名单也会筛掉动态 MCP 与 subagent。改由 bridge 注册
   // 专用只读工具；子代理仍用自己的 read,grep,find,ls 白名单收紧能力面。
-  const grepTool = createGrepTool(process.cwd());
-  pi.registerTool({
-    ...grepTool,
-    execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) => {
-      // Fail closed before Pi upstream ensureTool can fall back to cwd/PATH lookup.
-      managedRipgrepPath();
-      const permission = currentPermissionState();
-      const result = await grepTool.execute(id, params as any, signal, onUpdate as any);
-      return permission.reviewOnly
-        ? filterReviewGrepResult(result, params, permission.reviewReadPaths)
-        : result;
-    },
-  });
-
-  // 覆盖内置 find：保留 Pi 原生 schema、渲染、截断和权限工具名，只替换文件枚举后端。
-  const findTool = createFindTool(process.cwd(), {
-    operations: {
-      exists: async (candidate: string) => {
-        try {
-          await stat(candidate);
-          return true;
-        } catch {
-          return false;
-        }
+  if (!hostedWorkspaceOnly) {
+    const grepTool = createGrepTool(process.cwd());
+    pi.registerTool({
+      ...grepTool,
+      execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) => {
+        // Fail closed before Pi upstream ensureTool can fall back to cwd/PATH lookup.
+        managedRipgrepPath();
+        const permission = currentPermissionState();
+        const result = await grepTool.execute(id, params as any, signal, onUpdate as any);
+        return permission.reviewOnly
+          ? filterReviewGrepResult(result, params, permission.reviewReadPaths)
+          : result;
       },
-      glob: rgGlob,
-    },
-  });
-  pi.registerTool({
-    ...findTool,
-    execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) =>
-      findTool.execute(id, params as any, signal, onUpdate as any),
-  });
+    });
 
-  const lsTool = createLsTool(process.cwd());
-  pi.registerTool({
-    ...lsTool,
-    execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) =>
-      lsTool.execute(id, params as any, signal, onUpdate as any),
-  });
+    // 覆盖内置 find：保留 Pi 原生 schema、渲染、截断和权限工具名，只替换文件枚举后端。
+    const findTool = createFindTool(process.cwd(), {
+      operations: {
+        exists: async (candidate: string) => {
+          try {
+            await stat(candidate);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        glob: rgGlob,
+      },
+    });
+    pi.registerTool({
+      ...findTool,
+      execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) =>
+        findTool.execute(id, params as any, signal, onUpdate as any),
+    });
+
+    const lsTool = createLsTool(process.cwd());
+    pi.registerTool({
+      ...lsTool,
+      execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) =>
+        lsTool.execute(id, params as any, signal, onUpdate as any),
+    });
+
+  }
 
   // 覆盖内置 bash：保持 Pi 原生执行/截断/取消语义，在 spawn 边界剥离 Cindy
   // 私密变量，并给模型可调路径加一个 bounded timeout。不自己起 timer；超时/Stop 仍走 Pi 原生路径。
@@ -5750,7 +5794,7 @@ export default async function cindyBridge(piApi: any) {
       CINDY_PI_BASH_MAX_TIMEOUT_SECONDS +
       's maximum.';
   }
-  pi.registerTool({
+  if (!hostedWorkspaceOnly) pi.registerTool({
     ...bashTool,
     execute: async (id: string, params: unknown, signal: AbortSignal, onUpdate: unknown) => {
       const nextParams = applyCindyBashTimeoutParams(params);
@@ -5765,9 +5809,9 @@ export default async function cindyBridge(piApi: any) {
 
   // Pi v0.84.3 Windows powershell is the same spawn family as bash. Overlay only
   // on Windows and when the runtime exports the factory so 0.83.0 sessions keep loading.
-  // 受邀者会话不注册：它在本机执行，设备托管没有对应的执行器；Pi 自带的 powershell 由工具门拦下。
+  // 托管和受邀者会话不注册：没有对应的执行器；Pi 自带的 powershell 由工具门拦下。
   const createPowerShellTool = (piCodingAgent as { createPowerShellTool?: typeof createBashTool }).createPowerShellTool;
-  if (process.platform === 'win32' && typeof createPowerShellTool === 'function' && !guestToolGate) {
+  if (process.platform === 'win32' && typeof createPowerShellTool === 'function' && !guestToolGate && !hostedWorkspaceOnly) {
     const powershellTool = createPowerShellTool(process.cwd(), {
       exposeSessionEnvironment: false,
       spawnHook: ({ command, cwd, env }) => {
@@ -5988,7 +6032,8 @@ export default async function cindyBridge(piApi: any) {
   });
 
   // 设备托管：文件、命令与搜索工具改用任务所在电脑上的执行器(替换上面的本机注册)。
-  registerCindyHostedTools(pi, bashTool, applyCindyBashTimeoutParams);
+  registerCindyHostedTools(pi, bashTool, applyCindyBashTimeoutParams,
+    hostedWorkspaceOnly ? registerHostedWorkspaceTool : undefined);
 
   // Native plugin hooks run before Cindy permissions, so transformed parameters
   // enter the same permission/capture path. With no selected plugin no RPC runs.
@@ -6312,6 +6357,7 @@ export default async function cindyBridge(piApi: any) {
   });
 
   // ── MCP 桥 ────────────────────────────────────────────────────────────────
+  if (hostedWorkspaceOnly) return;
   const raw = process.env.CINDY_PI_MCP_BRIDGE;
   if (!raw) return;
   let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean };
