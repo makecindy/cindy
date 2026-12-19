@@ -18,7 +18,7 @@ import type { ProviderGroupBinding } from './bindings.desktop.js';
 import type { ProviderGroupDirectory, ResolvedProviderGroupMember } from './directory.js';
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, type SchedulableMember } from './scheduler.js';
 import { createGuestSupportReader } from './sharedStatus.js';
-import { providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, type ProviderGroupUsageInvalidation } from './usage.js';
+import { providerGroupClaudeQuotaSnapshotFresh, providerGroupMemberUsageState, providerGroupRebalanceTarget, providerGroupUsageMatches, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, type ProviderGroupUsageInvalidation } from './usage.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupPersistedCooling } from './cooling.js';
 export { PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPersistedCooling } from './cooling.js';
 
@@ -48,6 +48,7 @@ export interface ProviderGroupRouterDeps {
   readCaps?(member: ProviderGroupMember): Promise<RemoteAgentCaps>;
   readPoolModelAvailability?(member: ProviderGroupMember, model: string, options: { remote: boolean; ownComputer?: boolean }): Promise<boolean | null>;
   readPoolScheduling?(member: ProviderGroupMember, model: string, options: { remote: boolean; ownComputer?: boolean; capability?: 'image.generate'; reservePercent?: number }): Promise<SubscriptionPoolScheduling | null>;
+  refreshMemberUsage?(member: ProviderGroupMember): void | Promise<unknown>;
   readGroup(providerId: string): ProviderGroupConfig | null;
   listBindings(): Record<string, ProviderGroupBinding>;
   isTurnRunning(sessionId: string): boolean;
@@ -270,12 +271,33 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
     return providerGroupMemberUsageState(r, model, now, agentKind);
   }
 
+  const staleRefreshPending = new Set<string>();
+  function triggerStaleRefresh(member: ProviderGroupMember) {
+    if (!deps.refreshMemberUsage || staleRefreshPending.has(member.key)) return;
+    staleRefreshPending.add(member.key);
+    let result: void | Promise<unknown>;
+    try {
+      result = deps.refreshMemberUsage(member);
+    } catch {
+      staleRefreshPending.delete(member.key);
+      return;
+    }
+    if (result !== undefined && result !== null && typeof (result as Promise<unknown>).then === 'function') {
+      void (result as Promise<unknown>).then(
+        () => staleRefreshPending.delete(member.key),
+        () => staleRefreshPending.delete(member.key));
+    } else {
+      staleRefreshPending.delete(member.key);
+    }
+  }
+
   function usableFor(input: Pick<ProviderGroupPickInput, 'providerId' | 'agentKind' | 'model' | 'capability'>,
-    recovered?: (memberKey: string) => boolean) {
+    recovered?: (memberKey: string) => boolean, staleQuotaSkip = false) {
     return (r: ResolvedProviderGroupMember) =>
       (r.providerContinuity === undefined || r.providerContinuity.remainingMs > 0)
       && offersModel(r, input) && coolingUntil(input.providerId, r.member.key, input.model, recovered?.(r.member.key)) === null
-      && !usageState(r, input.model, deps.now(), input.agentKind).limited;
+      && !usageState(r, input.model, deps.now(), input.agentKind).limited
+      && !(staleQuotaSkip && providerGroupClaudeQuotaSnapshotFresh(r, input.model, deps.now(), input.agentKind) === false);
   }
 
   function pausedFor(input: Pick<ProviderGroupPickInput, 'localTask'>) {
@@ -308,7 +330,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         return evidence !== undefined && cooling.get(coolKey(input.providerId, memberKey)) === evidence;
       };
       const cooledUntil = (memberKey: string) => coolingUntil(input.providerId, memberKey, input.model, recoveredNow(memberKey));
-      const offers = usableFor(input, recoveredNow);
+      const offers = usableFor(input, recoveredNow, config.staleQuotaAction === 'skip');
       const usable = (r: ResolvedProviderGroupMember) => offers(r)
         && (!input.quotaRebalance || !r.providerContinuity?.stale);
       const paused = pausedFor(input);
@@ -386,6 +408,10 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           : usable(r);
         const minWindowLeft = schedule?.minWindowLeft ?? (schedule ? undefined : quota.minWindowLeft);
         const belowReserve = !!input.reservePercent && minWindowLeft != null && minWindowLeft <= input.reservePercent;
+        if (!schedule && config.staleQuotaAction === 'skip'
+          && providerGroupClaudeQuotaSnapshotFresh(r, input.model, now, input.agentKind) === false) {
+          triggerStaleRefresh(r.member);
+        }
         const residentLoad = pluginGroup ? 0 : deps.externalResident?.(input.providerId, r.member.key) ?? 0;
         return {
           key: r.member.key,
@@ -576,6 +602,19 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           : remembered === null ? quota.resetAtMs
           : quota.resetAtMs === null ? remembered : Math.max(remembered, quota.resetAtMs);
         const count = memberRunning(providerId, r);
+        const staleCandidate = config.staleQuotaAction === 'skip' && !basic
+          && providerGroupClaudeQuotaSnapshotFresh(r, model, deps.now(), viewOptions?.agentKind) === false;
+        let schedule: SubscriptionPoolScheduling | null = null;
+        if (staleCandidate && !isPluginGroupProviderId(providerId) && deps.readPoolScheduling && model
+          && r.member.kind !== 'share') {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            schedule = await Promise.race([
+              deps.readPoolScheduling(r.member, model, { remote: r.member.kind !== 'local' }).catch(() => null),
+              new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS); }),
+            ]);
+          } finally { clearTimeout(timer); }
+        }
         const providerName = r.pluginEngine?.name || r.view?.name || r.member.providerName;
         const state = r.member.paused
           ? 'paused' as const
@@ -611,6 +650,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           ...(model && viewOptions?.reservePercent && (quota.limited
             || (quota.minWindowLeft != null && quota.minWindowLeft <= viewOptions.reservePercent))
             ? { belowReserve: true as const } : {}),
+          ...(staleCandidate && !schedule ? { quotaSnapshotStale: true as const } : {}),
           ...(quota.quota && r.member.kind !== 'share' && fiveHourTightFor({ ...quota, running: count }) ? { fiveHourTight: true as const } : {}),
         };
       })),

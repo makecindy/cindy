@@ -1078,6 +1078,10 @@
       "label": "Mudar de computador automaticamente",
       "description": "Muda quando um atinge o limite, está inacessível ou tem a sessão terminada"
     },
+    "staleQuota": {
+      "label": "Ignorar membros com dados de quota desatualizados",
+      "description": "Quando ativado, um membro cujo snapshot de quota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é ignorado para novas sessões até chegarem dados recentes. Quando desativado, o encaminhamento comporta-se como antes."
+    },
     "member": {
       "local": "Este computador",
       "version": {
@@ -1122,6 +1126,7 @@
         "cooling": "Em espera",
         "coolingUntil": "Em espera · regressa por volta das {{time}}",
         "quotaExhausted": "Quota esgotada",
+        "quotaSnapshotStale": "Snapshot de quota expirado; ignorado até à atualização",
         "offline": "Offline",
         "unreachableHere": "Não é possível aceder a partir deste computador",
         "unavailable": {

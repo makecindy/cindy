@@ -1067,6 +1067,10 @@
       "label": "Computer automatisch wechseln",
       "description": "Wechselt, wenn ein Computer sein Limit erreicht, nicht erreichbar oder abgemeldet ist"
     },
+    "staleQuota": {
+      "label": "Mitglieder mit veralteten Quota-Daten überspringen",
+      "description": "Wenn aktiviert, werden Mitglieder übersprungen, deren Claude-Quota-Snapshot seit über 10 Minuten nicht aktualisiert wurde (nach einem erzwungenen Aktualisierungsversuch), bis neue Daten vorliegen. Wenn deaktiviert, bleibt das Routing wie bisher."
+    },
     "member": {
       "local": "Dieser Computer",
       "version": {
@@ -1111,6 +1115,7 @@
         "cooling": "In Abkühlphase",
         "coolingUntil": "In Abkühlphase · etwa {{time}} wieder verfügbar",
         "quotaExhausted": "Kontingent aufgebraucht",
+        "quotaSnapshotStale": "Quota-Snapshot abgelaufen; wird bis zur Aktualisierung übersprungen",
         "offline": "Offline",
         "unreachableHere": "Von diesem Computer aus nicht erreichbar",
         "unavailable": {

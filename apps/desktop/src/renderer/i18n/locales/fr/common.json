@@ -1078,6 +1078,10 @@
       "label": "Changer d'ordinateur automatiquement",
       "description": "Change d'ordinateur lorsque l'un atteint sa limite, est injoignable ou est déconnecté"
     },
+    "staleQuota": {
+      "label": "Ignorer les membres dont les données de quota sont obsolètes",
+      "description": "Activé, un membre dont l’instantané de quota Claude n’a pas été actualisé depuis plus de 10 minutes (après une tentative d’actualisation forcée) est ignoré pour les nouvelles sessions jusqu’à l’arrivée de données fraîches. Désactivé, le routage reste inchangé."
+    },
     "member": {
       "local": "Cet ordinateur",
       "version": {
@@ -1122,6 +1126,7 @@
         "cooling": "En refroidissement",
         "coolingUntil": "En refroidissement · de retour vers {{time}}",
         "quotaExhausted": "Quota épuisé",
+        "quotaSnapshotStale": "Instantané de quota expiré ; ignoré jusqu’à actualisation",
         "offline": "Hors ligne",
         "unreachableHere": "Injoignable depuis cet ordinateur",
         "unavailable": {

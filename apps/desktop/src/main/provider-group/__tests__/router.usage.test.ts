@@ -6,7 +6,7 @@ import { normalizeProviderGroupConfig, type ProviderGroupMember } from '../../..
 import { ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { createProviderGroupDirectory } from '../directory';
 import { createProviderGroupRouter, type ProviderGroupRouterDeps } from '../router';
-import { providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights } from '../usage';
+import { createProviderGroupUsageReader, providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights, providerGroupUsageSnapshot } from '../usage';
 
 const NOW = 1_000_000;
 const OPUS = 'claude-opus-5-5';
@@ -27,7 +27,7 @@ describe('OpenAI subscription group routing', () => {
     updatedAt: NOW, primary: { usedPercent: fiveHour, windowMinutes: 300, resetsAt: (NOW + 2 * 3_600_000) / 1000 },
     secondary: { usedPercent: weekly, windowMinutes: 10_080, resetsAt: weeklyReset / 1000 },
   });
-  function openaiHarness() {
+  function openaiHarness(extraDeps?: Partial<ProviderGroupRouterDeps>) {
     const config = normalizeProviderGroupConfig({ strategy: 'order', members: [
       { kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'openai-second' },
     ] }, 'openai')!;
@@ -47,7 +47,7 @@ describe('OpenAI subscription group routing', () => {
     });
     const writeCooling = vi.fn();
     const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
-      isTurnRunning: () => false, now: () => NOW,
+      isTurnRunning: () => false, now: () => NOW, ...extraDeps,
       coolingStore: { read: () => ({}), write: writeCooling } });
     const pick = (model = GPT, agentKind: 'codex' | 'pi' = 'codex') => router.pick({ providerId: 'openai', agentKind, model });
     return { config, usage, router, pick, writeCooling, remote: config.members[1].key };
@@ -64,6 +64,55 @@ describe('OpenAI subscription group routing', () => {
         state: 'cooling', usageLimit: { resetAtMs: short === 100 ? NOW + 2 * 3_600_000 : NOW + 3 * 86_400_000 },
       });
     }
+  });
+
+  it('does not stale-skip a Codex member when staleQuotaAction is skip', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const h = openaiHarness({ refreshMemberUsage });
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', { ...quota(10, 20), updatedAt: NOW - 11 * 60_000 });
+    h.usage.set(h.remote, quota(10, 20));
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
+  });
+
+  it('does not stale-skip an OpenAI share member when staleQuotaAction is skip', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const config = normalizeProviderGroupConfig({ strategy: 'order', members: [
+      { kind: 'local' },
+      { kind: 'share', agentDeviceId: 'share:s1', providerId: 'openai' },
+    ] }, 'openai')!;
+    const shared = config.members[1].key;
+    const provider = (id: string): ProviderView => ({
+      id, name: 'OpenAI', agents: ['codex', 'pi'], connected: true, auth: { method: 'oauth', native: 'codex' },
+      models: Object.fromEntries(['codex', 'pi'].map((agent) => [agent, [GPT, SPARK].map((id) => ({ id, name: id, efforts: [], defaultEffort: null }))])),
+      routing: { codex: {}, pi: {} },
+    }) as unknown as ProviderView;
+    const staleInsights = { version: 1, capabilities: { quota: true, usage: false },
+      status: { quota: 'ready', usage: 'disabled' },
+      quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: NOW - 11 * 60_000, balance: null, windows: [
+        { kind: 'session', label: null, remainingPercent: 90, resetsAt: NOW + 2 * 3_600_000, windowMinutes: 300 },
+        { kind: 'week', label: null, remainingPercent: 80, resetsAt: NOW + 3 * 86_400_000, windowMinutes: 10_080 },
+      ] }] }, usage: null };
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [provider('openai')], localDeviceName: () => 'local',
+      listDevices: async () => [], readDeviceProviders: async () => [provider('openai')],
+      listReceivedShares: () => [{ shareId: 's1', memberId: 'm-s1', providerId: 'openai', providerLabel: 'OpenAI',
+        hostDeviceId: 'host-s1', deviceName: 'David PC', owner: { displayName: 'David', avatarUrl: null, region: 'cn' },
+        status: 'active', hostOnline: true, hostCapable: true } as ProviderShareReceived],
+      isMobilePlatform: () => false, now: () => NOW,
+      readCodexUsage: async () => providerGroupCodexUsageSnapshot(quota(10, 20)),
+      readShareQuota: async () => providerGroupShareQuotaFromInsights(staleInsights, NOW, { providerKind: 'openai' }),
+    });
+    const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
+      isTurnRunning: () => false, now: () => NOW, refreshMemberUsage,
+      coolingStore: { read: () => ({}), write: vi.fn() } });
+    config.staleQuotaAction = 'skip';
+    config.members[0].paused = true;
+    expect(await router.pick({ providerId: 'openai', agentKind: 'codex', model: GPT }))
+      .toMatchObject({ member: { key: shared } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
   });
 
   it('prefers the most urgent weekly quota when picking by expiring quota', async () => {
@@ -125,7 +174,8 @@ describe('OpenAI subscription group routing', () => {
   });
 });
 
-function harness(readPoolModelAvailability?: ProviderGroupRouterDeps['readPoolModelAvailability']) {
+function harness(readPoolModelAvailability?: ProviderGroupRouterDeps['readPoolModelAvailability'],
+  extraDeps?: Partial<ProviderGroupRouterDeps>) {
   let now = NOW;
   const config = normalizeProviderGroupConfig({
     strategy: 'expiring', members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic' }],
@@ -142,7 +192,7 @@ function harness(readPoolModelAvailability?: ProviderGroupRouterDeps['readPoolMo
   const writeCooling = vi.fn();
   const router = createProviderGroupRouter({
     directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false,
-    readPoolModelAvailability,
+    readPoolModelAvailability, ...extraDeps,
     coolingStore: { read: () => ({}), write: writeCooling }, now: () => now,
   });
   const pick = (model = OPUS, reserveFor?: string) => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model, reserveFor });
@@ -389,6 +439,200 @@ describe('provider-group quota routing', () => {
     expect((await h.router.view('anthropic', OPUS)).members[0].quota).toEqual(weekly(95));
     h.usage.set(remote, snapshot(10, 20));
     expect((await h.router.view('anthropic')).members[1].quota).toEqual(weekly(20));
+  });
+
+  it('skips a stale Claude snapshot member when staleQuotaAction is skip and restores it once fresh', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+
+    h.usage.set('local', { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('still allows a stale Claude snapshot when staleQuotaAction is unset or allow', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    h.config.staleQuotaAction = 'allow';
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('treats a snapshot exactly 10 minutes old as fresh when staleQuotaAction is skip', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 600_000 });
+    h.advance(600_000);
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    h.advance(1);
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+  });
+
+  it('skips a Claude member with no snapshot at all when staleQuotaAction is skip', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set(remote, snapshot(10, 10));
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+    h.usage.delete(remote);
+    expect(await h.pick()).toMatchObject({ kind: 'unavailable' });
+  });
+
+  it('triggers one deduplicated background refresh for a stale member and picks it again once fresh', async () => {
+    let finishRefresh!: () => void;
+    const refreshMemberUsage = vi.fn((_member: ProviderGroupMember) => new Promise<void>((resolve) => { finishRefresh = resolve; }));
+    const h = harness(undefined, { refreshMemberUsage });
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+    expect(refreshMemberUsage).toHaveBeenCalledTimes(1);
+    expect(refreshMemberUsage.mock.calls[0][0]).toMatchObject({ key: 'local' });
+    expect(await h.pick()).toMatchObject({ member: { key: remote } });
+    expect(refreshMemberUsage).toHaveBeenCalledTimes(1);
+    h.usage.set('local', { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    finishRefresh();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('does not refresh or skip when staleQuotaAction is unset', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const h = harness(undefined, { refreshMemberUsage });
+    h.config.strategy = 'order';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(h.config.members[1].key, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
+  });
+
+  it('does not stale-skip or refresh a member that has pool scheduling', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const summary = { version: 1 as const, accounts: 1, running: 0, totalRunning: 0, full: false, urgency: null, fiveHourTight: false };
+    const h = harness(undefined, {
+      refreshMemberUsage,
+      readPoolScheduling: async (m) => m.kind === 'local' ? summary : null,
+    });
+    const remote = h.config.members[1].key;
+    h.config.strategy = 'order';
+    h.config.staleQuotaAction = 'skip';
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect(await h.pick()).toMatchObject({ member: { key: 'local' } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
+  });
+
+  it('recovers a skipped idle member through the real reader forced refresh without it being selected first', async () => {
+    let now = NOW;
+    let sourceUpdatedAt = NOW;
+    const readLocal = vi.fn(async (_providerId: string, options?: { fresh?: boolean }) => {
+      if (options?.fresh) sourceUpdatedAt = now;
+      return { updatedAt: sourceUpdatedAt, fiveHour: { utilization: 10, resetsAt: 3_000 }, sevenDay: { utilization: 10, resetsAt: 80_000 } };
+    });
+    const reader = createProviderGroupUsageReader({
+      readLocal, readRemote: async () => null, parseSnapshot: providerGroupUsageSnapshot, cacheLocal: true,
+      now: () => now, isCurrent: () => true,
+    });
+    const config = normalizeProviderGroupConfig({
+      strategy: 'order', staleQuotaAction: 'skip',
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic' }],
+    }, 'anthropic')!;
+    const remote = config.members[1].key;
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local',
+      listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
+        isSelf: false, platform: 'darwin', appVersion: null, lastSeenAt: null, busy: false }],
+      readDeviceProviders: async () => [view('anthropic')], listReceivedShares: () => [],
+      isMobilePlatform: () => false, now: () => now,
+      readClaudeUsage: async (m) => m.kind === 'local' ? reader.read(m) : { ...snapshot(10, 10), updatedAt: now },
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false,
+      refreshMemberUsage: (m) => reader.refresh(m),
+      coolingStore: { read: () => ({}), write: vi.fn() }, now: () => now,
+    });
+    const pick = () => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS });
+    now += 11 * 60_000;
+    expect(await pick()).toMatchObject({ member: { key: remote } });
+    await vi.waitFor(() => expect(sourceUpdatedAt).toBe(now));
+    expect(readLocal).toHaveBeenCalledWith('anthropic', { fresh: true });
+    expect(await pick()).toMatchObject({ member: { key: 'local' } });
+  });
+
+  it('does not stale-skip a native Claude member that has no snapshot reader', async () => {
+    const refreshMemberUsage = vi.fn(async () => {});
+    const config = normalizeProviderGroupConfig({
+      strategy: 'order', staleQuotaAction: 'skip',
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic-sub-x' }],
+    }, 'anthropic-sub-x')!;
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [view('anthropic-sub-x')], localDeviceName: () => 'local',
+      listDevices: async () => [{ deviceId: 'mini', name: 'mini', online: true, remoteControlEnabled: true, controlEnabled: true,
+        isSelf: false, platform: 'darwin', appVersion: null, lastSeenAt: null, busy: false }],
+      readDeviceProviders: async () => [view('anthropic-sub-x')], listReceivedShares: () => [],
+      isMobilePlatform: () => false, now: () => NOW,
+      readClaudeUsage: async (m) => m.kind === 'local' ? null : snapshot(10, 10),
+    });
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({}), isTurnRunning: () => false, refreshMemberUsage,
+      coolingStore: { read: () => ({}), write: vi.fn() }, now: () => NOW,
+    });
+    expect(await router.pick({ providerId: 'anthropic-sub-x', agentKind: 'claude-code', model: OPUS }))
+      .toMatchObject({ member: { key: 'local' } });
+    expect(refreshMemberUsage).not.toHaveBeenCalled();
+  });
+
+  it('marks stale-skipped members in the view only when staleQuotaAction is skip', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.advance(11 * 60_000);
+    expect((await h.router.view('anthropic', OPUS)).members[0]).not.toHaveProperty('quotaSnapshotStale');
+    h.config.staleQuotaAction = 'skip';
+    const members = (await h.router.view('anthropic', OPUS)).members;
+    expect(members[0]).toMatchObject({ quotaSnapshotStale: true });
+    h.usage.set(remote, { ...snapshot(10, 10), updatedAt: NOW + 11 * 60_000 });
+    expect((await h.router.view('anthropic', OPUS)).members[1]).not.toHaveProperty('quotaSnapshotStale');
+  });
+
+  it('does not mark a pool-scheduled member as quotaSnapshotStale in the view', async () => {
+    const summary = { version: 1 as const, accounts: 2, running: 0, totalRunning: 0, full: false, urgency: null, fiveHourTight: false };
+    const readPoolScheduling = vi.fn(async (m: ProviderGroupMember) => m.kind === 'local' ? summary : null);
+    const h = harness(undefined, { readPoolScheduling });
+    const remote = h.config.members[1].key;
+    h.usage.set('local', snapshot(10, 10));
+    h.usage.set(remote, snapshot(10, 10));
+    h.config.staleQuotaAction = 'skip';
+    h.advance(11 * 60_000);
+    const members = (await h.router.view('anthropic', OPUS)).members;
+    expect(readPoolScheduling).toHaveBeenCalled();
+    expect(members[0]).not.toHaveProperty('quotaSnapshotStale');
+    expect(members[1]).toMatchObject({ quotaSnapshotStale: true });
   });
 
   it.each(ROUTE_STRATEGIES)('applies quota prefiltering to own tasks with the %s strategy', async (strategy) => {

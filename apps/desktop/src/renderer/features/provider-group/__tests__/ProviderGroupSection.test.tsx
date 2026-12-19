@@ -379,6 +379,21 @@ describe('ProviderGroupSection', () => {
     await waitFor(() => expect(stored?.strategy).toBe('order'));
   });
 
+  it('offers the stale quota skip switch only to Claude groups and saves both ways', async () => {
+    stored = { strategy: 'order', autoSwitch: true, members: [LOCAL, MINI] };
+    render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
+    await screen.findAllByTestId('provider-group-member');
+    const staleSwitch = screen.getByRole('switch', { name: 'providerGroup.staleQuota.label' });
+    fireEvent.click(staleSwitch);
+    await waitFor(() => expect(stored?.staleQuotaAction).toBe('skip'));
+    fireEvent.click(staleSwitch);
+    await waitFor(() => expect(stored?.staleQuotaAction).toBe('allow'));
+    cleanup();
+    render(<ProviderGroupSection providerId="openai" providerName="OpenAI" />);
+    await screen.findAllByTestId('provider-group-member');
+    expect(screen.queryByRole('switch', { name: 'providerGroup.staleQuota.label' })).toBeNull();
+  });
+
   it('reorders the other computers from their rows, keeping this computer in place', async () => {
     const STUDIO = { ...MINI, key: 'device:studio:anthropic-9z', agentDeviceId: 'studio', providerId: 'anthropic-9z', label: 'Mac Studio' };
     stored = { strategy: 'order', autoSwitch: true, members: [LOCAL, MINI, STUDIO] };

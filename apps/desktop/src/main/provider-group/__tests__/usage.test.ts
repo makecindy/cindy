@@ -8,6 +8,7 @@ import {
   providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
+  providerGroupClaudeQuotaSnapshotFresh,
 } from '../usage';
 
 const NOW = 1_000_000;
@@ -289,6 +290,54 @@ describe('received share quota for group ranking', () => {
   });
 });
 
+describe('providerGroupClaudeQuotaSnapshotFresh', () => {
+  const member = (kind: ProviderGroupMember['kind']): ProviderGroupMember => ({
+    key: 'm', kind, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false,
+  });
+  const fresh = (resolved: { member: ProviderGroupMember; claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
+    shareQuota?: Parameters<typeof providerGroupClaudeQuotaSnapshotFresh>[0]['shareQuota'];
+    view?: { auth?: { native?: string }; subscriptionPool?: unknown; subscriptionAccountPool?: unknown } },
+    now: number, model: string | null = 'claude-opus-5-5', agentKind = 'claude-code') =>
+    providerGroupClaudeQuotaSnapshotFresh(resolved, model, now, agentKind);
+
+  it('uses the existing 10 minute snapshot age boundary for direct Claude snapshots', () => {
+    const resolved = { member: member('local'), claudeUsage: snapshot() };
+    expect(fresh(resolved, NOW)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(fresh({ member: member('local'), claudeUsage: null }, NOW)).toBe(false);
+    expect(fresh({ member: member('local') }, NOW)).toBeNull();
+  });
+
+  it('allows snapshots up to 60 seconds in the future and rejects beyond that', () => {
+    const at = (offset: number) => ({ member: member('local'), claudeUsage: { ...snapshot(), updatedAt: NOW + offset } });
+    expect(fresh(at(60_000), NOW)).toBe(true);
+    expect(fresh(at(60_001), NOW)).toBe(false);
+  });
+
+  it('treats native Claude members without a snapshot reader as not applicable', () => {
+    const subMember: ProviderGroupMember = { ...member('local'), providerId: 'anthropic-sub-x' };
+    const view = { auth: { native: 'claude' } };
+    expect(fresh({ member: subMember, claudeUsage: null, view }, NOW)).toBeNull();
+    expect(fresh({ member: subMember, claudeUsage: null, view: { ...view, subscriptionPool: true } }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: null, view: { ...view, subscriptionAccountPool: true } }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: snapshot(), view }, NOW)).toBe(true);
+    expect(fresh({ member: member('local'), claudeUsage: null, view }, NOW)).toBe(false);
+    expect(fresh({ member: subMember, claudeUsage: null }, NOW)).toBe(false);
+  });
+
+  it('applies the same age boundary to Claude share snapshots and ignores other snapshot kinds', () => {
+    const share = { updatedAt: NOW, providerKind: 'claude' as const,
+      windows: [{ usedPercent: 10, resetAtMs: NOW + DAY, windowMs: DAY }] };
+    const resolved = { member: member('share'), shareQuota: share };
+    expect(fresh(resolved, NOW)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS)).toBe(true);
+    expect(fresh(resolved, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1)).toBe(false);
+    expect(fresh({ member: member('share'), shareQuota: { ...share, providerKind: 'openai' as const } }, NOW)).toBeNull();
+    expect(fresh({ member: member('share') }, NOW)).toBe(false);
+  });
+});
+
 describe('provider group usage reads', () => {
   function harness() {
     let now = NOW;
@@ -316,6 +365,30 @@ describe('provider group usage reads', () => {
     h.reader.invalidate();
     await h.reader.read(REMOTE);
     expect(h.readRemote).toHaveBeenCalledTimes(4);
+  });
+
+  it('refresh bypasses the cache and forces a fresh source read', async () => {
+    const h = harness();
+    await h.reader.read(REMOTE);
+    expect(h.readRemote).toHaveBeenCalledExactlyOnceWith('mini', 'anthropic');
+    await h.reader.refresh(REMOTE);
+    expect(h.readRemote).toHaveBeenLastCalledWith('mini', 'anthropic', { fresh: true });
+    expect(h.readRemote).toHaveBeenCalledTimes(2);
+    await h.reader.read(REMOTE);
+    expect(h.readRemote).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces concurrent refreshes into one forced read', async () => {
+    const h = harness();
+    await Promise.all([h.reader.refresh(member('local', null)), h.reader.refresh(member('local', null))]);
+    expect(h.readLocal).toHaveBeenCalledExactlyOnceWith('anthropic', { fresh: true });
+  });
+
+  it('refresh returns null for unreadable members without hitting the source', async () => {
+    const h = harness();
+    expect(await h.reader.refresh(member('share', 'share:s1'))).toBeNull();
+    expect(h.readLocal).not.toHaveBeenCalled();
+    expect(h.readRemote).not.toHaveBeenCalled();
   });
 
   it('discards a late quota reply after account settings invalidate it', async () => {

@@ -1062,6 +1062,10 @@
       "label": "自動換電腦",
       "description": "達到上限、連不上或登入失效時自動換一台"
     },
+    "staleQuota": {
+      "label": "配額資料過期時跳過該成員",
+      "description": "開啟後，Claude 配額快照超過 10 分鐘未刷新（會先嘗試強制刷新）的成員不再接新工作階段，直到讀到新鮮資料。關閉時行為與之前相同。"
+    },
     "member": {
       "local": "本機",
       "version": {
@@ -1103,6 +1107,7 @@
         "cooling": "冷卻中",
         "coolingUntil": "冷卻中 · 約 {{time}} 恢復",
         "quotaExhausted": "配額已用完",
+        "quotaSnapshotStale": "配額快照已過期，刷新前跳過",
         "offline": "離線",
         "unreachableHere": "從這台電腦連不上",
         "unavailable": {

@@ -12,7 +12,7 @@ import { createProviderGroupDirectory, type ProviderGroupDirectory, type Provide
 import { createProviderGroupExternalLoad, type ProviderGroupExternalLoad } from './externalLoad.js';
 import { createProviderGroupRemoteClient, type ProviderGroupRemoteClient } from './remoteClient.js';
 import { createProviderGroupRouter, type ProviderGroupRouter } from './router.js';
-import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
+import type { ProviderGroupConfig, ProviderGroupMember } from '../../shared/providerGroup.js';
 import { isSubscriptionProvider, parseSubscriptionPoolScheduling, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc.js';
@@ -68,7 +68,7 @@ export interface ProviderGroupRuntime {
   setApplicationLoadListener(listener: (sessionId: string) => void): void;
   setTurnProbe(probe: (sessionId: string) => boolean): void;
   setLocalLoad(probe: (() => Promise<ReadonlyMap<string, number>>) | null): void;
-  setClaudeUsageReader(reader: ((providerId: string) => Promise<ClaudeSubscriptionUsageSnapshot | null>) | null): void;
+  setClaudeUsageReader(reader: ((providerId: string, options?: { fresh?: boolean }) => Promise<ClaudeSubscriptionUsageSnapshot | null>) | null): void;
   setShareQuotaReader(reader: ((shareId: string) => Promise<unknown>) | null): void;
   setCodexUsageReader(reader: ((providerId: string) => Promise<unknown>) | null,
     rateLimits?: ((providerId: string) => Promise<unknown>) | null): void;
@@ -91,7 +91,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
   let applicationLoadListener: ((sessionId: string) => void) | null = null;
   let isTurnRunning: (sessionId: string) => boolean = () => false;
   let localLoad: (() => Promise<ReadonlyMap<string, number>>) | null = null;
-  let claudeUsageReader: ((providerId: string) => Promise<ClaudeSubscriptionUsageSnapshot | null>) | null = null;
+  let claudeUsageReader: ((providerId: string, options?: { fresh?: boolean }) => Promise<ClaudeSubscriptionUsageSnapshot | null>) | null = null;
   let codexUsageReader: ((providerId: string) => Promise<unknown>) | null = null;
   let codexRateLimitsReader: ((providerId: string) => Promise<unknown>) | null = null;
   let shareQuotaReader: ((shareId: string) => Promise<unknown>) | null = null;
@@ -178,9 +178,10 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       poolQuotaReads.set(key, entry);
       return entry.result;
     }
-    const readPoolQuota = async (providerId: string, deviceId?: string): Promise<PoolQuota> => {
+    const readPoolQuota = async (providerId: string, deviceId?: string, fresh?: boolean): Promise<PoolQuota> => {
       if (!hasPool(providerId, deviceId)) return undefined;
       if (!deviceId) return ports.readSubscriptionPoolUsage(providerId);
+      if (fresh) poolQuotaReads.delete(JSON.stringify([deviceId, providerId, undefined]));
       return readPoolRequest(deviceId, providerId, undefined, async (): Promise<PoolQuota> => {
         const current = captureCurrent({ agentDeviceId: deviceId, providerId });
         const result = await ports.remoteBackgroundInvoke(deviceId, 'maker:subscription-pool:quota', [providerId], {
@@ -202,14 +203,17 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     const usage = createProviderGroupUsageReader({
       parseSnapshot: providerGroupUsageSnapshot,
       cacheLocal: true,
-      readLocal: async (providerId) => {
-        const pooled = await readPoolQuota(providerId);
-        return pooled !== undefined ? pooled?.claudeUsage ?? null : claudeUsageReader?.(providerId) ?? null;
-      },
-      readRemote: async (deviceId, providerId) => {
-        const pooled = await readPoolQuota(providerId, deviceId);
+      readLocal: async (providerId, options) => {
+        const pooled = await readPoolQuota(providerId, undefined, options?.fresh);
         if (pooled !== undefined) return pooled?.claudeUsage ?? null;
-        const result = await ports.remoteBackgroundInvoke(deviceId, 'maker:usage:claude-subscription', [providerId], {
+        if (options?.fresh) return claudeUsageReader?.(providerId, { fresh: true }) ?? null;
+        return claudeUsageReader?.(providerId) ?? null;
+      },
+      readRemote: async (deviceId, providerId, options) => {
+        const pooled = await readPoolQuota(providerId, deviceId, options?.fresh);
+        if (pooled !== undefined) return pooled?.claudeUsage ?? null;
+        const result = await ports.remoteBackgroundInvoke(deviceId, 'maker:usage:claude-subscription',
+          [providerId, ...(options?.fresh ? [true] : [])], {
           preSend: () => {
             if (ports.ownerKey() !== owner) throw new Error('provider group account changed');
           },
@@ -292,6 +296,10 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       },
       now: () => Date.now(),
     });
+    const refreshMemberUsage = async (member: ProviderGroupMember) => {
+      if (member.kind === 'share') await shareQuota.refresh(member);
+      else await usage.refresh(member);
+    };
     const mergeCodexUsage = (account: ProviderGroupCodexUsageSnapshot | null, limits: ProviderGroupCodexUsageSnapshot | null) => {
       if (!isCurrent()) return null;
       return providerGroupCodexUsageSnapshot({
@@ -399,6 +407,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
             ? parseSubscriptionPoolScheduling(raw.scheduling) : null;
         });
       },
+      refreshMemberUsage: (member) => refreshMemberUsage(member),
       readPoolModelAvailability: async (member, model, options) => {
         if (!isCurrent() || !hasPool(member.providerId, member.agentDeviceId ?? '') || member.kind === 'share') return null;
         const route = JSON.stringify([model, options.remote, options.ownComputer === true]);

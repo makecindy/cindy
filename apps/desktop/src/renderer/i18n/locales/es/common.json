@@ -1078,6 +1078,10 @@
       "label": "Cambiar de computadora automáticamente",
       "description": "Cambia cuando una alcanza su límite, no se puede acceder a ella o tiene la sesión cerrada"
     },
+    "staleQuota": {
+      "label": "Omitir miembros con datos de cuota obsoletos",
+      "description": "Cuando está activado, un miembro cuya instantánea de cuota de Claude no se ha actualizado en más de 10 minutos (tras un intento de actualización forzada) se omite para sesiones nuevas hasta que lleguen datos recientes. Cuando está desactivado, el enrutamiento se comporta como antes."
+    },
     "member": {
       "local": "Esta computadora",
       "version": {
@@ -1122,6 +1126,7 @@
         "cooling": "Enfriándose",
         "coolingUntil": "En espera · Disponible aproximadamente a las {{time}}",
         "quotaExhausted": "Cuota agotada",
+        "quotaSnapshotStale": "Instantánea de cuota caducada; se omite hasta actualizarla",
         "offline": "Sin conexión",
         "unreachableHere": "No se puede acceder desde esta computadora",
         "unavailable": {

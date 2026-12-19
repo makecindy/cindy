@@ -1062,6 +1062,10 @@
       "label": "컴퓨터 자동 전환",
       "description": "한도 초과, 연결 불가, 로그인 만료 시 전환합니다"
     },
+    "staleQuota": {
+      "label": "쿼터 데이터가 오래된 멤버 건너뛰기",
+      "description": "켜면 Claude 쿼터 스냅샷이 10분 넘게 갱신되지 않은 멤버는 강제 새로고침을 시도한 뒤에도 건너뛰며, 새 데이터가 도착할 때까지 새 세션을 받지 않습니다. 끄면 이전처럼 동작합니다."
+    },
     "member": {
       "local": "이 컴퓨터",
       "version": {
@@ -1103,6 +1107,7 @@
         "cooling": "대기 중",
         "coolingUntil": "쿨다운 중 · {{time}}쯤 복구",
         "quotaExhausted": "할당량 소진",
+        "quotaSnapshotStale": "쿼터 스냅샷 만료됨, 새로고침 전까지 건너뜀",
         "offline": "오프라인",
         "unreachableHere": "이 컴퓨터에서 연결할 수 없음",
         "unavailable": {

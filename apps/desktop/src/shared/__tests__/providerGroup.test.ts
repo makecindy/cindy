@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PROVIDER_GROUP_DEFAULT_LIMIT,
   PROVIDER_GROUP_MAX_LIMIT,
+  normalizeLocalProviderGroupConfig,
   normalizeProviderGroupConfig,
   providerGroupBindingMatchesLocation,
   providerGroupDeviceCount,
@@ -28,6 +29,17 @@ describe('group detail diagnostics compatibility', () => {
     expect(parseProviderGroupRemoteView({ config, members: [], fastPolicyPending: 'true' }, 'openai')).not.toHaveProperty('fastPolicyPending');
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'openai')).not.toHaveProperty('allowFast');
   });
+
+  it('round-trips the stale quota action and drops missing or invalid values to the allow default', () => {
+    const skipped = normalizeProviderGroupConfig({ staleQuotaAction: 'skip', members: [{ kind: 'local' }] }, 'anthropic')!;
+    expect(skipped.staleQuotaAction).toBe('skip');
+    expect(providerGroupSummaryForWire(skipped).staleQuotaAction).toBe('skip');
+    expect(normalizeProviderGroupConfig({ staleQuotaAction: 'allow', members: [{ kind: 'local' }] }, 'anthropic')?.staleQuotaAction).toBe('allow');
+    expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
+    expect(normalizeProviderGroupConfig({ staleQuotaAction: 'block', members: [{ kind: 'local' }] }, 'anthropic')).not.toHaveProperty('staleQuotaAction');
+    expect(normalizeLocalProviderGroupConfig({ staleQuotaAction: 'skip', members: [{ kind: 'local' }] }, 'acp-plugin:example:ag'))
+      .not.toHaveProperty('staleQuotaAction');
+  });
   const config = { members: [{ kind: 'local' }] };
   const payload = (extra: Record<string, unknown>) => ({ config, members: [{ key: 'local', state: 'available', ...extra }] });
 
@@ -41,6 +53,14 @@ describe('group detail diagnostics compatibility', () => {
   it('retains valid optional versions and support without changing the ordinary state', () => {
     expect(parseProviderGroupRemoteView(payload({ appVersion: '0.1.104-beta', guestSupport: 'needs-update' }), 'anthropic').members[0])
       .toMatchObject({ appVersion: '0.1.104-beta', guestSupport: 'needs-update', state: 'available' });
+  });
+
+  it('keeps a strict quotaSnapshotStale flag through the remote view round-trip', () => {
+    const sent = JSON.parse(JSON.stringify(payload({ quotaSnapshotStale: true })));
+    expect(parseProviderGroupRemoteView(sent, 'anthropic').members[0]).toMatchObject({ state: 'available', quotaSnapshotStale: true });
+    expect(parseProviderGroupRemoteView(payload({ quotaSnapshotStale: 'true' }), 'anthropic').members[0])
+      .not.toHaveProperty('quotaSnapshotStale');
+    expect(parseProviderGroupRemoteView(payload({}), 'anthropic').members[0]).not.toHaveProperty('quotaSnapshotStale');
   });
 
   it.each([{}, { appVersion: 1, guestSupport: true }, { appVersion: 'secret hostname', guestSupport: 'all-good' }, { appVersion: '1.2.3-' + 'a'.repeat(65) }])(

@@ -1067,6 +1067,10 @@
       "label": "Switch Computers Automatically",
       "description": "Switches when one hits its limit, is unreachable or is signed out"
     },
+    "staleQuota": {
+      "label": "Skip when quota data is stale",
+      "description": "When on, a member whose Claude quota snapshot has not refreshed for over 10 minutes is skipped for new sessions until fresh data arrives. When off, routing behaves as before."
+    },
     "member": {
       "local": "This Computer",
       "version": {
@@ -1111,6 +1115,7 @@
         "cooling": "Cooling down",
         "coolingUntil": "Cooling down · back around {{time}}",
         "quotaExhausted": "Quota exhausted",
+        "quotaSnapshotStale": "Quota snapshot expired; skipped until refreshed",
         "offline": "Offline",
         "unreachableHere": "Can’t reach it from this computer",
         "unavailable": {

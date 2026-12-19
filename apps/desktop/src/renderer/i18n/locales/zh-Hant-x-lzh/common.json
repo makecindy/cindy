@@ -1062,6 +1062,10 @@
       "label": "自動易機",
       "description": "達上限、連不上或登入失效時，自動易一機"
     },
+    "staleQuota": {
+      "label": "配額過期時跳過",
+      "description": "開啟後配額快照超過10分鐘未刷新的成員先刷一次，還不行就跳過，等新鮮資料回來再接。關時照舊。"
+    },
     "member": {
       "local": "此機",
       "version": {
@@ -1103,6 +1107,7 @@
         "cooling": "冷卻中",
         "coolingUntil": "冷卻中 · 約 {{time}} 復",
         "quotaExhausted": "限額已盡",
+        "quotaSnapshotStale": "快照過期，刷新前跳過",
         "offline": "失聯",
         "unreachableHere": "自此機連不上",
         "unavailable": {

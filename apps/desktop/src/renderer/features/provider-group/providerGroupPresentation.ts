@@ -145,8 +145,9 @@ export function memberStatusText(
   if (!status) return t('providerGroup.member.status.checking');
   switch (status.state) {
     case 'available':
-      return status.running > 0
-        ? t('providerGroup.member.runningCount', { count: status.running })
+      if (status.running > 0) return t('providerGroup.member.runningCount', { count: status.running });
+      return status.quotaSnapshotStale
+        ? t('providerGroup.member.status.quotaSnapshotStale')
         : t('providerGroup.member.status.idle');
     case 'full':
       return t('providerGroup.member.status.full');

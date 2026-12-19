@@ -36,6 +36,7 @@ function setup() {
   const remote = vi.fn(async (_device: string) => [engine('_root__example')]);
   const readCaps = vi.fn(async (_device: string): Promise<RemoteAgentCaps> => caps);
   const readQuota = vi.fn(async (_member: ProviderGroupMember, _engine: PluginEngineView): Promise<PluginGroupQuotaFacts> => null);
+  const refreshMemberUsage = vi.fn(async () => {});
   const readBuiltinPool = vi.fn(async () => null);
   const directory = createProviderGroupDirectory({
     listLocalProviders: async () => [], localDeviceName: () => 'Local', listDevices: async () => [device('mini')],
@@ -49,17 +50,30 @@ function setup() {
   let running = false;
   const router = createProviderGroupRouter({
     directory, readGroup: () => config, listBindings: () => ({ task: { providerId: rootId, memberKey: 'local', at: now } }),
-    isTurnRunning: () => running, externalRunning: () => 100, now: () => now,
+    isTurnRunning: () => running, externalRunning: () => 100, now: () => now, refreshMemberUsage,
     readPoolScheduling: readBuiltinPool, readPoolModelAvailability: readBuiltinPool,
   });
   const pick = (selected = model) => router.pick({ providerId: rootId, agentKind: 'acp', model: selected, localTask: true });
-  return { local, remote, readCaps, readQuota, readBuiltinPool, directory, router, pick, now: () => now,
+  return { local, remote, readCaps, readQuota, readBuiltinPool, refreshMemberUsage, directory, router, pick, now: () => now,
     close: () => { link++; }, swapOwner: () => { scope++; }, advance: (ms: number) => { now += ms; },
     setRunning: () => { running = true; },
   };
 }
 
 describe('local plugin engine computer groups', () => {
+  it('does not stale-skip plugin group members when staleQuotaAction is skip', async () => {
+    const f = setup();
+    config.staleQuotaAction = 'skip';
+    try {
+      expect(await f.pick()).toMatchObject({ kind: 'member', member: { key: 'local' } });
+      expect(f.refreshMemberUsage).not.toHaveBeenCalled();
+      const view = await f.router.view(rootId, { model, agentKind: 'acp' });
+      expect(view.members[0]).not.toHaveProperty('quotaSnapshotStale');
+    } finally {
+      delete config.staleQuotaAction;
+    }
+  });
+
   it('pairs legacy and rooted public installations but excludes other namespaces, variants and ambiguous devices', async () => {
     const f = setup();
     expect(await f.directory.listCandidates(rootId, null)).toMatchObject([{ key: remoteKey }]);

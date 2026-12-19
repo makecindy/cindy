@@ -458,9 +458,39 @@ export function providerGroupUsageState(raw: unknown, model: string | null | und
   };
 }
 
+export function providerGroupClaudeQuotaSnapshotFresh(
+  member: {
+    member: ProviderGroupMember;
+    claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
+    shareQuota?: ProviderGroupShareQuotaSnapshot | null;
+    view?: { auth?: { native?: string }; subscriptionPool?: unknown; subscriptionAccountPool?: unknown };
+  },
+  model: string | null | undefined,
+  now: number,
+  agentKind?: string,
+): boolean | null {
+  if (member.shareQuota) {
+    const snapshot = providerGroupShareQuotaSnapshot(member.shareQuota, now);
+    const kind = snapshot?.providerKind ?? member.shareQuota.providerKind;
+    if (kind === 'openai') return null;
+    const stamps = [member.shareQuota.updatedAt,
+      ...(member.shareQuota.otherAccounts ?? []).map((account) => account.updatedAt)];
+    if (stamps.some((stamp) => currentSnapshot(stamp, now))) return true;
+    return kind === 'claude' || agentKind === 'claude-code' || claudeModelFamily(model) !== null ? false : null;
+  }
+  if (member.member.kind === 'share') {
+    return agentKind === 'claude-code' || claudeModelFamily(model) !== null ? false : null;
+  }
+  if (!('claudeUsage' in member)) return null;
+  if (providerGroupUsageSnapshot(member.claudeUsage, now) !== null) return true;
+  if (member.view?.auth?.native === 'claude' && member.member.providerId !== 'anthropic'
+    && !member.view.subscriptionPool && !member.view.subscriptionAccountPool) return null;
+  return false;
+}
+
 export interface ProviderGroupUsageReaderDeps<T> {
-  readLocal(providerId: string): Promise<unknown>;
-  readRemote(deviceId: string, providerId: string): Promise<unknown>;
+  readLocal(providerId: string, options?: { fresh?: boolean }): Promise<unknown>;
+  readRemote(deviceId: string, providerId: string, options?: { fresh?: boolean }): Promise<unknown>;
   isCurrent(): boolean;
   now(): number;
   parseSnapshot(raw: unknown, now: number): T | null;
@@ -501,6 +531,30 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
     }
   }
 
+  function startRead(member: ProviderGroupMember, key: string, fresh: boolean) {
+    const current = deps.captureCurrent?.(member) ?? deps.isCurrent;
+    const entry = { result: null! as Promise<T | null>, refresh: false, current };
+    entry.result = Promise.resolve().then(async () => {
+      if (!deps.isCurrent() || !current()) return null;
+      const raw = member.kind === 'local'
+        ? await (fresh ? deps.readLocal(member.providerId, { fresh: true }) : deps.readLocal(member.providerId))
+        : await (fresh
+          ? deps.readRemote(member.agentDeviceId!, member.providerId, { fresh: true })
+          : deps.readRemote(member.agentDeviceId!, member.providerId));
+      return deps.isCurrent() && current() ? deps.parseSnapshot(raw, deps.now()) : null;
+    }).catch(() => null).then((snapshot) => {
+      if (pending.get(key) !== entry) return null;
+      pending.delete(key);
+      if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
+        if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
+        cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
+      }
+      return snapshot;
+    });
+    pending.set(key, entry);
+    return entry;
+  }
+
   return {
     peek(member: ProviderGroupMember): T | null {
       if (!deps.isCurrent() || !readable(member)
@@ -521,31 +575,26 @@ export function createProviderGroupUsageReader<T>(deps: ProviderGroupUsageReader
       if (request && !request.current()) { pending.delete(key); request = undefined; }
       if (!request) {
         if (pending.size >= MAX_CACHED_ACCOUNTS) return null;
-        const current = deps.captureCurrent?.(member) ?? deps.isCurrent;
-        const entry = { result: null! as Promise<T | null>, refresh: false, current };
-        request = entry;
-        entry.result = Promise.resolve().then(async () => {
-          if (!deps.isCurrent() || !current()) return null;
-          const raw = member.kind === 'local'
-            ? await deps.readLocal(member.providerId)
-            : await deps.readRemote(member.agentDeviceId!, member.providerId);
-          return deps.isCurrent() && current() ? deps.parseSnapshot(raw, deps.now()) : null;
-        }).catch(() => null).then((snapshot) => {
-          if (pending.get(key) !== request) return null;
-          pending.delete(key);
-          if (deps.isCurrent() && current() && (member.kind !== 'local' || deps.cacheLocal)) {
-            if (cached.size >= MAX_CACHED_ACCOUNTS) cached.delete(cached.keys().next().value!);
-            cached.set(key, { at: deps.now(), snapshot, refresh: entry.refresh, current });
-          }
-          return snapshot;
-        });
-        pending.set(key, request);
+        request = startRead(member, key, false);
       }
       const snapshot = await bounded(request.result);
       if (snapshot === null && previous?.current() && cached.get(key) === previous
         && deps.now() - previous.at < REMOTE_USAGE_CACHE_MS) {
         return deps.parseSnapshot(previous.snapshot, deps.now());
       }
+      return deps.isCurrent() && request.current() ? deps.parseSnapshot(snapshot, deps.now()) : null;
+    },
+    async refresh(member: ProviderGroupMember): Promise<T | null> {
+      if (!deps.isCurrent() || !readable(member)) return null;
+      const key = JSON.stringify([member.agentDeviceId, member.providerId]);
+      cached.delete(key);
+      let request = pending.get(key);
+      if (request && !request.current()) { pending.delete(key); request = undefined; }
+      if (!request) {
+        if (pending.size >= MAX_CACHED_ACCOUNTS) return null;
+        request = startRead(member, key, true);
+      }
+      const snapshot = await bounded(request.result);
       return deps.isCurrent() && request.current() ? deps.parseSnapshot(snapshot, deps.now()) : null;
     },
     invalidate(scope?: ProviderGroupUsageInvalidation) {

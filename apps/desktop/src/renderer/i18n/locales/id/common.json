@@ -1067,6 +1067,10 @@
       "label": "Ganti komputer otomatis",
       "description": "Berganti otomatis saat satu komputer mencapai batas, tidak bisa dihubungi, atau login-nya tidak berlaku"
     },
+    "staleQuota": {
+      "label": "Lewati anggota dengan data kuota kedaluwarsa",
+      "description": "Saat aktif, anggota yang snapshot kuota Claude-nya belum diperbarui lebih dari 10 menit (setelah percobaan penyegaran paksa) dilewati untuk sesi baru sampai data segar tiba. Saat nonaktif, perutean berperilaku seperti sebelumnya."
+    },
     "member": {
       "local": "Komputer ini",
       "version": {
@@ -1111,6 +1115,7 @@
         "cooling": "Masa jeda",
         "coolingUntil": "Masa jeda · pulih sekitar {{time}}",
         "quotaExhausted": "Kuota habis",
+        "quotaSnapshotStale": "Snapshot kuota kedaluwarsa; dilewati sampai diperbarui",
         "offline": "Offline",
         "unreachableHere": "Tidak bisa dihubungi dari komputer ini",
         "unavailable": {

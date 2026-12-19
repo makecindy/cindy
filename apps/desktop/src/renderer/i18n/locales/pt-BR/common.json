@@ -1078,6 +1078,10 @@
       "label": "Alternar computadores automaticamente",
       "description": "Alterna quando um atinge o limite, fica inacessível ou está desconectado da conta"
     },
+    "staleQuota": {
+      "label": "Pular membros com dados de cota desatualizados",
+      "description": "Quando ativado, um membro cujo snapshot de cota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é pulado para novas sessões até que dados novos cheguem. Quando desativado, o roteamento se comporta como antes."
+    },
     "member": {
       "local": "Este computador",
       "version": {
@@ -1122,6 +1126,7 @@
         "cooling": "Em espera",
         "coolingUntil": "Em espera · retorna por volta de {{time}}",
         "quotaExhausted": "Cota esgotada",
+        "quotaSnapshotStale": "Snapshot de cota expirado; pulado até atualizar",
         "offline": "Offline",
         "unreachableHere": "Não é possível acessá-lo deste computador",
         "unavailable": {
