@@ -7,6 +7,29 @@ private enum PermissionGuideHitTests {
             checks += 1
             if !condition { failures.append(message); print("FAIL: \(message)") }
         }
+        let desktop = NSRect(x: -1600, y: 30, width: 1600, height: 920)
+        let settings = NSRect(x: -1010, y: 120, width: 680, height: 680)
+        let left = RemoteGuidePlacement(settings: settings, visible: desktop)
+        check(left.frame.maxX < settings.minX && left.direction == .right, "drag from the left toward the list")
+        check(left.frame.midY > settings.midY && desktop.contains(left.frame), "same display near the top of the list")
+        let edge = settings.offsetBy(dx: -560, dy: 0)
+        let right = RemoteGuidePlacement(settings: edge, visible: desktop)
+        check(right.frame.minX > edge.maxX && right.direction == .left && desktop.contains(right.frame),
+              "left edge moves the guide to the right and reverses the arrow")
+        let laptop = NSRect(x: 0, y: 60, width: 1280, height: 700)
+        let centered = NSRect(x: 300, y: 72, width: 680, height: 662)
+        let compact = RemoteGuidePlacement(settings: centered, visible: laptop)
+        check(laptop.contains(compact.frame) && compact.frame.maxX <= centered.minX + 180 &&
+              compact.direction == .right, "keep list clear on a laptop")
+        let narrow = NSRect(x: 0, y: 0, width: 900, height: 920)
+        let high = NSRect(x: 100, y: 240, width: 700, height: 670)
+        let below = RemoteGuidePlacement(settings: high, visible: narrow)
+        let low = high.offsetBy(dx: 0, dy: -230)
+        let above = RemoteGuidePlacement(settings: low, visible: narrow)
+        check(below.direction == .up && below.frame.maxY < high.minY, "guide below points up")
+        check(above.direction == .down && above.frame.minY > low.maxY, "guide above points down")
+        let full = RemoteGuidePlacement(settings: narrow, visible: narrow)
+        check(narrow.contains(full.frame) && full.frame.maxX < narrow.midX, "full-height settings keep the switches free")
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let settled = start.addingTimeInterval(settingsPaneSettleInterval)
         var target = SettingsTarget()
@@ -96,10 +119,21 @@ private enum PermissionGuideHitTests {
                 check(drag.accessibilityLabel() == "Cindy 远程桌面", "remote desktop drag label")
                 check(texts(remoteCard).contains("Cindy 远程桌面") && !texts(remoteCard).contains("CuaDriver"), "remote desktop identity")
                 check(drag.dragEnabled && drag.frame.width == 400, "remote desktop initially draggable")
+                remoteCard.frame = NSRect(origin: .zero, size: remoteCardSize)
+                remoteCard.layoutSubtreeIfNeeded()
+                for direction in [RemoteGuidePlacement.Direction.left, .right, .up, .down] {
+                    remote.pointTowardList(direction)
+                    for x in [26, 118, 238, 312] {
+                        let point = drag.convert(NSPoint(x: CGFloat(x), y: drag.bounds.midY), to: remoteCard)
+                        check(remoteCard.hitTest(point) === drag, "icon, name, arrow and drag hint start a drag (\(direction), \(x))")
+                    }
+                }
+                check(drag.emphasizesDrag && texts(remoteCard).contains("按住拖动"), "initial drag area is highlighted")
                 drag.onDragEnded?([])
                 check(drag.dragEnabled && texts(remoteCard).contains(where: { $0.contains("拖入") }), "failed drag can retry")
                 drag.onDragEnded?(.copy)
                 check(drag.dragEnabled && texts(remoteCard).contains(where: { $0.contains("旁的开关") }), "drop still requires consent")
+                check(!drag.emphasizesDrag, "drop shifts attention to the system switch")
                 for language in [GuideLocale.en, .zhCN] {
                     for modern in [false, true] {
                         let control = PermissionCardController(appURL: URL(fileURLWithPath: "/System/Applications/Calculator.app"),
@@ -111,6 +145,13 @@ private enum PermissionGuideHitTests {
                         let labels = texts(control.view)
                         check(labels.contains("System & App Protection Override") == modern, "control pane follows desktop version")
                         check(labels.contains(where: { $0.contains("整机") || $0.contains("entire Mac") }) == modern, "whole Mac control")
+                        check(labels.contains(where: { $0.contains("拖入") || $0.contains("Drag the app") }),
+                              "review does not replace the drag instructions")
+                        if modern {
+                            findRow(control.view)?.onDragEnded?(.copy)
+                            check(texts(control.view).contains(where: { $0.contains("ⓘ") }),
+                                  "after drop show how to review the scope")
+                        }
                     }
                 }
                 var closed = false

@@ -1471,7 +1471,7 @@
       "checkFailed": "Status komputer tidak bisa dipastikan. Periksa koneksi jaringan komputer ini.",
       "checkInterrupted": "Status komputer belum bisa dipastikan. Akan diperiksa lagi otomatis saat kamu melihatnya nanti.",
       "unresponsive": "Komputer ini belum merespons. Akan diperiksa lagi otomatis setelah pulih.",
-      "screenRecordingRequired": "Di Mac jarak jauh, buka Pengaturan Sistem → Privasi & Keamanan dan izinkan Rekam Layar untuk Cindy. Buka lagi Cindy jika diminta.",
+      "screenRecordingRequired": "Di Mac jarak jauh, izinkan perekaman layar untuk app yang disebutkan di panduan desktop jarak jauh. Buka kembali app tersebut jika diminta.",
       "noDisplay": "Tidak ada monitor yang tersedia di komputer ini."
     },
     "viewer": {
@@ -1569,7 +1569,7 @@
     "credentialSigningRequired": "Build pengembangan di Mac tidak punya konfigurasi tanda tangan. Konfigurasikan tanda tangan di Mac dan mulai ulang Cindy, lalu coba lagi.",
     "credentialPasswordRejected": "Kata sandi login Mac tidak diterima. Masukkan lagi.",
     "credentialIdentityChanged": "Identitas komputer tidak bisa dipastikan. Kata sandi tidak dikirim ke perangkat yang belum terverifikasi.",
-    "credentialAccessibilityRequired": "Izinkan Cindy di Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas di Mac, lalu sambungkan lagi.",
+    "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka System & App Protection Override. Di versi sebelumnya, buka Aksesibilitas.",
     "credentialUnlockUnavailable": "Kunci Mac ini belum bisa dibuka dengan aman. Pilih akunmu di layar kunci lalu sambungkan lagi; jika masih gagal, buka kunci secara manual di komputer.",
     "disconnecting": "Memutuskan sambungan…",
     "loadingDisplayModes": "Memuat resolusi…",
@@ -1602,7 +1602,13 @@
     },
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
-    "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
+    "standbyIntro": "Desktop jarak jauh adalah app terpisah dengan izin tersendiri. Beri app ini akses di Mac ini meskipun Cindy sudah memiliki akses.",
+    "standbyScreenPurpose": "Memungkinkan Anda melihat layar Mac ini dari jarak jauh.",
+    "standbyControlPurpose": "Izinkan penggunaan papan ketik dan tetikus jarak jauh di Aksesibilitas.",
+    "standbyFullControl": "Perlu akses untuk mengontrol seluruh Mac. Jika hanya app tertentu yang diizinkan, macOS memblokir input jarak jauh.",
+    "standbyDragHint": "Izinkan {{app}} di Pengaturan Sistem. Jika tidak ada dalam daftar, seret app berbingkai dari jendela mengambang ke daftar, lalu beri izin.",
+    "standbyAutoCheck": "Cindy memeriksa izin secara otomatis.",
+    "standbySteps": "Lihat langkah terperinci",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
     "openPermissionInNewWindow": "Buka di jendela baru"
   },

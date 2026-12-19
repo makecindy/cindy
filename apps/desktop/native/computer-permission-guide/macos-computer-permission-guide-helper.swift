@@ -5,6 +5,7 @@ import Foundation
 private let systemSettingsBundleIdentifier = "com.apple.systempreferences"
 private let hostSize = NSSize(width: 500, height: 226)
 private let cardFrame = NSRect(x: 68, y: 12, width: 432, height: 152)
+private let remoteCardSize = NSSize(width: 392, height: 164)
 private let switchGuideSize = NSSize(width: 196, height: 44)
 private let switchTargetGap: CGFloat = 28
 private let remoteDesktopBundle = "CindyRemoteDaemon.app"
@@ -22,8 +23,136 @@ private enum GuideLocale: String, CaseIterable {
     case de
     case ptPT = "pt-PT"
     case ptBR = "pt-BR"
+    case id
     case lzh = "zh-Hant-x-lzh"
     case lzhHans = "zh-Hans-x-lzh"
+}
+
+private struct RemoteGuidePlacement {
+    enum Direction: String {
+        case left, right, up, down
+    }
+    let frame: NSRect
+    let direction: Direction
+
+    init(settings: NSRect, visible: NSRect) {
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let size = remoteCardSize
+        let gap: CGFloat = 10
+        let left = settings.minX - gap - size.width
+        let right = settings.maxX + gap
+        let top = settings.maxY - 76 - size.height
+        let listX = settings.maxX - size.width
+        let origin: NSPoint
+        if right + size.width <= bounds.maxX {
+            origin = NSPoint(x: right, y: top)
+            direction = .left
+        } else if left >= bounds.minX {
+            origin = NSPoint(x: left, y: top)
+            direction = .right
+        } else if bounds.minX + size.width <= settings.minX + 180 {
+            origin = NSPoint(x: bounds.minX, y: top)
+            direction = .right
+        } else if settings.minY - size.height - gap >= bounds.minY {
+            origin = NSPoint(x: listX, y: settings.minY - size.height - gap)
+            direction = .up
+        } else if settings.maxY + size.height + gap <= bounds.maxY {
+            origin = NSPoint(x: listX, y: settings.maxY + gap)
+            direction = .down
+        } else {
+            origin = NSPoint(x: bounds.minX, y: bounds.minY)
+            direction = .right
+        }
+        frame = NSRect(
+            x: max(bounds.minX, min(origin.x, bounds.maxX - size.width)),
+            y: max(bounds.minY, min(origin.y, bounds.maxY - size.height)),
+            width: size.width, height: size.height
+        )
+    }
+}
+
+private struct RemoteInstructions {
+    let drag: String
+    let enable: String
+    let dragAndReview: String
+    let review: String
+}
+
+private extension GuideLocale {
+    var remoteInstructions: RemoteInstructions {
+        switch self {
+        case .zhCN, .lzhHans:
+            return RemoteInstructions(
+                drag: "列表里没有？将下方 App 拖入列表，再打开开关",
+                enable: "打开「{{app}}」旁的开关",
+                dragAndReview: "列表里没有？将下方 App 拖入列表\n授权前，请核对整机控制权限",
+                review: "点 App 旁的 ⓘ，核对权限后允许整机控制"
+            )
+        case .zhTW, .lzh:
+            return RemoteInstructions(
+                drag: "列表中沒有？將下方 App 拖入列表，再開啟開關",
+                enable: "開啟「{{app}}」旁的開關",
+                dragAndReview: "列表中沒有？將下方 App 拖入列表，確認後允許控制整台 Mac",
+                review: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac"
+            )
+        case .ja:
+            return RemoteInstructions(
+                drag: "一覧にない場合は下のアプリをドラッグし、オンにします",
+                enable: "「{{app}}」のスイッチをオンにします",
+                dragAndReview: "一覧になければ下のアプリをドラッグし、Mac 全体の制御権限を確認します",
+                review: "アプリの横の ⓘ で Mac 全体の制御権限を確認します"
+            )
+        case .ko:
+            return RemoteInstructions(
+                drag: "목록에 없으면 아래 앱을 목록으로 드래그하고 켜세요",
+                enable: "{{app}} 옆의 스위치를 켜세요",
+                dragAndReview: "목록에 없으면 아래 앱을 드래그하고 Mac 전체 제어 권한을 확인하세요",
+                review: "앱 옆의 ⓘ에서 Mac 전체 제어 권한을 확인하세요"
+            )
+        case .de:
+            return RemoteInstructions(
+                drag: "App fehlt? Ziehe sie in die Liste und aktiviere sie.",
+                enable: "Aktiviere {{app}} in der Liste",
+                dragAndReview: "App fehlt? Ziehe sie in die Liste. Prüfe den Zugriff auf den gesamten Mac.",
+                review: "Prüfe unter ⓘ den Zugriff auf den gesamten Mac."
+            )
+        case .es:
+            return RemoteInstructions(
+                drag: "Si falta la app, arrástrala a la lista y actívala.",
+                enable: "Activa {{app}} en la lista",
+                dragAndReview: "Si falta, arrastra la app a la lista. Revisa el control de todo el Mac.",
+                review: "Pulsa ⓘ y revisa el control de todo el Mac."
+            )
+        case .fr:
+            return RemoteInstructions(
+                drag: "App absente ? Glissez-la dans la liste et activez-la.",
+                enable: "Activez {{app}} dans la liste",
+                dragAndReview: "App absente ? Glissez-la dans la liste. Vérifiez le contrôle de tout le Mac.",
+                review: "Cliquez sur ⓘ et vérifiez le contrôle de tout le Mac."
+            )
+        case .ptBR, .ptPT:
+            return RemoteInstructions(
+                drag: "Não aparece? Arraste para a lista e ative.",
+                enable: "Ative {{app}} na lista",
+                dragAndReview: "Não aparece? Arraste para a lista e reveja o acesso a todo o Mac.",
+                review: "Clique em ⓘ e reveja o acesso a todo o Mac."
+            )
+        case .id:
+            return RemoteInstructions(
+                drag: "Belum ada? Seret app ke daftar, lalu nyalakan.",
+                enable: "Nyalakan {{app}} di daftar",
+                dragAndReview: "Belum ada? Seret ke daftar dan tinjau izin untuk mengontrol seluruh Mac.",
+                review: "Klik ⓘ untuk meninjau izin mengontrol seluruh Mac."
+            )
+        case .en:
+            return RemoteInstructions(
+                drag: "Not listed? Drag the app below into the list, then turn it on.",
+                enable: "Turn on {{app}} in the list",
+                dragAndReview: "Not listed? Drag the app into the list. Review control of your entire Mac.",
+                review: "Click ⓘ to review control of your entire Mac."
+            )
+        }
+    }
 }
 
 private struct GuideCopy {
@@ -215,6 +344,21 @@ private struct GuideCopy {
                 dragTitle: "将 {{app}} 拖入「{{permission}}」",
                 dragHint: "拖拽"
             )
+        case .id:
+            return GuideCopy(
+                close: "Tutup",
+                turnThisOn: "Nyalakan",
+                pointsToSwitch: "Menunjuk ke sakelar",
+                accessibility: "Aksesibilitas",
+                screenRecording: "Rekam Layar",
+                completeEyebrow: "Izin diberikan",
+                readyTitle: "Computer Use siap",
+                step: "Aktifkan otomatisasi komputer",
+                turnOnAppTitle: "Nyalakan {{app}} di {{permission}}",
+                waiting: "Menunggu",
+                dragTitle: "Seret {{app}} ke {{permission}}",
+                dragHint: "Seret"
+            )
         case .en:
             return GuideCopy(
                 close: "Close",
@@ -289,7 +433,18 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
     private let appIcon: NSImage
     private var mouseDownEvent: NSEvent?
     private var didBeginDrag = false
-    var dragEnabled = true
+    var dragEnabled = true {
+        didSet {
+            if oldValue != dragEnabled { window?.invalidateCursorRects(for: self) }
+        }
+    }
+    var emphasizesDrag = false {
+        didSet {
+            layer?.borderWidth = emphasizesDrag ? 2 : 1
+            layer?.shadowOpacity = emphasizesDrag ? 0 : 0.28
+            updateLayerColors()
+        }
+    }
     var onDragBegan: (() -> Void)?
     var onDragEnded: ((NSDragOperation) -> Void)?
 
@@ -315,6 +470,16 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
 
     override var acceptsFirstResponder: Bool { false }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return dragEnabled ? self : hit
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if dragEnabled { addCursorRect(bounds, cursor: .openHand) }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -334,8 +499,15 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
 
     private func updateLayerColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
+            if emphasizesDrag {
+                let accent = NSColor.controlAccentColor
+                let tinted = NSColor.controlBackgroundColor.blended(withFraction: 0.10, of: accent)
+                layer?.backgroundColor = (tinted ?? .controlBackgroundColor).cgColor
+                layer?.borderColor = accent.cgColor
+            } else {
+                layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+                layer?.borderColor = NSColor.separatorColor.cgColor
+            }
         }
     }
 
@@ -511,7 +683,6 @@ private final class PermissionCardController: NSViewController {
         case complete
     }
 
-    private let appURL: URL
     private let copy: GuideCopy
     private let materialView = NSVisualEffectView()
     private let eyebrowLabel = NSTextField(labelWithString: "")
@@ -522,6 +693,7 @@ private final class PermissionCardController: NSViewController {
     private let locale: GuideLocale
     private let protectionOverride: Bool
     var onClose: (() -> Void)?
+    private var direction = RemoteGuidePlacement.Direction.right
     private let dragCoach = DragHintView()
     private let dragCoachIcon = NSImageView()
     private let dragCoachPill = NSVisualEffectView()
@@ -546,11 +718,14 @@ private final class PermissionCardController: NSViewController {
         self.protectionOverride = protectionOverride
         self.remoteDesktop = remoteName != nil
         self.locale = locale
-        self.appURL = appURL
         self.copy = GuideCopy.resolve(locale)
-        let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+        let remoteIcon = remoteName.flatMap { _ in
+            NSImage(contentsOf: appURL.appendingPathComponent("Contents/Resources/RemoteDesktop.icns"))
+        }
+        let icon = remoteIcon ?? NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: 64, height: 64)
         self.appRow = DraggableApplicationView(appURL: appURL, appIcon: icon)
+        self.appIconView.image = icon
         super.init(nibName: nil, bundle: nil)
         appNameLabel.stringValue = remoteName ?? "CuaDriver"
         if let remoteName { appRow.setAccessibilityLabel(remoteName) }
@@ -564,7 +739,7 @@ private final class PermissionCardController: NSViewController {
         view = root
 
         materialView.translatesAutoresizingMaskIntoConstraints = false
-        materialView.material = .hudWindow
+        materialView.material = remoteDesktop ? .popover : .hudWindow
         materialView.blendingMode = .behindWindow
         materialView.state = .active
         materialView.wantsLayer = true
@@ -575,13 +750,20 @@ private final class PermissionCardController: NSViewController {
         materialView.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
         root.addSubview(materialView)
         if remoteDesktop {
-            let close = NonactivatingCloseButton(frame: NSRect(x: cardFrame.width - 34, y: cardFrame.height - 30, width: 26, height: 26))
+            let close = NonactivatingCloseButton()
+            close.translatesAutoresizingMaskIntoConstraints = false
             close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: copy.close)
             close.isBordered = false
             close.setAccessibilityLabel(copy.close)
             close.target = self
             close.action = #selector(closeRequested)
             root.addSubview(close)
+            NSLayoutConstraint.activate([
+                close.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
+                close.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
+                close.widthAnchor.constraint(equalToConstant: 28),
+                close.heightAnchor.constraint(equalToConstant: 28),
+            ])
         }
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -595,8 +777,8 @@ private final class PermissionCardController: NSViewController {
         materialView.addSubview(titleLabel)
 
         eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
-        eyebrowLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-        eyebrowLabel.textColor = .tertiaryLabelColor
+        eyebrowLabel.font = remoteDesktop ? .systemFont(ofSize: 12, weight: .medium) : .monospacedSystemFont(ofSize: 11, weight: .medium)
+        eyebrowLabel.textColor = remoteDesktop ? .secondaryLabelColor : .tertiaryLabelColor
         eyebrowLabel.lineBreakMode = .byTruncatingTail
         materialView.addSubview(eyebrowLabel)
 
@@ -604,19 +786,24 @@ private final class PermissionCardController: NSViewController {
         materialView.addSubview(appRow)
 
         appIconView.translatesAutoresizingMaskIntoConstraints = false
-        appIconView.image = NSWorkspace.shared.icon(forFile: appURL.path)
         appIconView.imageScaling = .scaleProportionallyUpOrDown
         appRow.addSubview(appIconView)
 
         appNameLabel.translatesAutoresizingMaskIntoConstraints = false
         appNameLabel.font = .systemFont(ofSize: 15, weight: .medium)
         appNameLabel.textColor = .labelColor
+        appNameLabel.lineBreakMode = .byTruncatingTail
         appRow.addSubview(appNameLabel)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.font = .systemFont(ofSize: 12, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.alignment = .right
+        if remoteDesktop {
+            statusLabel.maximumNumberOfLines = 2
+            statusLabel.lineBreakMode = .byWordWrapping
+            statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         appRow.addSubview(statusLabel)
 
         root.addSubview(dragCoach)
@@ -634,7 +821,7 @@ private final class PermissionCardController: NSViewController {
             titleLabel.heightAnchor.constraint(equalToConstant: remoteDesktop ? 39 : 28),
 
             eyebrowLabel.leadingAnchor.constraint(equalTo: materialView.leadingAnchor, constant: 16),
-            eyebrowLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: -16),
+            eyebrowLabel.trailingAnchor.constraint(equalTo: materialView.trailingAnchor, constant: remoteDesktop ? -38 : -16),
             eyebrowLabel.topAnchor.constraint(equalTo: materialView.topAnchor, constant: 12),
             eyebrowLabel.heightAnchor.constraint(equalToConstant: 15),
 
@@ -711,12 +898,13 @@ private final class PermissionCardController: NSViewController {
         dragCoach.wantsLayer = true
 
         dragCoachIcon.translatesAutoresizingMaskIntoConstraints = false
+        dragCoachIcon.wantsLayer = remoteDesktop
         dragCoachIcon.image = NSImage(
-            systemSymbolName: remoteDesktop ? "arrow.up" : "cursorarrow",
+            systemSymbolName: remoteDesktop ? "arrow.right.circle.fill" : "cursorarrow",
             accessibilityDescription: nil
         )
         dragCoachIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        dragCoachIcon.contentTintColor = .labelColor
+        dragCoachIcon.contentTintColor = remoteDesktop ? .controlAccentColor : .labelColor
         dragCoach.addSubview(dragCoachIcon)
 
         dragCoachPill.translatesAutoresizingMaskIntoConstraints = false
@@ -731,10 +919,14 @@ private final class PermissionCardController: NSViewController {
         dragCoachLabel.translatesAutoresizingMaskIntoConstraints = false
         dragCoachLabel.font = .systemFont(ofSize: 12, weight: .medium)
         dragCoachLabel.textColor = .labelColor
+        if remoteDesktop {
+            dragCoachLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+            dragCoachIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+        }
         dragCoachPill.addSubview(dragCoachLabel)
 
         NSLayoutConstraint.activate([
-            dragCoach.widthAnchor.constraint(equalToConstant: 92),
+            dragCoach.widthAnchor.constraint(equalToConstant: remoteDesktop ? 118 : 92),
             dragCoach.heightAnchor.constraint(equalToConstant: 40),
             dragCoach.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             dragCoach.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -30),
@@ -747,11 +939,19 @@ private final class PermissionCardController: NSViewController {
             dragCoachPill.leadingAnchor.constraint(equalTo: dragCoachIcon.trailingAnchor, constant: 4),
             dragCoachPill.centerYAnchor.constraint(equalTo: dragCoach.centerYAnchor),
             dragCoachPill.heightAnchor.constraint(equalToConstant: 26),
-            dragCoachPill.widthAnchor.constraint(equalToConstant: 52),
+            dragCoachPill.widthAnchor.constraint(equalToConstant: remoteDesktop ? 80 : 52),
 
             dragCoachLabel.centerXAnchor.constraint(equalTo: dragCoachPill.centerXAnchor),
             dragCoachLabel.centerYAnchor.constraint(equalTo: dragCoachPill.centerYAnchor),
         ])
+    }
+
+    func pointTowardList(_ next: RemoteGuidePlacement.Direction) {
+        guard remoteDesktop, next != direction else { return }
+        direction = next
+        dragCoachIcon.image = NSImage(systemSymbolName: "arrow.\(direction.rawValue).circle.fill", accessibilityDescription: nil)
+        stopDragCoachAnimation()
+        if !dragCoach.isHidden { startDragCoachAnimation() }
     }
 
     @objc private func closeRequested() { onClose?() }
@@ -776,9 +976,10 @@ private final class PermissionCardController: NSViewController {
             permissionName = ""
         }
 
+        if remoteDesktop { appRow.emphasizesDrag = !hasBeenDragged }
         if permission == .complete {
             eyebrowLabel.stringValue = copy.completeEyebrow
-            titleLabel.stringValue = copy.readyTitle
+            titleLabel.stringValue = remoteDesktop ? appNameLabel.stringValue : copy.readyTitle
             statusLabel.stringValue = ""
             appRow.dragEnabled = false
             dragCoach.isHidden = true
@@ -789,45 +990,57 @@ private final class PermissionCardController: NSViewController {
         eyebrowLabel.stringValue = remoteDesktop ? permissionName : copy.step
         appRow.dragEnabled = remoteDesktop || !hasBeenDragged
         if hasBeenDragged {
-            titleLabel.stringValue = copy.interpolated(
-                copy.turnOnAppTitle,
-                permission: permissionName, app: appNameLabel.stringValue
-            )
             statusLabel.stringValue = copy.waiting
             dragCoach.isHidden = true
             stopDragCoachAnimation()
         } else {
-            titleLabel.stringValue = copy.interpolated(
-                copy.dragTitle,
-                permission: permissionName, app: appNameLabel.stringValue
-            )
             statusLabel.stringValue = ""
             dragCoachLabel.stringValue = copy.dragHint
             dragCoach.isHidden = false
             startDragCoachAnimation()
         }
-        if remoteDesktop && permission == .accessibility && protectionOverride {
-            titleLabel.stringValue = locale == .zhCN
-                ? "请核对权限范围，远程键鼠需要整机控制"
-                : "Review access before allowing control of your entire Mac"
-        } else if remoteDesktop && locale == .zhCN {
-            titleLabel.stringValue = hasBeenDragged ? "打开「\(appNameLabel.stringValue)」旁的开关" : "将应用拖入「\(permissionName)」并打开开关"
-        } else if remoteDesktop && locale == .en {
-            titleLabel.stringValue = hasBeenDragged ? "Turn on \(appNameLabel.stringValue)" : "Drag the app into \(permissionName), then turn it on"
+        if remoteDesktop {
+            let instructions = locale.remoteInstructions
+            if permission == .accessibility && protectionOverride {
+                titleLabel.stringValue = hasBeenDragged ? instructions.review : instructions.dragAndReview
+            } else {
+                titleLabel.stringValue = hasBeenDragged
+                    ? copy.interpolated(instructions.enable, permission: permissionName, app: appNameLabel.stringValue)
+                    : instructions.drag
+            }
+            appRow.setAccessibilityHelp(titleLabel.stringValue)
+            if locale == .zhCN || locale == .lzhHans { dragCoachLabel.stringValue = "按住拖动" }
+            if locale == .zhTW || locale == .lzh { dragCoachLabel.stringValue = "按住拖曳" }
+        } else {
+            titleLabel.stringValue = copy.interpolated(
+                hasBeenDragged ? copy.turnOnAppTitle : copy.dragTitle,
+                permission: permissionName, app: appNameLabel.stringValue
+            )
         }
     }
 
     private func startDragCoachAnimation() {
         dragCoach.layer?.opacity = 1
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            dragCoach.layer?.removeAllAnimations()
+            stopDragCoachAnimation()
+            return
+        }
+        if remoteDesktop {
+            guard dragCoachIcon.layer?.animation(forKey: "dragCoachPosition") == nil else { return }
+            let nudge = CAKeyframeAnimation(keyPath: direction == .left || direction == .right
+                ? "transform.translation.x" : "transform.translation.y")
+            nudge.values = [0, direction == .left || direction == .down ? -8 : 8, 0, 0]
+            nudge.keyTimes = [0, 0.32, 0.64, 1]
+            nudge.duration = 1.4
+            nudge.repeatCount = 3
+            nudge.calculationMode = .cubic
+            dragCoachIcon.layer?.add(nudge, forKey: "dragCoachPosition")
             return
         }
         guard dragCoach.layer?.animation(forKey: "dragCoachPosition") == nil else { return }
         view.layoutSubtreeIfNeeded()
         let base = dragCoach.layer?.position ?? .zero
-
-        let target = remoteDesktop ? CGPoint(x: base.x, y: base.y + 10) : CGPoint(x: base.x - 32, y: base.y + 62)
+        let target = CGPoint(x: base.x - 32, y: base.y + 62)
         let position = CAKeyframeAnimation(keyPath: "position")
         position.values = [
             NSValue(point: base),
@@ -857,6 +1070,7 @@ private final class PermissionCardController: NSViewController {
     }
 
     private func stopDragCoachAnimation() {
+        dragCoachIcon.layer?.removeAnimation(forKey: "dragCoachPosition")
         dragCoach.layer?.removeAnimation(forKey: "dragCoachPosition")
         dragCoach.layer?.removeAnimation(forKey: "dragCoachPickup")
         dragCoach.layer?.opacity = 1
@@ -894,8 +1108,9 @@ private final class PermissionGuideCoordinator {
 
     init(appURL: URL, locale: GuideLocale, remoteName: String?) {
         remoteDesktop = remoteName != nil
+        let panelSize = remoteDesktop ? remoteCardSize : hostSize
         panel = PermissionAccessoryPanel(
-            contentRect: NSRect(origin: .zero, size: hostSize),
+            contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -906,7 +1121,7 @@ private final class PermissionGuideCoordinator {
             backing: .buffered,
             defer: false
         )
-        hostView = PassthroughHostView(frame: NSRect(origin: .zero, size: hostSize))
+        hostView = PassthroughHostView(frame: NSRect(origin: .zero, size: panelSize))
         cardController = PermissionCardController(appURL: appURL, locale: locale, remoteName: remoteName)
         switchGuideController = SwitchGuideController(locale: locale)
 
@@ -943,7 +1158,7 @@ private final class PermissionGuideCoordinator {
         switchPanel.contentViewController = switchGuideController
 
         let card = cardController.view
-        card.frame = cardFrame
+        card.frame = remoteDesktop ? hostView.bounds : cardFrame
         card.autoresizingMask = []
         hostView.addSubview(card)
         hostView.interactiveView = card
@@ -1202,9 +1417,19 @@ private final class PermissionGuideCoordinator {
     }
 
     private func attachedPanelFrame(settingsFrame: NSRect) -> NSRect {
+        if remoteDesktop {
+            let screen = NSScreen.screens.max { first, second in
+                let a = first.frame.intersection(settingsFrame)
+                let b = second.frame.intersection(settingsFrame)
+                return a.width * a.height < b.width * b.height
+            }
+            let placement = RemoteGuidePlacement(settings: settingsFrame, visible: screen?.visibleFrame ?? settingsFrame)
+            cardController.pointTowardList(placement.direction)
+            return placement.frame
+        }
         var origin = NSPoint(
             x: settingsFrame.maxX - hostSize.width,
-            y: remoteDesktop ? settingsFrame.minY - cardFrame.maxY - 8 : settingsFrame.midY - cardFrame.midY
+            y: settingsFrame.midY - cardFrame.midY
         )
         if let screen = NSScreen.screens.first(where: { $0.frame.intersects(settingsFrame) }) {
             origin.x = min(max(origin.x, screen.visibleFrame.minX), screen.visibleFrame.maxX - hostSize.width)

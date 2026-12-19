@@ -1489,7 +1489,7 @@
       "checkFailed": "Impossible de vérifier cet ordinateur. Vérifiez sa connexion réseau.",
       "checkInterrupted": "Impossible de confirmer l'état de cet ordinateur pour le moment. Il sera vérifié à nouveau la prochaine fois que vous l'afficherez.",
       "unresponsive": "Cet ordinateur ne répond pas pour le moment. Il sera vérifié à nouveau automatiquement dès qu'il sera rétabli.",
-      "screenRecordingRequired": "Sur le Mac distant, ouvrez Réglages Système → Confidentialité et sécurité et autorisez l'enregistrement de l'écran pour Cindy. Rouvrez Cindy si cela vous est demandé.",
+      "screenRecordingRequired": "Sur le Mac distant, autorisez l’enregistrement de l’écran pour l’app indiquée dans le guide du bureau à distance. Rouvrez cette app si nécessaire.",
       "noDisplay": "Aucun écran disponible sur cet ordinateur."
     },
     "viewer": {
@@ -1587,7 +1587,7 @@
     "credentialSigningRequired": "La build de développement Mac n'a pas de configuration de signature. Redémarrez Cindy sur le Mac avec la signature configurée, puis réessayez.",
     "credentialPasswordRejected": "Le mot de passe de session du Mac n'a pas été accepté. Saisissez-le à nouveau.",
     "credentialIdentityChanged": "Impossible de vérifier l'identité de l'ordinateur. Aucun mot de passe n'a été envoyé à un appareil non vérifié.",
-    "credentialAccessibilityRequired": "Sur le Mac, vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
+    "credentialAccessibilityRequired": "Sur le Mac distant, vérifiez l’autorisation de contrôle de l’app indiquée dans le guide du bureau à distance, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
     "credentialUnlockUnavailable": "Impossible de déverrouiller ce Mac en toute sécurité. Sélectionnez votre compte sur son écran de verrouillage, puis reconnectez-vous ; si cela échoue encore, déverrouillez le Mac sur place.",
     "disconnecting": "Déconnexion…",
     "loadingDisplayModes": "Chargement des résolutions…",
@@ -1621,7 +1621,13 @@
     },
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
-    "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
+    "standbyIntro": "Le bureau à distance est une app distincte de Cindy, avec ses propres autorisations. Autorisez son accès sur ce Mac.",
+    "standbyScreenPurpose": "Permet de voir l’écran de ce Mac à distance.",
+    "standbyControlPurpose": "Autorisez le clavier et la souris à distance dans Accessibilité.",
+    "standbyFullControl": "Le contrôle de tout le Mac est nécessaire. Si vous ne sélectionnez que certaines apps, macOS bloque la saisie à distance.",
+    "standbyDragHint": "Autorisez {{app}} dans Réglages Système. Si elle n’apparaît pas, faites glisser l’app encadrée de la fenêtre flottante dans la liste, puis autorisez-la.",
+    "standbyAutoCheck": "Cindy vérifie automatiquement les autorisations.",
+    "standbySteps": "Voir les étapes détaillées",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },

@@ -1459,7 +1459,7 @@
       "checkFailed": "不能確知此機之狀，請察此機之網路連線。",
       "checkInterrupted": "此機之狀暫不能確知，再覽時將自動重察。",
       "unresponsive": "此機暫無回應，復後將自動重察。",
-      "screenRecordingRequired": "請於遠端 Mac 之 系統設定 → 隱私權與安全性 中，為 Cindy 啟用螢幕錄製權限。若系統要求，請重啟 Cindy。",
+      "screenRecordingRequired": "於受控 Mac 上，許遠端桌面指引所示之應用錄屏。若系統有請，重啟該應用。",
       "noDisplay": "此機無可用之顯示器。"
     },
     "viewer": {
@@ -1556,7 +1556,7 @@
     "credentialSigningRequired": "Mac 上之開發版缺簽名設定。請於 Mac 上設簽名並重啟 Cindy，而後再試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證未成，請重新輸入。",
     "credentialIdentityChanged": "不能確認此機之身分，不向未經驗證之裝置傳送密碼。",
-    "credentialAccessibilityRequired": "請在被控 Mac 上檢查執行中的這份 Cindy 是否有控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "今不能安全解鎖此 Mac。請於鎖定畫面選君之帳號而後重連；若仍未成，請於機上手動解鎖。",
     "disconnecting": "方斷…",
     "loadingDisplayModes": "方讀解析度…",
@@ -1589,7 +1589,13 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
-    "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
+    "standbyIntro": "遠端桌面自為一應用，與 Cindy 不共其權。請於此 Mac 另授之。",
+    "standbyScreenPurpose": "可遙觀此 Mac 之屏。",
+    "standbyControlPurpose": "於「輔助使用」中許遙控鍵鼠。",
+    "standbyFullControl": "須許控整機。若僅許數款應用，則鍵鼠皆不可遙控。",
+    "standbyDragHint": "於系統設定中尋「{{app}}」而授權。未列者，按住浮窗中有框之應用，拖入其列再授權。",
+    "standbyAutoCheck": "授權畢，自驗之。",
+    "standbySteps": "詳閱步驟",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
     "openPermissionInNewWindow": "另啟一窗"
   },

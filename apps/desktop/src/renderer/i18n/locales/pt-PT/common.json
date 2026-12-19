@@ -1489,7 +1489,7 @@
       "checkFailed": "Não foi possível verificar este computador. Verifique a ligação de rede.",
       "checkInterrupted": "Não foi possível confirmar o estado deste computador neste momento. Será verificado novamente da próxima vez que o visualizar.",
       "unresponsive": "Este computador não está a responder neste momento. Será verificado novamente de forma automática quando recuperar.",
-      "screenRecordingRequired": "No Mac remoto, abra Definições do Sistema → Privacidade e segurança e permita a gravação do ecrã para Cindy. Volte a abrir Cindy se lhe for pedido.",
+      "screenRecordingRequired": "No Mac remoto, permita a gravação do ecrã à aplicação indicada no guia da secretária remota. Volte a abrir a aplicação se lhe for pedido.",
       "noDisplay": "Nenhum ecrã disponível neste computador."
     },
     "viewer": {
@@ -1587,7 +1587,7 @@
     "credentialSigningRequired": "A compilação de desenvolvimento para Mac não tem a configuração de assinatura. Reinicie Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A palavra-passe de início de sessão do Mac não foi aceite. Introduza-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Não foi enviada nenhuma palavra-passe para um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac, verifique a permissão de controlo da cópia do Cindy em execução e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac em segurança. Selecione a sua conta no ecrã de bloqueio e volte a ligar; se continuar a falhar, desbloqueie o Mac localmente.",
     "disconnecting": "A desligar…",
     "loadingDisplayModes": "A carregar resoluções…",
@@ -1621,7 +1621,13 @@
     },
     "lockOnExitHintPrivacy": "Mostra o ecrã de privacidade ao sair, para a IA continuar a trabalhar; tocar no computador bloqueia-o.",
     "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
-    "standbyDragHint": "Se {{app}} não aparecer, arraste a aplicação da janela de ajuda ou do Finder para a lista de permissões nas Definições do Sistema e ative-a.",
+    "standbyIntro": "A secretária remota é uma aplicação independente e não partilha permissões com a Cindy. Conceda-lhe acesso neste Mac.",
+    "standbyScreenPurpose": "Permite ver o ecrã deste Mac à distância.",
+    "standbyControlPurpose": "Permita o uso remoto do teclado e do rato em Acessibilidade.",
+    "standbyFullControl": "É necessário controlar todo o Mac. Se permitir apenas algumas aplicações, o macOS bloqueia a entrada remota.",
+    "standbyDragHint": "Autorize {{app}} nas Definições do Sistema. Se não aparecer, arraste a aplicação contornada da janela flutuante para a lista e autorize-a.",
+    "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
+    "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
