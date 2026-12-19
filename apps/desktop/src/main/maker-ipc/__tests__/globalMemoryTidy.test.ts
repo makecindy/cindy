@@ -12,9 +12,12 @@ import {
   defaultTidyState,
   evaluateGlobalMemoryTidyPlan,
   GLOBAL_MEMORY_TIDY_STATE_FILE,
+  prioritizeLocalTidyRoutes,
   readGlobalMemoryTidyState,
   resolveEffectiveCadence,
+  resolveLocalTidyRoutes,
   selectLocalTidyRoute,
+  selectLocalTidyRoutes,
   TIDY_CORE_INDEX_SOFT_BYTES,
   TIDY_ERROR_RETRY_BACKOFF_MS,
   TIDY_MAX_BOTS_PER_RUN,
@@ -23,6 +26,7 @@ import {
 } from '../globalMemoryTidy.js';
 import { executeGlobalTidyPrompt } from '../memoryTidyTurnCore.js';
 import { teammateProjectMemoryDir } from '../botProjectMemory.js';
+import { localizeSubscriptionAccountError, parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -264,7 +268,7 @@ describe('globalMemoryTidy', () => {
     const closeSession = vi.fn(async () => {});
     return {
       getMaker: () => ({ createSession, closeSession }),
-      resolveRoute: async () => ({ agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' }),
+      resolveRoutes: async () => [{ agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' }],
       hide: vi.fn(async () => {}),
       archive: vi.fn(async () => {}),
       warn: vi.fn(),
@@ -272,16 +276,33 @@ describe('globalMemoryTidy', () => {
     };
   }
 
+  function createCompletedSession(id: string, text = 'Merged duplicate notes.'): Awaited<ReturnType<Maker['createSession']>> {
+    type Listener = Parameters<Awaited<ReturnType<Maker['createSession']>>['onEvent']>[0];
+    let listener: Listener | null = null;
+    return {
+      id,
+      onEvent(cb: Listener) {
+        listener = cb;
+        return () => { listener = null; };
+      },
+      async send() {
+        listener?.({ type: 'text', data: { text, isFinal: true } });
+        listener?.({ type: 'done', data: {} });
+        return { accepted: true };
+      },
+    } as unknown as Awaited<ReturnType<Maker['createSession']>>;
+  }
+
   it('backs off when the local fallback subscription rejects session creation', async () => {
     const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
     const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
-    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
     const now = Date.now();
-    const summary = `${limit}\nresetAtMs=${now + 3_600_000}\notherAccountSignedOut=true`;
-    const createSession = vi.fn(async () => { throw new Error(summary + '\nprivate detail'); });
+    const rawLimit = `${limit}\nresetAtMs=${now + 3_600_000}\notherAccountSignedOut=true`;
+    const summary = `${rawLimit}\nproviderId=anthropic\nmodel=claude-sonnet-4-6`;
+    const createSession = vi.fn(async () => { throw new Error(rawLimit + '\nprivate detail'); });
     const resources = {
       ...turnResources(createSession),
-      resolveRoute: async () => selectLocalTidyRoute({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+      resolveRoutes: async () => selectLocalTidyRoutes({ current: acp, available: [{ route: acp }, { route: claude }] }),
     };
     const bot = await makeBot('bot-main', 'Mimi');
     let clock = now;
@@ -313,7 +334,10 @@ describe('globalMemoryTidy', () => {
 
   it('discards invalid reset times and unrelated details from the stored pool failure', async () => {
     const resources = turnResources(async () => { throw new Error(limit + '\nresetAtMs=invalid\nprivate detail'); });
-    await expect(executeGlobalTidyPrompt(resources, turnInput)).resolves.toEqual({ ok: false, output: limit });
+    await expect(executeGlobalTidyPrompt(resources, turnInput)).resolves.toEqual({
+      ok: false,
+      output: `${limit}\nproviderId=anthropic\nmodel=claude-sonnet-4-6`,
+    });
   });
 
   it('does not turn unrelated startup exceptions into quota results', async () => {
@@ -329,6 +353,293 @@ describe('globalMemoryTidy', () => {
       ...resources,
       assertCurrent() { if (!current) throw new Error('retired request'); },
     }, turnInput)).rejects.toThrow('retired request');
+  });
+
+  it('skips a pre-known exhausted subscription pool when ACP is default and runs on a healthy local built-in model', async () => {
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+    const inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
+    const probed: Array<[string, string]> = [];
+    const readAvailability = vi.fn(async (providerId: string, model: string) => {
+      probed.push([providerId, model]);
+      if (providerId === 'anthropic') return false;
+      if (providerId === 'openai') return true;
+      return null;
+    });
+    const startedRoutes: Array<{ agentKind: string; providerId?: string | null; model?: string }> = [];
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      startedRoutes.push({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
+      return createCompletedSession(opts.id!, 'Updated buddy notes.');
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: () => resolveLocalTidyRoutes(inspected, null, readAvailability),
+    };
+
+    const result = await executeGlobalTidyPrompt(resources, turnInput);
+    expect(result).toMatchObject({ ok: true, output: 'Updated buddy notes.' });
+    expect(startedRoutes).toEqual([{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }]);
+    expect(probed).toEqual([
+      ['anthropic', 'claude-sonnet-4-6'],
+      ['openai', 'gpt-5.4'],
+      ['deepseek', 'deepseek-chat'],
+    ]);
+  });
+
+  it('falls back to the next local built-in candidate when createSession throws SUBSCRIPTION_POOL_MODEL_LIMITED on a stale cache', async () => {
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+    const inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
+    const attemptedIds: string[] = [];
+    const attemptedModels: string[] = [];
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      attemptedIds.push(opts.id!);
+      attemptedModels.push(`${opts.agentKind}:${opts.providerId}:${opts.model}`);
+      if (opts.providerId === 'anthropic') {
+        throw new Error(`${limit}\nresetAtMs=${Date.now() + 7_200_000}`);
+      }
+      return createCompletedSession(opts.id!, 'Tidied with fallback.');
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: () => resolveLocalTidyRoutes(inspected, null, async () => true),
+    };
+
+    const result = await executeGlobalTidyPrompt(resources, turnInput);
+    expect(result).toMatchObject({ ok: true, output: 'Tidied with fallback.' });
+    expect(attemptedModels).toEqual([
+      'claude-code:anthropic:claude-sonnet-4-6',
+      'codex:openai:gpt-5.4',
+    ]);
+    expect(new Set(attemptedIds).size).toBe(2);
+    expect(resources.warn).toHaveBeenCalledTimes(1);
+    expect(resources.hide).toHaveBeenCalledOnce();
+    expect(resources.archive).toHaveBeenCalledOnce();
+  });
+
+  it('preserves earliest resetAtMs, matched providerId/model, localization compatibility, and 6h backoff when all local candidates are limited', async () => {
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const sonnet = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const opus = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-opus-4-6', effort: 'high', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const now = Date.now();
+    const earlierReset = now + 1_800_000;
+    const laterReset = now + 7_200_000;
+    const attempted: string[] = [];
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      attempted.push(`${opts.providerId}/${opts.model}`);
+      if (opts.model === 'claude-sonnet-4-6') throw new Error(`${limit}\nresetAtMs=${laterReset}`);
+      if (opts.model === 'claude-opus-4-6') throw new Error(`${limit}\nresetAtMs=${earlierReset}\notherAccountSignedOut=true`);
+      throw new Error(`${limit}\nresetAtMs=${now + 10_800_000}`);
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: () => resolveLocalTidyRoutes(
+        { current: acp, available: [{ route: acp }, { route: sonnet }, { route: opus }, { route: codex }] },
+        null,
+        async () => false,
+      ),
+    };
+    const bot = await makeBot('bot-main', 'Mimi');
+    let clock = now;
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent() {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 1,
+      executeTidyPrompt: input => executeGlobalTidyPrompt(resources, input),
+      globalSkillsDir,
+      now: () => clock,
+    });
+
+    const expectedSummary = `${limit}\nresetAtMs=${earlierReset}\notherAccountSignedOut=true\nproviderId=anthropic\nmodel=claude-opus-4-6`;
+    const runResult = await coordinator.run({ manual: true });
+    expect(runResult).toEqual({ outcome: 'error', summary: expectedSummary, touchedBots: [] });
+    expect(attempted).toEqual(['anthropic/claude-sonnet-4-6', 'anthropic/claude-opus-4-6', 'openai/gpt-5.4']);
+
+    const parsed = parseAgentErrorCode(runResult.summary);
+    expect(parsed?.code).toBe('SUBSCRIPTION_POOL_MODEL_LIMITED');
+    expect(parseSubscriptionResetAtMs(parsed?.fallback, now)).toBe(earlierReset);
+    const localized = localizeSubscriptionAccountError(
+      runResult.summary,
+      (key, options) => options?.resetAt ? `${key}:${options.resetAt}` : key,
+      'en-US',
+    );
+    expect(localized).toContain('chat.subscriptionAccountError.poolModelLimited');
+    expect(localized).toContain('chat.subscriptionAccountError.poolRetryUntil:');
+    expect(localized).toContain('chat.subscriptionAccountError.poolOtherSignedOut');
+
+    const persisted = await readGlobalMemoryTidyState(root);
+    expect(persisted).toMatchObject({ lastOutcome: 'error', lastErrorAt: now, lastSummary: expectedSummary, lastRunAt: 0 });
+    clock += TIDY_ERROR_RETRY_BACKOFF_MS - 1;
+    expect((await coordinator.run()).summary).toBe('error-backoff');
+    expect(createSession).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops fallback immediately when the request retires or a later candidate throws an unrelated error', async () => {
+    const routes = [
+      { agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+      { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.4' },
+    ];
+    let current = true;
+    const retiredCreate = vi.fn(async () => {
+      current = false;
+      throw new Error(limit);
+    });
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(retiredCreate),
+      resolveRoutes: async () => routes,
+      assertCurrent() { if (!current) throw new Error('retired request'); },
+    }, turnInput)).rejects.toThrow('retired request');
+    expect(retiredCreate).toHaveBeenCalledOnce();
+
+    const unrelated = new Error('provider binary missing');
+    const mixedCreate = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      if (opts.providerId === 'anthropic') throw new Error(limit);
+      throw unrelated;
+    });
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(mixedCreate),
+      resolveRoutes: async () => routes,
+    }, turnInput)).rejects.toBe(unrelated);
+    expect(mixedCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['both pool-limited', async (opts: Parameters<Maker['createSession']>[0], now: number) => {
+      throw new Error(`${limit}\nresetAtMs=${now + (opts.providerId === 'anthropic' ? 3_600_000 : 7_200_000)}`);
+    }],
+    ['demoted route fails for another reason', async (opts: Parameters<Maker['createSession']>[0], now: number) => {
+      if (opts.providerId === 'anthropic') throw new Error('unrelated startup failure');
+      throw new Error(`${limit}\nresetAtMs=${now + 7_200_000}`);
+    }],
+  ] as const)('still tries a pre-known exhausted route last when the healthy-looking one is limited (%s)', async (name, fail) => {
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const inspected = { current: claude, available: [{ route: claude }, { route: codex }] };
+    const now = Date.now();
+    const attempted: string[] = [];
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      attempted.push(`${opts.providerId}:${opts.model}`);
+      return fail(opts, now);
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: () => resolveLocalTidyRoutes(inspected, null, async (providerId) => providerId === 'openai'),
+    };
+
+    const run = executeGlobalTidyPrompt(resources, turnInput);
+    if (name === 'both pool-limited') {
+      const result = await run;
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(`resetAtMs=${now + 3_600_000}`);
+      expect(result.output).toContain('providerId=anthropic');
+    } else {
+      await expect(run).rejects.toThrow('unrelated startup failure');
+    }
+    expect(attempted).toEqual(['openai:gpt-5.4', 'anthropic:claude-sonnet-4-6']);
+    expect(resources.hide).not.toHaveBeenCalled();
+  });
+
+  const unavailable = 'No subscription account is available';
+  const tidyRoutes = [
+    { agentKind: 'claude-code' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.4' },
+  ];
+
+  it.each([unavailable, '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Account paused'])(
+    'preserves the pool limit and retry backoff if fallback has no usable account (%s)',
+    async message => {
+      const now = Date.now();
+      const rawLimit = `${limit}\nresetAtMs=${now + 3_600_000}`;
+      const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+        throw new Error(opts.providerId === 'anthropic' ? rawLimit : message);
+      });
+      const resources = { ...turnResources(createSession), resolveRoutes: async () => tidyRoutes };
+      const bot = await makeBot('bot-main', 'Mimi');
+      let clock = now;
+      const coordinator = createGlobalMemoryTidyCoordinator({
+        readOwnerRoot: () => root,
+        assertCurrent() {},
+        listLocalTeammates: async () => [bot],
+        countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 1,
+        executeTidyPrompt: input => executeGlobalTidyPrompt(resources, input),
+        globalSkillsDir,
+        now: () => clock,
+      });
+      const summary = `${rawLimit}\nproviderId=anthropic\nmodel=claude-sonnet-4-6`;
+      expect(await coordinator.run({ manual: true })).toEqual({ outcome: 'error', summary, touchedBots: [] });
+      expect(await readGlobalMemoryTidyState(root)).toMatchObject({ lastErrorAt: now, lastSummary: summary });
+      clock += TIDY_ERROR_RETRY_BACKOFF_MS - 1;
+      expect((await coordinator.run()).summary).toBe('error-backoff');
+      expect(createSession).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('preserves a first unavailable account error and checks the owner after an unavailable fallback', async () => {
+    const first = new Error(unavailable);
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(async () => { throw first; }),
+      resolveRoutes: async () => tidyRoutes,
+    }, turnInput)).rejects.toBe(first);
+    let current = true;
+    await expect(executeGlobalTidyPrompt({
+      ...turnResources(async opts => {
+        if (opts.providerId === 'anthropic') throw new Error(limit);
+        current = false;
+        throw first;
+      }),
+      resolveRoutes: async () => tidyRoutes,
+      assertCurrent() { if (!current) throw new Error('owner changed'); },
+    }, turnInput)).rejects.toThrow('owner changed');
+  });
+
+  it('can start a third route after a pool limit and a paused fallback', async () => {
+    const createSession = vi.fn(async (opts: Parameters<Maker['createSession']>[0]) => {
+      if (opts.model === 'gpt-5.4') throw new Error(unavailable);
+      if (opts.model === 'claude-sonnet-4-6') throw new Error(limit);
+      return createCompletedSession('final');
+    });
+    const resources = {
+      ...turnResources(createSession),
+      resolveRoutes: async () => [...tidyRoutes, { ...tidyRoutes[0]!, model: 'claude-opus-4-6' }],
+    };
+    expect(await executeGlobalTidyPrompt(resources, turnInput)).toMatchObject({ ok: true, sessionId: 'final' });
+    expect(createSession).toHaveBeenCalledTimes(3);
+    expect(resources.hide).toHaveBeenCalledOnce();
+  });
+
+  it('orders and deduplicates local built-in tidy candidates while keeping ACP/remote out and preserving preference order', async () => {
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const remoteCodex = { ...codex, agentDeviceId: 'remote-pc' };
+
+    const ordered = selectLocalTidyRoutes(
+      { current: acp, available: [{ route: acp }, { route: remoteCodex }, { route: claude }, { route: codex }, { route: codex }, { route: pi }] },
+      codex,
+    );
+    expect(ordered).toEqual([
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+      { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-chat' },
+    ]);
+
+    const prioritized = await prioritizeLocalTidyRoutes(ordered, async (providerId) => {
+      if (providerId === 'openai') return false;
+      if (providerId === 'anthropic') throw new Error('transient probe failure');
+      return null;
+    });
+    expect(prioritized).toEqual([
+      { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+      { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-chat' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+    ]);
   });
 
   it('prefers the saved available local built-in fallback over the first catalog entry when ACP or a remote route is active', () => {

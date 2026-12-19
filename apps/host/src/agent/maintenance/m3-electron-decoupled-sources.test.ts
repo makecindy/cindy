@@ -13,10 +13,18 @@ import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbCli
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { GLOBAL_MEMORY_TIDY_STATE_FILE } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { accountOwnerPrefix, updatePool } from '../../../../desktop/src/main/subscription-accounts/store.js';
+import { accountUsageStorageKey } from '../../../../desktop/src/main/usage/accountUsageStorage.js';
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { readDefaultSubscriptionPoolModelAvailability } from '../../device-link-usage-plugins.js';
 import { createHostMaintenanceLeafCommands } from './m3-electron-decoupled-sources.js';
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, overrides: {
+  inspectModel?: Parameters<typeof createHostMaintenanceLeafCommands>[0]['inspectModel'];
+  readSubscriptionPoolModelAvailability?: (providerId: string, model: string) => Promise<boolean | null> | boolean | null;
+  onCreateSession?: (opts: { agentKind?: string; providerId?: string | null; model?: string }) => void;
+} = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-sources-'));
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', 'A', true);
@@ -27,7 +35,8 @@ function fixture(t: test.TestContext) {
     CREATE TABLE bot_profile_versions(bot_id TEXT,version INTEGER,capabilities_json TEXT);
     CREATE TABLE sessions(id TEXT,status TEXT,hidden_at INTEGER,updated_at INTEGER);
     CREATE TABLE bot_session_links(bot_id TEXT,session_id TEXT);
-    CREATE TABLE messages(id TEXT,session_id TEXT,role TEXT,content TEXT,agent_meta TEXT,rewind_at INTEGER,created_at INTEGER);`);
+    CREATE TABLE messages(id TEXT,session_id TEXT,role TEXT,content TEXT,agent_meta TEXT,rewind_at INTEGER,created_at INTEGER);
+    CREATE TABLE account_usage_snapshots(agent_kind TEXT PRIMARY KEY,snapshot TEXT,updated_at INTEGER);`);
   const client: DbClient = {
     drizzle: drizzle(sql, { schema }), withMemberDatabase: fn => fn(sql),
     query: async <T>(statement: string, params: unknown[] = []) => sql.prepare(statement).all(...params) as T[],
@@ -43,7 +52,19 @@ function fixture(t: test.TestContext) {
   });
   const state = path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE);
   const policy = path.join(profile, 'worktree-cleanup-policy.json');
-  const activity = { writable: true, authorized: true, starts: 0, sends: 0, notifications: 0, prompt: '', onWrite() {}, onPolicy() {}, beforeRoute() {}, beforeSend() {} };
+  const activity = {
+    writable: true,
+    authorized: true,
+    starts: 0,
+    sends: 0,
+    notifications: 0,
+    prompt: '',
+    startedRoutes: [] as Array<{ agentKind?: string; providerId?: string | null; model?: string }>,
+    onWrite() {},
+    onPolicy() {},
+    beforeRoute() {},
+    beforeSend() {},
+  };
   const grant = {
     assertAuthorized() { if (!activity.authorized) throw Error('lease lost'); },
     assertWritable() { activity.onWrite(); if (!activity.writable) throw Error('held'); },
@@ -54,6 +75,8 @@ function fixture(t: test.TestContext) {
       async createSession(opts, _context, admission) {
         await admission?.assertStartCurrent?.();
         activity.starts++;
+        activity.startedRoutes.push({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
+        overrides.onCreateSession?.({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
         sql.prepare("INSERT INTO sessions(id,status) VALUES(?,'active')").run(opts.id);
         let emit: Parameters<Session['onEvent']>[0];
         return {
@@ -72,7 +95,9 @@ function fixture(t: test.TestContext) {
       },
       async closeSession() {},
     }),
-    async inspectModel() { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; },
+    inspectModel: overrides.inspectModel ?? (async () => { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; }),
+    readSubscriptionPoolModelAvailability: overrides.readSubscriptionPoolModelAvailability
+      ?? ((providerId, model) => readDefaultSubscriptionPoolModelAvailability(providerId, model)),
     demotedBotIds: () => ['demoted'],
     policyChanged() { activity.notifications++; activity.onPolicy(); },
     sessionPatched() {}, log: { info() {}, warn() {} },
@@ -258,4 +283,186 @@ test('revocation while opening the cadence file closes it before any bytes are w
   assert.equal(opened, 1);
   assert.equal(bytes, 0n);
   assert.deepEqual(fs.readdirSync(root), files);
+});
+
+test('Host tidy skips a pre-known limited subscription pool and falls back across stale-cache pool limits', async t => {
+  const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+  const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+  const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+  const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+  const inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
+
+  const prefiltered = fixture(t, {
+    inspectModel: async () => inspected,
+    readSubscriptionPoolModelAvailability: async (providerId) => providerId === 'anthropic' ? false : providerId === 'openai' ? true : null,
+  });
+  prefiltered.seedBot();
+  const firstRun = await prefiltered.commands['maker:memory:tidy-run'](prefiltered.grant);
+  assert.equal(firstRun.outcome, 'updated');
+  assert.deepEqual(prefiltered.activity.startedRoutes, [
+    { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+  ]);
+
+  const fallback = fixture(t, {
+    inspectModel: async () => inspected,
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${Date.now() + 7_200_000}`);
+      }
+    },
+  });
+  fallback.seedBot();
+  const secondRun = await fallback.commands['maker:memory:tidy-run'](fallback.grant);
+  assert.equal(secondRun.outcome, 'updated');
+  assert.deepEqual(fallback.activity.startedRoutes, [
+    { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+  ]);
+
+  const now = Date.now();
+  const earlierReset = now + 1_800_000;
+  const allLimited = fixture(t, {
+    inspectModel: async () => ({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${now + 7_200_000}`);
+      }
+      throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}`);
+    },
+  });
+  allLimited.seedBot();
+  const exhausted = await allLimited.commands['maker:memory:tidy-run'](allLimited.grant);
+  assert.equal(exhausted.outcome, 'error');
+  assert.equal(
+    exhausted.summary,
+    `[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}\nproviderId=openai\nmodel=gpt-5.4`,
+  );
+  const persisted = JSON.parse(fs.readFileSync(allLimited.state, 'utf8')) as { lastErrorAt: number; lastSummary: string };
+  assert.ok(persisted.lastErrorAt > 0);
+  assert.equal(persisted.lastSummary, exhausted.summary);
+
+  let holdOnFirstFailure = false;
+  const heldBetweenCandidates = fixture(t, {
+    inspectModel: async () => ({ current: acp, available: [{ route: acp }, { route: claude }, { route: codex }] }),
+    onCreateSession(opts) {
+      if (opts.providerId === 'anthropic') {
+        holdOnFirstFailure = true;
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${earlierReset}`);
+      }
+    },
+  });
+  heldBetweenCandidates.activity.onWrite = () => {
+    if (holdOnFirstFailure) heldBetweenCandidates.activity.writable = false;
+  };
+  heldBetweenCandidates.seedBot();
+  await assert.rejects(heldBetweenCandidates.commands['maker:memory:tidy-run'](heldBetweenCandidates.grant), /held/);
+  assert.deepEqual(heldBetweenCandidates.activity.startedRoutes, [
+    { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+  ]);
+});
+
+test('Host maintenance requires readSubscriptionPoolModelAvailability and evaluates stored pool snapshots cleanly', async t => {
+  const f = fixture(t);
+  assert.throws(
+    () => createHostMaintenanceLeafCommands({
+      getMaker: () => null,
+      demotedBotIds: () => [],
+      policyChanged() {},
+      sessionPatched() {},
+      log: { info() {}, warn() {} },
+    } as unknown as Parameters<typeof createHostMaintenanceLeafCommands>[0]),
+    /Tidy quota availability reader unavailable/,
+  );
+
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('deepseek', 'deepseek-chat'), null);
+
+  bindNativeProviderAuth('anthropic');
+  bindNativeProviderAuth('openai');
+  t.after(() => {
+    unbindNativeProviderAuth('anthropic');
+    unbindNativeProviderAuth('openai');
+  });
+
+  await updatePool('anthropic', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [{ id: 'default', paused: false, limit: 100, weight: 1 }],
+  }));
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), null);
+
+  const secondId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
+  await updatePool('anthropic', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [
+      { id: 'default', paused: false, limit: 100, weight: 1 },
+      { id: secondId, paused: false, limit: 100, weight: 1, lastConfirmedIdentity: 'b@example.test' },
+    ],
+  }));
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), null);
+
+  const now = Date.now();
+  const insertUsage = (provider: 'anthropic' | 'openai', accountId: string, payload: object) => {
+    f.sql.prepare(
+      'INSERT OR REPLACE INTO account_usage_snapshots(agent_kind, snapshot, updated_at) VALUES (?, ?, ?)',
+    ).run(accountUsageStorageKey(provider, accountId), JSON.stringify(payload), now);
+  };
+  const exhaustedClaude = {
+    updatedAt: now,
+    fiveHour: { utilization: 100, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+    sevenDay: { utilization: 50, resetsAt: Math.floor((now + 86_400_000) / 1000) },
+  };
+  const healthyClaude = {
+    updatedAt: now,
+    fiveHour: { utilization: 15, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+    sevenDay: { utilization: 20, resetsAt: Math.floor((now + 86_400_000) / 1000) },
+  };
+  insertUsage('anthropic', 'default', exhaustedClaude);
+  insertUsage('anthropic', secondId, exhaustedClaude);
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), false);
+
+  insertUsage('anthropic', secondId, healthyClaude);
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), true);
+
+  await updatePool('anthropic', pool => ({ ...pool, disconnected: true }));
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), false);
+
+  await updatePool('openai', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [
+      { id: 'default', paused: false, limit: 100, weight: 1 },
+      { id: secondId, paused: false, limit: 100, weight: 1, lastConfirmedIdentity: 'codex-b@example.test' },
+    ],
+  }));
+  const exhaustedCodex = {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        updatedAt: now,
+        primary: { usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+        secondary: null,
+      },
+    },
+    webSnapshot: null,
+    nativeAccountPool: true,
+  };
+  const healthyCodex = {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        updatedAt: now,
+        primary: { usedPercent: 10, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+        secondary: null,
+      },
+    },
+    webSnapshot: null,
+    nativeAccountPool: true,
+  };
+  insertUsage('openai', 'default', exhaustedCodex);
+  insertUsage('openai', secondId, exhaustedCodex);
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('openai', 'gpt-5.4'), false);
+
+  insertUsage('openai', secondId, healthyCodex);
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('openai', 'gpt-5.4'), true);
 });

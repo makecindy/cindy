@@ -721,14 +721,27 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
 
 export type GlobalMemoryTidyCoordinator = ReturnType<typeof createGlobalMemoryTidyCoordinator>;
 
-export function selectLocalTidyRoute(
-  inspected: {
-    current: CompanionModelRoute | null;
-    available: readonly { route: CompanionModelRoute }[];
-  } | null,
+export interface LocalTidyRoute {
+  agentKind: 'claude-code' | 'codex' | 'pi';
+  model: string;
+  providerId?: string;
+}
+
+export type LocalTidyInspection = {
+  current: CompanionModelRoute | null;
+  available: readonly { route: CompanionModelRoute }[];
+};
+
+export type TidyModelAvailabilityReader = (
+  providerId: string,
+  model: string,
+) => Promise<boolean | null> | boolean | null;
+
+export function selectLocalTidyRoutes(
+  inspected: LocalTidyInspection | null,
   savedLocalFallback?: ModelRoute | null,
-): { agentKind: 'claude-code' | 'codex' | 'pi'; model: string; providerId?: string } | null {
-  if (!inspected) return null;
+): LocalTidyRoute[] {
+  if (!inspected) return [];
   const localBuiltinAvailable = inspected.available.filter(
     (option): option is { route: ModelRoute } =>
       option.route.harness !== 'acp' && !option.route.agentDeviceId,
@@ -744,14 +757,84 @@ export function selectLocalTidyRoute(
       option.route.harness === preferredLocal.harness
       && option.route.model === preferredLocal.model
       && (preferredLocal.providerId == null || option.route.providerId === preferredLocal.providerId),
-    )?.route
+    )?.route ?? null
     : null;
-  const route = matchedSavedLocal ?? localBuiltinAvailable[0]?.route ?? null;
-  if (!route) return null;
-  const agentKind = route.harness === 'claude' ? 'claude-code' as const : route.harness;
-  return {
-    agentKind,
-    model: route.model,
-    ...(route.providerId ? { providerId: route.providerId } : {}),
-  };
+  const ordered = matchedSavedLocal
+    ? [matchedSavedLocal, ...localBuiltinAvailable.map((option) => option.route)]
+    : localBuiltinAvailable.map((option) => option.route);
+  const seen = new Set<string>();
+  const routes: LocalTidyRoute[] = [];
+  for (const route of ordered) {
+    const agentKind = route.harness === 'claude' ? 'claude-code' as const : route.harness;
+    const key = `${agentKind}\0${route.providerId ?? ''}\0${route.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    routes.push({
+      agentKind,
+      model: route.model,
+      ...(route.providerId ? { providerId: route.providerId } : {}),
+    });
+  }
+  return routes;
+}
+
+export async function prioritizeLocalTidyRoutes(
+  routes: readonly LocalTidyRoute[],
+  readPoolModelAvailability: TidyModelAvailabilityReader,
+  assertCurrent?: () => void,
+): Promise<LocalTidyRoute[]> {
+  if (routes.length <= 1) {
+    assertCurrent?.();
+    return [...routes];
+  }
+  const cache = new Map<string, boolean | null>();
+  const preferred: LocalTidyRoute[] = [];
+  const limited: LocalTidyRoute[] = [];
+  for (const route of routes) {
+    assertCurrent?.();
+    if (!route.providerId) {
+      preferred.push(route);
+      continue;
+    }
+    const cacheKey = `${route.providerId}\0${route.model}`;
+    let available: boolean | null;
+    if (cache.has(cacheKey)) {
+      available = cache.get(cacheKey)!;
+    } else {
+      try {
+        available = await readPoolModelAvailability(route.providerId, route.model);
+      } catch {
+        assertCurrent?.();
+        available = null;
+      }
+      assertCurrent?.();
+      cache.set(cacheKey, available);
+    }
+    if (available === false) {
+      limited.push(route);
+    } else {
+      preferred.push(route);
+    }
+  }
+  return [...preferred, ...limited];
+}
+
+export async function resolveLocalTidyRoutes(
+  inspected: LocalTidyInspection | null,
+  savedLocalFallback: ModelRoute | null | undefined,
+  readPoolModelAvailability: TidyModelAvailabilityReader,
+  assertCurrent?: () => void,
+): Promise<LocalTidyRoute[]> {
+  return prioritizeLocalTidyRoutes(
+    selectLocalTidyRoutes(inspected, savedLocalFallback),
+    readPoolModelAvailability,
+    assertCurrent,
+  );
+}
+
+export function selectLocalTidyRoute(
+  inspected: LocalTidyInspection | null,
+  savedLocalFallback?: ModelRoute | null,
+): LocalTidyRoute | null {
+  return selectLocalTidyRoutes(inspected, savedLocalFallback)[0] ?? null;
 }

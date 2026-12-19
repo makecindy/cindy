@@ -104,6 +104,7 @@ import {
   providerGroupCodexUsageFromReads,
   providerGroupCodexUsageSnapshot,
   providerGroupMemberUsageState,
+  providerGroupUsageSnapshot,
   type ProviderGroupCodexUsageSnapshot,
 } from '../../desktop/src/main/provider-group/usage.js';
 import {
@@ -708,6 +709,93 @@ interface ProjectedPoolUsage {
   codexUsage?: ProviderGroupCodexUsageSnapshot | null;
 }
 
+async function readPoolMemberUsageEntries(
+  kind: SubscriptionProvider,
+  members: NonNullable<ReturnType<typeof readPool>>['accounts'],
+) {
+  return Promise.all(members.map(async (account) => {
+    const legacyKeys = account.id === 'default'
+      ? [kind === 'anthropic' ? 'claude-code' : 'codex']
+      : [];
+    const stored = (await readStoredAccountUsage(kind, account.id, legacyKeys).catch(() => null))
+      ?? (account.id === 'default'
+        ? await readStoredLegacyAccountUsage(kind, account.id, legacyKeys).catch(() => null)
+        : null);
+    const claudeUsage = kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
+      ? stored as ClaudeSubscriptionUsageSnapshot
+      : null;
+    const codexUsage = kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
+    const authenticated = account.id === 'default'
+      ? isNativeProviderAuthBound(kind)
+      : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
+    return { account, authenticated, claudeUsage, codexUsage };
+  }));
+}
+
+export async function readDefaultSubscriptionPoolModelAvailability(
+  providerId: string,
+  model: string,
+): Promise<boolean | null> {
+  if (isAppSessionBoundaryPending()) return null;
+  const owner = activeOwnerScopeKey();
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return null;
+  const pool = readPool(ref.kind);
+  if (!pool) return null;
+  const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
+  if (members.length < 2) return null;
+  if (pool.disconnected && ref.providerId === ref.kind) return false;
+  const entries = await readPoolMemberUsageEntries(ref.kind, members);
+  if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) return null;
+  const latest = readPool(ref.kind);
+  if (!latest || (latest.disconnected && ref.providerId === ref.kind)) return false;
+  const current = providerAccounts(ref.kind, latest.accounts, ref.providerId);
+  if (current.length < 2) return false;
+  const byId = new Map(entries.map(entry => [entry.account.id, entry]));
+  const eligible = current
+    .map(account => {
+      const loaded = byId.get(account.id);
+      return loaded ? { ...loaded, account } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null && !entry.account.paused && entry.authenticated);
+  if (eligible.length === 0) return false;
+  const now = Date.now();
+  let hasUnknown = false;
+  for (const entry of eligible) {
+    if (ref.kind === 'openai') {
+      if (!entry.codexUsage) {
+        hasUnknown = true;
+        continue;
+      }
+      const usage = providerGroupMemberUsageState(
+        { codexUsage: entry.codexUsage },
+        model.replace(/^chatgpt\//, ''),
+        now,
+        'codex',
+      );
+      const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+      if (limited) continue;
+      if (usage.quota !== null) return true;
+      hasUnknown = true;
+      continue;
+    }
+    const snap = providerGroupUsageSnapshot(entry.claudeUsage, now);
+    if (!snap) {
+      hasUnknown = true;
+      continue;
+    }
+    const usage = providerGroupMemberUsageState({ claudeUsage: snap }, model, now, 'claude-code');
+    if (usage.limited) continue;
+    if (usage.quota !== null) return true;
+    const scoped = matchScopedWindowForModel(snap.scoped, model);
+    if (scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now) {
+      return true;
+    }
+    hasUnknown = true;
+  }
+  return hasUnknown ? null : false;
+}
+
 export async function readDefaultSubscriptionPoolUsage(
   providerId: string,
 ): Promise<ProjectedPoolUsage | null | undefined> {
@@ -718,23 +806,7 @@ export async function readDefaultSubscriptionPoolUsage(
   if (pool.disconnected && ref.providerId === ref.kind) return null;
   const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
   const now = Date.now();
-  const entries = await Promise.all(members.map(async (account) => {
-    const legacyKeys = account.id === 'default'
-      ? [ref.kind === 'anthropic' ? 'claude-code' : 'codex']
-      : [];
-    const stored = (await readStoredAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null))
-      ?? (account.id === 'default'
-        ? await readStoredLegacyAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null)
-        : null);
-    const claudeUsage = ref.kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
-      ? stored as ClaudeSubscriptionUsageSnapshot
-      : null;
-    const codexUsage = ref.kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
-    const authenticated = account.id === 'default'
-      ? isNativeProviderAuthBound(ref.kind)
-      : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
-    return { account, authenticated, claudeUsage, codexUsage };
-  }));
+  const entries = await readPoolMemberUsageEntries(ref.kind, members);
 
   const eligible = entries.filter(entry => !entry.account.paused && entry.authenticated);
   if (eligible.length === 0) return null;

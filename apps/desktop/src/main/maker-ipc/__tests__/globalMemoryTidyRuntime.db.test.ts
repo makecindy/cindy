@@ -13,26 +13,46 @@ import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
 import { ProjectAutomationLoader, type ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
 import { botProjectMemoryReview } from '../botProjectMode.js';
 import { MEMORY_REVIEW_CHECK_FILENAME, MEMORY_REVIEW_HOOK_COMMAND } from '../botProjectMemoryReview.js';
-import { runLegacyTeammateMemoryReviewCleanup } from '../globalMemoryTidyRuntime.js';
+import { getGlobalMemoryTidyCoordinator, runLegacyTeammateMemoryReviewCleanup, stopGlobalMemoryTidy } from '../globalMemoryTidyRuntime.js';
 
-const runtime = vi.hoisted(() => ({ db: null as unknown, loader: null as unknown }));
+const runtime = vi.hoisted(() => ({
+  db: null as unknown,
+  loader: null as unknown,
+  ownerScope: 'owner-scope',
+  ownerRoot: '',
+  maker: null as unknown,
+  inspected: null as unknown,
+  savedFallback: null as unknown,
+  availability: vi.fn<(providerId: string, model: string) => Promise<boolean | null>>(async () => null),
+}));
+vi.mock('electron', () => ({
+  app: { getPath: () => os.tmpdir() },
+  BrowserWindow: { getAllWindows: () => [] },
+}));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: runtime.db }) }));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({
   getProjectAutomationLoader: () => runtime.loader,
   getSchedulerIfInitialized: () => null,
 }));
-vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: () => ({}) }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => runtime.ownerScope,
+  getActiveDataOwnerPushStamp: () => ({}),
+  ownerScopedUserDataPath: () => runtime.ownerRoot,
+}));
 vi.mock('../../companion-cloud/homes.js', () => ({ companionHomes: { snapshot: () => ({ demotedBotIds: [] }) } }));
 vi.mock('../../git-snapshot/gitSnapshotService.js', () => ({ createSnapshotDetailed: vi.fn() }));
-vi.mock('../../localDb/ipc/bots.js', () => ({}));
+vi.mock('../../localDb/ipc/bots.js', () => ({ readBotSettingsProfile: vi.fn(() => ({ memoryEnabled: true })) }));
 vi.mock('../../localDb/ipc/recentWorkdirsCore.js', () => ({
   removeRecentWorkdir: async () => ({ deleted: false }), normalizeRecentWorkdirPath: (dir: string) => dir,
 }));
-vi.mock('../../localDb/ipc/sessionHidden.js', () => ({}));
+vi.mock('../../localDb/ipc/sessionHidden.js', () => ({ setSessionHidden: vi.fn(async () => {}) }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ broadcastSessionPatched: vi.fn() }));
-vi.mock('../../maker-host/index.js', () => ({}));
-vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({}));
-vi.mock('../appDefaultModelControl.js', () => ({}));
+vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => runtime.maker }));
+vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({ getSelectedNewMakerRoute: () => runtime.savedFallback }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  readSubscriptionPoolModelAvailability: (providerId: string, model: string) => runtime.availability(providerId, model),
+}));
+vi.mock('../appDefaultModelControl.js', () => ({ inspectAppDefaultModel: async () => runtime.inspected }));
 
 it('preserves custom orphans and explicitly saved worktree reviews with old reconciliation hashes through startup', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy13656-'));
@@ -137,6 +157,79 @@ it('preserves custom orphans and explicitly saved worktree reviews with old reco
     sqlite.close();
     runtime.db = null;
     runtime.loader = null;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('wires desktop tidy runtime through readSubscriptionPoolModelAvailability to skip an exhausted pool and fall back across candidates', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy18658-desktop-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [schema.sessions, schema.botProfiles, schema.botSessionLinks, schema.messages]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(', ')})`);
+  }
+  const db = drizzle(sqlite, { schema });
+  const botWorkspace = path.join(root, 'bots', 'bot-1', 'workspace');
+  await fs.mkdir(path.join(botWorkspace, '.cindy', 'memory'), { recursive: true });
+  db.insert(schema.botProfiles).values({
+    id: 'bot-1',
+    displayName: 'Mimi',
+    status: 'active',
+  } as typeof schema.botProfiles.$inferInsert).run();
+
+  const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+  const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+  const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+  const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+
+  const attempted: Array<{ agentKind?: string; providerId?: string; model?: string }> = [];
+  runtime.db = db;
+  runtime.ownerScope = 'desktop-owner-18658';
+  runtime.ownerRoot = root;
+  runtime.savedFallback = null;
+  runtime.inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
+  runtime.availability.mockReset();
+  runtime.availability.mockImplementation(async (providerId: string) => {
+    if (providerId === 'anthropic') return false;
+    if (providerId === 'openai') return true;
+    return null;
+  });
+  runtime.maker = {
+    async createSession(opts: { id: string; agentKind?: string; providerId?: string; model?: string }) {
+      attempted.push({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
+      if (opts.providerId === 'openai') {
+        throw new Error(`[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=${Date.now() + 3_600_000}`);
+      }
+      let listener: ((event: unknown) => void) | null = null;
+      return {
+        id: opts.id,
+        onEvent(cb: (event: unknown) => void) { listener = cb; return () => { listener = null; }; },
+        async send() {
+          listener?.({ type: 'text', data: { text: 'Updated Mimi memory.', isFinal: true } });
+          listener?.({ type: 'done', data: {} });
+          return { accepted: true };
+        },
+      };
+    },
+    async closeSession() {},
+  };
+
+  try {
+    const result = await getGlobalMemoryTidyCoordinator().run({ manual: true });
+    expect(result).toEqual({ outcome: 'updated', summary: 'Updated Mimi memory.', touchedBots: ['Mimi'] });
+    expect(attempted).toEqual([
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-chat' },
+    ]);
+    expect(runtime.availability).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4-6');
+    expect(runtime.availability).toHaveBeenCalledWith('openai', 'gpt-5.4');
+  } finally {
+    stopGlobalMemoryTidy();
+    sqlite.close();
+    runtime.db = null;
+    runtime.maker = null;
+    runtime.inspected = null;
+    runtime.ownerRoot = '';
     await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -59,7 +59,7 @@ function fixture(t: test.TestContext) {
     memory: {
       getMaker: () => ({ resetAgentMemory: async () => ({ removedEntries: 1 }) }),
       profiles: { demotedBotIds: () => [], readProfile: async () => ({ capabilities: {} }) },
-      turn: { getMaker: () => null, resolveRoute: async () => null, hide: async () => {}, archive: async () => {}, warn() {} },
+      turn: { getMaker: () => null, resolveRoutes: async () => [], hide: async () => {}, archive: async () => {}, warn() {} },
       tidy: { readOwnerRoot: () => root, assertCurrent: lease.assertCurrent, globalSkillsDir: path.join(root, 'skills') },
     },
     webhooks: { scheduler, lifetime: lease, logger: {}, options: { local: true }, ownerRoot: root, credentials: {
@@ -274,7 +274,7 @@ test('tidy checks admission at dispatch and cleans up the created session withou
   } as Pick<Session, 'id' | 'onEvent' | 'send'> as Session;
   const turn = executeGlobalTidyPrompt({
     getMaker: () => ({ createSession: async () => session, closeSession: async () => { lifecycle.push('close'); } }),
-    resolveRoute: async () => ({ agentKind: 'codex', model: 'fixture' }),
+    resolveRoutes: async () => [{ agentKind: 'codex', model: 'fixture' }],
     hide: async () => { lifecycle.push('hide'); },
     archive: async () => { lifecycle.push('archive'); },
     warn: message => assert.fail(message),
