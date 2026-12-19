@@ -649,6 +649,7 @@ test('WeCom-Hook-manager-joint: setSlackCommunications / setTelegramBehavior / s
     getWecomUrl: () => 'wss://synthetic.invalid/wecom',
     explicitWecomBinding: true,
     getAuthToken: async () => 'synthetic-token', refreshAuthToken: async () => false,
+    resolveTelegramDispatcher: async () => undefined,
     deviceInfo: () => ({ deviceId: 'dev-wc', deviceName: 'WeCom Device' }),
     agents: ['codex'], notifyStatus() {},
     createTransport: opts => {

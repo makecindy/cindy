@@ -191,6 +191,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
 }
 
 export interface NativeLoginContext {
+  beforeCommit?(): Promise<void>;
   signal: AbortSignal;
   assertCurrent(): void;
 }
@@ -226,13 +227,13 @@ const nativeAuthEffects = {
 
 export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
   const active = new Map<NativeProvider, { document: object; key?: string; cancel(): void; done: Promise<unknown> }>();
-  function run(provider: NativeProvider, lease: CredentialLease, key: string | undefined, logout: boolean, method?: 'browser' | 'device') {
+  function run(provider: NativeProvider, lease: CredentialLease & Pick<NativeLoginContext, 'beforeCommit'>, key: string | undefined, logout: boolean, method?: 'browser' | 'device') {
     checkCredentialLease(lease);
     const previous = active.get(provider);
     previous?.cancel();
     const controller = new AbortController();
     const signal = AbortSignal.any([lease.signal, controller.signal]);
-    const context = { signal, assertCurrent() {
+    const context = { signal, beforeCommit: lease.beforeCommit, assertCurrent() {
       signal.throwIfAborted();
       lease.assertCurrent();
     } };
@@ -242,6 +243,10 @@ export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
       const result = logout ? undefined : await ports.login(provider, context, lease.document, method);
       context.assertCurrent();
       if (result && !result.ok) return { ok: false, reason: result.reason ?? 'unknown', authorized: provider === 'xai' && ports.authorized(provider) };
+      if (lease.beforeCommit && (provider === 'claude' || logout)) {
+        await lease.beforeCommit();
+        context.assertCurrent();
+      }
       for (const effect of nativeAuthEffects[provider][logout ? 'logout' : 'login']) {
         context.assertCurrent();
         await ports.effect(provider, effect, context);
@@ -258,6 +263,10 @@ export function createNativeOAuthCommands(ports: NativeOAuthPorts) {
     return done;
   }
   return {
+    status: (provider: NativeProvider, lease: CredentialLease) => {
+      checkCredentialLease(lease);
+      return { authorized: ports.authorized(provider) };
+    },
     login: (provider: NativeProvider, lease: CredentialLease, key?: string, method?: 'browser' | 'device') =>
       run(provider, lease, key, false, method),
     logout: (provider: NativeProvider, lease: CredentialLease) => run(provider, lease, undefined, true),
