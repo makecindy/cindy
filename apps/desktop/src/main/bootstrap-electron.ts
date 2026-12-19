@@ -65,6 +65,12 @@ import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
+import { configureHostRtcTrafficBridge } from './device-link/linkTraffic.desktop';
+import {
+  DEVICE_TRAFFIC_HOST_CHANNELS,
+  createDesktopHostTrafficBridge,
+  isDeviceTrafficHostChannel,
+} from './host-window-adapters/deviceTrafficHostBridgeCore.js';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
 import { installTaskMoveHost } from './task-migration/moveHost.desktop';
 import { hostSetupPluginEnable } from './setup-migration/apply.js';
@@ -577,7 +583,7 @@ import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } fro
 import { regionalClientGate } from './im/regionalClientHandoff.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
-import { createHostWindowRoles } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
@@ -2145,6 +2151,9 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  let captureTrafficDocument:
+    | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
+    | undefined;
   const maintenanceDirectoryPicker = createMaintenanceWindowPickerBridge<BrowserWindow>({
     readOwner: () => {
       const stamp = projectWindowOwnerStamp();
@@ -2173,6 +2182,9 @@ function installHostClientMode(): boolean {
       capturePickerDocument = track;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
+    },
+    trackCaptureDocument(track) {
+      captureTrafficDocument = track;
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
@@ -2583,7 +2595,25 @@ function installHostClientMode(): boolean {
   });
   claimProxiedChannels(ipcMain, (channel) => {
     console.log(`[bootstrap-electron] client mode keeps the host handler for ${channel}`);
-  }, routed, negotiatedChannels);
+  }, routed.filter((channel) => !isDeviceTrafficHostChannel(channel)), negotiatedChannels);
+  for (const channel of DEVICE_TRAFFIC_HOST_CHANNELS) ipcMain.removeHandler(channel);
+  configureHostRtcTrafficBridge(createDesktopHostTrafficBridge({
+    readOwner: readMemberOwner,
+    registerCaptureWindow: (event, input) => captureTrafficDocument?.(event, input) ?? null,
+    markCaptureRetiring: document => {
+      if (!ipcProxy.markCaptureTrafficRetiring) {
+        throwIpcError('PRECONDITION_FAILED', 'Host capture traffic retirement unavailable');
+      }
+      return ipcProxy.markCaptureTrafficRetiring(document);
+    },
+    awaitCaptureDocumentRetired: documentId => ipcProxy.awaitCaptureTrafficDocumentRetired?.(documentId) ?? Promise.resolve(),
+    invoke(channel, frame, document) {
+      const entry = findHostIpcEntry(channel);
+      if (!entry) throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} is not registered`);
+      return ipcProxy.invoke(entry, [frame], document) as Promise<void>;
+    },
+    onError: message => hostIpcLog.warn(message),
+  }));
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
