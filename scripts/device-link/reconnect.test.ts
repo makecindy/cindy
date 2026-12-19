@@ -20,7 +20,7 @@ import {
 } from "../../packages/device-link/src/protocol";
 import { createSubscriptionReplayScheduler } from "../../apps/desktop/src/main/device-link/subscriptionReplayScheduler";
 import { encodeMessageBodies, versionMessageBody } from '../../apps/desktop/src/main/device-link/sessionMessageReuse';
-import { CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, RoutedDeviceLinkClient, type InvokePayload } from '../../packages/device-link/src/index';
+import { CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, DeviceLinkClient, RoutedDeviceLinkClient, type InvokePayload } from '../../packages/device-link/src/index';
 
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 8_000, interval: 10 });
@@ -306,6 +306,39 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     expect(recovery.state.messages.map((message) => message.id)).toContain(
       "during-blackhole",
     );
+  });
+
+  it("recovers small calls on a stalled encrypted path without reopening or executing twice", async () => {
+    const { relay, controller, data } = await setup();
+    const stalled = vi.fn();
+    const desktop = createClient(relay.url, "desktop", false, {
+      desktop: true, timing: { requestTimeoutMs: 11_000, transportRetryIntervalMs: 1_000 },
+    }, config => new DeviceLinkClient({ ...config, reliablePeerTransport: () => true }));
+    cleanups.push(() => desktop.close());
+    desktop.client.start();
+    await until(() => expect(desktop.client.getStatus()).toBe("online"));
+    const socket = desktop.sockets[0]!;
+    Object.assign(socket, { pathTo: () => 'direct', directStalled: stalled });
+    await desktop.client.openLink("host", {
+      controllerName: "Desktop controller", protocolVersion: PROTOCOL_VERSION, appVersion: "0.0.0-test",
+    });
+    const before = data.executions.size;
+    relay.dropFrames(frame => !stalled.mock.calls.length && frame.src === 'desktop' && frame.kind === 'invoke');
+    const reads = Promise.allSettled([
+      invoke(desktop.client, "host", "device-link:subscribe", [{ topics: ['sessions'] }]),
+      invoke(desktop.client, "host", "local-db:sessions:list"),
+      invoke(desktop.client, "host", "maker:input:get"),
+    ]);
+    await until(() => expect(stalled.mock.calls).toEqual([['host']]));
+    await expect(invoke(controller.client, "host", "local-db:messages:list", [SESSION_ID])).resolves.toHaveLength(1);
+    expect((await reads).map(r => r.status)).toEqual(Array(3).fill('fulfilled'));
+    await until(() => expect(desktop.client.getReliableSendQueueDepth('host')).toBe(0));
+    expect(stalled).toHaveBeenCalledOnce();
+    expect(data.executions.size - before).toBe(4);
+    expect([...data.executions.values()].every(n => n === 1)).toBe(true);
+    expect(relay.connections.get("desktop")).toBe(1);
+    expect(relay.connections.get("host")).toBe(1);
+    expect(relay.connections.get("phone")).toBe(1);
   });
 
   it("keeps another controller and its in-flight request alive when one peer stops ACKing", async () => {
