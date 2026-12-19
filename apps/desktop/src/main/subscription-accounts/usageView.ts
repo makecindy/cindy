@@ -2,6 +2,16 @@ import type { SubscriptionAccountUsage, SubscriptionProvider } from '../../share
 
 export const SUBSCRIPTION_USAGE_TTL_MS = 180_000;
 
+export function confirmedCodexBucketObservation(bucketAt?: number | null, readAt?: number | null): number | null {
+  return typeof bucketAt === 'number' && Number.isFinite(bucketAt) && bucketAt > 0
+    && typeof readAt === 'number' && Number.isFinite(readAt) && bucketAt <= readAt ? bucketAt : null;
+}
+
+export function confirmedClaudeUsageObservation(snapshot: SubscriptionAccountUsage['claude'] | null | undefined): number | null {
+  const at = snapshot?.updatedAt;
+  return snapshot?.source === 'oauth-endpoint' && typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null;
+}
+
 export function subscriptionUsageView(input: {
   providerId: string;
   provider: SubscriptionProvider;
@@ -24,7 +34,7 @@ export function subscriptionUsageView(input: {
   const windows: { id: string; usedPercent: number | null; windowMinutes: number | null; resetsAt: number | null; updatedAt: number | null }[] = [];
   const usage = input.authenticated && !input.unavailable ? input.usage : undefined;
   const claude = usage?.claude;
-  const updatedAt = claude?.source === 'oauth-endpoint' ? timestamp(claude.updatedAt) : null;
+  const updatedAt = confirmedClaudeUsageObservation(claude);
   const add = (id: string, used: unknown, minutes: number | null, reset: unknown, observedAt: unknown) => {
     const percent = number(used);
     windows.push({ id, usedPercent: percent === null ? null : Math.min(100, Math.max(0, percent)),
@@ -38,9 +48,7 @@ export function subscriptionUsageView(input: {
     }
   }
   for (const [id, bucket] of Object.entries(usage?.codex?.buckets ?? {})) {
-    const bucketAt = timestamp(bucket.updatedAt);
-    const readAt = timestamp(input.updatedAt);
-    const observedAt = bucketAt !== null && readAt !== null && bucketAt <= readAt ? bucketAt : null;
+    const observedAt = confirmedCodexBucketObservation(bucket.updatedAt, input.updatedAt);
     for (const key of ['primary', 'secondary'] as const) {
       const window = bucket[key];
       if (window) add(`${id}:${key}`, window.usedPercent, window.windowMinutes, window.resetsAt, observedAt);

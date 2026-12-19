@@ -114,6 +114,7 @@ test('Node Host registers list_tasks with live inbox projection and omits deskto
   });
 
   const toolService = createHostToolService({
+    readProviderAccountUsage: async () => ({ status: 'unavailable', accounts: [] }),
     profileDir: profile,
     ownerId: OWNER,
     owner: () => ({ dataOwnerId: OWNER, ownerGeneration: 1 }),

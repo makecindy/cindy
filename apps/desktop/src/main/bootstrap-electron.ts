@@ -76,7 +76,7 @@ import { initMenubarService, stopMenubarService } from './menubar/service.js';
 import { WindowsQuotaPanel } from './quota-overview/windowsPanel.js';
 import { startDesktopWidgets } from './quota-overview/desktopWidgets.js';
 import { refreshQuotaPanelsControlState } from './quota-overview/panelController.js';
-import { getQuotaOverviewService, readUsageWidgetSnapshot } from './quota-overview/service.js';
+import { getQuotaOverviewService, readLocalProviderAccountUsage, readUsageWidgetSnapshot } from './quota-overview/service.js';
 import {
   createLatestSourceVersionReader,
   sourceChannel,
@@ -11716,7 +11716,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
   onQuit('remote-device-settings', registerRemoteDeviceSettings());
   registerProviderGroupIpc({ reshare: providerGroupReshare });
-  registerSubscriptionAccountsIpc();
+  registerSubscriptionAccountsIpc(readLocalProviderAccountUsage);
   if (!hostClientMode) startUpgradeSplitRepair();
   registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
   registerProviderGroupReshare();

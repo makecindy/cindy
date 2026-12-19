@@ -36,6 +36,7 @@ import {
   pluginLoginErrorKeys,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  PROVIDER_ACCOUNT_USAGE_CHANNEL,
   type SubscriptionAccountUsage,
   type SubscriptionAccountConfig,
   type SubscriptionAccountView,
@@ -44,6 +45,7 @@ import {
   type SubscriptionSessionAccountQuery,
   type SubscriptionSessionAccountView,
 } from '../../desktop/src/shared/subscriptionAccounts.js';
+import { parseProviderAccountUsageQuery, type ProviderAccountQuotaResult } from '../../desktop/src/shared/providerAccountQuota.js';
 import type { BotToolsetContext } from '../../desktop/src/shared/botRemoteCapabilities.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import {
@@ -165,6 +167,7 @@ const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
 ]);
 
 export interface HostSubscriptionAccountsPorts {
+  readProviderAccountUsage(providerId?: string): Promise<ProviderAccountQuotaResult>;
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
 }
 
@@ -293,6 +296,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   refuseWhileHeld(): void;
   isProfileHeld(): boolean;
   isControllerAuthorized(controllerDeviceId: string): boolean;
+  captureControllerRead(controllerDeviceId: string): () => void;
   emitScoped(channel: string, payload: unknown): void;
   defaultCatalogLocations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   defaultCatalogInvoke(
@@ -406,10 +410,11 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
       };
     }
   }
-  if (Object.keys(buckets).length === 0) return undefined;
-  const credits = codex.credits && typeof codex.credits === 'object' && !Array.isArray(codex.credits)
-    ? codex.credits as NonNullable<SubscriptionAccountUsage['codex']>['credits']
-    : null;
+  const { hasCredits, unlimited, balance = null } = codex.credits && typeof codex.credits === 'object'
+    ? codex.credits as Record<string, unknown> : {};
+  const credits = typeof hasCredits === 'boolean' && typeof unlimited === 'boolean' && (balance === null || typeof balance === 'string')
+    ? { hasCredits, unlimited, balance } : null;
+  if (Object.keys(buckets).length === 0 && !credits) return undefined;
   return {
     codex: {
       ...(typeof codex.planType === 'string' ? { planType: codex.planType } : {}),
@@ -516,7 +521,10 @@ export async function readDefaultSubscriptionPoolView(
       ...(ref.kind === 'openai'
         ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) }
         : {}),
-      ...(!preview && usage ? { usage } : {}),
+      ...(!preview && usage ? { usage,
+        ...(typeof stored?.updatedAt === 'number' && Number.isSafeInteger(stored.updatedAt) && stored.updatedAt > 0
+          ? { usageUpdatedAt: stored.updatedAt } : {}),
+      } : {}),
     };
   }));
   assertCurrent();
@@ -967,6 +975,19 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       assertCurrent,
       schedulingAllowed: !context || isOwnComputerContext(context),
     })(args);
+  });
+
+  registry.register(PROVIDER_ACCOUNT_USAGE_CHANNEL, async (params) => {
+    assertCurrent();
+    const caller = assertSameAccountOwner('Provider account usage requires the owner');
+    const checkAccess = args.captureControllerRead(caller.controllerDeviceId);
+    checkAccess();
+    const request = params.length === 1 && parseProviderAccountUsageQuery(params[0]);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid provider account usage query');
+    if (!subPorts) throwIpcError('UNSUPPORTED_CAPABILITY', 'Provider account usage is unavailable');
+    const result = await readRemoteSubscription(() => subPorts.readProviderAccountUsage(request.providerId));
+    checkAccess();
+    return result;
   });
 
   registry.register(SUBSCRIPTION_ACCOUNTS_CHANNEL, async ([raw]) => {

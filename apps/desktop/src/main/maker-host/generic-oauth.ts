@@ -85,7 +85,7 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch; captureRefreshGuard?: () => () => void }) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -274,12 +274,21 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
 async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
+  const assertCommit = ports.captureRefreshGuard?.();
+  assertCommit?.();
+  const commit = (token: TokenResponse) => {
+    if (readBlob(providerId) !== fresh) return;
+    assertCommit?.();
+    if (!writeBlob(providerId, blobFromTokenResponse(token, fresh), assertCommit)) {
+      log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
+    }
+  };
   const refreshToken = fresh.refresh_token;
   let res: Response;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
       const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
-      if (readBlob(providerId) === fresh) writeBlob(providerId, blobFromTokenResponse(tok, fresh));
+      commit(tok);
       return;
     }
     const nous = providerOAuthContract(oauth) === 'nous';
@@ -310,11 +319,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   } catch {
     return;
   }
-  if (!tok.access_token) return;
-  if (readBlob(providerId) !== fresh) return;
-  if (!writeBlob(providerId, blobFromTokenResponse(tok, fresh))) {
-    log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
-  }
+  if (tok.access_token) commit(tok);
 }
 
 function refreshGenericOAuthIfNeeded(

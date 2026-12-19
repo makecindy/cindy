@@ -135,7 +135,7 @@ export interface ProviderAccountUsageResolution {
 }
 type ProviderReader = (providerId: string) => Provider | undefined;
 type KeyReader = (providerId: string, agent: AgentKind) => string | null;
-type OwnerStampReader = () => { dataOwnerId: string | null; generation: number };
+type OwnerStampReader = () => { dataOwnerId: string | null; generation: number; profileHoldGeneration?: number };
 
 type CopilotCredentialReader = (provider: Provider) => { key: string; generation: number } | null;
 let copilotCredentialReader: CopilotCredentialReader = () => null;
@@ -406,7 +406,7 @@ function internUsageIdentity(identities: Map<string, string>, value: string): st
 }
 
 function syncCacheOwner(ownerStamp: ReturnType<OwnerStampReader>): void {
-  const key = `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}`;
+  const key = JSON.stringify(ownerStamp);
   if (key !== cacheOwnerStampKey) {
     cacheOwnerStampKey = key;
     cache.clear();
@@ -917,7 +917,7 @@ export async function readProviderAccountUsage(
     if (!allowLocalOnly) return { status: 'unsupported' };
     try { await prepareOAuth(request.providerId); }
     catch {
-      kimiIdentities.delete(scope);
+      if (ownerCurrent()) kimiIdentities.delete(scope);
       return { status: 'unavailable', error: 'auth' };
     }
     if (!ownerCurrent() || epoch !== kimiMutationEpoch) return { status: 'unavailable', error: 'updating' };
@@ -947,7 +947,7 @@ export async function readProviderAccountUsage(
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution);
 
   const accountQuotaKey = shareRead ? JSON.stringify([
-    integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, credentialId, kimi ? epoch : resolution.generation ?? null,
+    integrationId, ownerStamp, endpoint, credentialId, kimi ? epoch : resolution.generation ?? null,
   ]) : undefined;
   const cacheKey = accountQuotaKey ?? providerUsageCacheKey(request.providerId, resolution, ownerStamp, credentialId);
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
@@ -997,7 +997,7 @@ export async function readProviderAccountUsage(
 function providerUsageCacheKey(
   providerId: string, resolution: ProviderAccountUsageResolution, owner: ReturnType<OwnerStampReader>, credentialId: string,
 ): string {
-  return JSON.stringify([owner.dataOwnerId, owner.generation, providerId, resolution.integrationId,
+  return JSON.stringify([owner, providerId, resolution.integrationId,
     resolution.endpoint, resolution.agent, credentialId]);
 }
 

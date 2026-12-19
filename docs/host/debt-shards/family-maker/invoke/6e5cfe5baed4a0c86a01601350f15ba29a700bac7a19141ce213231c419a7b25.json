@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:provider-account-usage",
+  "row": "| `maker:provider-account-usage` | invoke | contract | — | 0 | `subscription-accounts/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

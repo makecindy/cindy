@@ -140,11 +140,178 @@ const writeScope = (h, botId, tasks) => {
 const responsibility = (responsible = true) => ({ responsible, created: true, updatedAt: '2026-01-02T00:00:00Z' });
 
 import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
+import { flushPersistedUsageSnapshotsForTest } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.ts';
+import { readHostProviderAccountUsage } from '../provider-account-usage.ts';
+import { buildUserProvider } from '@cindy/model-providers';
+import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { getBaseOfficialCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
+
+import { accountOwnerPrefix, updatePool } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
+import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
+
+test('Host rechecks standalone Codex access for both list and targeted quota queries', async t => {
+  await fixture(t);
+  const provider = buildUserProvider({ id: 'codex-extra', name: 'Extra', auth: { method: 'oauth', native: 'codex' }, runtimes: {} });
+  const updatedAt = Date.now(), resetsAt = Math.floor(updatedAt / 1000) + 3600;
+  const reading = { limitId: 'codex', updatedAt, primary: { usedPercent: 23, windowMinutes: 300, resetsAt } };
+  await writeStoredAccountUsage('openai', provider.id, { ...reading, webSnapshot: null, appServerBuckets: { codex: reading } });
+  let connected = true;
+  const list = async () => [{ ...provider, connected: true }];
+  const authorized = id => connected && id === provider.id;
+  const read = id => readHostProviderAccountUsage(list, null, authorized, id);
+  const all = await read();
+  assert.partialDeepStrictEqual(all.accounts, [{ providerId: provider.id, windows: [{ usedPercent: 23, resetsAtMs: resetsAt * 1000 }] }]);
+  assert.deepEqual(await read(provider.id), all);
+  connected = false;
+  assert.deepEqual(await read(), { status: 'unavailable', accounts: [] });
+  assert.deepEqual(await read(provider.id), { status: 'unavailable', accounts: [] });
+});
+
+test('Host quota queries return named Claude and Codex pools from the read-only catalog', async t => {
+  const h = await fixture(t);
+  const config = createHostProviderConfig({
+    profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(), credentials: { read: () => null },
+  });
+  t.after(() => config.close());
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 3600;
+  const accountPrefix = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-00000000000`;
+  const expected = [];
+  for (const [kind, accountId, suffix, usedPercent] of [
+    ['anthropic', accountPrefix + '1', 'cafecafe', 31],
+    ['anthropic', accountPrefix + '4', 'beefcafe', 42],
+    ['openai', accountPrefix + '2', 'deadbeef', 27],
+  ]) {
+    const providerId = await createSubscriptionProvider(kind, accountId, 'Private pool name', () => suffix);
+    await updatePool(kind, pool => ({
+      ...pool, disconnected: true, accounts: [...pool.accounts.filter(account => account.id !== 'default'), { id: accountId, paused: false, weight: 1, lastConfirmedIdentity: 'private@example.test' }],
+    }));
+    await writeStoredAccountUsage(kind, accountId, kind === 'anthropic'
+      ? { fiveHour: { utilization: usedPercent, resetsAt }, source: 'oauth-endpoint', updatedAt: now }
+      : { appServerBuckets: { codex: { limitId: 'codex', updatedAt: now, primary: { usedPercent, windowMinutes: 300, resetsAt } } }, updatedAt: now });
+    expected.push({ providerId, accountId, usedPercent });
+  }
+  const keyOnly = await createSubscriptionProvider('openai', accountPrefix + '3', 'API key only', () => 'aabbccdd');
+  await saveApiKeyPoolMembers(keyOnly, [{ connectionId: 'fixture-openai-key' }], () => {});
+  const read = providerId => readHostProviderAccountUsage(() => config.publicViewsReadOnly(false), null, assert.fail, providerId);
+  const before = h.profileFacts();
+  const all = await read();
+  assert.deepEqual(all.accounts.map(row => row.providerId).sort(), expected.map(row => row.providerId).sort());
+  for (const { providerId, accountId, usedPercent } of expected) {
+    const filtered = await read(providerId);
+    assert.equal(filtered.status, 'available', providerId);
+    assert.equal(filtered.accounts.length, 1);
+    const [row] = filtered.accounts;
+    assert.equal(row.providerId, providerId);
+    assert.equal(row.accountId, accountId);
+    assert.equal(row.status, 'available');
+    assert.equal(row.windows.length, 1);
+    assert.equal(row.windows[0].windowMinutes, 300);
+    assert.equal(row.windows[0].usedPercent, usedPercent);
+    assert.equal(row.windows[0].resetsAtMs, resetsAt * 1000);
+    assert.deepEqual(all.accounts.find(account => account.providerId === providerId), row);
+  }
+  assert.deepEqual(await read(keyOnly), { status: 'unavailable', accounts: [] });
+  assert.doesNotMatch(JSON.stringify(all), /Private pool name|private@example\.test/);
+  const after = h.profileFacts();
+  assert.equal(after.writes, before.writes);
+  assert.deepEqual(diffFiles(before, after).filter(file => !file.endsWith('.db-shm')), []);
+
+  const codexAccount = expected.find(row => row.accountId === accountPrefix + '2');
+  const metered = { hasCredits: true, unlimited: false };
+  const empty = { hasCredits: false, unlimited: false };
+  const unlimited = { hasCredits: true, unlimited: true };
+  const zeroReading = { status: 'available', credits: 0, creditsUnlimited: false };
+  const unlimitedReading = { status: 'unlimited', credits: null, creditsUnlimited: true };
+  for (const [credits, reading] of [
+    [empty, zeroReading], [unlimited, unlimitedReading],
+    [{ ...unlimited, balance: null }, unlimitedReading],
+    [{ ...metered, balance: '0' }, zeroReading],
+    [{ ...metered, balance: '17' }, { status: 'available', credits: 17, creditsUnlimited: false }],
+  ]) {
+    await writeStoredAccountUsage('openai', codexAccount.accountId, { updatedAt: now, credits });
+    const result = await read(codexAccount.providerId);
+    assert.equal(result.status, 'available', JSON.stringify(credits));
+    assert.partialDeepStrictEqual(result.accounts, [{ accountId: codexAccount.accountId, updatedAtMs: now, ...reading }]);
+  }
+  for (const credits of [undefined, {}, metered, { ...unlimited, balance: 17 }]) {
+    await writeStoredAccountUsage('openai', codexAccount.accountId, { updatedAt: now, credits });
+    assert.equal((await read(codexAccount.providerId)).status, 'unavailable', JSON.stringify(credits));
+  }
+});
+
+test('Host quota queries share an owner-scoped Kimi request and expose only quota facts', async t => {
+  const h = await fixture(t);
+  const id = 'kimi-quota-fixture';
+  const secret = 'synthetic-quota-credential';
+  const name = 'Private provider label';
+  const resetsAtMs = Date.now() + 5 * 60 * 60_000;
+  let held = true;
+  let generation = 0;
+  const config = createHostProviderConfig({
+    profileDir: h.profileDir, ownerId: OWNER, openExternal: async () => assert.fail(),
+    credentials: { read: key => key.includes(id) ? secret : null },
+    isProfileHeld: () => held,
+    profileHoldGeneration: () => generation,
+  });
+  try {
+    await createCustomProvider({
+      id, name, auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'fixture', name: 'Fixture', contextWindow: 8192 }] } },
+    });
+    const views = await config.publicViewsReadOnly(false);
+    const selected = views.filter(view => view.id === id);
+    assert.equal(selected.length, 1);
+    assert.equal(selected[0].connected, true);
+    const send = t.mock.method(hostOutbound, 'outboundFetch', async (url, init) => {
+      assert.equal(url, 'https://api.kimi.com/coding/v1/usages');
+      assert.equal(init.headers.Authorization, 'Bearer ' + secret);
+      return Response.json({ usages: { limit_5h: { used_ratio: '0.23', reset_time: new Date(resetsAtMs).toISOString() } } });
+    });
+    const read = providerId => {
+      const started = generation;
+      return readHostProviderAccountUsage(async () => selected, null, assert.fail, providerId, () => started === generation);
+    };
+    assert.equal((await read(id)).status, 'unavailable');
+    assert.equal(send.mock.callCount(), 0);
+    held = false;
+    const storedCount = async () => {
+      await flushPersistedUsageSnapshotsForTest();
+      return h.sqlite.prepare("SELECT count(*) AS n FROM account_usage_snapshots WHERE agent_kind LIKE 'provider-usage:%'").get().n;
+    };
+    send.mock.mockImplementationOnce(async () => {
+      held = true;
+      generation++;
+      held = false;
+      generation++;
+      return Response.json({ usages: { limit_5h: { used_ratio: '0.91', reset_time: new Date(resetsAtMs).toISOString() } } });
+    });
+    assert.deepEqual(await read(id), { status: 'unavailable', accounts: [] });
+    assert.equal(await storedCount(), 0);
+    const [all, filtered] = await Promise.all([read(), read(id)]);
+    assert.deepEqual(filtered, all);
+    assert.equal(filtered.status, 'available');
+    assert.equal(filtered.accounts[0].windows[0].usedPercent, 23);
+    assert.equal(filtered.accounts[0].windows[0].resetsAtMs, resetsAtMs);
+    assert.equal(JSON.stringify(filtered).includes(secret), false);
+    assert.equal(JSON.stringify(filtered).includes(name), false);
+    assert.deepEqual(await read(id), filtered);
+    assert.equal(send.mock.callCount(), 2);
+    assert.equal(await storedCount(), 1);
+    const changed = await readHostProviderAccountUsage(async () => { h.changeOwner(); return selected; }, null, assert.fail, id);
+    assert.deepEqual(changed, { status: 'unavailable', accounts: [] });
+    assert.equal(send.mock.callCount(), 2);
+  } finally {
+    await config.close();
+  }
+});
 
 const diffFiles = (a,b) => {
   const x = new Map(a.files.map(r=>[r[0],JSON.stringify(r)]));

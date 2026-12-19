@@ -40,7 +40,7 @@ import { onProviderPresentationChanged } from '../maker-host/provider-presentati
 import { onLocalPluginAccountQuotaModelsChanged, onPluginEngineAccountsChanged, readLocalPluginAccountQuotaModels, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
-import { readProviderAccountUsage, readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
+import { providerPlanUsageReaders } from './planReaders.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import {
   readClaudeSubscriptionUsageSnapshotForDeviceLink,
@@ -60,6 +60,8 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
+import { isReadableProviderQuotaSource } from '../subscription-accounts/quotaEligibility.js';
+import { codexAccountState } from '../maker-host/codex-account-auth.desktop.js';
 import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
@@ -88,6 +90,7 @@ import {
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { nextResetDeadlineMs, quotaResetReads, type QuotaResetReads } from './resetDeadline.js';
+import { projectProviderAccountUsage } from './providerAccountUsage.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview');
@@ -122,7 +125,9 @@ export interface QuotaOverviewBuild {
   view: MenubarView;
   input: MenubarBuildInput;
   usage: MenubarCollected['usage'];
+  localSubscriptions: MenubarCollected['localSubscriptions'];
   routing?: QuotaRoutingSnapshot;
+  staleProviderIds?: MenubarCollected['staleProviderIds'];
   stale: boolean;
   builtAtMs: number;
   ownerId: string | null;
@@ -165,6 +170,7 @@ export class QuotaOverviewService {
   private leaseTimer: ReturnType<typeof setTimeout> | null = null;
   private interactive = false;
   private lastBuild: QuotaOverviewBuild | null = null;
+  private buildGeneration = -1;
   private readonly listeners = new Set<BuildListener>();
   private balance: BalanceCache | null = null;
   private balanceBackoff: BalanceBackoff | null = null;
@@ -224,7 +230,8 @@ export class QuotaOverviewService {
 
   private currentBuild(): QuotaOverviewBuild | null {
     const build = this.lastBuild;
-    if (!build || isAppSessionBoundaryPending() || build.ownerId !== getActiveAppSession().dataOwnerId) return null;
+    const session = getActiveAppSession();
+    if (!build || isAppSessionBoundaryPending() || build.ownerId !== session.dataOwnerId || this.buildGeneration !== session.generation) return null;
     return build;
   }
 
@@ -345,6 +352,7 @@ export class QuotaOverviewService {
 
   rebuildLocalQuotaView(): void {
     this.accountsRevision += 1;
+    this.lastBuild = null;
     this.scheduleRebuild(0);
   }
 
@@ -390,23 +398,20 @@ export class QuotaOverviewService {
     this.started = true;
     this.currentSettings = readMenubarSettings();
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
-    const accountsChanged = () => {
-      this.accountsRevision += 1;
-      this.scheduleRebuild();
-    };
+    const accountsChanged = () => this.rebuildLocalQuotaView();
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
-      onProviderPresentationChanged(() => this.scheduleRebuild(0)),
-      onActiveCatalogChanged(() => this.scheduleRebuild()),
+      onProviderPresentationChanged(accountsChanged),
+      onActiveCatalogChanged(accountsChanged),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
-      onProviderDisableChange(() => this.scheduleRebuild()),
+      onProviderDisableChange(accountsChanged),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
       onLocalPluginAccountQuotaModelsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
-        this.accountsRevision += 1;
         this.pluginUsage.clear();
-        this.scheduleRebuild();
+        this.pluginUsageInFlight.clear();
+        accountsChanged();
       }),
       observeClaudeAccountUsage(() => {
         if (!this.balanceAccountKey()?.startsWith('quota:')) return;
@@ -512,6 +517,8 @@ export class QuotaOverviewService {
     const build = this.currentBuild();
     if (!build || build.input.gate) return;
     this.publish({
+      ...(build.staleProviderIds ? { staleProviderIds: build.staleProviderIds } : {}),
+      localSubscriptions: build.localSubscriptions,
       sources: build.input.sources.filter((source) => !isSharedSource(source)),
       ...(build.input.routes?.length ? { routes: [...build.input.routes] } : {}),
       tasks: build.input.tasks,
@@ -627,13 +634,7 @@ export class QuotaOverviewService {
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
       readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
-      readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
-      readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readBailianCoding: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
-      readPlanUsage: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
-      readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
+      ...providerPlanUsageReaders(forceProvider),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
       readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
@@ -706,6 +707,8 @@ export class QuotaOverviewService {
       : undefined;
     const build: QuotaOverviewBuild = {
       view: buildMenubarView(input),
+      localSubscriptions: collected.localSubscriptions,
+      ...(collected.staleProviderIds ? { staleProviderIds: collected.staleProviderIds } : {}),
       input,
       usage: collected.usage,
       ...(routing ? { routing } : {}),
@@ -716,6 +719,7 @@ export class QuotaOverviewService {
         && Date.now() < this.deviceDirectory.expiresAtMs ? this.deviceDirectory.value : null,
     };
     this.lastBuild = build;
+    this.buildGeneration = getActiveAppSession().generation;
     for (const listener of [...this.listeners]) {
       try {
         listener(build);
@@ -871,7 +875,8 @@ export class QuotaOverviewService {
   }
 
   private async readPluginUsage(key: string, force: boolean, nowMs: number): Promise<GhostHarnessUsage | null> {
-    const ownerId = getActiveAppSession().dataOwnerId;
+    const ownerId = sharedQuotaScope();
+    if (!ownerId) return null;
     const entry = this.pluginUsage.get(key);
     const cached = entry?.ownerId === ownerId ? entry : null;
     const maxAge = this.interactive ? PLUGIN_USAGE_READ_INTERVAL_MS : BALANCE_FRESH_WHILE_CLOSED_MS;
@@ -881,18 +886,19 @@ export class QuotaOverviewService {
       inFlight = new OwnedInFlight<GhostHarnessUsage | null>();
       this.pluginUsageInFlight.set(key, inFlight);
     }
-    const readOwner = `${ownerId ?? ''}:${force ? 'force' : 'cached'}`;
+    const readOwner = `${ownerId}:${force ? 'force' : 'cached'}`;
+    const current = () => sharedQuotaScope() === ownerId && this.pluginUsageInFlight.get(key) === inFlight;
     try {
       const value = await inFlight.run(readOwner, () =>
         force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
       );
-      if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (!current()) return null;
       if (value) observePluginEngineCapacityQuota(key, 'default', value, Date.now());
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;
     } catch (error) {
       log.info('quota plugin usage unavailable', { key, error: errorMessage(error) });
-      if (getActiveAppSession().dataOwnerId !== ownerId) return null;
+      if (!current()) return null;
       this.pluginUsage.set(key, { ownerId, value: cached?.value ?? null, readAtMs: Date.now() });
       return cached?.value ?? null;
     }
@@ -1048,6 +1054,21 @@ let service: QuotaOverviewService | null = null;
 export function getQuotaOverviewService(): QuotaOverviewService {
   service ??= new QuotaOverviewService();
   return service;
+}
+
+export async function readLocalProviderAccountUsage(providerId?: string) {
+  const overview = getQuotaOverviewService();
+  overview.lease(PLUGIN_USAGE_READ_INTERVAL_MS);
+  const owner = getActiveAppSession();
+  const build = await overview.fresh(WIDGET_WAIT_MS);
+  const now = Date.now();
+  if (!build || overview.latest() !== build || build.input.gate || !owner.dataOwnerId || build.ownerId !== owner.dataOwnerId
+    || isAppSessionBoundaryPending() || getActiveAppSession().generation !== owner.generation) {
+    return projectProviderAccountUsage([], providerId, now);
+  }
+  const codexAccountConnected = (id: string) => codexAccountState(id).authenticated;
+  const sources = build.localSubscriptions.filter(source => isReadableProviderQuotaSource(source, codexAccountConnected));
+  return projectProviderAccountUsage(sources, providerId, now, now - build.builtAtMs >= FRESH_BUILD_MS, build.staleProviderIds);
 }
 
 export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapshotResult> {

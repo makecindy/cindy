@@ -118,12 +118,21 @@ export function projectProviderInfo(
   const bucket = source?.family === 'codex' ? matchCodexBucketForModel(source.codexBuckets, model, now) : null;
   const updatedAt = providerInfoTimestamp(bucket?.windows !== undefined ? bucket.updatedAtMs : reading.updatedAt ?? source?.updatedAtMs);
   const windows = source ? projectWindows(source, bucket, model, now, updatedAt) : [];
-  const balances = (reading.balances ?? [
+  const expired = (value: number | null | undefined) => (providerInfoTimestamp(value) ?? Infinity) <= now;
+  const factBalances = reading.balances ? [] : [
     ...(source?.quotaFacts?.balances ?? []),
     ...(source?.windows ?? []).flatMap(window => window.allowance ? [{
       currency: window.allowance.unit, remaining: window.allowance.remaining, total: window.allowance.total,
-      resetsAt: window.resetsAtMs ?? window.expiresAtMs ?? null,
+      resetsAt: window.resetsAtMs, expiresAt: window.expiresAtMs,
     }] : []),
+  ];
+  const liveFactBalances = factBalances.filter(balance => !expired(balance.resetsAt) && !expired(balance.expiresAt));
+  const balances = (reading.balances ?? [
+    ...liveFactBalances.map(balance => {
+      const reset = providerInfoTimestamp(balance.resetsAt);
+      const expiry = providerInfoTimestamp(balance.expiresAt);
+      return { ...balance, resetsAt: reset === null || (expiry !== null && expiry < reset) ? expiry : reset };
+    }),
     ...(source?.balances ?? []).map(item => ({ currency: item.currency, remaining: item.amount, total: null, resetsAt: null })),
     ...(source?.prepaidUsd != null ? [{ currency: 'USD', remaining: source.prepaidUsd, total: null, resetsAt: null }] : []),
     ...(source?.credits != null ? [{ currency: 'credits', remaining: source.credits, total: null, resetsAt: null }] : []),
@@ -132,8 +141,11 @@ export function projectProviderInfo(
   const hasQuota = billingMode === 'subscription' || billingMode === 'quota' || windows.length > 0 || balances.length > 0;
   const stale = updatedAt === null || now - updatedAt >= SUBSCRIPTION_USAGE_TTL_MS
     || [...windows, ...balances].some(item => item.resetsAt !== null && item.resetsAt <= now);
-  const status = reading.unlimited || source?.creditsUnlimited || source?.quotaFacts?.unlimited ? 'unlimited'
-    : !windows.length && !balances.length ? 'unavailable' : stale ? 'stale' : 'available';
+  const expiredUnlimited = source?.quotaFacts?.unlimited && expired(source.quotaFacts.unlimitedResetsAtMs);
+  const unlimited = reading.unlimited || source?.creditsUnlimited || (source?.quotaFacts?.unlimited && !expiredUnlimited);
+  const emptyStatus = expiredUnlimited || liveFactBalances.length < factBalances.length || source?.quotaReadStatus === 'stale'
+    ? 'stale' : 'unavailable';
+  const status = unlimited ? 'unlimited' : !windows.length && !balances.length ? emptyStatus : stale ? 'stale' : 'available';
   return {
     ok: true, at, providerId: query.providerId, connected, topology, accessKind, billingMode,
     plan: planOf(source, reading.plan),
