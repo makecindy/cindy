@@ -947,6 +947,53 @@ describe('shared Home drawer host', () => {
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} open={false} />));
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
   });
+  it.each([
+    { surface: 'panel', translationX: -140, velocityX: -20 },
+    { surface: 'scrim', translationX: -28, velocityX: -940 },
+  ])('retains the Android tablet search after a cancelled $surface drag during split resize', async ({ surface, translationX, velocityX }) => {
+    native.platform = 'android';
+    native.residentAvailable = native.sharedAvailable = false;
+    const resize = { bounds: { min: 300, max: 420 }, onResize: vi.fn() };
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} resize={resize} open={open} onClose={dismiss} />);
+    const dismiss = vi.fn(() => render(false));
+    await act(async () => render(true));
+    const search = () => container.querySelector<HTMLInputElement>('[data-testid="home.retainedSearch"]');
+    const field = search()!;
+    field.value = 'review notes';
+    const swipe = (): typeof native.pans[string] => surface === 'panel' ? native.gesture : native.pans.scrim!;
+    const drag = swipe();
+    drag.start!({ absoluteX: 510, translationX: 0 });
+    drag.update!({ translationX });
+    native.window = { width: 744, height: 462 };
+    await act(async () => render(true));
+    await act(async () => drag.end!({ translationX, velocityX }, false));
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(search()).toBe(field);
+    expect(search()?.value).toBe('review notes');
+    expect(native.values[0]!.value).toBe(1);
+    expect(native.values[1]!.value).toBe(0);
+    const next = swipe();
+    next.start!({ absoluteX: 510, translationX: 0 });
+    next.update!({ translationX });
+    await act(async () => next.end!({ translationX, velocityX }, true));
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+    expect(search()).toBeNull();
+  });
+  it('does not undo a committed tablet drawer exit when Android cancels the active drag', async () => {
+    native.platform = 'android';
+    native.reduceMotion = false;
+    await act(async () => root.render(<SessionListDrawer {...props} />));
+    const drag = native.pans.scrim!;
+    drag.start!({ absoluteX: 500, translationX: 0 });
+    drag.update!({ translationX: -145 });
+    await act(async () => root.render(<SessionListDrawer {...props} open={false} />));
+    drag.end!({ translationX: -145, velocityX: -950 }, false);
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(native.values[0]!.value).toBe(0);
+    await act(async () => vi.runAllTimers());
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
   it('slides away left on the dimmed area and settles back after a short drag either way', async () => {
     const resize = { bounds: { min: 300, max: 529 }, onResize: vi.fn(), home: { width: 669, open: vi.fn() } };
     await act(async () => root.render(<SessionListDrawer {...props} resize={resize} />));

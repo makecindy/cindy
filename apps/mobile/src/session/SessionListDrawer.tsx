@@ -415,7 +415,22 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const homeAt = useSharedValue(DRAWER_HOME_TRAVEL);
   const homeEntered = useSharedValue(false);
   const edgeInset = edge.rowInset;
+  const androidWide = Platform.OS === 'android' && window.regularWidth;
+  const slideEnabled = useSharedValue(open && !persistent);
+  useLayoutEffect(() => {
+    slideEnabled.value = open && !persistent;
+  }, [open, persistent, slideEnabled]);
   const gestures = useMemo(() => {
+    const restoreCancelledSlide = (successful: boolean) => {
+      'worklet';
+      if (!androidWide || successful !== false) return false;
+      if (!slideEnabled.value) return true;
+      progress.value = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
+      dragX.value = 0;
+      progress.value = reduceMotion === false ? withSpring(1, mobileDrawerSpring) : 1;
+      stretch.value = reduceMotion === false ? withSpring(0, mobileDrawerSpring) : 0;
+      return true;
+    };
     const settleSlide = (translationX: number, velocityX: number) => {
       'worklet';
       const offsetX = (progress.value - 1) * panelWidth + Math.min(0, translationX);
@@ -445,8 +460,9 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         'worklet';
         dragX.value = Math.min(0, event.translationX);
       })
-      .onEnd((event) => {
+      .onEnd((event, successful) => {
         'worklet';
+        if (restoreCancelledSlide(successful)) return;
         settleSlide(event.translationX, event.velocityX);
       });
     const scrim = Gesture.Pan().enabled(!persistent && open)
@@ -482,14 +498,14 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         }
         stretch.value = rubberBand(event.translationX);
       })
-      .onEnd((event) => {
+      .onEnd((event, successful) => {
         'worklet';
-        if (homeEntered.value) return;
+        if (homeEntered.value || restoreCancelledSlide(successful)) return;
         stretch.value = withSpring(0, mobileDrawerSpring);
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, stretch]);
+  }, [androidWide, closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, open, panelWidth, persistent, progress, reduceMotion, slideEnabled, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),
