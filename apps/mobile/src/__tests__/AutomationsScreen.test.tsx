@@ -36,6 +36,8 @@ vi.mock('react-native', async () => {
   type Props = {
     children?: ReactNode;
     testID?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean; checked?: boolean };
     onPress?: () => void;
     disabled?: boolean;
     value?: string;
@@ -43,13 +45,16 @@ vi.mock('react-native', async () => {
     placeholder?: string;
     numberOfLines?: number;
   };
-  const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
+  const Box = ({ children, testID, onPress, disabled, numberOfLines, accessibilityLabel, accessibilityState }: Props) =>
     createElement(
       'div',
       {
         'data-testid': testID,
         'data-disabled': disabled ? 'true' : undefined,
         'data-number-of-lines': numberOfLines !== undefined ? String(numberOfLines) : undefined,
+        'aria-label': accessibilityLabel,
+        'aria-selected': accessibilityState?.selected,
+        'aria-checked': accessibilityState?.checked,
         onClick: disabled ? undefined : () => onPress?.(),
       },
       children,
@@ -107,6 +112,7 @@ vi.mock('react-native', async () => {
       onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
     });
   return {
+    Dimensions: { get: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }) },
     ActivityIndicator: () => createElement('div', { 'data-testid': 'spinner' }),
     Alert: { alert: h.alert },
     FlatList: FlatListMock,
@@ -1296,5 +1302,77 @@ describe('AutomationsScreen', () => {
     await act(async () => root.render(<AutomationsScreen />));
     await flush();
     expect(container.querySelector('[data-testid="automations.row.cached-err-1"]')).toBeNull();
+  });
+
+  describe('automation row accessibility', () => {
+    let restoreLayout: () => void;
+    afterEach(() => { restoreLayout(); });
+
+    const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="automations.row.same"]'));
+    const byHost = (name: string) => rows().find(row => row.textContent?.includes(name))!;
+    const label = (node: Element) => node.getAttribute('aria-label');
+    async function directory(platform: 'android' | 'ios', shortEdge: number) {
+      const rn = await import('react-native');
+      const os = vi.spyOn(rn.Platform, 'OS', 'get').mockReturnValue(platform);
+      const screen = vi.spyOn(rn.Dimensions, 'get').mockReturnValue({ width: 1024, height: shortEdge, scale: 1, fontScale: 1 });
+      const windowSize = vi.spyOn(rn, 'useWindowDimensions');
+      restoreLayout = () => { windowSize.mockRestore(); screen.mockRestore(); os.mockRestore(); };
+      h.invoke.mockImplementation(async (device: string, channel: string) => channel === 'maker:schedule:list' ? [{
+        id: 'same', name: 'Daily report', prompt: device === 'mac-1' ? 'Morning' : 'Evening',
+        status: 'active', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+      } satisfies RemoteSchedule] : []);
+      const resize = async (width: number) => {
+        windowSize.mockReturnValue({ width, height: shortEdge, scale: 1, fontScale: 1 });
+        await act(async () => root.render(<AutomationsScreen />));
+        await flush();
+        expect(rows()).toHaveLength(2);
+      };
+      await resize(900);
+      return resize;
+    }
+
+    it('distinguishes identical schedules and their controls across Android tablet computers', async () => {
+      const resize = await directory('android', 800);
+      for (const width of [900, 390]) {
+        if (width === 390) await resize(width);
+        for (const name of ['MacBook', 'Workstation']) {
+          const card = byHost(name).closest('[data-testid="classic-swipeable"]')!;
+          for (const action of ['row', 'switch', 'swipeRun', 'swipeDelete']) {
+            const control = card.querySelector(`[data-testid="automations.${action}.same"]`)!;
+            expect(label(control)).toContain('Daily report');
+            expect(label(control)).toContain(name);
+          }
+          expect(card.querySelector('[data-testid="automations.switch.same"]')?.getAttribute('aria-checked')).toBe('true');
+        }
+      }
+    });
+
+    it('moves Android tablet selection with the detail pane and clears it in compact mode', async () => {
+      const resize = await directory('android', 600);
+      for (const [host, prompt] of [['Workstation', 'Evening'], ['MacBook', 'Morning']] as const) {
+        await act(async () => byHost(host).click());
+        expect(container.querySelector('[data-testid="automations.detail.prompt"]')?.textContent).toBe(prompt);
+        expect(rows().filter(row => row.getAttribute('aria-selected') === 'true')).toEqual([byHost(host)]);
+      }
+      await resize(390);
+      expect(rows().some(row => row.getAttribute('aria-selected') === 'true')).toBe(false);
+    });
+
+    it('omits the computer suffix when filtering the Android tablet list to one computer', async () => {
+      await directory('android', 800);
+      expect(label(byHost('Workstation'))).toContain('Workstation');
+      for (const id of ['computerButton', 'computerOption.win-2']) {
+        await act(async () => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`)!.click());
+      }
+      expect(rows()).toHaveLength(1);
+      expect(label(rows()[0]!)).toContain('Daily report');
+      expect(label(rows()[0]!)).not.toContain('Workstation');
+    });
+
+    it.each([['android', 390], ['ios', 800]] as const)('keeps %s controls unchanged at a %idp short edge', async (os, shortEdge) => {
+      await directory(os, shortEdge);
+      expect(label(byHost('MacBook'))).toBe(label(byHost('Workstation')));
+      expect(rows().every(row => !row.hasAttribute('aria-selected'))).toBe(true);
+    });
   });
 });
