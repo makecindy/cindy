@@ -3,10 +3,12 @@ import { act, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+const display = vi.hoisted(() => ({ screen: { width: 390, height: 844 }, window: { width: 390, height: 844 } }));
 const h = vi.hoisted(() => ({ alert: vi.fn(), invoke: vi.fn(), read: vi.fn(), perform: vi.fn(), openLink: vi.fn(async () => {}), state: null as any }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' },
   t: (key: string, values?: Record<string, string>) => `${key.split('.').at(-1)}${values?.name ? `:${values.name}` : ''}` }) }));
 vi.mock('react-native', () => ({
+  Dimensions: { get: (kind: 'screen' | 'window') => display[kind] },
   Platform: { OS: 'android' }, StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 }, Alert: { alert: h.alert },
   View: ({ children }: any) => <div>{children}</div>,
   Pressable: ({ children, onPress, testID, disabled, accessibilityLabel }: any) => <button data-testid={testID} aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>,
@@ -110,6 +112,7 @@ async function openEditor(platform: string, stem = 'user_coffee') {
 }
 
 beforeEach(() => {
+  display.screen = display.window;
   vi.clearAllMocks(); grants.clear(); grantId = 0;
   memories = [
     { stem: 'user_coffee', type: 'user', title: 'Coffee', body: 'Black, no sugar.', revision: 1 },
@@ -129,7 +132,7 @@ beforeEach(() => {
   });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
 it.each(['android', 'ios'])('groups memories by kind and searches through host retrieval on %s', async platform => {
   await render(platform);
@@ -143,6 +146,70 @@ it.each(['android', 'ios'])('groups memories by kind and searches through host r
   await type('memorySearch', 'nothing matches');
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); }); await settle();
   expect(container.textContent).toContain('memoryNoResults');
+});
+
+const advanceSearch = (ms = 300) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+async function searchWithoutMatches(platform = 'android') {
+  await render(platform);
+  vi.useFakeTimers();
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="memorySearch"]')!;
+  input.focus();
+  await type('memorySearch', 'nothing matches');
+  await advanceSearch();
+  expect(shown('memoryNoResults')).toBe(true);
+  expect(document.activeElement).toBe(input);
+  h.read.mockClear();
+  return input;
+}
+
+it.each(['keyboard', 'clear button'])('keeps Android tablet memory search focused when clearing no results via %s', async method => {
+  display.screen = { width: 1280, height: 800 };
+  const input = await searchWithoutMatches();
+  if (method === 'keyboard') await type('memorySearch', '');
+  else await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="companionMemory.searchClear"]')!.click(); });
+  await advanceSearch(299);
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe('');
+  expect(shown('memoryEmpty')).toBe(false);
+  expect(h.read).not.toHaveBeenCalled();
+
+  await type('memorySearch', 'Link');
+  await advanceSearch();
+  expect(h.read).toHaveBeenCalledOnce();
+  expect(h.read.mock.calls[0][4]).toEqual({ query: 'Link' });
+  expect(document.activeElement).toBe(input);
+  expect(shown('Cite sources')).toBe(true);
+  expect(shown('Coffee')).toBe(false);
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('waits for the unfiltered list before declaring Android tablet memory empty', async () => {
+  display.screen = { width: 600, height: 960 };
+  const input = await searchWithoutMatches();
+  let finish!: () => void;
+  const read = h.read.getMockImplementation()!;
+  h.read.mockImplementationOnce((...args) => new Promise(resolve => { finish = () => resolve(read(...args)); }));
+  await type('memorySearch', '');
+  await advanceSearch();
+  expect(h.read.mock.calls[0][4]).toEqual({ query: '' });
+  expect(shown('memoryEmpty')).toBe(false);
+  expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  memories = [];
+  await act(async () => { finish(); });
+  expect(shown('memoryEmpty')).toBe(true);
+  expect(container.querySelector('[role="progressbar"]')).toBeNull();
+  expect(container.querySelector('input')).toBeNull();
+});
+
+it.each(['android', 'ios'])('retains the existing memory search visibility on %s phones', async platform => {
+  await searchWithoutMatches(platform);
+  await type('memorySearch', '');
+  expect(container.querySelector('input')).toBeNull();
+  await advanceSearch();
+  expect(container.querySelector('input')).not.toBeNull();
+  expect(shown('Coffee')).toBe(true);
 });
 
 it.each(['android', 'ios'])('never overwrites a newer teammate write and saves mine only after I choose on %s', async platform => {
