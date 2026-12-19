@@ -578,6 +578,7 @@ describe("local journal persistence", () => {
           at: crashAt,
           event: "native crash",
           fields: {
+            exitId: "exit:1:700",
             source: "exit_info",
             reason: "native_crash",
             status: 11,
@@ -596,6 +597,26 @@ describe("local journal persistence", () => {
       expect(clearNative).toHaveBeenCalledTimes(1);
     } finally {
       native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
+
+  it("retains distinct native exits with the same timestamp and reason", async () => {
+    const native = await import("./nativeCrashDiagnostics");
+    const timestampMs = Date.now() - 5000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () => JSON.stringify([1, 2, 2].map(pid => ({
+          id: `exit:${timestampMs}:${pid}`, pid, timestampMs, source: "exit_info", reason: "signaled", status: 9,
+        }))),
+      }),
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      expect((await log.diagnosticSnapshot()).map(item => item.fields.exitId)).toEqual([
+        `exit:${timestampMs}:1`, `exit:${timestampMs}:2`,
+      ]);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
     }
   });
 
