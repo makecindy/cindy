@@ -135,7 +135,7 @@ export function OrcaTeamEnableDialog({
     },
     onClose: continueInBackground,
     onEscape: continueInBackground,
-    onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, viewId); },
+    onDone: async () => run ? orcaTeamEnableRuns.complete(run, viewId) : false,
     onOpenVerifiedTeam: run && onOpenVerifiedTeam && run.leadDeviceId ? async () => {
       const { leadDeviceId, sourceSessionId } = run;
       const owner = getDataOwnerGeneration();

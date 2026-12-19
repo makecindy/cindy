@@ -30,13 +30,14 @@ sources:
   - "apps/mobile/src/device-link/videoRangeCache.ts"
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
+  - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-18
-verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
+verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -62,7 +63,11 @@ verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
 
 保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
 
-开始试玩后，点屏幕右侧的 **⋮** 展开菜单。电脑上的代码改好后，点圆形箭头重新加载游戏。点 **×** 返回卡片。如果加载失败，确认电脑上的 Cindy 仍在运行，再点 **重新加载网页**。旧版本没有刷新按钮时，返回卡片再点一次 **在手机上试玩**。
+支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
+
+随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
+
+预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
 
 ## 连续查看图片、视频和文稿
 
