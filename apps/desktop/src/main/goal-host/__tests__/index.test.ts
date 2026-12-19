@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Maker } from '@cindy/maker-core';
 import { buildUserProvider } from '@cindy/model-providers';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
-import type { readOpenCodeGoAccountUsage } from '../../maker-host/provider-account-usage';
+import type { readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../../maker-host/provider-account-usage';
 import type { CodexAccountUsagePayload } from '../../usageBroadcaster';
 import type { GoalState, SessionLike } from '../types';
 import { getActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog';
@@ -16,6 +16,7 @@ const host = vi.hoisted(() => ({
   row: { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null as string | null },
   codex: vi.fn<() => Promise<CodexAccountUsagePayload | null>>(),
   go: vi.fn<typeof readOpenCodeGoAccountUsage>(),
+  glm: vi.fn<typeof readZhipuCodingPlanAccountUsage>(),
   goalHandlers: new Map<string, (event: unknown, input: unknown) => Promise<unknown>>(),
   acquireGoalRoute: vi.fn<(sessionId: string) => Promise<() => void>>(),
   goalInputBlocked: vi.fn<(sessionId: string) => boolean>(),
@@ -67,7 +68,9 @@ vi.mock('../../usageBroadcaster.js', () => ({
   readXaiSubscriptionUsageSnapshot: async () => null,
 }));
 vi.mock('../../usage/subscriptionAccountUsage.js', () => ({ readSubscriptionAccountUsage: async () => null }));
-vi.mock('../../maker-host/provider-account-usage.js', () => ({ readOpenCodeGoAccountUsage: host.go }));
+vi.mock('../../maker-host/provider-account-usage.js', () => ({
+  readOpenCodeGoAccountUsage: host.go, readZhipuCodingPlanAccountUsage: host.glm,
+}));
 vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageSnapshot: () => null }));
 vi.mock('../../maker-ipc/usage.js', () => ({ onCodexAutoResetRestored: () => () => {} }));
 vi.mock('../sessionRestore.js', () => ({
@@ -337,6 +340,31 @@ describe('ChatGPT goal admission', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: RESET });
     expect(h.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Zhipu Coding Plan goal recovery', () => {
+  it.each(['resume', 'clear'] as const)('waits for the plan reset and respects %s', async action => {
+    const provider = buildUserProvider({ id: 'my-plan', name: 'Plan', runtimes: { 'claude-code': {
+      baseUrl: 'https://open.bigmodel.cn/api/anthropic', wireProtocol: 'anthropic-messages',
+      models: [{ id: 'glm-5.3-flash', name: 'GLM' }],
+    } } });
+    setCustomProviders([provider]);
+    host.row.providerId = provider.id;
+    host.row.model = 'glm-5.3-flash';
+    host.glm.mockReset().mockResolvedValue({ status: 'ready', stale: false, snapshot: {
+      kind: 'zhipu-coding-plan-quota', noPlan: false, level: null, fetchedAt: NOW,
+      fiveHour: { usedPercent: 100, resetsAt: NOW + 60_000 }, weekly: null,
+    } });
+    const h = await start('claude-code');
+    h.finish({ errorStatus: 429 });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(host.glm).toHaveBeenCalledTimes(1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    if (action === 'clear') await h.controller.clearGoal('s1');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(action === 'clear' ? 1 : 2);
   });
 });
 
