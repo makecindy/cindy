@@ -222,7 +222,7 @@ export function registerSubscriptionAccountsIpc(): void {
       if (reason === 'account_mismatch')
         throwIpcError(
           'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
-          'Sign in again with the selected Claude account',
+          'Sign in again with the selected account',
         );
       if (reason === 'account_signed_in_elsewhere')
         throwIpcError(
