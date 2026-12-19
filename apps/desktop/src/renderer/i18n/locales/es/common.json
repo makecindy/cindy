@@ -17911,6 +17911,7 @@
       "retryRemoteModels": "Volver a cargar modelos",
       "remoteEmpty": "Este dispositivo no tiene modelos disponibles",
       "effortLabel": "Intensidad de razonamiento",
+      "viewAvailableEngines": "Ver motores disponibles para este modelo…",
       "effortStatus": {
         "unknown": "Esta conexión no proporcionó niveles de intensidad.",
         "fixed": "Fijo",

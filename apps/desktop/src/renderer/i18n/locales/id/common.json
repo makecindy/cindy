@@ -17726,6 +17726,7 @@
       "retryRemoteModels": "Muat ulang model",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",
       "effortLabel": "Tingkat penalaran",
+      "viewAvailableEngines": "Lihat engine yang tersedia untuk model ini…",
       "effortStatus": {
         "unknown": "Koneksi ini tidak menyediakan informasi tingkat penalaran.",
         "fixed": "Tetap",

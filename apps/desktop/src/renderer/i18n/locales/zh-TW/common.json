@@ -17657,6 +17657,7 @@
       "retryRemoteModels": "重新讀取模型",
       "remoteEmpty": "這臺裝置沒有可用模型",
       "effortLabel": "推理強度",
+      "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
         "fixed": "固定",

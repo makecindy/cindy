@@ -729,6 +729,25 @@ it('shows a read-only member with a separately focusable archive action and clea
   expect(screen.queryByText('orca.teamView.existingEdit.details')).toBeNull();
 });
 
+it('shows only the project name on the existing member card and keeps both paths in the editor tooltips', async () => {
+  const user = userEvent.setup();
+  const projectPath = '/projects/demo-repo';
+  const worktreePath = '/projects/demo-repo/.cindy-worktrees/demo-worktree';
+  const member = { ...editingMember, projectLabel: 'demo-repo', projectPath, worktreePath };
+  render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[member]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = within(screen.getByRole('group', { name: member.name }));
+  expect(card.getByTitle(projectPath).textContent).toBe(member.projectLabel);
+  expect(card.queryByText('demo-worktree')).toBeNull();
+
+  await user.click(card.getByRole('button', { name: member.name }));
+  const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  expect(editor.getByText('orca.workerProject.label').nextElementSibling?.textContent).toBe(member.projectLabel);
+  expect(editor.getByTitle(projectPath).textContent).toBe(member.projectLabel);
+  expect(editor.getByText('orca.teamView.existingEdit.worktree').nextElementSibling?.textContent).toBe(member.worktreeBranch);
+  expect(editor.getByTitle(worktreePath).textContent).toBe(member.worktreeBranch);
+});
+
 it('shows permission icons only on existing members with a known effective mode', () => {
   render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[
     { id: 'auto', name: 'Automatic', executionDeviceId: null, permissionMode: 'auto' },

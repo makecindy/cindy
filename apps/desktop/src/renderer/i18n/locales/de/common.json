@@ -17747,6 +17747,7 @@
       "retryRemoteModels": "Modelle neu laden",
       "remoteEmpty": "Auf diesem Gerät sind keine Modelle verfügbar",
       "effortLabel": "Denkintensität",
+      "viewAvailableEngines": "Verfügbare Engines für dieses Modell anzeigen…",
       "effortStatus": {
         "unknown": "Diese Verbindung stellt keine Stufeninformationen bereit.",
         "fixed": "Fest",

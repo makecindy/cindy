@@ -17657,6 +17657,7 @@
       "retryRemoteModels": "重讀模型",
       "remoteEmpty": "此裝置無可用模型",
       "effortLabel": "思之深淺",
+      "viewAvailableEngines": "觀此模可用引擎…",
       "effortStatus": {
         "unknown": "此連未載檔位之訊",
         "fixed": "定",

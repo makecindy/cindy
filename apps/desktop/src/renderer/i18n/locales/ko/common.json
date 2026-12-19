@@ -17658,6 +17658,7 @@
       "retryRemoteModels": "모델 다시 불러오기",
       "remoteEmpty": "이 기기에 사용 가능한 모델이 없습니다",
       "effortLabel": "추론 강도",
+      "viewAvailableEngines": "이 모델에서 사용 가능한 엔진 보기…",
       "effortStatus": {
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
         "fixed": "고정",
