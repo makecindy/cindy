@@ -13,7 +13,10 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & {
+  listCompanionDevices: BatchTwoInput['listCompanionDevices'];
+  captureSharedTaskTransport?: NonNullable<BatchTwoInput['captureSharedTaskTransport']>;
+};
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -91,6 +94,10 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
+        captureSharedTaskTransport: () => {
+          const link = input.deviceLink();
+          return input.current() ? (link?.captureSharedTaskTransport?.() ?? null) : null;
+        },
         setupLink() {
           const link = input.deviceLink();
           return input.current() && link?.captureRemoteAgentAccess && link.invokeRemoteWorker
