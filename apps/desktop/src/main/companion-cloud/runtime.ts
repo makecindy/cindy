@@ -1162,14 +1162,16 @@ export function startCompanionCloud(input: {
 
   async function handOver(actor: CompanionRuntimeActor, targetDeviceId: string, targetVersion: number): Promise<CompanionCloudActionResult> {
     const host = input.host.materializer;
-    if (!host) return { ok: false, code: 'NOT_ENABLED' };
     const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
     if (await turnActive()) return { ok: false, code: 'BUSY' };
     let sessionId: string | null;
-    let clearedAt: number | null;
+    let clearedAt: number | null = null;
     try {
       sessionId = await input.host.canonicalSession(actor.externalId);
-      clearedAt = sessionId ? await host.sessionClearedAt(sessionId) : null;
+      if (sessionId) {
+        if (!host) return { ok: false, code: 'NOT_ENABLED' };
+        clearedAt = await host.sessionClearedAt(sessionId);
+      }
       await flush(actor.externalId, {
         preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
         validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
@@ -1189,7 +1191,7 @@ export function startCompanionCloud(input: {
     if (sessionId && !release) return { ok: false, code: 'BUSY' };
     try {
       if (await input.host.canonicalSession(actor.externalId) !== sessionId ||
-        (sessionId && await host.sessionClearedAt(sessionId) !== clearedAt)) return { ok: false, code: 'BUSY' };
+        (sessionId && (!host || await host.sessionClearedAt(sessionId) !== clearedAt))) return { ok: false, code: 'BUSY' };
       fence.assertCurrent();
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {

@@ -1068,6 +1068,17 @@ describe('reconcile', () => {
 });
 
 describe('transfer', () => {
+  it('can hand over without a history reader only when there is no canonical conversation', async () => {
+    let session: string | null = 'session-1';
+    const t = setup({ home: 'desk', devices: [device('laptop')], canonicalSession: async () => session });
+    delete t.host.materializer;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'NOT_ENABLED' });
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    session = null;
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+  });
+
   it('excludes only the canonical clear while committing a home change and releases it on failure', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')], values: [],
       handler: (route, method) => {
