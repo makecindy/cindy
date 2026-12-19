@@ -204,6 +204,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     composing = false;
     compositionSettling = false;
     applying = true;
+    pasteMarkers.clear();
     reportUserSelection = false;
     lastSelection = null;
     // Android WebView 85 lacks the modern child-replacement API; use legacy DOM primitives.
@@ -425,14 +426,22 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     setCaretAfter(inserted[inserted.length - 1], current);
     notify();
   };
-  const createPasteMarker = () => {
+  const createPasteMarker = (awaitingText) => {
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || !root.contains(selection.anchorNode)) placeCaretAtEnd();
     const current = window.getSelection();
     if (!current || current.rangeCount === 0) return null;
     const range = current.getRangeAt(0);
-    range.deleteContents();
     const requestId = String(++pasteRequestSequence);
+    if (awaitingText && !range.collapsed) {
+      if (!root.contains(range.commonAncestorContainer)) return null;
+      pasteMarkers.set(requestId, {
+        marker: range.endContainer, replacement: range.cloneRange(), selected: range.toString(),
+      });
+      range.collapse(false);
+      return requestId;
+    }
+    range.deleteContents();
     const marker = document.createComment('cindy-paste:' + requestId);
     range.insertNode(marker);
     const anchor = makeCaretAnchor();
@@ -444,16 +453,28 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   const commitPaste = (requestId, nodes) => {
     const pending = pasteMarkers.get(requestId);
     pasteMarkers.delete(requestId);
-    const marker = pending && pending.marker;
-    if (!marker || !marker.parentNode) return;
+    let marker = pending && pending.marker;
+    if (!marker || !root.contains(marker)) return;
     const inserted = flattenDomNodes(Array.isArray(nodes) ? nodes : []);
+    if (pending.replacement) {
+      const { replacement, selected } = pending;
+      if (!inserted.length || replacement.collapsed || replacement.toString() !== selected) {
+        notify();
+        return;
+      }
+      replacement.deleteContents();
+      marker = document.createComment('cindy-paste:' + requestId);
+      replacement.insertNode(marker);
+    }
     inserted.forEach((node) => marker.parentNode.insertBefore(node, marker));
     const selection = window.getSelection();
-    const trailing = pending && pending.anchor;
-    if (trailing && trailing.parentNode) trailing.remove();
+    const trailing = pending.anchor;
+    if (isEmptyCaretAnchor(trailing)) trailing.remove();
     marker.remove();
-    if (selection && inserted.length > 0) setCaretAfter(inserted[inserted.length - 1], selection);
-    root.focus();
+    if (inserted.length) {
+      if (selection) setCaretAfter(inserted[inserted.length - 1], selection);
+      root.focus();
+    }
     notify();
   };
   const resolveSessionLink = (href, semantic) => {
@@ -665,11 +686,10 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       return;
     }
     event.preventDefault();
-    const requestId = createPasteMarker();
-    if (!requestId) return;
     const clipboardText = event.clipboardData && event.clipboardData.getData('text/plain') || '';
     const text = clipboardText.length <= 4000000 ? clipboardText || undefined : undefined;
-    post({ type: 'paste-text-request', requestId, text });
+    const requestId = createPasteMarker(!text);
+    if (requestId) post({ type: 'paste-text-request', requestId, text });
   });
 
   root.addEventListener('mousedown', (event) => {

@@ -1119,6 +1119,91 @@ describe('mobile composer rich input HTML', () => {
     expect(legacyHtml).not.toContain('.flatMap(');
   });
 
+  it.each(['android', 'ios'] as const)('replaces a selection only after a usable clipboard reply on %s', (platform) => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    const source = buildComposerRichInputHtml({ ...config, platform });
+    window.document.documentElement.innerHTML = source;
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
+    });
+    try {
+      runInNewContext(source.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
+        commitPaste(id: string, nodes: unknown[]): void;
+        snapshot(id: number): void;
+      } }).cindyComposer;
+      const editor = window.document.getElementById('editor')!;
+      const selection = window.getSelection()!;
+      const draft = { version: 1, nodes: [
+        { type: 'text', text: '前文' }, { type: 'quote', quote: { text: '引用' } },
+        { type: 'text', text: '尾文' },
+      ] };
+      const paste = (collapsed = false) => {
+        composer.applyDocument(draft, false, null, 7);
+        const range = window.document.createRange();
+        range.setStart(editor.firstChild!, 1);
+        if (collapsed) range.collapse(true);
+        else range.setEnd(editor.lastChild!, 1);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        messages.length = 0;
+        const event = new window.Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { items: [], getData: () => '' } });
+        editor.dispatchEvent(event);
+        const request = messages.find(message => message.type === 'paste-text-request');
+        expect(request).toEqual({ type: 'paste-text-request', requestId: expect.any(String) });
+        return String(request!.requestId);
+      };
+      const snapshot = () => {
+        composer.snapshot(13);
+        return messages.at(-1);
+      };
+      const failed = paste();
+      editor.dispatchEvent(new window.Event('blur'));
+      composer.commitPaste(failed, []);
+      expect(snapshot()).toMatchObject({ pendingPaste: false, document: draft });
+      expect(messages.some(message => message.type === 'change')).toBe(false);
+
+      const accepted = paste();
+      expect(snapshot()).toMatchObject({ pendingPaste: true, document: draft });
+      const replacement = textComposerDocument('替换').nodes;
+      composer.commitPaste(accepted, replacement);
+      expect(snapshot()).toMatchObject({ pendingPaste: false, document: textComposerDocument('前替换文') });
+
+      const late = paste();
+      (editor.firstChild as Text).insertData(2, '新');
+      editor.dispatchEvent(new window.Event('input'));
+      composer.commitPaste(late, replacement);
+      expect(snapshot()).toMatchObject({ pendingPaste: false, document: {
+        ...draft, nodes: [{ type: 'text', text: '前文新' }, ...draft.nodes.slice(1)],
+      } });
+
+      const atCaret = paste(true);
+      (selection.anchorNode as Text).insertData(selection.anchorOffset, '新');
+      editor.dispatchEvent(new window.Event('input'));
+      composer.commitPaste(atCaret, []);
+      expect(snapshot()).toMatchObject({ pendingPaste: false, document: {
+        ...draft, nodes: [{ type: 'text', text: '前新文' }, ...draft.nodes.slice(1)],
+      } });
+
+      const stale = paste();
+      const fresh = textComposerDocument('另一份草稿');
+      composer.applyDocument(fresh, false, null, 8);
+      composer.commitPaste(stale, replacement);
+      expect(snapshot()).toMatchObject({ documentId: 8, pendingPaste: false, document: fresh });
+    } finally {
+      window.close();
+      frame.remove();
+    }
+  });
+
   it('uses the shared compact pill geometry for atoms and slash decorations', () => {
     expect(html).toContain('padding: 2px 8px');
     expect(html).toContain('margin-right: 6px');
