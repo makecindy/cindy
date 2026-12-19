@@ -88,7 +88,7 @@ class CrashDiagnosticsLogicTest {
 
     val merged = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(clearedBeforeMs = now - 50_000L),
-      pendingJava = pending,
+      pendingJava = listOf(pending),
       exitSnapshots = listOf(exit, oldClearedExit),
       nowMs = now,
     )
@@ -100,7 +100,7 @@ class CrashDiagnosticsLogicTest {
     assertEquals("java.lang.NullPointerException", record.exceptionClass)
     assertEquals("mqt_js_#", record.threadName)
     assertEquals("256m-512m", record.pssBucket)
-    assertTrue(record.foreground)
+    assertEquals(true, record.foreground)
     assertTrue(record.detailTrace!!.contains("Main.kt:42"))
     assertFalse(record.autoReported)
 
@@ -114,7 +114,7 @@ class CrashDiagnosticsLogicTest {
   @Test
   fun enforcesMaxRecordCountAndSevenDayRetention() {
     val now = 1_750_000_000_000L
-    val exits = (1..7).map { idx ->
+    val exits = (1..CrashDiagnosticsLogic.MAX_STORED_RECORDS + 3).map { idx ->
       HistoricalExitSnapshot(
         timestampMs = now - idx * 60_000L,
         pid = 1000 + idx,
@@ -138,7 +138,7 @@ class CrashDiagnosticsLogicTest {
 
     val state = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(),
-      pendingJava = null,
+      pendingJava = emptyList(),
       exitSnapshots = exits,
       nowMs = now,
     )
@@ -209,13 +209,13 @@ class CrashDiagnosticsLogicTest {
 
     val firstRead = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = CrashHistoryState(),
-      pendingJava = pending,
+      pendingJava = listOf(pending),
       exitSnapshots = listOf(exit),
       nowMs = now,
     )
     val secondRead = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = firstRead,
-      pendingJava = null,
+      pendingJava = emptyList(),
       exitSnapshots = listOf(exit),
       nowMs = now + 10_000L,
     )

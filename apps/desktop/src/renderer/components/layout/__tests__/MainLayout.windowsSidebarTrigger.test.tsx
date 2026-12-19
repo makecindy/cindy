@@ -90,6 +90,14 @@ vi.mock('@/features/remote-device/deviceStatusModalStore', () => ({
 vi.mock('@/features/device-link/DeviceIdentityConflict', () => ({ DeviceIdentityConflictNotice: () => null }));
 vi.mock('@/features/device-link/useDeviceLinkRemoteProjects', () => ({ useDeviceLinkRemoteProjects: () => {} }));
 vi.mock('@/features/device-link/agentIslandRemoteSessions', () => ({ useAgentIslandRemoteSessionsSync: () => {} }));
+vi.mock('@/cindy-brain/useRemoteTaskShortcuts', () => ({
+  useRemoteTaskShortcuts: (deviceId: string | null, sessionId: string | null) =>
+    deviceId === 'remote-device-1' && sessionId === 'preview-task' ? {
+      items: [{ deviceId, sessionId, pluginId: 'studio', revision: '1', callId: 'card', actionId: 'play', label: 'Play · Orbit', icon: 'gamepad' }],
+      isCurrent: () => true,
+      refresh: vi.fn(),
+    } : undefined,
+}));
 vi.mock('@/features/remote-desktop/TaskRemoteDesktopButton', () => ({
   TaskRemoteDesktopButton: ({ deviceId }: { deviceId: string }) => (
     <button type="button" data-testid="mock-remote-desktop-button" data-device-id={deviceId}>
@@ -199,6 +207,7 @@ import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
 
 interface OutletContextShape {
+  setRightSidebarSessionId: (id: string | null) => void;
   setRightSidebarAvailable: (available: boolean) => void;
   setRightSidebarWorkdir: (
     workdir: string,
@@ -207,19 +216,20 @@ interface OutletContextShape {
   ) => void;
 }
 
-function DraftNewChatScene({ deviceLinkDeviceId }: { deviceLinkDeviceId?: string }) {
-  const { setRightSidebarAvailable, setRightSidebarWorkdir } =
+function DraftNewChatScene({ deviceLinkDeviceId, sessionId }: { deviceLinkDeviceId?: string; sessionId?: string }) {
+  const { setRightSidebarAvailable, setRightSidebarWorkdir, setRightSidebarSessionId } =
     useOutletContext<OutletContextShape>();
 
   useEffect(() => {
     setRightSidebarAvailable(true);
+    if (sessionId) setRightSidebarSessionId(sessionId);
     if (deviceLinkDeviceId) {
       setRightSidebarWorkdir('/workspace/demo', null, deviceLinkDeviceId);
     }
     return () => {
       setRightSidebarAvailable(false);
     };
-  }, [deviceLinkDeviceId, setRightSidebarAvailable, setRightSidebarWorkdir]);
+  }, [deviceLinkDeviceId, sessionId, setRightSidebarAvailable, setRightSidebarSessionId, setRightSidebarWorkdir]);
 
   return (
     <div data-testid="draft-new-chat-shell" className="relative flex h-full w-full flex-col">
@@ -323,6 +333,7 @@ async function mountDraftRoute(opts: {
   platform: 'win32' | 'darwin';
   layout?: Layout;
   deviceLinkDeviceId?: string;
+  sessionId?: string;
 }) {
   installElectronApi(opts.platform, opts.layout);
   const view = render(
@@ -331,7 +342,7 @@ async function mountDraftRoute(opts: {
         <Route element={<MainLayout />}>
           <Route
             path="/cc-agent/new"
-            element={<DraftNewChatScene deviceLinkDeviceId={opts.deviceLinkDeviceId} />}
+            element={<DraftNewChatScene deviceLinkDeviceId={opts.deviceLinkDeviceId} sessionId={opts.sessionId} />}
           />
         </Route>
       </Routes>
@@ -407,6 +418,21 @@ describe('MainLayout Windows new-chat right-sidebar fixed trigger DOM order', ()
       expect(toggleButton.getAttribute('aria-expanded')).toBe('false');
       expect(rightSidebarAside.getAttribute('aria-hidden')).toBe('true');
     });
+  });
+
+  it.each(['darwin', 'win32'] as const)('keeps a remote shortcut next to the desktop button on %s', async platform => {
+    const { trigger } = await mountDraftRoute({ platform, deviceLinkDeviceId: 'remote-device-1', sessionId: 'preview-task' });
+    const shortcut = await screen.findByRole('button', { name: 'Play · Orbit' });
+    const desktop = screen.getByTestId('mock-remote-desktop-button');
+    expect(shortcut.nextElementSibling).toBe(desktop);
+    expect(getAppRegion(shortcut)).toBe('no-drag');
+    if (platform === 'darwin') {
+      expect(shortcut.closest('header')).not.toBeNull();
+    } else {
+      expect(trigger.contains(shortcut)).toBe(true);
+      const main = shortcut.closest<HTMLElement>('[data-panel-drag-root="chat-main"]');
+      expect(main?.style.getPropertyValue('--content-top-right-actions-inset')).toBe('96px');
+    }
   });
 
   it('keeps companion Windows remote-desktop controls inside the same post-route no-drag container', async () => {

@@ -149,8 +149,12 @@ try {
     ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
     ['local-db:session-share:inspect', [{ start: true }]],
     ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
+    ['maker:compact-session', ['e2e-session', 'Keep the decision']],
     ['maker:cross-agent:convert', [[]]],
     ['maker:cross-agent:detect', [profile, 'codex']],
+    ['maker:fork', [{ version: 1, action: 'create', requestId: '6d3b8b1e-2f52-4d0a-9c5e-6f1d2a7b9c01',
+      sourceSessionId: 'e2e-session', messageClientId: 'e2e-message' }]],
+    ['maker:fork-strip-encrypted', ['e2e-session']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:get-session-tree', ['e2e-session']],
@@ -159,6 +163,7 @@ try {
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
     ['maker:rewind:preview', ['e2e-session', 'e2e-input']],
+    ['maker:side-chat:v1', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
@@ -181,6 +186,13 @@ try {
   await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
   assert.deepEqual(sent, []);
 
+  const groupId = randomUUID();
+  const avatar = 'https://avatars.invalid/avatar.png';
+  const cloudRoomCalls = new Map([
+    ['maker:chat-server:mask', [{ groupId }, { groupId, action: { type: 'stop' }, operationId: randomUUID() }]],
+    ['maker:chat-server:mentions', [{ groupId }, { groupId, readIds: [randomUUID()], operationId: randomUUID() }]],
+    ['maker:companion-avatar:resolve', [{ avatar }, { avatar, fetch: true }]],
+  ]);
   const forwardedEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
   for (const entry of forwardedEntries) {
     if (isModelPageChannel(entry.channel)) {
@@ -197,7 +209,8 @@ try {
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
       continue;
     }
-    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? (entry === providerUpdate ? providerEditArgs : []);
+    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? cloudRoomCalls.get(entry.channel)?.slice(0, 1)
+      ?? (entry === providerUpdate ? providerEditArgs : []);
     if (HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(entry.channel, connectionProbeArgs)) {
       const requestsBefore = sent.length;
       const args = connectionProbeArgs;
@@ -228,6 +241,18 @@ try {
           currentOwner = signedOut();
         }
         connectionArgs.delete(entry.channel);
+      } else if (cloudRoomCalls.has(entry.channel)) {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'INVALID_PARAMS' }, entry.channel);
+        for (const input of cloudRoomCalls.get(entry.channel)) {
+          assert.equal(checkHostIpcArgs(entry, [input]), null, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+          currentOwner = desktopOwner;
+          try {
+            await assert.rejects(pinnedProxy.invoke(entry, [input]), { code: 'PERMISSION_DENIED' }, entry.channel);
+            await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+          } finally { currentOwner = signedOut(); }
+        }
+        cloudRoomCalls.delete(entry.channel);
       } else if (entry.channel === 'maker:composer-draft:mutate') {
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
         currentOwner = desktopOwner;
@@ -275,6 +300,7 @@ try {
     }
   }
   assert.deepEqual([...connectionArgs.keys()], []);
+  assert.deepEqual([...cloudRoomCalls.keys()], []);
   {
     const requestsBefore = sent.length;
     const forwarded = [];

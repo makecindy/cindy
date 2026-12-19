@@ -5,9 +5,13 @@ const bytes = { type: 'number' } as const;
 const flag = { type: 'boolean' } as const;
 const literalTrue = { type: 'boolean', literal: true } as const;
 const literalFalse = { type: 'boolean', literal: false } as const;
+const optionalFlag = { type: 'boolean', optional: true } as const;
+const optionalText = { type: 'string', optional: true } as const;
 const nullableString = { type: 'string', nullable: true } as const;
 const id128 = { type: 'string', nonBlank: true, maxLength: 128 } as const;
 const id256 = { type: 'string', nonBlank: true, maxLength: 256 } as const;
+const ghostId = { type: 'string', nonBlank: true, maxLength: 256 } as const;
+const candidatePath = { type: 'string', nonBlank: true, maxLength: 4096 } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties } as const);
 const array = (items: HostIpcSchema) => ({ type: 'array', items } as const);
 const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
@@ -108,6 +112,13 @@ const ghostModelRoute = object({
   effort: optional(text),
   fastMode: optional(fastMode),
 });
+const libraryWrite = { ...read, access: 'write' } as const;
+const mutateOutcome = object({ ok: flag, message: optionalText });
+const confirmOutcome = object({ ok: flag, cancelled: optionalFlag, message: optionalText });
+const pickOutcome = object({
+  ok: flag, cancelled: optionalFlag, candidate: optionalText,
+  warnings: { type: 'array', items: text, optional: true }, message: optionalText,
+});
 
 export const WAVE4_PLUGIN_INTERACTION_IPC = [
   {
@@ -127,6 +138,10 @@ export const WAVE4_PLUGIN_INTERACTION_IPC = [
     result: { type: 'record', values: cardPendingView },
   },
   {
+    ...libraryWrite, channel: 'ghosts:library-delete', awaitsAcceptedWork: true, timeoutMs: 120_000,
+    params: [ghostId], result: confirmOutcome,
+  },
+  {
     channel: 'ghosts:library-overview', access: 'read', audience: ['local'], sender: 'trusted-app-renderer',
     nativeOnly: true, documentScope: 'connection', contractVersion: 1,
     params: [{ type: 'string', nonBlank: true, maxLength: 256 }],
@@ -139,6 +154,26 @@ export const WAVE4_PLUGIN_INTERACTION_IPC = [
         usedBytes: bytes, fileCount: { type: 'number' }, provenance: { type: 'string', enum: ['uninstalled', 'unknown'] },
       } },
     } },
+  },
+  {
+    ...libraryWrite, channel: 'ghosts:library-pick-location', timeoutMs: 180_000,
+    params: [ghostId, object({ ticket: { type: 'string', nonBlank: true, maxLength: 36 } })], result: pickOutcome,
+  },
+  {
+    ...libraryWrite, channel: 'ghosts:library-reattach-legacy', awaitsAcceptedWork: true, timeoutMs: 180_000,
+    params: [ghostId], result: confirmOutcome,
+  },
+  {
+    ...libraryWrite, channel: 'ghosts:library-relocate', awaitsAcceptedWork: true, timeoutMs: 300_000,
+    params: [ghostId, candidatePath], result: mutateOutcome,
+  },
+  {
+    ...libraryWrite, channel: 'ghosts:library-revert-default', awaitsAcceptedWork: true, timeoutMs: 300_000,
+    params: [ghostId], result: mutateOutcome,
+  },
+  {
+    ...libraryWrite, channel: 'ghosts:library-unbind', awaitsAcceptedWork: true, timeoutMs: 60_000,
+    params: [ghostId], result: mutateOutcome,
   },
   {
     ...read,
