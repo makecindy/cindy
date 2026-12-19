@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
   readDeviceList: vi.fn(),
   invoke: vi.fn(),
   alertSpy: vi.fn(),
+  renderServer: vi.fn(),
+  window: { width: 390, height: 844 },
   invokeCalls: [] as InvokeCall[],
 }));
 
@@ -51,7 +53,7 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     View: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
       el('div', { 'data-testid': testID }, children),
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => h.window,
   };
 });
 
@@ -157,13 +159,12 @@ vi.mock('@/session/SettingsGroupRows', async () => {
       label: string;
       onPress?: () => void;
       testID?: string;
-    }) => el('button', { 'data-testid': testID, onClick: onPress, type: 'button' }, label),
+    }) => {
+      h.renderServer(testID);
+      return el('button', { 'data-testid': testID, onClick: onPress, type: 'button' }, label);
+    },
   };
 });
-
-vi.mock('@/session/contextSheetModel', () => ({
-  computeContextSheetSnapHeights: () => ({ half: 420, full: 720 }),
-}));
 
 vi.mock('@/session/SheetModal', async () => {
   const { createElement: el } = await import('react');
@@ -176,8 +177,11 @@ vi.mock('@/session/SheetModal', async () => {
 vi.mock('@/session/SheetSurface', async () => {
   const { createElement: el } = await import('react');
   return {
-    SheetSurface: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
-      el('div', { 'data-testid': testID }, children),
+    SheetSurface: ({ children, heights, testID }: {
+      children?: React.ReactNode;
+      heights: { full: number };
+      testID?: string;
+    }) => el('div', { 'data-testid': testID, 'data-full': heights.full }, children),
   };
 });
 
@@ -327,6 +331,8 @@ beforeEach(() => {
   h.readDeviceList.mockReset();
   h.invoke.mockReset();
   h.alertSpy.mockReset();
+  h.renderServer.mockReset();
+  h.window = { width: 390, height: 844 };
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -339,6 +345,43 @@ afterEach(() => {
 });
 
 describe('McpSettingsScreen', () => {
+  it('resizes the editor without rendering unchanged server rows and opens the refreshed server', async () => {
+    h.window = { width: 1280, height: 900 };
+    h.readDeviceList.mockResolvedValue({ devices: [makeDesktopDevice('d1', 'Desktop')] });
+    let page = makeMcpPage(1, 'Linear');
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) =>
+      (args?.[0] as { op: string }).op === 'open' ? OPEN_DESKTOP_OK : page,
+    );
+
+    await act(async () => root.render(<McpSettingsScreen />));
+    await flush();
+    const server = () => byTestID('settings.mcp.server.d1.s1') as HTMLButtonElement;
+    const sheetHeight = () => Number(byTestID('settings.mcp.editorSheet')?.getAttribute('data-full'));
+    expect(server().textContent).toBe('Linear');
+    await act(async () => server().click());
+    await act(async () => (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click());
+    const fullHeight = sheetHeight();
+    h.renderServer.mockClear();
+
+    h.window = { width: 960, height: 560 };
+    await act(async () => root.render(<McpSettingsScreen />));
+    const name = byTestID('settings.mcp.input.name') as HTMLInputElement;
+    await act(async () => setInputValue(name, 'Draft'));
+    expect(sheetHeight()).toBeGreaterThan(0);
+    expect(sheetHeight()).toBeLessThan(fullHeight);
+    expect(name.value).toBe('Draft');
+    expect(h.renderServer).not.toHaveBeenCalled();
+
+    await act(async () => (byTestID('settings.mcp.editor.cancel') as HTMLButtonElement).click());
+    page = makeMcpPage(2, 'Updated', 'https://updated.example/mcp');
+    await act(async () => (byTestID('settings.mcp.refresh') as HTMLButtonElement).click());
+    await flush();
+    expect(server().textContent).toBe('Updated');
+    await act(async () => server().click());
+    await act(async () => (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click());
+    expect((byTestID('settings.mcp.input.url') as HTMLInputElement).value).toBe('https://updated.example/mcp');
+  });
+
   it('preserves draft and refreshes spent action ticket after desktop MANAGEMENT_OPERATION_FAILED so user-confirmed retry succeeds', async () => {
     let ticketSeq = 0;
     const usedTickets = new Set<string>();

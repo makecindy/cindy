@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -190,6 +190,35 @@ function outcomeMessage(
       return t('settings.mcp.errors.actionFailed');
   }
 }
+
+const McpServerRows = memo(function McpServerRows({
+  device,
+  onManage,
+  servers,
+}: {
+  device: DeviceView;
+  onManage: (device: DeviceView, server: RemoteMcpServerSummary) => void;
+  servers: readonly RemoteMcpServerSummary[];
+}) {
+  const { t } = useTranslation();
+  return servers.map((server) => {
+    const metaParts = [server.transport.toUpperCase()];
+    if (server.hasToken) metaParts.push(t('settings.mcp.badges.token'));
+    if (server.headerNames.length > 0) {
+      metaParts.push(t('settings.mcp.badges.headers', { count: server.headerNames.length }));
+    }
+    return (
+      <ActionInfoRow
+        key={server.itemId}
+        accessibilityLabel={server.name}
+        label={server.name}
+        onPress={() => onManage(device, server)}
+        testID={`settings.mcp.server.${device.deviceId}.${server.serverId}`}
+        value={metaParts.join(' · ')}
+      />
+    );
+  });
+});
 
 export default function McpSettingsScreen() {
   const params = useLocalSearchParams<{ deviceId?: string | string[] }>();
@@ -1132,23 +1161,7 @@ export default function McpSettingsScreen() {
                     <Text style={styles.stateText}>{t('settings.mcp.emptyServers')}</Text>
                   </View>
                 ) : (
-                  snapshot.servers.map((server) => {
-                    const metaParts = [server.transport.toUpperCase()];
-                    if (server.hasToken) metaParts.push(t('settings.mcp.badges.token'));
-                    if (server.headerNames.length > 0) {
-                      metaParts.push(t('settings.mcp.badges.headers', { count: server.headerNames.length }));
-                    }
-                    return (
-                      <ActionInfoRow
-                        key={server.itemId}
-                        accessibilityLabel={server.name}
-                        label={server.name}
-                        onPress={() => openManageSheet(device, server)}
-                        testID={`settings.mcp.server.${device.deviceId}.${server.serverId}`}
-                        value={metaParts.join(' · ')}
-                      />
-                    );
-                  })
+                  <McpServerRows device={device} onManage={openManageSheet} servers={snapshot.servers} />
                 )}
                 {snapshot.createAction ? (
                   <Pressable
