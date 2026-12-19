@@ -5,8 +5,10 @@ import type { createRuntimePluginHost } from '../../../desktop/src/main/cindy-br
 import {
   createPrepareTaskRuntimePluginTurn, createRuntimePluginInputHooks, createRuntimePluginSettingsHandler, createRuntimePluginTaskPrompt,
 } from '../../../desktop/src/main/maker-ipc/runtimePluginTaskBindings.js';
+import { createCompanionPiModelRequestControlResolver } from '../../../desktop/src/main/maker-ipc/runtimePlugins.js';
+import { readCompanionPayloadTargets } from '../../../desktop/src/main/maker-ipc/companionPayloadPluginScope.js';
 import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.js';
-import { writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
+import { hasCompanionPayloadPlugins, readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { Logger } from '../../../desktop/src/main/logger.js';
@@ -55,6 +57,13 @@ export function createHostTaskRuntimePlugins({
     }),
     forgetSession: runtimePluginControl.forgetSession,
     composeRuntimeContext: pluginHost.composeGhostRuntimeContext,
+    resolveModelRequestControl: createCompanionPiModelRequestControlResolver({
+      control: () => runtimePluginControl,
+      readTaskSettings: readTaskRuntimePluginSettings,
+      hasCompanionPayloadPlugins,
+      readCompanionPayloadTargets,
+      changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
+    }),
     prepareRuntimeTurn(id: string, message: unknown, signal: AbortSignal | undefined, assertTurn: () => void) {
       return turnGuard.run(assertTurn, () => prepare(id, message, signal));
     },

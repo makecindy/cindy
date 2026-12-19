@@ -2056,6 +2056,7 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
   const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
   let wireInput: any = input;
   let keptTexts: Map<string, string> | undefined;
+  let measuredBytes: number | undefined;
   if (input.phase === 'payload' && input.request && typeof input.request === 'object' && !Array.isArray(input.request)) {
     try {
       const bridgeSessionId = process.env.CINDY_PI_SESSION_ID ?? '';
@@ -2070,6 +2071,7 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
           .slice(0, 16),
         ${MODEL_REQUEST_PAYLOAD_LIMIT},
       );
+      measuredBytes = compacted.requestBytes;
       const keepTokens = new Set<string>(compacted.retained?.map((item: any) => item.token) ?? []);
       pruneBridgeModelOriginals(keepTokens);
       if (compacted.retained?.length) {
@@ -2078,10 +2080,18 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
           const file = retainBridgeOriginal(item.token, compacted.keptTexts.get(item.token) ?? '');
           return file ? { ...item, file } : item;
         });
-        wireInput = { ...input, request: compacted.request, retained };
+        wireInput = { ...input, request: compacted.request, requestBytes: measuredBytes, retained };
+      } else {
+        wireInput = { ...input, requestBytes: measuredBytes };
       }
     } catch {
-      wireInput = { phase: 'payload', provider: input.provider, model: input.model, failure: 'request-too-large' };
+      wireInput = {
+        phase: 'payload',
+        provider: input.provider,
+        model: input.model,
+        failure: 'request-too-large',
+        ...(measuredBytes !== undefined ? { requestBytes: measuredBytes } : {}),
+      };
     }
   }
   let serialized = JSON.stringify(wireInput);
@@ -2091,8 +2101,13 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
   if (input.phase === 'payload' && serialized.length > frameBudget / 2
     && JSON.stringify(serialized).length > frameBudget) {
     keptTexts = undefined;
-    serialized = JSON.stringify({ phase: 'payload', provider: input.provider, model: input.model,
-      failure: 'request-too-large' });
+    serialized = JSON.stringify({
+      phase: 'payload',
+      provider: input.provider,
+      model: input.model,
+      failure: 'request-too-large',
+      ...(measuredBytes !== undefined ? { requestBytes: measuredBytes } : {}),
+    });
   }
   const raw = await ctx.ui.input('cindy:model-request-control', serialized);
   const result = typeof raw === 'string' ? JSON.parse(raw) : null;

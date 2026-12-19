@@ -2194,6 +2194,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return platformTools?.closeSession(id);
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
+      resolveModelRequestControl: (id, signal) => taskRuntimePlugins?.resolveModelRequestControl(id, signal),
       codexRuntime,
       sshCodex: hostSsh.codex,
       claudeProxy,
