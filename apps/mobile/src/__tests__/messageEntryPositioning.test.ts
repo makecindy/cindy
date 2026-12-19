@@ -173,13 +173,19 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+    const disclosure = {
+      nearBottomRef: nearBottom,
       previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
-      focusedItemKeyRef: ref<string | null>(null),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),
@@ -195,7 +201,6 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
     Object.assign(bindings, { normalizeMessageScrollMetrics: callback('const listContentLength = listRef.current?.getState()?.contentLength', bindings) });
-    Object.assign(bindings, { releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', bindings) });
     const resize = callback('contentHeight: height', bindings);
     Object.assign(bindings, { reconcileDisclosureViewportShrink: callback('const endOffset = mobileMessageListEndOffset(metrics)', bindings) });
     const layout = callback('const viewportHeight = event.nativeEvent.layout.height', bindings);
