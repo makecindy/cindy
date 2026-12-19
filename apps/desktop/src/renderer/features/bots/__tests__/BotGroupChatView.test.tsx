@@ -1033,8 +1033,15 @@ describe('BotGroupChatView', () => {
       act(() => vi.advanceTimersByTime(2000));
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(jump.parentElement?.className).toContain('opacity-0');
+      expect(screen.queryByRole('button', { name: 'chat.jumpToBottom' })).toBeNull();
+      expect((jump as HTMLButtonElement).disabled).toBe(true);
+      const hiddenScrollTo = vi.fn(); scroll.scrollTo = hiddenScrollTo;
+      fireEvent.click(jump);
+      expect(hiddenScrollTo).not.toHaveBeenCalled();
       scroll.scrollTop = 200; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-100');
+      expect(screen.getByRole('button', { name: 'chat.jumpToBottom' })).toBe(jump);
+      expect((jump as HTMLButtonElement).disabled).toBe(false);
       scroll.scrollTop = 100; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-0');
       scroll.scrollTop = 200; fireEvent.scroll(scroll);
@@ -5262,7 +5269,10 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     scroll.scrollTop = 400; fireEvent.scroll(scroll);
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(200);
     expect(newMessages.parentElement?.className).toContain('opacity-100');
-    expect(screen.getByRole('button', { name: 'chat.jumpToBottom' }).parentElement?.className).toContain('opacity-0');
+    expect(screen.queryByRole('button', { name: 'chat.jumpToBottom' })).toBeNull();
+    const hiddenJump = screen.getByLabelText<HTMLButtonElement>('chat.jumpToBottom');
+    expect(hiddenJump.parentElement?.className).toContain('opacity-0');
+    expect(hiddenJump.disabled).toBe(true);
     scroll.scrollTop = 900; fireEvent.scroll(scroll);
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
     expect(bubbles.hasAttribute('inert')).toBe(false);
