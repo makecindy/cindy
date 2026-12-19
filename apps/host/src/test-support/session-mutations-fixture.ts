@@ -60,9 +60,10 @@ export async function fixture(context: TestContext) {
       return { newSdkSessionId: 'child-native-' + forks.calls, uuidMap: new Map<string, string>() };
     },
   });
+  const rows = new Map<string, Record<string, unknown>>();
   const queue = createInputQueue({
     getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, statDirectory: async () => ({ isDirectory: () => true }),
-    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: root }),
+    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: root, ...rows.get(id) }),
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent: () => {}, admitLocalRoute: async () => {},
     hub: { publish() {} },
   } as never);
@@ -180,7 +181,7 @@ export async function fixture(context: TestContext) {
   const children = () => client.drizzle.select({ id: sessions.id, parent: sessions.parentSessionId, workingDir: sessions.workingDir,
     projectDir: sessions.projectDir, sdk: sessions.sdkSessionId }).from(sessions).all()
     .filter(row => row.parent !== null && row.parent !== undefined);
-  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, client, profile, root };
+  return { t, state, window, live, queue, maker, forks, seed, children, created, holds, client, profile, root, rows };
 }
 
 export async function body(response: Response) {

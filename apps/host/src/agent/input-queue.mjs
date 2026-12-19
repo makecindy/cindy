@@ -1368,6 +1368,10 @@ export function createInputQueue(deps) {
             });
           }
           const previous = deps.getMaker()?.getSession(id);
+          if (previous) {
+            await executor.readExecutionSession(id);
+            await executor.startPorts.ensureRemoteReadyForSessionStart({ session: previous });
+          }
           let restored = false;
           try {
             const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), check);
