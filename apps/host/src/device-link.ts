@@ -2072,6 +2072,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   assertDispatchPortsClassified(dispatchPorts);
   const dispatch = createInboundDispatch(dispatchPorts);
+  const inboundDispatchPort = Object.freeze({
+    captureInboundController: dispatch.captureInboundController,
+    remoteInvokeEpoch: dispatch.remoteInvokeEpoch,
+  });
   const capturePluginReceipt = (peer: string) => {
     const all = access.remoteControlAccessGeneration();
     const device = access.deviceAccessGeneration(peer);
@@ -3089,6 +3093,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
+    inboundDispatch: () => (current() ? inboundDispatchPort : null),
     async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[]; accountDirectory?: true }> {
       assertCurrent();
       const holdGeneration = deps.profileHoldGeneration?.();
