@@ -1,6 +1,7 @@
 import { openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { createLogger } from '../../logger.js';
 
 import type {
   DbSlimmingArchiveAge,
@@ -25,12 +26,15 @@ import {
 import { cancelDbSlimmingStartupProgress } from '../dbSlimmingStartupState.js';
 import {
   clearDbSlimmingResult,
+  describeDbMaintenanceFileFailure,
   publicDbSlimmingResult,
   readDbSlimmingRequest,
   readDbSlimmingResult,
   type DbSlimmingRequestRecord, type DbSlimmingResultRecord,
   writeDbSlimmingRequest,
 } from '../maintenanceStore';
+
+const log = createLogger('localDb:maintenance');
 
 const GRANT_TTL_MS = 30 * 60 * 1000;
 
@@ -183,6 +187,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         archivedTaskCount: row.archivedTaskCount,
         messageCount: row.messageCount,
         estimatedMessageBytes: row.estimatedMessageBytes,
+        ...(row.auxReclaimableCount ? { auxReclaimableCount: row.auxReclaimableCount } : {}),
+        ...(row.auxReclaimableBytes ? { auxReclaimableBytes: row.auxReclaimableBytes } : {}),
         databaseBytes,
         temporaryBytesRequired: dbSlimmingTemporaryBytesRequired(databaseBytes),
         databaseVolumeFreeBytes: dbVolumeFreeBytes(dbFilePath),
@@ -246,7 +252,7 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance scan expired; scan again');
       }
       assertDatabaseCurrent(scan.database);
-      if (scan.messageCount === 0) return { scheduled: false };
+      if (scan.messageCount + (scan.auxReclaimableCount ?? 0) === 0) return { scheduled: false };
       if (pendingScheduleIds.has(scan.scanId)) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance confirmation is already open');
       }
@@ -314,7 +320,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         let existingRequest: ReturnType<typeof readDbSlimmingRequest>;
         try {
           existingRequest = readDbSlimmingRequest(userDataDir, !deps.beforeSchedule);
-        } catch {
+        } catch (error) {
+          log.warn(`database maintenance request marker read failed: ${describeDbMaintenanceFileFailure(error)}`);
           throwIpcError(
             'PRECONDITION_FAILED',
             'database maintenance request marker is unavailable',

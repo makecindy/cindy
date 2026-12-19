@@ -110,6 +110,7 @@ export function createPrepareTaskRuntimePluginTurn({
       const profiles = await readSessionRuntimeProfiles(sessionId);
       if (!profiles) return null;
       const route = profiles.pendingMutation?.profile ?? profiles.effective;
+      if (route.agentKind === 'acp') return null;
       return { agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
         model: route.model, providerId: route.providerId ?? 'xd',
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),

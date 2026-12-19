@@ -114,7 +114,7 @@ async function fixture(context: TestContext) {
   const bound = wave4PluginInteraction.bind(assembly);
   let afterRead: (() => void | Promise<void>) | undefined;
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
-    assertWritable: authority.assertWritable, bindings: { [overview]: async (args, request) => {
+    assertWritable: authority.assertWritable, bindings: { ...bound, [overview]: async (args, request) => {
       const value = await bound[overview](args, request);
       await afterRead?.();
       return value;

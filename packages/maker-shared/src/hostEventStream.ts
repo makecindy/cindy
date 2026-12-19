@@ -171,6 +171,7 @@ export function startHostEventStream(input: {
   wallpaperProgress?: WallpaperPort;
   confirmations?: boolean;
   nativeSkillProgress?: boolean;
+  pluginUi?: boolean;
   projectSearch?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -221,6 +222,7 @@ export function startHostEventStream(input: {
       if (input.confirmations) query.set('confirmations', '1');
       if (input.projectSearch) query.set('projectSearch', '1');
       if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
+      if (input.pluginUi) query.set('pluginUi', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
       const response = await input.open(`?${query}`, abort.signal);
@@ -283,10 +285,32 @@ export function startHostEventStream(input: {
           return;
         }
         if (frame.type === 'host_prompt') {
-          if (!input.confirmations || !versioned || !ready
-            || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))
-            || !frame.payload || typeof frame.payload !== 'object'
-            || typeof (frame.payload as { requestId?: unknown }).requestId !== 'string') throw new Error('Invalid Host confirmation frame');
+          const channel = String(frame.channel);
+          const payload = frame.payload && typeof frame.payload === 'object'
+            ? frame.payload as { requestId?: unknown; dismissed?: unknown; transferId?: unknown; stage?: unknown }
+            : null;
+          const isRequestOrDismissChannel = [
+            'ghosts:confirm-request',
+            'ghosts:confirm-dismissed',
+            'ghosts:install-consent:request',
+            'ghosts:install-consent:dismissed',
+            'ghosts:form-request',
+            'ghosts:form-dismissed',
+            'ghosts:model-picker:request',
+            'ghosts:model-picker:dismissed',
+            'forge-oidc-install:confirm-request',
+            'forge-oidc-install:confirm-dismissed',
+          ].includes(channel);
+          const isPublisherConfirm = channel === 'plugin-publisher:confirm';
+          const isPublisherProgress = channel === 'plugin-publisher:progress';
+          const validPayload = !!payload && (
+            (isRequestOrDismissChannel && typeof payload.requestId === 'string')
+            || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
+            || (isPublisherProgress && typeof payload.transferId === 'string' && typeof payload.stage === 'string')
+          );
+          if (!input.confirmations || !versioned || !ready || !validPayload) {
+            throw new Error('Invalid Host confirmation frame');
+          }
           input.onEvent({ type: 'plugin_push', channel: frame.channel, payload: frame.payload });
           return;
         }
@@ -295,6 +319,13 @@ export function startHostEventStream(input: {
             || !frame.ownerStamp || !frame.progress || typeof frame.progress !== 'object') return;
           input.onEvent({ type: 'plugin_push', channel: 'skillhub:install-progress',
             payload: { document: frame.document, progress: frame.progress }, ownerStamp: frame.ownerStamp });
+          return;
+        }
+        if (frame.type === 'host_plugin_ui') {
+          if (!input.pluginUi || !versioned || !ready || typeof frame.document !== 'string' || typeof frame.streamId !== 'string'
+            || !frame.ownerStamp || typeof frame.epoch !== 'string' || !Array.isArray(frame.updates)) return;
+          input.onEvent({ type: 'plugin_ui_state', document: frame.document, streamId: frame.streamId,
+            ownerStamp: frame.ownerStamp, epoch: frame.epoch, updates: frame.updates });
           return;
         }
         const nextSeq = frame.seq;

@@ -8,6 +8,7 @@ export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
+export { WALLPAPER_IMAGE_MAX_BYTES, WALLPAPER_VIDEO_MAX_BYTES, WALLPAPER_IMPORT_BODY_LIMIT, WALLPAPER_UPLOAD_CHANNELS } from './hostIpcEntries/wave4Media.js';
 export {
   createHostIpcDocumentPolicy, LEGACY_DOCUMENT_CONNECTION_CHANNELS, LEGACY_DOCUMENT_LIFETIME_CHANNELS,
   type HostIpcDocumentPolicy, type HostIpcDocumentScope,
@@ -82,6 +83,7 @@ export interface HostIpcEntry {
   readonly timeoutMs?: number;
   readonly awaitsAcceptedWork?: true | 'write';
   readonly documentScope?: HostIpcDocumentScope;
+  readonly documentScopeWhen?: (args: readonly unknown[]) => boolean;
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -91,6 +93,7 @@ export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
 export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
+export const HOST_WINDOW_KEY_HEADER = 'x-cindy-window-key';
 export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
 export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
 

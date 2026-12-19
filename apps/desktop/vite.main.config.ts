@@ -6,6 +6,7 @@ import { managedHostBuild } from './forge-managed-host';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
+import { mainAsciiPlugin } from './main-ascii';
 import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 import { SUPPORTED_LOCALES } from './src/shared/locale';
 
@@ -87,6 +88,22 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function preserveMainChunkCachePlugin(): Plugin {
+  const entry = /[/\\]node_modules[/\\]conf[/\\]dist[/\\]source[/\\]index\.js$/;
+  return {
+    name: 'cindy-preserve-main-chunk-cache',
+    enforce: 'pre',
+    transform: {
+      filter: { id: entry },
+      handler(code, id) {
+        if (!entry.test(id)) return null;
+        const bundled = code.replace(/^delete require\.cache\[__filename\];$/m, '');
+        return bundled === code ? null : { code: bundled, map: null };
+      },
+    },
+  };
+}
+
 function unzipperOptionalS3Plugin(): Plugin {
   return {
     name: 'cindy-unzipper-optional-s3',
@@ -110,7 +127,8 @@ const loginFixturesStub = path.resolve(
 
 const DEV_WATCH_BUILD_DELAY_MS = 250;
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
+  const production = command === 'build' && mode === 'production';
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   const configuredClientEnv = desktopClientBuildEnv({ allowEnvOverride: false });
   const readViteEnv = (key: keyof typeof configuredClientEnv): string =>
@@ -122,9 +140,12 @@ export default defineConfig(({ mode }) => {
       ? (process.env[key] ?? '')
       : (allEnv[key] ?? '');
   return {
+    esbuild: production ? { charset: 'ascii', supported: { 'template-literal': false } } : undefined,
     plugins: [
+      production && mainAsciiPlugin(),
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
+      preserveMainChunkCachePlugin(),
       unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
@@ -198,9 +219,11 @@ export default defineConfig(({ mode }) => {
       },
       rollupOptions: {
         output: {
+          onlyExplicitManualChunks: true,
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
-            if (norm.includes('/packages/browser-control-runtime/')) {
+            if (norm.endsWith('/src/main/windowsTempStartup.ts')) return 'windows-temp-startup';
+            if (norm.includes('/node_modules/playwright-core/') || norm.endsWith('/browser/local-dispatch.runtime.ts')) {
               return 'browser-control-runtime';
             }
             if (norm.includes('/packages/opencli-vendor/')) {

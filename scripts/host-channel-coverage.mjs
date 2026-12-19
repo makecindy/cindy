@@ -36,6 +36,11 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
+    kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
+    channel: /^orca:suggest-worker-labels$/,
+  },
+  {
     owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
     onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
   },
@@ -54,6 +59,11 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B', reason: '未打包的 Desktop 注册本机插件开发调试入口', kind: 'invoke',
     onlyModule: 'cindy-brain/index.ts', developmentOnly: true, channel: /^ghosts:dev-runtime$/,
+  },
+  {
+    owner: 'B',
+    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担',
+    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:ping$/,
   },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
@@ -1114,6 +1124,25 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return false;
   }
 
+  function guardedForEmbeddedPluginPipe(call) {
+    const fn = functionBody(call.arguments[1]);
+    if (!fn || !ts.isBlock(fn.body) || fn.body.statements.length === 0) return false;
+    const first = fn.body.statements[0];
+    if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression)) return false;
+    const guardCall = first.expression;
+    if (guardCall.arguments.length !== 1 || !ts.isIdentifier(guardCall.expression)) return false;
+    const guardDecl = checker.getSymbolAtLocation(guardCall.expression)?.declarations?.[0];
+    if (!guardDecl || !ts.isImportSpecifier(guardDecl)
+      || (guardDecl.propertyName ?? guardDecl.name).text !== 'assertEmbeddedPluginPipeOwner'
+      || !/^\.\/pluginPipeOwnershipCore(?:\.js)?$/.test(guardDecl.parent.parent.parent.moduleSpecifier.text)) return false;
+    const arg = guardCall.arguments[0];
+    if (!ts.isCallExpression(arg) || arg.arguments.length !== 0 || !ts.isIdentifier(arg.expression)) return false;
+    const modeDecl = checker.getSymbolAtLocation(arg.expression)?.declarations?.[0];
+    return Boolean(modeDecl && ts.isImportSpecifier(modeDecl)
+      && (modeDecl.propertyName ?? modeDecl.name).text === 'isHostClientMode'
+      && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
+  }
+
   function register(call, method, scope, bound = false, receiver) {
     const kind = REGISTER_METHODS.get(method);
     if (call.arguments.length < 2) return unsupported(call);
@@ -1139,6 +1168,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
+        ...(channel === 'ghost-pipe:ping' && guardedForEmbeddedPluginPipe(call) && { embeddedPluginPipeOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
@@ -1626,9 +1656,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
-    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
-  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
@@ -1636,6 +1663,7 @@ export function classify(registration, contract) {
   const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
     && (!r.onlyModule || (!registration.multipleModules && owningFile(registration) === MAIN_PREFIX + r.onlyModule))
     && (!r.developmentOnly || registration.developmentOnly)
+    && (!r.embeddedPluginPipeOnly || registration.embeddedPluginPipeOnly)
     && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
@@ -1819,11 +1847,13 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     const existing = channels.get(key);
     if (existing) {
       const developmentOnly = existing.developmentOnly && registration.developmentOnly;
+      const embeddedPluginPipeOnly = existing.embeddedPluginPipeOnly && registration.embeddedPluginPipeOnly;
       if (owningFile(existing) !== owningFile(registration)) existing.multipleModules = true;
       if (existing.perWebContents && !registration.perWebContents) {
         Object.assign(existing, registration, { perWebContents: false, group: moduleGroup(owningFile(registration)) });
       }
       if (!developmentOnly) delete existing.developmentOnly;
+      if (!embeddedPluginPipeOnly) delete existing.embeddedPluginPipeOnly;
       existing.sites.push(`${registration.file}:${registration.line}`);
       existing.gui = [...new Set([...existing.gui, ...(registration.gui ?? [])])].sort();
       existing.sync ||= Boolean(registration.sync);

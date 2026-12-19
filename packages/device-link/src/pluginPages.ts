@@ -222,10 +222,20 @@ export interface PluginPageAsset {
   mime: string;
   base64: string;
 }
+export interface PluginPreviewReadOptions {
+  revalidate?: boolean;
+  acceptGzip?: boolean;
+  ifSha256?: string;
+}
 export interface PluginPageFetchResult extends PluginPageAsset {
+  encoding?: "gzip";
+  sha256?: string;
+  notModified?: boolean;
+  transferSize?: number;
   status: number;
   nextOffset?: number;
   revision?: string;
+  redirectedUrl?: string;
 }
 export interface PluginPageFile {
   path: string;

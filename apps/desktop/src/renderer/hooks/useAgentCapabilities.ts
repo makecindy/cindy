@@ -204,7 +204,7 @@ function isNamedDescriptor(value: unknown): boolean {
   );
 }
 
-function parseAgentCapabilities(value: unknown): AgentCapabilities {
+export function parseAgentCapabilities(value: unknown): AgentCapabilities {
   if (!isRecord(value)) {
     throw new Error('Invalid agent capabilities response');
   }
@@ -291,7 +291,7 @@ export type DeviceCapabilitiesEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
   | { status: 'stale' }
   | { status: 'ready'; capabilities: AgentCapabilities }
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string; clearDisplay?: true };
 const remoteListeners = new Map<CacheKey, Set<(event: DeviceCapabilitiesEvent) => void>>();
 const EXPIRY_REREAD_MIN_INTERVAL_MS = 5_000;
 const expiryRereadAt = new Map<CacheKey, number>();
@@ -541,7 +541,7 @@ export function useAgentCapabilities(
       if (event.status === 'error') {
         const recoverable = isTemporaryCatalogFailure(event.error);
         setOwnerKey(key);
-        if (!recoverable) setCapabilities(null);
+        if (event.clearDisplay || !recoverable) setCapabilities(null);
         setLoading(false);
         setError(event.error);
         return;
@@ -723,7 +723,11 @@ export function evictDeviceCapabilities(
     const event: DeviceCapabilitiesEvent = options?.keepIdle
       ? retainedKinds.has(agentKind)
         ? { status: 'stale' }
-        : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE }
+        : {
+            status: 'error',
+            error: MODEL_CATALOG_TARGET_OFFLINE,
+            ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
+          }
       : {
           status: 'loading',
           ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
@@ -738,13 +742,13 @@ export function getRoutedCapabilityGeneration(deviceId: string): number {
   return routedCapabilityGenerations.get(deviceId) ?? 0;
 }
 
-export function evictAllRemoteCapabilities(): void {
+export function evictAllRemoteCapabilities(options?: { keepIdle?: boolean }): void {
   const devices = new Set(deviceGen.keys());
   for (const key of [...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]) {
     const deviceId = key.slice(0, key.lastIndexOf(':'));
     if (deviceId !== 'local') devices.add(deviceId);
   }
-  for (const deviceId of devices) evictDeviceCapabilities(deviceId);
+  for (const deviceId of devices) evictDeviceCapabilities(deviceId, options);
 }
 
 export type LocalCapabilitiesSnapshot = ReadonlyArray<readonly [AgentKind, AgentCapabilities]>;

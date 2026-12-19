@@ -77,6 +77,7 @@ export interface UnifiedRowConfig {
   agent: AgentKind;
   efforts: readonly Effort[];
   effort: Effort | null;
+  rememberedEffort?: Effort;
   fast: boolean | 'ultrafast';
   fastCapable: boolean;
   customized: boolean;
@@ -124,7 +125,8 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
   const engine = forced ?? (overrideUsable ? engineOverride : baseline);
   const agent = agentKindOfEngine(engine);
   const capability = entry.capabilities[agent] ?? null;
-  const effort = pickEffort(capability, memoryEffort?.(agent));
+  const rememberedEffort = memoryEffort?.(agent);
+  const effort = pickEffort(capability, rememberedEffort);
   const fastCapable =
     capability?.supportsFastMode === true && (agentFastModeCapable?.(agent) ?? true);
   const requestedFast = memoryFast?.(agent) ?? false;
@@ -138,6 +140,7 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
     agent,
     efforts: capability?.efforts ?? [],
     effort,
+    ...(rememberedEffort && effort === rememberedEffort ? { rememberedEffort } : {}),
     fast,
     fastCapable,
     customized,
@@ -230,6 +233,7 @@ export interface PluginEngineRailTab {
   iconDataUrl?: string;
   key?: string;
   reportsUsage?: boolean;
+  accountPool?: boolean;
 }
 
 export function railItemDeviceId(item: UnifiedRailItem): string | null {
@@ -377,7 +381,7 @@ export function unavailableFavoriteEntry(item: ModelFavoriteItem): UnifiedModelE
 
 export interface UnifiedListSection {
   key: string;
-  kind: 'favorites' | 'recent' | 'recommended' | 'group';
+  kind: 'favorites' | 'recent' | 'group';
   group?: { type: 'provider'; providerId: string };
   hidden?: true;
   rows: UnifiedListRow[];
@@ -464,7 +468,6 @@ export function buildUnifiedListSections(args: {
   rail: UnifiedRailFilter;
   effectiveEngineOf?: (entry: UnifiedModelEntry, favorite?: ModelConfigCopy) => UnifiedEngine;
   providerOrder?: readonly string[];
-  recommendation?: { agent: AgentKind; providerId: string | null; modelId: string };
   resolveForeignFavorite?: (item: ModelFavoriteItem) => ForeignFavoriteRow | null;
   resolveBoundPluginFavorite?: (item: ModelFavoriteItem) => BoundPluginDisplayEntry | null;
   resolvePluginEngineFavorite?: (item: ModelFavoriteItem) => ResolvedPluginEngineFavorite | null;
@@ -617,32 +620,14 @@ export function buildUnifiedListSections(args: {
       (groupProviderId === null || entry.providerId === groupProviderId) &&
       (rail.kind !== 'engine' || entry.candidates.includes(rail.agent)),
   );
-  const promoted = new Set<UnifiedModelEntry>();
-  if (rail.kind === 'all' && args.recommendation) {
-    const recommendation = args.recommendation;
-    const current = visible.find((entry) =>
-      entryMatchesModelId(entry, recommendation.modelId) &&
-      (recommendation.providerId === null || entry.providerId === recommendation.providerId));
-    const sameEngine = clusterByProvider(visible, args.providerOrder).flatMap((cluster) => cluster.items)
-      .filter((entry) => entry !== current && entry.availability !== 'requires_payment' &&
-        (effectiveEngineOf?.(entry) ?? resolveUnifiedRowConfig({ entry }).engine) === engineOfAgentKind(recommendation.agent));
-    const recommended = [...(current ? [current] : []), ...sameEngine];
-    if (recommended.length) {
-      sections.push({ key: 'recommended', kind: 'recommended', rows: recommended.map((entry) => ({
-        anchor: { kind: 'model', providerId: entry.providerId, modelId: entry.modelId }, entry,
-      })) });
-      recommended.forEach((entry) => promoted.add(entry));
-    }
-  }
-  const catalogEntries = visible.filter((entry) => !promoted.has(entry));
   const boundEntries = (rail.kind === 'all' || rail.kind === 'provider')
     ? (args.boundPluginEntries ?? []).filter(entry => matches(entry, q) &&
       !args.listHiddenProviderIds?.has(entry.providerId) &&
       (groupProviderId === null || entry.providerId === groupProviderId))
     : [];
   const arranged = rail.kind === 'engine'
-    ? arrangeEngineRailClusters(clusterByProvider(catalogEntries, args.providerOrder), rail.agent, effectiveEngineOf)
-    : clusterByProvider<UnifiedModelEntry | BoundPluginDisplayEntry>([...catalogEntries, ...boundEntries], args.providerOrder);
+    ? arrangeEngineRailClusters(clusterByProvider(visible, args.providerOrder), rail.agent, effectiveEngineOf)
+    : clusterByProvider<UnifiedModelEntry | BoundPluginDisplayEntry>([...visible, ...boundEntries], args.providerOrder);
   for (const cluster of arranged) {
     sections.push({
       key: `group:provider:${cluster.providerId}`,

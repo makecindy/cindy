@@ -1,5 +1,7 @@
+import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
@@ -31,6 +33,15 @@ const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
 const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function providerCatalogLinkOpen(appVersion: string) {
+  return {
+    controllerName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+    protocolVersion: 1,
+    appVersion,
+    capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  };
+}
 
 type Region = 'cn' | 'global';
 
@@ -72,6 +83,34 @@ export interface ProviderShareGuestCrossRegion {
     peerRestart(event: ProviderSharePeerRestartEvent): void;
   }, options: { userDataDir: string }): void;
   stop(): void;
+}
+
+export interface PeerCatalog {
+  readonly region: Region;
+  readonly ownerKey: string;
+  readonly ownerLifetime: number;
+  readonly shares: readonly ProviderShareReceived[];
+  readonly invoke: CatalogInvoke | null;
+  accessEpoch?(shareId: string): number;
+  assertCurrent(): void;
+}
+
+export function captureCrossRegionCatalog(view: Omit<PeerCatalog, 'accessEpoch' | 'assertCurrent'>,
+  available: () => boolean, epoch: (row: ProviderShareReceived) => number): PeerCatalog | null {
+  if (!available()) return null;
+  const members = new Map(view.shares.map(share => [share.shareId, share]));
+  function assertCurrent() {
+    if (!available()) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+  }
+  return {
+    ...view, assertCurrent,
+    accessEpoch(id) {
+      assertCurrent();
+      const member = members.get(id);
+      if (!member) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+      return epoch(member);
+    },
+  };
 }
 
 export interface ProviderShareGuestPorts {
@@ -144,6 +183,7 @@ interface ViewAnchor extends ProviderListTime {
   order: number;
   region: Region;
   expired?: true;
+  awakeView?: { id: string; order: number; suspendedMs: number; expired?: true };
 }
 
 export const PROVIDER_SHARE_UNAVAILABLE_MESSAGE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
@@ -218,6 +258,21 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     ));
     if (remainingMs === 0) anchor.expired = true;
     return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+  }
+
+  function displayAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
+    const at = providerListTime(true);
+    if (anchor.suspendedMs === undefined || at.suspendedMs === undefined) return viewAnchorBudget(anchor);
+    const view = anchor.awakeView ??= { id: anchor.id, order: anchor.order, suspendedMs: anchor.suspendedMs };
+    const remainingMs = view.expired ? 0 : Math.max(0, PROVIDER_METADATA_TRUST_MS - providerListElapsed(anchor, at));
+    if (remainingMs === 0) {
+      view.expired = true;
+    } else if (at.suspendedMs > view.suspendedMs && !getPowerSleepTime(at.mono).suspended) {
+      view.order = ++viewAnchorSequence;
+      view.id = anchor.id + ':awake:' + view.order;
+      view.suspendedMs = at.suspendedMs;
+    }
+    return { id: view.id, order: view.order, remainingMs, generatedAt: at.wall };
   }
 
   function current(rt: Runtime): boolean {
@@ -607,12 +662,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         anchors.push(anchor);
       }
       const oldest = anchors.reduce((a, b) => (a.order <= b.order ? a : b));
-      const budget = viewAnchorBudget(oldest);
-      const remainingMs = Math.min(...anchors.map(anchor => viewAnchorBudget(anchor).remainingMs));
+      const budget = displayAnchorBudget(oldest);
+      const remainingMs = Math.min(...anchors.map(anchor => displayAnchorBudget(anchor).remainingMs));
       return { [activeRegion]: { ...budget, remainingMs } };
     }
     if (rt.viewAnchor && rt.viewAnchor.region === activeRegion) {
-      return { [activeRegion]: viewAnchorBudget(rt.viewAnchor) };
+      return { [activeRegion]: displayAnchorBudget(rt.viewAnchor) };
     }
     return {};
   }
@@ -748,10 +803,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       const localUnavailable = () => isShareLocallyUnavailable(rt, shareId) || requiresFreshAuthority(rt, shareId)
         || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
       if (options?.retryDirectory) {
-        if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !cross.isShareListUnavailable(shareId))) {
-          return resolveRemoteAgentTarget(agentDeviceId);
-        }
-        if (localUnavailable()) {
+        if (rt.leftShareIds.has(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+        const missing = !allReceived(rt).some(share => share.shareId === shareId);
+        if (localUnavailable() || (missing && !cross.isShareListUnavailable(shareId))) {
           if (rt.refreshing) {
             await rt.refreshing;
           } else if (performance.now() >= rt.nextCatalogRetryAt) {

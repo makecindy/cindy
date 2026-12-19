@@ -1,3 +1,5 @@
+import { subscribePeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
+import { createOutboxWatchdog } from './outboxWatchdog';
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -11,6 +13,7 @@ import {
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
 import { localNetworkStore } from "@/device-link/localNetworkStatus";
+import { revokedDevicesStore } from "@/device-link/revokedDevicesStore";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
   classifyOutboxCreationFailure,
@@ -87,7 +90,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     ),
   });
 }
-import { isDurableOutboxSettled, type DurableOutboxRecord } from "./durableOutbox";
+import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -99,6 +102,14 @@ import {
   peekOutboxSessionClearBoundary,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
+
+function outboxPeerReady(link: ReturnType<typeof useDeviceLink>, deviceId: string) {
+  return canConnectOutboxPeer(link, deviceId, {
+    localNetwork: localNetworkStore.getSnapshot(),
+    isDeviceUnresponsive: unresponsiveDevicesStore.has,
+    isDeviceRevoked: revokedDevicesStore.has,
+  });
+}
 
 export function MobileOutboxBridge() {
   const auth = useAuth();
@@ -141,9 +152,13 @@ export function MobileOutboxBridge() {
     const guard = () => {
       if (!isCurrent()) throw new Error("OUTBOX_OWNER_CHANGED");
     };
-    const needsReconciliation = (record: DurableOutboxRecord) =>
-      outboxNeedsReconciliation(record,
-        findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
+    const parked = (record: DurableOutboxRecord) =>
+      !record.creation && !record.cancelRequested && !record.historyConfirmation && !record.historyConfirmed
+      && !isDurableOutboxSettled(record) && (record.suspended || record.state === 'failed')
+      && isDurableOutboxUnsent(record);
+    const needsReconciliation = (record: DurableOutboxRecord) => !parked(record) &&
+      outboxNeedsReconciliation(record, isDurableOutboxHandedOff(record)
+        && findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
     const durableTasks = new Map<string, number>();
     const durableDevices = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
@@ -212,10 +227,7 @@ export function MobileOutboxBridge() {
         canDeliverNewSessionInBackground(record)
         || hasOutboxBackgroundSend(record)
         || attachmentContinuation.canContinue(record),
-      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      }),
+      canConnect: (deviceId) => outboxPeerReady(latest.current.link, deviceId),
       isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
@@ -575,10 +587,13 @@ export function MobileOutboxBridge() {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
-    const offSessions = remoteSessionStore.subscribe(() => {
-      if (mobileDurableOutbox.getSnapshot().length === 0 && messageLeases.leases.size === 0) return;
-      run();
-    });
+    const hasSessionWork = () => mobileDurableOutbox.getSnapshot().some(record => !record.chat && !parked(record));
+    let sessionWork = hasSessionWork();
+    const runIfActive = () => {
+      if (messageLeases.leases.size > 0 || mobileDurableOutbox.getSnapshot().some(record =>
+        !record.chat && (isDurableOutboxSettled(record) || needsReconciliation(record)))) run();
+    };
+    const offSessions = remoteSessionStore.subscribe(runIfActive);
     let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();
@@ -588,15 +603,23 @@ export function MobileOutboxBridge() {
       prevUnresponsive = new Set(nextUnresponsive);
       run();
     });
-    let prevLocalNetwork = localNetworkStore.getSnapshot().status;
+    let prevLocalNetwork = localNetworkStore.getSnapshot();
     const offNetwork = localNetworkStore.subscribe(() => {
-      const nextStatus = localNetworkStore.getSnapshot().status;
-      const recovered = prevLocalNetwork === 'unavailable' && nextStatus !== 'unavailable';
-      prevLocalNetwork = nextStatus;
+      const next = localNetworkStore.getSnapshot();
+      const recovered = prevLocalNetwork.status === 'unavailable' && (next.status !== 'unavailable'
+        || (prevLocalNetwork.connectedType === undefined && next.connectedType !== undefined));
+      prevLocalNetwork = next;
       if (recovered) delivery.wake();
       run();
     });
-    const timer = setInterval(run, 2_000);
+    const offPeerRecovery = subscribePeerDeliveryRecovery(deviceId => {
+      if (!isCurrent() || !getCurrentMobileOutboxRecords().some(record =>
+        record.deviceId === deviceId && !record.chat && !record.suspended && needsReconciliation(record))) return;
+      delivery.wake(deviceId);
+      run();
+    });
+    const watchDelivery = createOutboxWatchdog(runIfActive, 2_000);
+    watchDelivery(isCurrent() && sessionWork);
     const syncAttachmentContinuation = () => {
       if (!isCurrent()) return;
       const records = mobileDurableOutbox.getSnapshot();
@@ -608,7 +631,16 @@ export function MobileOutboxBridge() {
         AppState.currentState !== "active",
       );
     };
-    const offOutboxContinuation = mobileDurableOutbox.subscribe(syncAttachmentContinuation);
+    const offOutboxContinuation = mobileDurableOutbox.subscribe(() => {
+      if (!isCurrent()) return;
+      const next = hasSessionWork();
+      if (sessionWork !== next) {
+        sessionWork = next;
+        watchDelivery(next);
+        if (next || messageLeases.leases.size > 0) run();
+      }
+      syncAttachmentContinuation();
+    });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
       if (!isCurrent()) return;
       if (AppState.currentState !== "active") {
@@ -639,11 +671,12 @@ export function MobileOutboxBridge() {
       off();
       offSessions();
       offUnresponsive();
+      offPeerRecovery();
       offNetwork();
       offOutboxContinuation();
       offBgUploadComplete();
       clearOutboxSessionHandoffs();
-      clearInterval(timer);
+      watchDelivery(false);
       appState.remove();
       messageLeases.dispose();
     };
@@ -672,10 +705,7 @@ export function MobileOutboxBridge() {
         .map((record) => record.deviceId),
     );
     for (const deviceId of deviceIds) {
-      const ready = canConnectOutboxPeer(currentLink, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      });
+      const ready = outboxPeerReady(currentLink, deviceId);
       nextPeerReady.set(deviceId, ready);
       if (ready && prev.peerReady.get(deviceId) === false) {
         recoveredDevices.push(deviceId);
@@ -693,7 +723,7 @@ export function MobileOutboxBridge() {
         runnerRef.current?.wake(deviceId);
       }
     }
-    void runnerRef.current?.run().catch(() => undefined);
+    if (deviceIds.size > 0) void runnerRef.current?.run().catch(() => undefined);
   }, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState]);
   return null;
 }

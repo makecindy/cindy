@@ -264,6 +264,15 @@ it.each([
   ['deepseek-v4p1-flash-1017', 'aliyun-model-studio-global/deepseek-v4.1-flash-1017'],
   ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
   ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek-ai/DeepSeek-V4.1-Flash'],
+  ['deepseek/deepseek-flash:discount', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-flash:discount[1m]', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo-60', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4-flash-promo', 'deepseek/deepseek-v4-flash'],
+  ['byok-org1/deepseek-flash:discount', 'byok'],
+  ['byok-org1/deepseek-v4.1-flash-promo', 'byok'],
+  ['private-custom-model:discount', 'other'],
+  ['private-custom-model-promo', 'other'],
 ])('normalizes the public model variant %s', (raw, expected) => {
   expect(publicModel(raw)).toBe(expected);
 });

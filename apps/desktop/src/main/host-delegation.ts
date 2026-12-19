@@ -9,21 +9,24 @@ import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
+import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
 }
 
-import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
+import { nativeWindowPublicKeySpki } from './hostWindowRoleCore.js';
 import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
@@ -61,21 +64,20 @@ export function announceHostWindowKey(config: HostDelegationConfig | null, paren
   if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
   delete parent.env.CINDY_HOST_WINDOW_IPC;
   if (!parent.connected || !parent.send || !config?.instanceId) return;
-  const spki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki }, (error: Error | null) => {
+  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki: nativeWindowPublicKeySpki }, (error: Error | null) => {
     if (error) console.warn('[host] Window endorsement unavailable');
   });
 }
 
 export interface HostClient {
   readonly instanceId?: string;
-  request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
+  request(path: string, body?: unknown, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
-    async request(path, body, signal) {
+    async request(path, body, signal, extraHeaders) {
       const url = `${config.baseUrl}${path}`;
       const init = {
         method: 'POST' as const,
@@ -83,7 +85,8 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${config.token}`,
-          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
+          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
+          ...(extraHeaders ?? {}),
         },
         body: JSON.stringify(body ?? null),
       };
@@ -439,6 +442,7 @@ export interface HostDelegatedIpcDeps {
   readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly pluginApprovalHeaders?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => Record<string, string> | undefined;
   readonly resolveLocalPluginInstallConsent?: (senderId: number, raw: unknown) => boolean;
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
@@ -456,6 +460,7 @@ async function requestHostDelegatedEntry(
   deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>,
   entry: ProxiedChannel,
   args: unknown[],
+  extraHeaders?: Record<string, string>,
 ): Promise<unknown> {
   const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
   if (entry.ownerBound && !owner) {
@@ -471,7 +476,9 @@ async function requestHostDelegatedEntry(
     : entry.body(args);
   let response: unknown;
   try {
-    response = await deps.client.request(entry.path, body);
+    response = await (extraHeaders
+      ? deps.client.request(entry.path, body, undefined, extraHeaders)
+      : deps.client.request(entry.path, body));
   } catch (error) {
     if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
     throw error;
@@ -516,13 +523,46 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         if (!deps.forwardProjectWrite) throw createIpcError('PERMISSION_DENIED', 'Project window unavailable');
         return deps.forwardProjectWrite(deps.client, event, args[0]);
       }
-      if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
-        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
-        if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+      if (entry.channel === 'maker:resolve-interaction') {
+        const decision = args[1];
+        if (
+          decision
+          && typeof decision === 'object'
+          && !Array.isArray(decision)
+          && (decision as Record<string, unknown>).behavior === 'allow'
+          && ((decision as Record<string, unknown>).kind === undefined || (decision as Record<string, unknown>).kind === 'permission')
+          && isPluginInstallAlwaysAllowForge((decision as Record<string, unknown>).permissionUpdates)
+        ) {
+          if (!deps.assertTrusted) throw createIpcError('PERMISSION_DENIED', 'Trusted renderer admission is required');
           deps.assertTrusted(event);
-          if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
         }
-        throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      }
+      let extraHeaders: Record<string, string> | undefined;
+      if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)) {
+        if (entry.channel === 'ghosts:confirm:resolve' || entry.channel === 'ghosts:install-consent:resolve') {
+          const rawPayload = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+            ? args[0] as Record<string, unknown>
+            : null;
+          if (
+            rawPayload
+            && (
+              rawPayload.cancel !== undefined
+              || rawPayload.alwaysAllowForge !== undefined
+              || rawPayload.grantForgeAlwaysAllow !== undefined
+              || rawPayload.permissionUpdates !== undefined
+            )
+          ) {
+            throw createIpcError('INVALID_PARAMS', 'Invalid plugin confirmation response');
+          }
+        }
+        if (deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
+          if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+            deps.assertTrusted(event);
+            if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
+          }
+          throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+        }
+        extraHeaders = deps.pluginApprovalHeaders?.(event, entry.channel, args);
       }
       if (entry.channel === 'update-relaunch:blocking-activity') {
         const isLocalBusyNow = () => {
@@ -597,7 +637,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
         return response.session;
       }
-      return requestHostDelegatedEntry(deps, entry, args);
+      return requestHostDelegatedEntry(deps, entry, args, extraHeaders);
     });
     installed.push(entry.channel);
   }
@@ -747,6 +787,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
   readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
@@ -763,6 +804,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onPluginUiState?: (frame: { document: string; streamId: string; ownerStamp: unknown; epoch: string; updates: unknown[] }) => void;
   readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
@@ -778,13 +820,19 @@ export interface HostEventBridgeInput {
 export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
-    if (input.instanceId || !input.owner) return input.instanceId;
+    if (!input.expectedRelease && (input.instanceId || !input.owner)) return input.instanceId;
     const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
       || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
       throw new Error('Host attachment did not identify the event instance');
+    }
+    if (input.instanceId && reply.instanceId !== input.instanceId) {
+      throw new Error('Host attachment instance changed');
+    }
+    if (input.expectedRelease && !verifyHostAttachmentRelease(reply, input.expectedRelease)) {
+      throw new Error('Host attachment release mismatch');
     }
     return reply.instanceId;
   }
@@ -805,6 +853,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    pluginUi: !!input.onPluginUiState,
     wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
       connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
     } : undefined,
@@ -825,7 +874,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
-          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(instance ? { 'x-cindy-host-instance': instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
           ...(modelConnection ? { [MODEL_CONNECTION_HEADER]: modelConnection.id } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
@@ -878,6 +927,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'plugin_ui_state') {
+        input.onPluginUiState?.({ document: payload.document, streamId: payload.streamId, ownerStamp: payload.ownerStamp,
+          epoch: payload.epoch, updates: payload.updates });
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {

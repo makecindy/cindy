@@ -1,7 +1,7 @@
 import { clearGlmFlashDiscovery } from '../../../shared/glmRealtimeDiscovery';
 import { isLegacySub2apiCatalog } from '../../../shared/sub2apiCatalog';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
-import { withSpeechApiPresets } from '../../../shared/speechProviderSetup';
+import { isRealtimeModel, withSpeechApiPresets } from '../../../shared/speechProviderSetup';
 import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -9,7 +9,7 @@ import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/win
 import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
-import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
+import type { DetectedProviderDraft, DetectedProviderDraftRuntime, DetectionCatalog } from '../../../shared/providerDetection';
 import { OFFICIAL_API_PRESETS } from './AddProviderWizard';
 let detectionRequestSequence = 0;
 
@@ -194,6 +194,17 @@ interface ImageGenerationReloadConfirmation {
 }
 
 type ModelRow = ProviderRuntimeModelConfig;
+
+function copyReasoningSettings(model?: ModelRow) {
+  if (model?.reasoning === undefined) return {};
+  const { reasoning, reasoningEfforts, reasoningDefaultEffort } = model;
+  return {
+    reasoning,
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts: [...reasoningEfforts] } : {}),
+    ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
+  };
+}
+
 interface ModelPickerState {
   agent: DialogAgentKind;
   models: ModelRow[];
@@ -230,6 +241,23 @@ function canUseDetectedConnection(agent: DialogAgentKind, value: RuntimeFields):
   return usesDefaultProtocol(agent, value) && !value.baseUrl.trim() && !value.apiKey.trim() &&
     !value.headers.some(header => header.name.trim() || header.value.trim()) &&
     !value.models.some(model => model.id.trim());
+}
+
+function hasPartialRuntimeDraft(agent: DialogAgentKind, runtime: RuntimeFields): boolean {
+  return Boolean(
+    runtime.baseUrl.trim() ||
+    runtime.apiKey.trim() ||
+    runtime.requestPath.trim() ||
+    runtime.modelsUrl.trim() ||
+    runtime.wireProtocol !== defaultWireFor(agent) ||
+    runtime.piCatalogProviderId ||
+    runtime.catalogPresetId ||
+    runtime.imageApi ||
+    runtime.videoApi ||
+    runtime.supportsImageGeneration ||
+    runtime.headers.some(header => header.name.trim() || header.value.trim()) ||
+    runtime.models.some(model => model.id.trim() || model.name.trim()),
+  );
 }
 
 function runtimeHeaders(runtime: RuntimeFields, auth: CustomProviderAuthMode) {
@@ -504,9 +532,17 @@ export function ProviderConnectionDialog({
   const [manualModel, setManualModel] = useState('');
   const [manualModelMode, setManualModelMode] = useState('inherit');
   const [rt, setRt] = useState<Record<DialogAgentKind, RuntimeFields>>(() => {
-    const fields = initRuntimes(initial ?? draft?.config);
+    const sourceConfig = initial ?? draft?.config;
+    const fields = initRuntimes(sourceConfig);
     if (draft) {
-      for (const a of AGENTS) fields[a].apiKey = draft.keys?.[a] ?? (a === draft.agent ? draft.apiKey : '');
+      for (const a of AGENTS) {
+        const partial = draft.partialRuntimes?.[a];
+        if (partial && !sourceConfig?.runtimes[a]) {
+          fields[a] = { ...fields[a], ...partial };
+          continue;
+        }
+        fields[a].apiKey = draft.keys?.[a] ?? (a === draft.agent ? draft.apiKey : '');
+      }
     }
     return fields;
   });
@@ -1008,6 +1044,17 @@ export function ProviderConnectionDialog({
         ...(a === 'codex' && value.supportsImageGeneration && canRuntimeUseNativeImageGeneration(value) ? { supportsImageGeneration: true } : {}),
       };
     }
+    const partialRuntimes: Partial<Record<AgentKind, DetectedProviderDraftRuntime>> = {};
+    for (const a of AGENTS) {
+      if (runtimes[a]) continue;
+      const runtime = rtRef.current[a];
+      if (!hasPartialRuntimeDraft(a, runtime)) continue;
+      partialRuntimes[a] = {
+        ...runtime,
+        models: runtime.models.map(model => ({ ...model })),
+        headers: runtime.headers.map(header => ({ ...header })),
+      };
+    }
     const bound: ProviderPreset = { ...preset, authMethod,
       runtimes: Object.fromEntries(AGENTS.flatMap(a => {
         const runtime = preset.runtimes[a];
@@ -1026,7 +1073,8 @@ export function ProviderConnectionDialog({
     const cache = discoveryCache.current.get(sourceAgent);
     void (cache?.signature === context.signature ? cache.promise : Promise.resolve(undefined)).then(catalog => {
       if (detectionContext.current.signature !== context.signature || savingRef.current || childLayerRef.current || runtimeFillRef.current) return;
-      context.onDetected?.({ preset: bound, agent, apiKey: authMethod === 'apiKey' ? fields.apiKey : '', keys, catalog,
+      context.onDetected?.({ preset: bound, agent, apiKey: authMethod === 'apiKey' ? fields.apiKey : '', keys,
+        ...(Object.keys(partialRuntimes).length ? { partialRuntimes } : {}), catalog,
         piProtocolChosen: piProtocolChosen.current, verifiedPiModels: [...verifiedPiModels.current],
         config: { id: 'draft', name: context.name, auth: { method: authMethod }, runtimes } });
     });
@@ -1402,6 +1450,11 @@ export function ProviderConnectionDialog({
   const fixedTemplateEndpoint = activeTab !== 'pi' && templateBound && !endpointTemplate?.includes('{');
   const displayedBaseUrl = fixedTemplateEndpoint && f.catalogPresetId === 'google-gemini-api'
     ? resolveProviderConnectionProbeRoute(activeTab, f, presets)?.baseUrl ?? f.baseUrl : f.baseUrl;
+  const realtimeBaseUrl = authMode === 'apiKey' ? URL.parse(displayedBaseUrl) : null;
+  const showRealtimeHttpsHint = realtimeBaseUrl?.protocol === 'http:' &&
+    !realtimeBaseUrl.username && !realtimeBaseUrl.password && !realtimeBaseUrl.search && !realtimeBaseUrl.hash &&
+    !isLoopbackProviderUrl(displayedBaseUrl) &&
+    f.models.some(model => model.id.trim() && !model.missingUpstream && isRealtimeModel(model));
   const canShowImageGenerationAdvanced =
     activeTab === 'codex' && canRuntimeUseNativeImageGeneration(f);
   useEffect(() => {
@@ -1659,15 +1712,7 @@ export function ProviderConnectionDialog({
             ...(m.supportsImageInput !== undefined
               ? { supportsImageInput: m.supportsImageInput }
               : {}),
-            ...(m.reasoning !== undefined
-              ? {
-                  reasoning: m.reasoning,
-                  reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                  ...(m.reasoningDefaultEffort
-                    ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                    : {}),
-                }
-              : {}),
+            ...copyReasoningSettings(m),
           }))
           .filter((m) => m.id.length > 0);
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
@@ -1706,15 +1751,7 @@ export function ProviderConnectionDialog({
               ...(cur?.supportsImageInput !== undefined
                 ? { supportsImageInput: cur.supportsImageInput }
                 : {}),
-              ...(cur?.reasoning !== undefined
-                ? {
-                    reasoning: cur.reasoning,
-                    reasoningEfforts: [...(cur.reasoningEfforts ?? [])],
-                    ...(cur.reasoningDefaultEffort
-                      ? { reasoningDefaultEffort: cur.reasoningDefaultEffort }
-                      : {}),
-                  }
-                : {}),
+              ...copyReasoningSettings(cur),
             };
           }),
         ];
@@ -1765,14 +1802,9 @@ export function ProviderConnectionDialog({
       const contextWindow = latest?.contextWindow ?? m.contextWindow;
       const defaultEnabled = latest?.defaultEnabled ?? m.defaultEnabled;
       const supportsImageInput = latest ? latest.supportsImageInput : m.supportsImageInput;
-      const reasoning = latest ? latest.reasoning : m.reasoning;
-      const reasoningEfforts = latest ? latest.reasoningEfforts : m.reasoningEfforts;
       const interfaceId = latest ? latest.interfaceId : m.interfaceId;
       const api = latest ? latest.api : m.api;
       const piApi = latest ? latest.piApi : m.piApi;
-      const reasoningDefaultEffort = latest
-        ? latest.reasoningDefaultEffort
-        : m.reasoningDefaultEffort;
       return {
         id: m.id,
         name: latest?.name.trim() ? latest.name.trim() : m.name,
@@ -1794,13 +1826,7 @@ export function ProviderConnectionDialog({
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(typeof defaultEnabled === 'boolean' ? { defaultEnabled } : {}),
         ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
-        ...(reasoning !== undefined
-          ? {
-              reasoning,
-              reasoningEfforts: [...(reasoningEfforts ?? [])],
-              ...(reasoningDefaultEffort ? { reasoningDefaultEffort } : {}),
-            }
-          : {}),
+        ...copyReasoningSettings(latest ?? m),
       };
     });
     for (const m of previousModels) {
@@ -1829,15 +1855,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         });
       }
     }
@@ -1949,15 +1967,7 @@ export function ProviderConnectionDialog({
           ...(m.supportsImageInput !== undefined
             ? { supportsImageInput: m.supportsImageInput }
             : {}),
-          ...(m.reasoning !== undefined
-            ? {
-                reasoning: m.reasoning,
-                reasoningEfforts: [...(m.reasoningEfforts ?? [])],
-                ...(m.reasoningDefaultEffort
-                  ? { reasoningDefaultEffort: m.reasoningDefaultEffort }
-                  : {}),
-              }
-            : {}),
+          ...copyReasoningSettings(m),
         }))
         .filter((m) => m.id && m.name);
       const requestPath = a === 'pi' ? '' : rf.requestPath.trim();
@@ -2563,6 +2573,7 @@ export function ProviderConnectionDialog({
                 id={fieldId(`${activeTab}:baseUrl`)}
                 label={t('settings.providers.custom.fields.baseUrl')}
                 error={errorFor(`${activeTab}:baseUrl`)}
+                hint={showRealtimeHttpsHint ? t('settings.providers.connection.realtimeHttpsRequired') : undefined}
                 labelAction={!templateBound && (
                   <Button data-settings-search-action="Open runtime fill for this connection draft"
                     ref={runtimeFillTriggerRef}

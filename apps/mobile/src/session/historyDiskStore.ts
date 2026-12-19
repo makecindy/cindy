@@ -1,3 +1,5 @@
+import { utf8ByteLength } from './utf8ByteLength';
+
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
 export const HISTORY_DISK_DOCUMENT_BUDGET_BYTES = 512 * 1024 * 1024;
 export const HISTORY_DISK_ITEM_BYTES = 8 * 1024 * 1024;
@@ -34,18 +36,18 @@ function stringJsonBytes(value: string, limit: number): number {
   return bytes;
 }
 
-function measureHistoryValueBytes(value: unknown, limit: number, exact: boolean, depth = 0): number {
+function measureHistoryValueBytes(value: unknown, limit: number, mode: 'upper' | 'exact' | 'heap', depth = 0): number {
   if (limit <= 0 || depth > 64) return Infinity;
   if (typeof value === 'string') {
-    if (!exact) {
-      const fast = 2 + 6 * value.length;
+    if (mode !== 'exact') {
+      const fast = mode === 'heap' ? 24 + 2 * value.length : 2 + 6 * value.length;
       return fast > limit ? Infinity : fast;
     }
     return stringJsonBytes(value, limit);
   }
   if (!value || typeof value !== 'object') return 32;
   let bytes = 16;
-  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, exact, depth + 1) + 16; };
+  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, mode, depth + 1) + 16; };
   if (value instanceof Map) {
     for (const [key, child] of value) { add(key); add(child); if (bytes > limit) return Infinity; }
   } else if (value instanceof Set || Array.isArray(value)) {
@@ -60,14 +62,22 @@ function measureHistoryValueBytes(value: unknown, limit: number, exact: boolean,
   return bytes;
 }
 
+export function estimateHistoryHeapBytes(value: unknown, limit: number): number {
+  return measureHistoryValueBytes(value, limit, 'heap');
+}
+
+export function historyUpperBoundBytes(value: unknown, limit: number, depth = 0): number {
+  return measureHistoryValueBytes(value, limit, 'upper', depth);
+}
+
 export function historyValueBytes(value: unknown, limit: number, depth = 0): number {
-  const fast = measureHistoryValueBytes(value, limit, false, depth);
+  const fast = historyUpperBoundBytes(value, limit, depth);
   if (fast <= limit) return fast;
-  return measureHistoryValueBytes(value, limit, true, depth);
+  return measureHistoryValueBytes(value, limit, 'exact', depth);
 }
 
 export function historyExactValueBytes(value: unknown, limit: number, depth = 0): number {
-  return measureHistoryValueBytes(value, limit, true, depth);
+  return measureHistoryValueBytes(value, limit, 'exact', depth);
 }
 export interface HistoryDiskIO {
   read(name: string): Promise<string | null>;
@@ -134,13 +144,22 @@ export function measureAndDigestUtf8(text: string): { bytes: number; digest: str
 
 export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
-  private writtenDigests = new Map<string, string>();
+  private writtenDigests = new Map<string, Promise<string | null>>();
+  private pendingWrites = new Map<string, Promise<string | null>>();
   private pendingClearPredicates: Array<(key: string) => boolean> = [];
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
   private keyEpochs = new Map<string, number>();
   private activeKeys = new Map<string, number>();
-  constructor(private io: HistoryDiskIO, private budget = HISTORY_DISK_BUDGET_BYTES) {}
+  constructor(
+    private io: HistoryDiskIO,
+    private digest: (text: string) => Promise<string>,
+    private budget = HISTORY_DISK_BUDGET_BYTES,
+  ) {}
+  private async tryDigest(text: string): Promise<string | null> {
+    try { return await this.digest(text); }
+    catch { return null; }
+  }
   private enterKey(key: string): { epoch: number; keyEpoch: number; isCurrent: () => boolean; leave: () => void } {
     const epoch = this.epoch;
     const keyEpoch = this.keyEpochs.get(key) ?? 0;
@@ -170,6 +189,10 @@ export class HistoryDiskStore {
       this.writtenDigests.clear();
     });
     return result;
+  }
+  private runAfterPendingWrite<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const pending = this.pendingWrites.get(key);
+    return pending ? pending.then(() => this.run(operation)) : this.run(operation);
   }
   private async init(mode: 'load' | 'clear-matching' | 'clear-all' = 'load'): Promise<void> {
     if (this.entries) return;
@@ -212,7 +235,7 @@ export class HistoryDiskStore {
   }
   has(key: string, current: () => boolean): Promise<boolean> {
     const guard = this.enterKey(key);
-    return this.run(async () => {
+    return this.runAfterPendingWrite(key, async () => {
       await this.init();
       if (!guard.isCurrent() || !current()) return false;
       const entry = this.entries![key];
@@ -234,7 +257,7 @@ export class HistoryDiskStore {
   }
   read(key: string, current: () => boolean): Promise<string | null> {
     const guard = this.enterKey(key);
-    return this.run(async () => {
+    return this.runAfterPendingWrite(key, async () => {
       await this.init();
       if (!guard.isCurrent() || !current()) return null;
       const entry = this.entries![key];
@@ -246,7 +269,7 @@ export class HistoryDiskStore {
         this.writtenDigests.delete(key);
         await this.persist();
       } else {
-        this.writtenDigests.set(key, contentDigest(text, entry.bytes));
+        if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
         const now = Date.now();
         const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
         entry.accessed = now;
@@ -260,20 +283,43 @@ export class HistoryDiskStore {
   }
   writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
+    const bytes = utf8ByteLength(text);
+    if (bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return Promise.resolve(null);
     const guard = this.enterKey(key);
-    const { bytes, digest } = measureAndDigestUtf8(text);
+    const authorized = () => guard.isCurrent() && current();
+    const previousWrite = this.pendingWrites.get(key);
+    const result = (async () => {
+      await previousWrite;
+      if (!authorized()) return null;
+      const digest = await this.tryDigest(text);
+      if (!authorized()) return null;
+      const cachedDigest = digest === null ? undefined : this.writtenDigests.get(key);
+      const previousDigest = await cachedDigest;
+      if (!authorized()) return null;
+      return this.commitWrite(key, text, bytes, digest, cachedDigest, previousDigest, authorized);
+    })().catch(() => null).finally(() => {
+      guard.leave();
+      if (this.pendingWrites.get(key) === result) this.pendingWrites.delete(key);
+    });
+    this.pendingWrites.set(key, result);
+    return result;
+  }
+  private commitWrite(key: string, text: string, bytes: number, digest: string | null,
+    cachedDigest: Promise<string | null> | undefined, previousDigest: string | null | undefined,
+    authorized: () => boolean): Promise<string | null> {
     return this.run(async () => {
       await this.init();
-      if (!guard.isCurrent() || !current() || bytes > Math.min(this.budget, HISTORY_DISK_ITEM_BYTES)) return null;
+      if (!authorized()) return null;
       const existing = this.entries![key];
-      if (existing && this.writtenDigests.get(key) === digest) {
+      if (existing?.bytes === bytes && digest !== null && digest === previousDigest
+        && this.writtenDigests.get(key) === cachedDigest) {
         existing.accessed = Date.now();
         this.scheduleReadMaintenance(key, existing.file, text, false);
         return existing.file;
       }
       const file = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.json`;
       await this.io.write(file, text);
-      if (!guard.isCurrent() || !current()) { await this.io.remove(file); return null; }
+      if (!authorized()) { await this.io.remove(file); return null; }
       const previous = { ...this.entries! };
       const old = this.entries![key];
       this.entries![key] = { file, bytes, accessed: Date.now() };
@@ -290,20 +336,24 @@ export class HistoryDiskStore {
       }
       try { await this.persist(); }
       catch (error) { this.entries = previous; await this.io.remove(file); throw error; }
-      this.writtenDigests.set(key, digest);
+      this.writtenDigests.set(key, Promise.resolve(digest));
       for (const evicted of evictedKeys) this.writtenDigests.delete(evicted);
       for (const name of discarded) await this.io.remove(name);
-      return guard.isCurrent() && current() ? file : null;
-    }).catch(() => null).finally(guard.leave);
+      return authorized() ? file : null;
+    });
   }
   clear(matches?: (key: string) => boolean): Promise<void> {
     const predicate = matches ?? (() => true);
     if (!matches) {
       this.epoch++;
       this.keyEpochs.clear();
+      this.pendingWrites.clear();
     } else {
       for (const key of this.activeKeys.keys()) {
-        if (matches(key)) this.keyEpochs.set(key, (this.keyEpochs.get(key) ?? 0) + 1);
+        if (matches(key)) {
+          this.keyEpochs.set(key, (this.keyEpochs.get(key) ?? 0) + 1);
+          this.pendingWrites.delete(key);
+        }
       }
     }
     this.pendingClearPredicates.push(predicate);

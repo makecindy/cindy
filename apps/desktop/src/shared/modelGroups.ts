@@ -1,6 +1,7 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import type { ProviderShareQuotaAccount } from './providerShareInsights.js';
 import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
@@ -72,7 +73,7 @@ export interface ModelGroupSessionBindingView {
   pendingSwitch?: boolean;
   currentSelection?: ModelGroupSelection;
   pendingAccountId?: string;
-  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId' | 'agentDeviceId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -95,7 +96,7 @@ export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
   blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
@@ -113,8 +114,10 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
-  destination?: { source: string; model: string; providerId?: string };
+  source?: string;
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
   stayReason?: ModelGroupAlignmentStayReason;
 }
 
@@ -128,7 +131,7 @@ export interface ModelGroupAlignmentDetails {
   proposed: ModelGroupAlignmentTaskView[];
   unchanged: ModelGroupAlignmentTaskView[];
   unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
-  sources: { key: string; actual: number; projected: number; target: number | null }[];
+  sources: ModelGroupAlignmentPlanView['sources'];
 }
 
 export interface ModelGroupAlignmentPendingView {
@@ -422,12 +425,13 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_RESERVE_PERCENTS = [10, 15, 20, 25, 30] as const;
+export const MAX_MODEL_GROUP_RESERVE_PERCENT = 99;
+export const MODEL_GROUP_RESERVE_PERCENTS = [10, 20, 30, 50] as const;
 export const RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT = 10;
 
 export function sanitizeModelGroupReservePercent(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
-  return value >= 1 && value <= 99 ? value : undefined;
+  return value >= 1 && value <= MAX_MODEL_GROUP_RESERVE_PERCENT ? value : undefined;
 }
 
 export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
@@ -505,6 +509,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (
@@ -643,6 +648,10 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function isModelGroupTaskEffort(value: unknown): value is CatalogEffort {
+  return typeof value === 'string' && KNOWN_CATALOG_EFFORTS.has(value);
+}
 
 export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';

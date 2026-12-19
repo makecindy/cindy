@@ -4,7 +4,7 @@ import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
-import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRateLimitDeadline, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, CHAT_REACTORS_PAGE_LIMIT, chatGroupView, chatRateLimitDeadline, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, resolveBotGroupQuote, buildBotGroupQuoteCard, buildBotGroupTaskCard, botGroupProcessCard } from '@cindy/maker-shared/botGroupChat';
 import { orderedBotGroups } from '@/session/botGroupRemote';
@@ -539,46 +539,44 @@ describe('direct Chat Server client', () => {
       `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/execution-failures`,
     ]));
   });
-  it('keeps owner labels scoped to each group and follows refreshed names without changing identities', () => {
+  it('keeps owner names scoped to each group and follows refreshed names without adding suffixes to unique companions', () => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
     const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName: 'Account B' };
     const messages = [message(20), { ...message(21), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
     const group = (name: string, roomNumber = 1) => ({ ...snapshot(), room: room(roomNumber), members: [{ ...human, name }, bot], messages });
     const project = (s: ChatSnapshot) => chatGroupView({ snapshot: s, messages, before: null }, id(11));
     const first = group('Nickname A');
-    expect(project(first).messages.map(m => m.authorName)).toEqual(['Nickname A', 'Companion X (Nickname A)']);
-    expect(chatRoomRow(first.room, first).item.display.subtitle).toBe('Nickname A · Companion X (Nickname A)');
-    expect(project(group('Nickname C')).messages[1].authorName).toBe('Companion X (Nickname C)');
-    expect(project(group('Nickname D', 2)).messages[1].authorName).toBe('Companion X (Nickname D)');
-    expect(project(first).messages[1].authorName).toBe('Companion X (Nickname A)');
-    for (const name of ['Account B', '   ']) expect(project(group(name)).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [bot] }).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [{ ...human, state: 'left' }, bot] }).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [{ ...bot, ownerName: '   ' }] }).messages[1].authorName).toBe('Companion X');
-    expect(project(first).members.find(m => m.actorId === bot.id)).toMatchObject({ botId: bot.id, isOwned: false });
+    expect(project(first).messages.map(m => m.authorName)).toEqual(['Nickname A', 'Companion X']);
+    expect(chatRoomRow(first.room, first).item.display.subtitle).toBe('Nickname A · Companion X');
+    expect(project(first).members.find(m => m.actorId === bot.id)).toMatchObject({ botId: bot.id, name: 'Companion X', ownerName: 'Nickname A', isOwned: false });
+    expect(project(group('Nickname C')).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Nickname C');
+    expect(project(group('Nickname D', 2)).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Nickname D');
+    for (const name of ['Account B', '   ']) expect(project(group(name)).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [bot] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [{ ...human, state: 'left' }, bot] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [{ ...bot, ownerName: '   ' }] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('');
     expect(bot).toMatchObject({ name: 'Companion X', ownerName: 'Account B', ownerActorId: human.id });
   });
-  it.each(['Account B', ''])('keeps direct owner labels from account %s', ownerName => {
+  it.each(['Account B', ''])('keeps direct companion plain while preserving account ownerName %s', ownerName => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
     const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName };
     const source = { ...snapshot(), room: { ...room(), kind: 'direct' }, members: [human, bot] };
     const messages = [{ ...message(20), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
-    const label = ownerName ? 'Companion X (Account B)' : 'Companion X';
     const view = chatGroupView({ snapshot: source, messages, before: null }, human.id);
-    expect(view).toMatchObject({ name: label, messages: [{ authorName: label }] });
-    expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
-    expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
+    expect(view).toMatchObject({ name: 'Companion X', messages: [{ authorName: 'Companion X' }] });
+    expect(view.members.find(m => m.actorId === bot.id)?.name).toBe('Companion X');
+    expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe('Companion X');
   });
-  it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
+  it('shows unique companions plainly in timeline, roster and list row and disambiguates collisions', () => {
     const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
     const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
     const theirs = { ...snapshot().members[0], id: id(13), kind: 'bot' as const, name: '青禾' };
     const source = { ...snapshot(), members: [...snapshot().members, self, mine, theirs] };
     const messages = [mine, theirs].map((bot, n) => ({ ...message(20 + n), authorId: bot.id, author: { kind: 'bot', name: bot.name } }));
     const view = chatGroupView({ snapshot: source, messages, before: null }, self.id);
-    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾 (Other member)']);
-    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾 (Other member)']);
-    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾 (Other member)');
+    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾']);
+    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾']);
+    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾');
     const namesake = { ...source, members: [...source.members, { ...mine, id: id(14), name: '青禾' }] };
     expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
       .toEqual(['青禾 (Other member)', '青禾 (Me)']);
@@ -588,16 +586,14 @@ describe('direct Chat Server client', () => {
     const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
     const second = { ...first, id: id(13), name: 'Pico (Chris) (Chris)' };
     const view = chatGroupView({ snapshot: { ...snapshot(), members: [self, first, second] }, before: null, messages: [] }, self.id);
-    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, second.name]);
+    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, `${second.name} (Chris)`]);
     const members = chatGroupMentionRoster(view.members);
-    const text = '@Pico (Chris) (Chris) 请检查';
     const input = { members, allLabels: [] };
-    expect(resolveBotGroupMentions(text, input).botIds).toEqual([]);
-    expect(ambiguousBotGroupMentionLabels(text, input)).toEqual([second.name]);
-    expect(resolveBotGroupMentions(text, { ...input, members: members.filter(member => member.botId !== second.id) }).botIds)
-      .toEqual([first.id]);
-    expect(resolveBotGroupMentions(text, { ...input, tracked: [{ start: 0, botId: second.id, label: second.name }] }).botIds)
-      .toEqual([second.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', input).botIds).toEqual([first.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) (Chris) 请检查', input).botIds).toEqual([second.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', {
+      ...input, tracked: [{ start: 0, botId: second.id, label: second.name }],
+    }).botIds).toEqual([second.id]);
   });
 
   it('preserves thread identity through projection into the history new-message counter', () => {
@@ -935,7 +931,7 @@ describe('direct Chat Server client', () => {
     const input = { clientId: 'quote-reply-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
     await client.send(id(1), input);
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(1)}/messages`, 'POST', expect.objectContaining({
-      mentions: [id(12)], content: [expect.objectContaining({ type: 'card', data: expect.objectContaining({ authorName: 'Current name (Nickname A)' }) }), { type: 'text', text: 'Agreed' }],
+      mentions: [id(12)], content: [expect.objectContaining({ type: 'card', data: expect.objectContaining({ authorName: 'Current name' }) }), { type: 'text', text: 'Agreed' }],
     }));
     original.deleted = true;
     request.mockClear();
@@ -2151,6 +2147,100 @@ it('stops reactors pagination immediately when the caller aborts the signal', as
   expect(request.mock.calls.filter(([route]) => route.includes('/reactions?'))).toHaveLength(1);
 });
 
+it('reads a single page of reactors and reuses provided members without extra requests', async () => {
+  const members = Array.from({ length: CHAT_REACTORS_PAGE_LIMIT }, (_, i) => ({
+    id: id(300 + i),
+    kind: 'human' as const,
+    name: `Member ${i}`,
+    state: i === 1 ? 'left' as const : 'joined' as const,
+    ownerActorId: id(300 + i),
+    ownerName: '',
+    avatar: null,
+    role: 'member' as const,
+  }));
+  const fullPage = members.map(member => ({ actor_id: member.id }));
+  const request = vi.fn(async (route: string) => {
+    if (route.includes('/reactions?')) return route.includes('%F0%9F%91%8D') ? fullPage : [];
+    throw new Error(`unexpected route ${route}`);
+  });
+  const client = createChatServerClient(request as never);
+  const result = await client.reactors(id(1), id(20), '👍', undefined, { members, selfId: id(300) });
+  expect(result).toHaveLength(CHAT_REACTORS_PAGE_LIMIT);
+  expect(result[0]).toEqual({ actorId: id(300), name: 'Member 0', isSelf: true, formerMember: false });
+  expect(result[1]).toEqual({ actorId: id(301), name: 'Member 1', isSelf: false, formerMember: true });
+  const reactionRoutes = request.mock.calls.map(([route]) => route).filter(route => route.includes('/reactions?'));
+  expect(reactionRoutes).toHaveLength(1);
+  expect(reactionRoutes[0]).not.toContain('after=');
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+
+  const empty = await client.reactors(id(1), id(20), '🔥');
+  expect(empty).toEqual([]);
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+});
+
+it('reuses fresh ChatHistory members and coalesces fallback member reads across concurrent calls', async () => {
+  const baseMembers = [
+    { id: id(10), kind: 'human' as const, name: 'Maya', state: 'joined' as const, ownerActorId: id(10), ownerName: '', avatar: null, role: 'member' as const },
+  ];
+  const expandedMembers = [
+    ...baseMembers,
+    { id: id(11), kind: 'human' as const, name: 'Noah', state: 'left' as const, ownerActorId: id(11), ownerName: '', avatar: null, role: 'member' as const },
+  ];
+  let stale = false;
+  let fresh = true;
+  const resolveMembers: Array<(value: typeof expandedMembers) => void> = [];
+  const history = {
+    metadataStale: () => stale,
+    hasFreshMessages: () => fresh,
+    committedSnapshot: () => ({ ...snapshot(), members: baseMembers, cacheGeneration: 'g1' }),
+    invalidate: (_room: string, metadata?: boolean) => { if (metadata) stale = true; },
+  } as unknown as ChatHistory;
+  const account = {
+    known: { id: id(10), at: Date.now() - 120_000, capabilities: {} },
+    peekHistory: () => history,
+  };
+  const request = vi.fn(async (route: string) => {
+    if (route.endsWith('/members')) return await new Promise<typeof expandedMembers>(resolve => { resolveMembers.push(resolve); });
+    if (route.includes('/reactions?')) {
+      return route.includes('after=') ? [] : route.includes('%F0%9F%91%8D') ? [{ actor_id: id(10) }] : [{ actor_id: id(10) }, { actor_id: id(11) }];
+    }
+    throw new Error(`unexpected route ${route}`);
+  });
+  const client = createChatServerClient(request as never, undefined, async () => history, undefined, account);
+
+  const cached = await client.reactors(id(1), id(20), '👍');
+  expect(cached).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+
+  const first = client.reactors(id(1), id(20), '❤️');
+  const second = client.reactors(id(1), id(21), '🎉');
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(1));
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members'))).toHaveLength(1);
+  expect(request.mock.calls.filter(([route]) => route === '/me')).toHaveLength(0);
+
+  account.known.at = Date.now();
+  client.invalidateHistory(id(1), true);
+  await Promise.resolve();
+  const afterInvalidate = client.reactors(id(1), id(22), '👍', undefined, { members: baseMembers });
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(2));
+  resolveMembers[0]!(expandedMembers);
+  resolveMembers[1]!(expandedMembers);
+  expect(await first).toEqual([
+    { actorId: id(10), name: 'Maya', isSelf: true, formerMember: false },
+    { actorId: id(11), name: 'Noah', isSelf: false, formerMember: true },
+  ]);
+  expect(await second).toHaveLength(2);
+  expect(await afterInvalidate).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+
+  stale = false;
+  fresh = false;
+  const cold = client.reactors(id(1), id(23), '👍');
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(3));
+  resolveMembers[2]!(expandedMembers);
+  expect(await cold).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+  expect(request.mock.calls.filter(([route]) => route === '/me')).toHaveLength(0);
+});
+
 it('caps backward backfill pages in load() and preserves before cursor for manual scrollback', async () => {
   let batchIndex = 0;
   const request = vi.fn(async (route: string) => {
@@ -2469,5 +2559,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+  });
+
+  it('reads companion.session-clear.v1 with X-Chat-Actor and validates clearedAtMs', async () => {
+    const actorId = id(90);
+    const request = vi.fn()
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: 1_700_000_123_000 }, revision: 2 }])
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: -5 }, revision: 3 }])
+      .mockResolvedValueOnce([]);
+    const client = createChatServerClient(request as never);
+
+    await expect(client.companionClearBoundary(actorId)).resolves.toBe(1_700_000_123_000);
+    expect(request).toHaveBeenCalledWith(
+      '/preferences?key=companion.session-clear.v1',
+      'GET',
+      undefined,
+      actorId,
+    );
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
   });
 });

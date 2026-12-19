@@ -601,6 +601,44 @@ describe('resolveRemoteModelListStatus', () => {
       }),
     ).toBe('ready');
   });
+
+  it('keeps multi-agent remote pickers ready when optional pi is unregistered', () => {
+    const piUnregistered = {
+      capabilities: null,
+      loading: false,
+      error: "[MAKER_NOT_FOUND] Agent 'pi' is not registered (available: claude-code, codex)",
+    };
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('ready');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: 'pi',
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: failed,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+  });
 });
 
 function measurePanesAt(width: number): () => void {
@@ -1308,7 +1346,6 @@ describe('ModelSelector trigger variants', () => {
       act(() => notifyComposerResize?.());
       expect(within(trigger()).getByText('超高')).toBeTruthy();
 
-      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       providersRef.providers = [
         {
           id: 'anthropic',
@@ -1335,6 +1372,7 @@ describe('ModelSelector trigger variants', () => {
       const fastProps = { ...props, fastMode: true };
       view.rerender(React.createElement(ModelSelector, fastProps));
       expect(trigger().querySelector('.lucide-zap')).not.toBeNull();
+      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       act(() => notifyComposerResize?.());
       expect(within(trigger()).queryByText('超高')).toBeNull();
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 128 });
@@ -3624,5 +3662,163 @@ describe('ModelSelector trigger variants', () => {
     } finally {
       providersRef.providers = providersRef.DEFAULT_PROVIDERS;
     }
+  });
+
+  it('opens the selected model engine config flyout from the effort shortcut without changing selection or leaking into normal reopens', async () => {
+    const originalProviders = providersRef.providers;
+    providersRef.providers = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex', 'pi'],
+        routing: { codex: {}, pi: {} },
+        models: {
+          codex: [
+            {
+              id: 'gpt-6.2-astra',
+              name: 'GPT-6.2 Astra',
+              contextWindow: 400000,
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+            },
+          ],
+          pi: [
+            {
+              id: 'gpt-6.2-astra',
+              name: 'GPT-6.2 Astra',
+              contextWindow: 400000,
+              efforts: ['low', 'medium', 'high'],
+              defaultEffort: 'medium',
+            },
+          ],
+        },
+      },
+    ];
+    const onModelChange = vi.fn();
+    const onEffortChange = vi.fn();
+    const onUnifiedSelect = vi.fn();
+    try {
+      render(
+        React.createElement(ModelSelector, {
+          purpose: 'chat',
+          remoteAgent: undefined,
+          modelId: 'gpt-6.2-astra',
+          currentProviderId: 'openai',
+          effort: 'medium',
+          onModelChange,
+          onEffortChange,
+          onUnifiedSelect,
+          vendorKey: 'codex',
+          unifiedPanel: true,
+          unifiedAgents: ['codex', 'pi'],
+          actualRoute: true,
+          useMorphPopover: true,
+          showEffortShortcut: true,
+        }),
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /newChat\.modelSelector\.effortLabel/ }));
+      const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+      const action = menu.querySelector('[data-effort-quick-action]') as HTMLButtonElement;
+      expect(action).toBeTruthy();
+      expect(action.textContent).toContain('newChat.modelSelector.viewAvailableEngines');
+
+      await act(async () => {
+        fireEvent.click(action);
+      });
+
+      expect(document.querySelector('[data-effort-quick-action]')).toBeNull();
+      const flyout = await screen.findByTestId('unified-model-config-flyout');
+      expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+      const piCapsule = flyout.querySelector('[data-engine-capsule="pi"]') as HTMLButtonElement;
+      expect(piCapsule).toBeTruthy();
+      expect(piCapsule.disabled).toBe(false);
+      expect(onModelChange).not.toHaveBeenCalled();
+      expect(onEffortChange).not.toHaveBeenCalled();
+      expect(onUnifiedSelect).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.keyDown(document, { key: 'Escape' });
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+      });
+      await act(async () => {
+        fireEvent.keyDown(document, { key: 'Escape' });
+      });
+      await waitFor(() => {
+        expect(document.querySelector('[data-unified-model-panel]')).toBeNull();
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Current: GPT-6\.2 Astra/ }));
+      });
+      await waitFor(() => {
+        expect(document.querySelector('[data-unified-model-panel]')).toBeTruthy();
+      });
+      expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+
+      await act(async () => {
+        fireEvent.keyDown(document, { key: 'Escape' });
+      });
+      await waitFor(() => {
+        expect(document.querySelector('[data-unified-model-panel]')).toBeNull();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /newChat\.modelSelector\.effortLabel/ }));
+      const secondAction = document.querySelector('[data-effort-quick-action]') as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(secondAction);
+      });
+      const secondFlyout = await screen.findByTestId('unified-model-config-flyout');
+      expect(secondFlyout.querySelector('[data-engine-capsule="pi"]')).toBeTruthy();
+    } finally {
+      providersRef.providers = originalProviders;
+    }
+  });
+
+  it('reveals the single supported engine for a single-engine model and hides the action when configuration is disabled', async () => {
+    const onModelChange = vi.fn();
+    const onEffortChange = vi.fn();
+    const props = {
+      purpose: 'chat' as const,
+      remoteAgent: undefined,
+      modelId: 'claude-opus-4-8',
+      currentProviderId: 'anthropic',
+      effort: 'high' as const,
+      onModelChange,
+      onEffortChange,
+      vendorKey: 'cc' as const,
+      unifiedPanel: true,
+      actualRoute: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+    };
+    const { rerender } = render(React.createElement(ModelSelector, props));
+
+    fireEvent.click(screen.getByRole('button', { name: /newChat\.modelSelector\.effortLabel/ }));
+    const action = document.querySelector('[data-effort-quick-action]') as HTMLButtonElement;
+    expect(action).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(action);
+    });
+
+    const flyout = await screen.findByTestId('unified-model-config-flyout');
+    const ccCapsule = flyout.querySelector('[data-engine-capsule="cc"]') as HTMLButtonElement;
+    expect(ccCapsule).toBeTruthy();
+    expect(ccCapsule.getAttribute('aria-pressed')).toBe('true');
+    expect(ccCapsule.disabled).toBe(true);
+    expect(flyout.querySelector('[data-engine-capsule="codex"]')).toBeNull();
+    expect(flyout.querySelector('[data-engine-capsule="pi"]')).toBeNull();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(onEffortChange).not.toHaveBeenCalled();
+
+    rerender(React.createElement(ModelSelector, { ...props, unifiedPanel: false }));
+    fireEvent.click(screen.getByRole('button', { name: /newChat\.modelSelector\.effortLabel/ }));
+    expect(document.querySelector('[data-effort-quick-action]')).toBeNull();
+
+    rerender(React.createElement(ModelSelector, { ...props, configurationEnabled: false }));
+    expect(screen.queryByRole('button', { name: /newChat\.modelSelector\.effortLabel/ })).toBeNull();
   });
 });

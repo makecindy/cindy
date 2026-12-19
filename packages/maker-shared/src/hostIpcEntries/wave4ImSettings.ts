@@ -8,7 +8,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const text = { type: 'string', nonBlank: true, maxLength: 512 } as const;
 const flag = { type: 'boolean' } as const;
 const config = object({ token: text, ownerUserId: { ...text, maxLength: 20 } });
-const provider = { type: 'string', enum: ['telegram', 'x', 'feishu', 'discord'] } as const;
+const provider = { type: 'string', enum: ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] } as const;
 const bot = { ...text, nullable: true };
 const team = object({ teamId: text });
 
@@ -55,7 +55,7 @@ const lane = object({
 });
 const slackUser = { slackUserName: nullable, teamName: nullable };
 const pending = { message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable };
-const hookResult = object({ hook: object({
+export const hookResult = object({ hook: object({
   enabled: flag, companionBotId: optional(nullable), lifecycleAnnouncement: flag, url: string,
   workspaces: { type: 'record', values: string }, status: connection, lastError: nullable,
   binding: { ...object({ state: choice(...bindingStates), slackUserId: nullable, ...slackUser, ...pending }), nullable: true },
@@ -64,7 +64,8 @@ const hookResult = object({ hook: object({
     purpose: optional(choice('communications')), state: choice('pending', 'denied', 'expired', 'failed'), ...pending,
     teamId: nullable, intent: choice('add', 'rebind'),
   }), nullable: true },
-  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane,
+  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane, wecom: lane,
+  dingtalk: lane,
 }) });
 
 export const WAVE4_IM_SETTINGS_IPC = [

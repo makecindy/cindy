@@ -1,4 +1,4 @@
-import { worktreeModeForPreference, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
+import { remoteWorktreeProjectKey, worktreeModeForPreference, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import {
   markRemoteDraftEngineManuallySelected, persistedDraftVendor, resetRemoteDraftEngineFollow, vendorAfterRemotePreferenceWrite,
 } from '@/features/cc-agent/remoteDraftEngineFollow';
@@ -33,7 +33,7 @@ import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { isKnownProductDefaultTupleIdentity } from '@/lib/newMakerDefaultTuple';
 import type { OrcaWorkerPermissionMode } from '../../shared/orca-worker-permission-mode';
-import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
 
 const STORAGE_KEY = 'xdt:newMakerDraft:v1';
@@ -63,6 +63,7 @@ export interface CollabWorkerConfig {
   botId?: string;
   model: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   effort?: Effort;
   fast?: boolean | 'ultrafast';
   providerId?: string | null;
@@ -241,7 +242,30 @@ export function resolveProjectWorktreeEnabled(
   return draft.worktreeEnabled === true;
 }
 
-export function resolveProjectWorktreeMode(draft: Pick<NewMakerDraft, 'worktreeEnabled' | 'worktreeEnabledByProject' | 'worktreeMode' | 'worktreeOnDemandByProject' | 'worktreePreferenceCustomized'>, repoOrCwd?: string | null): WorktreeMode {
+type DraftWorktreePreferences = Pick<
+  NewMakerDraft,
+  'worktreeEnabled' | 'worktreeEnabledByProject' | 'worktreeMode' | 'worktreeOnDemandByProject' | 'worktreePreferenceCustomized'
+>;
+
+export function resolveDraftWorktreeTarget(
+  draft: DraftWorktreePreferences,
+  workingDir: string | null | undefined,
+  baseRepo: string | null,
+  deviceId?: string | null,
+): { projectKey: string | null; mode: WorktreeMode | undefined } {
+  const projectKey = deviceId
+    ? remoteWorktreeProjectKey(deviceId, workingDir)
+    : normalizeWorktreeProjectKey(workingDir);
+  if (projectKey && Object.hasOwn(draft.worktreeEnabledByProject ?? {}, projectKey)) {
+    return { projectKey, mode: resolveProjectWorktreeMode(draft, projectKey) };
+  }
+  if (baseRepo && !workingDirEquals(workingDir, baseRepo, { windows: true })) {
+    return { projectKey, mode: 'main' };
+  }
+  return { projectKey, mode: deviceId ? undefined : resolveProjectWorktreeMode(draft, projectKey) };
+}
+
+export function resolveProjectWorktreeMode(draft: DraftWorktreePreferences, repoOrCwd?: string | null): WorktreeMode {
   const key = normalizeWorktreeProjectKey(repoOrCwd);
   if (key && draft.worktreeEnabledByProject && Object.hasOwn(draft.worktreeEnabledByProject, key)) {
     return worktreeModeForPreference(draft.worktreeEnabledByProject[key], draft.worktreeOnDemandByProject?.[key] ? 'on-demand' : undefined);
@@ -373,6 +397,8 @@ function sanitize(raw: unknown): NewMakerDraft {
       role,
       model,
       ...(modelGroup ? { modelGroup } : {}),
+      ...(modelGroup && (wc.routeTaskEffort === null || typeof wc.routeTaskEffort === 'string')
+        ? { routeTaskEffort: wc.routeTaskEffort } : {}),
       effort: typeof wc.effort === 'string' ? (wc.effort as Effort) : undefined,
       fast: (typeof wc.fast === 'boolean' || wc.fast === 'ultrafast') ? wc.fast : undefined,
       providerId:
@@ -889,7 +915,7 @@ function scheduleWrite(
     if (options.persistTeam && !team) window.localStorage.removeItem(teamKey);
     writeLegacyDraft({ ...persistedDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) });
     if (options.persistTeam && team) {
-      const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, ...values }, ...member }) => ({
+      const members = team.draft.members.map(({ values: { modelSettingsEdited: _edited, pendingModelMemoryEdits: _pending, ...values }, ...member }) => ({
         ...member, values,
       }));
       window.localStorage.setItem(teamKey, JSON.stringify({ enabled, team: { ...team, draft: { ...team.draft, members } } }));

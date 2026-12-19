@@ -4,8 +4,10 @@ import { removeSessionModelInterface } from '../../../desktop/src/main/maker-hos
 import { removeTurnChangeSetsForSession } from '../../../desktop/src/main/turn-change-set/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createAccountRecordSources } from '../agent/account-record-sources.js';
+import { captureSharedTaskDeletion } from '../agent/wave4/deviceOpsBridge.js';
 import { createProductionOwnerPorts, type ProductionOwnerInputs } from '../agent/wave4/productionOwnerPorts.js';
 import { createRecordFinalization, type RecordFinalizationSources } from '../agent/wave4/recordFinalization.js';
+import { publishSessionRecordFinalizationPorts } from '../agent/wave4/sessionRecordFinalizationCore.js';
 import type { Wave4OwnerSources } from '../agent/wave4/runtimeOwners.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import type { RequestDocumentScope } from './request-document.js';
@@ -20,13 +22,15 @@ export type ProductionOwnerStartupInputs = Pick<ProductionOwnerInputs, 'owner' |
   accountDeletionCommit?: Omit<NonNullable<ProductionOwnerInputs['accountDeletionCommit']>, 'registeredDocument'>;
   worktrees: RecordFinalizationSources['worktrees'];
   sharedTasks?: RecordFinalizationSources['shared'];
+  captureSharedTasks?(): RecordFinalizationSources['shared'] | undefined;
   finalization: Omit<RecordFinalizationSources, 'current' | 'busy' | 'publish' | 'shared' | 'worktrees'>;
   assertWritable(): void;
 };
 
 export function completeProductionOwnerStartup(complete: (sources: Wave4OwnerSources) => void,
   sources: Wave4OwnerSources, input: ProductionOwnerStartupInputs) {
-  const { originalLease, worktrees, sharedTasks, queue, current, assertWritable, database } = input;
+  const { originalLease, worktrees, captureSharedTasks, queue, current, assertWritable, database } = input;
+  const sharedTasks = captureSharedTasks ? captureSharedTasks() : input.sharedTasks;
   const { accountDeletionCommit: deletion, captureWave4: capture } = input;
   if (deletion && sources.batch?.account?.deletion) unavailable();
   const documents = new WeakMap<HostIpcHandlerContext, RequestDocumentScope['registration']>();
@@ -52,7 +56,8 @@ export function completeProductionOwnerStartup(complete: (sources: Wave4OwnerSou
   });
   const recordFinalization = sharedTasks && createRecordFinalization({
     ...input.finalization, shared: sharedTasks, worktrees, busy: second.records.busy, publish,
-    current: () => sources.current() && current()?.database === database ? records.current() : null,
+    current: () => sources.current() && current()?.database === database &&
+      (!captureSharedTasks || captureSharedTasks() === sharedTasks) ? records.current() : null,
   });
   if (!sources.current() || current()?.originalLease !== originalLease) unavailable();
   originalLease.assertCurrent();
@@ -114,10 +119,30 @@ export function startHostProductionOwner(
     const live = input.readCurrent();
     return sources.current() && live.graph === originalGraph && live.lease === startupLease ? generation : null;
   };
+  const retired = (): never => throwIpcError('PRECONDITION_FAILED', 'Record owner retired');
+  const worktrees = input.worktrees();
+  const central = Object.freeze({
+    worktrees,
+    orca: input.orca,
+    async acknowledgeSessionRead(id: string, intent: 'explicit') {
+      if (!active()) retired();
+      await input.acknowledgeSessionRead(id, intent);
+    },
+    clearSessionIntent(id: string) {
+      if (!active()) retired();
+      input.clearSessionIntent(id);
+    },
+  });
+  publishSessionRecordFinalizationPorts(originalDatabase, request => {
+    const { owner } = generation;
+    if (!active() || request.database !== originalDatabase || request.owner.dataOwnerId !== owner.dataOwnerId ||
+        request.owner.ownerGeneration !== owner.ownerGeneration) return null;
+    return { ...central, sharedTasks: input.sharedTasks ?? captureSharedTaskDeletion(generation) };
+  });
   return completeProductionOwnerStartup(complete, sources, {
     ...generation,
     current: active,
-    worktrees: input.worktrees(),
+    worktrees,
     assertWritable: input.assertWritable,
     registerWave4OwnerPorts: input.registerWave4OwnerPorts,
     captureWave4: input.captureWave4,
@@ -126,6 +151,7 @@ export function startHostProductionOwner(
     regional: input.regional,
     localRooms: input.localRooms,
     sharedTasks: input.sharedTasks,
+    captureSharedTasks: input.sharedTasks ? undefined : () => captureSharedTaskDeletion(generation),
     finalization: {
       orca: input.orca,
       drainHistories: input.drainHistories,

@@ -492,14 +492,14 @@ async function renderNewImageGenerationReloadConfirmation(onSaved = vi.fn(), onC
   });
   const user = userEvent.setup();
   renderExpandedConnection(<ProviderConnectionDialog onSaved={onSaved} onClose={onClose} />);
-  await user.type(
+  fireEvent.change(
     screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'),
-    'New image provider',
+    { target: { value: 'New image provider' } },
   );
   await user.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
-  await user.type(
+  fireEvent.change(
     screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'),
-    'https://images.example.test/v1',
+    { target: { value: 'https://images.example.test/v1' } },
   );
   await user.type(screen.getByLabelText('settings.providers.connection.manualId'), 'responses-model');
   await user.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
@@ -519,6 +519,49 @@ async function renderNewImageGenerationReloadConfirmation(onSaved = vi.fn(), onC
 }
 
 describe('ProviderConnectionDialog accessibility', () => {
+  it.each(['pi', 'codex', 'claude-code'] as const)(
+    'preserves unspecified %s reasoning levels when refreshing an OpenAI-compatible connection', async agent => {
+      const id = 'gpt-6.3-astra';
+      const initial: CustomProviderConfig = {
+        id: 'reasoning-relay', name: 'Reasoning relay', auth: { method: 'none' },
+        runtimes: { [agent]: {
+          baseUrl: 'http://127.0.0.1:4000/v1', wireProtocol: 'openai-chat',
+          models: [
+            { id, name: 'Astra', reasoning: true },
+            { id: 'relay-chat', name: 'Relay', reasoning: true },
+            { id: 'explicit-empty', name: 'Fixed', reasoning: true, reasoningEfforts: [] },
+            { id: 'disabled', name: 'Disabled', reasoning: false },
+          ],
+        } },
+      };
+      const project = (config: CustomProviderConfig) => buildUserProvider(config, BUNDLED_CATALOG).models[agent]!;
+      const baseline = project(initial).find(model => model.id === id)!;
+      expect(baseline.efforts).toContain('high');
+      const transport = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ data: [
+        { id }, { id: 'relay-chat', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] },
+      ] })));
+      window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+      render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+      await waitForInitialDialogFocus();
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+      await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+      const [saved] = customProviderMocks.updateCustomProvider.mock.calls[0] as [CustomProviderConfig];
+      const models = project(saved);
+      expect(models.find(model => model.id === id)).toMatchObject({
+        efforts: baseline.efforts, defaultEffort: baseline.defaultEffort,
+      });
+      expect(models.find(model => model.id === 'relay-chat')?.efforts).toEqual(['low', 'high']);
+      for (const model of initial.runtimes[agent]!.models) {
+        const persisted = saved.runtimes[agent]!.models.find(row => row.id === model.id)!;
+        expect(persisted.reasoning).toBe(model.reasoning);
+        expect(persisted.reasoningEfforts).toEqual(model.reasoningEfforts);
+      }
+    },
+  );
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'preserves existing %s configuration when saving unchanged or renaming', async agent => {
       const initial: CustomProviderConfig = {
@@ -540,7 +583,8 @@ describe('ProviderConnectionDialog accessibility', () => {
             ...(agent === 'pi' ? { piApi: 'openai-responses' } : {}),
             route: { baseUrl: 'https://existing.example.test/independent?version=1',
               wireProtocol: 'openai-responses', requestPath: '/responses' } },
-          { id: 'inherited-model', name: 'Inherited model' }],
+          { id: 'inherited-model', name: 'Inherited model' },
+          { id: 'inherited-reasoning', name: 'Inherited levels', reasoning: true }],
         } },
       };
       const before = structuredClone(initial);
@@ -2788,6 +2832,37 @@ describe('new-connection identification', () => {
     expect(value.keys['claude-code']).toBe('independent-key');
     expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledOnce();
     expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://api.deepseek.com', apiKey: 'source-key' }));
+  });
+  it('preserves an incomplete tab draft across the identification handoff', async () => {
+    vi.useFakeTimers();
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [preset] })),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [{ id: 'private-model', name: 'Model' }] })),
+    });
+    const onDetected = vi.fn();
+    const view = render(<ProviderConnectionDialog onDetected={onDetected} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'pending-codex-key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'pending-codex-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.pi' }));
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: 'https://api.deepseek.com' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'fake-key' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.configure' }));
+    await act(async () => {});
+    const draft = onDetected.mock.calls[0][0];
+    expect(draft.config.runtimes.codex).toBeUndefined();
+    expect(draft.keys?.codex).toBeUndefined();
+    expect(draft.partialRuntimes?.codex).toMatchObject({ apiKey: 'pending-codex-key', models: [{ id: 'pending-codex-model' }] });
+    view.unmount();
+    render(<ProviderConnectionDialog draft={draft} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
+    expect((screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder') as HTMLInputElement).value).toBe('pending-codex-key');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    expect(screen.getByText('pending-codex-model')).toBeTruthy();
   });
   it('does not hand off to an independently configured fallback engine', async () => {
     vi.useFakeTimers();

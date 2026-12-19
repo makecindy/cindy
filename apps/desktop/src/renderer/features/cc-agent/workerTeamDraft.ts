@@ -1,3 +1,4 @@
+import type { OrcaWorkerStatus } from '../../../shared/orca-worker-status';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
@@ -44,6 +45,9 @@ export interface WorkerTeamExistingMember {
   effort?: string | null;
   projectLabel?: string;
   projectPath?: string;
+  worktreeBranch?: string;
+  worktreePath?: string;
+  status?: OrcaWorkerStatus;
   avatar?: BotAvatarProps['bot'];
 }
 
@@ -130,6 +134,7 @@ export function workerTeamMemberDraft(
       pluginEngineOrigin: null,
       modelGroup: null,
       modelGroupOrigin: null,
+      routeTaskEffort: null,
       modelSelectionChosen: !!route,
       restoredModelSelection: false,
       ...(route ? workerDraftFromSavedModel(route) : {}),
@@ -156,7 +161,7 @@ export function readLegacyTeamMember(collab: CollabDraft): WorkerTeamDraft | und
     model: config.model,
     agentDeviceId: config.agentDeviceId ?? null,
     effort: config.effort ?? '',
-    ...(config.modelGroup ? { modelGroup: config.modelGroup } : {}),
+    ...(config.modelGroup ? { modelGroup: config.modelGroup, routeTaskEffort: config.routeTaskEffort } : {}),
   };
   const model = agent === 'acp'
     ? workerDraftFromSavedModel({ ...route, agent, providerId: providerId! })

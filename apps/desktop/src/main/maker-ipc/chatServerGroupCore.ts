@@ -9,7 +9,7 @@ import {
   normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
   readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
-  readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
+  readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupMemberView, type BotGroupMessageView,
   type BotGroupThreadShareView, type BotGroupTopicPostPermission, type GroupRepository,
 } from '@cindy/maker-shared/botGroupChat';
@@ -18,7 +18,7 @@ import {
 } from '@cindy/maker-shared/botGroupMentions';
 import {
   chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
-  chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
+  chatGroupOwnCompanionRemoval, chatGroupQualifiedMemberName, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 import { notificationPreview } from '../notificationPreview.js';
@@ -146,7 +146,7 @@ export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupPro
   && !(m.author.kind === 'bot' && (readBotGroupTaskCard(b) || readBotGroupLiveTaskCard(b))));
 const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已删除）' : forModel && readBotGroupCapabilityNotice(m) ? '' : readImportedBotGroupRuntimeFailureCode(m) ? '' : bodyBlocks(m)
   .flatMap(b => b.type !== 'media' ? [b.text ?? b.fallback ?? ''] : forModel ? [b.text ?? b.fallback ?? `[附件: ${b.caption ?? '文件'}]`] : []).join('\n');
-export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : contentText(m, true);
+export const bodyText = (m: Message) => readBotGroupThreadShareCard(m) ? '' : stripBotGroupAttachmentLinks(contentText(m, true));
 export const titleWords = (m?: Message) => {
   if (!m || m.deleted || m.origin === 'system') return '';
   const titled = normalizeBotGroupTopicTitle(m.title);
@@ -158,7 +158,7 @@ function titleMentionMembers(members: readonly Member[], labelOf: (member: Membe
   const list: BotGroupMentionMember[] = members.map(member => ({
     botId: member.id,
     name: member.kind === 'human' ? chatGroupHumanDisplayName(member) : labelOf(member, members),
-    aliases: [member.name],
+    aliases: [member.name, chatGroupQualifiedMemberName(member, members)],
     displayName: member.displayName || member.name,
     nickname: member.nickname,
   }));
@@ -257,10 +257,16 @@ export function createChatGroupProjection(ports: {
   const isAssistant = (m: { id: string; kind: string; assistant?: boolean }) =>
     m.kind === 'bot' && (m.assistant === true || m.id === ports.assistantActorId());
   const isCompanion = (m: { id: string; kind: string; assistant?: boolean }) => m.kind === 'bot' && !isAssistant(m);
-  const memberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, members, ports.selfId());
-  const publicMemberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, members);
+  const normalizeAssistantRoster = (members: readonly Member[]) => {
+    const assistantId = ports.assistantActorId();
+    return assistantId && members.some(candidate => candidate.id === assistantId && candidate.assistant !== true)
+      ? members.map(candidate => (candidate.id === assistantId ? { ...candidate, assistant: true } : candidate))
+      : members;
+  };
+  const memberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, normalizeAssistantRoster(members), ports.selfId());
+  const publicMemberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, normalizeAssistantRoster(members));
   const agentMemberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME
-    : chatGroupMemberName(m, members, ports.selfId(), { everyNamesake: true });
+    : chatGroupMemberName(m, normalizeAssistantRoster(members), ports.selfId(), { everyNamesake: true });
   function assistantNoticeOf(m: Message, members: readonly Member[]) {
     const author = members.find(member => member.id === m.authorId) ?? { id: m.authorId, kind: m.author.kind };
     return isAssistant(author) ? readBotGroupAssistantNotice(m) : null;
@@ -427,7 +433,7 @@ export function createChatGroupProjection(ports: {
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const avatarUrl = chatGroupAvatarUrl(s.room, supportsGroupAvatar);
     const selfId = ports.selfId();
-    const ownerMembers = direct ? [] : s.members;
+    const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
     const readByKey = s.reads ? new Map(s.reads.map(read => [read.thread_key, read])) : null;
     const unread = readByKey
       ? (s.room.archived || s.room.dissolved_at

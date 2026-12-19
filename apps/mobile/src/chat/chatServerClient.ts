@@ -361,7 +361,7 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
   const builtPreview = last ? buildChatRowPreview(last, room, members, ownerMembers, selfId) : null;
   const preview = builtPreview ? builtPreview.preview : '';
@@ -466,7 +466,7 @@ export function chatGroupView(
     ...(serverPage.messageUpdates ? { messageUpdates: chatShownMessages(serverPage.messageUpdates, serverPage.snapshot.members, selfId) } : {}),
     ...(serverPage.previewMessages ? { previewMessages: chatShownMessages(serverPage.previewMessages, serverPage.snapshot.members, selfId) } : {}) };
   const { room, members } = page.snapshot;
-  const ownerMembers = room.kind === 'direct' ? [] : members;
+  const ownerMembers = room.kind === 'direct' ? [] : room.assistant === false ? members.filter(member => member.assistant !== true) : members;
   const active = members.filter(member => member.state === 'joined');
   const selfMember = active.find(member => member.id === selfId);
   const viewerRole = selfMember?.role ?? null;
@@ -968,6 +968,12 @@ const THREAD_BACKFILL_MAX_PAGES = 10;
 const THREAD_HYDRATE_MAX_THREADS = 40;
 const THREAD_HYDRATE_CONCURRENCY = 4;
 export const THREAD_BACKFILL_MAX_MESSAGES = 400;
+export const CHAT_REACTORS_PAGE_LIMIT = 100;
+
+export interface ChatReactorsOptions {
+  members?: readonly ChatMember[];
+  selfId?: string;
+}
 
 export interface ThreadBackfill {
   messages: ChatMessage[];
@@ -985,6 +991,29 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   }
   const threadFailures = new Map<string, { attempts: number; at: number }>();
   const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
+  const pendingReactorMembers = new Map<string, Promise<ChatMember[]>>();
+  const reactorMemberGeneration = new Map<string, number>();
+  const bumpReactorMembers = (room: string) => {
+    reactorMemberGeneration.set(room, (reactorMemberGeneration.get(room) ?? 0) + 1);
+  };
+  const readReactorMembers = (room: string, signal?: AbortSignal): Promise<ChatMember[]> => {
+    if (signal?.aborted) return Promise.resolve([]);
+    const key = `${room}:${account.readGeneration ?? 0}:${reactorMemberGeneration.get(room) ?? 0}`;
+    let pending = pendingReactorMembers.get(key);
+    if (!pending) {
+      pending = request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined)
+        .then(members => {
+          if (!Array.isArray(members)) throw new Error('INVALID_CHAT_MEMBERS');
+          return members;
+        })
+        .finally(() => {
+          if (pendingReactorMembers.get(key) === pending) pendingReactorMembers.delete(key);
+        });
+      void pending.catch(() => undefined);
+      pendingReactorMembers.set(key, pending);
+    }
+    return raceAbort(pending, signal);
+  };
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -1158,7 +1187,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return { groupId };
     },
     invalidateHistory(room: string, metadata = false) {
-      if (metadata) for (const key of threadFailures.keys()) if (key.startsWith(`${room}:`)) threadFailures.delete(key);
+      if (metadata) {
+        bumpReactorMembers(room);
+        for (const key of threadFailures.keys()) if (key.startsWith(`${room}:`)) threadFailures.delete(key);
+      }
       void cache()?.then(value => value.invalidate(room, metadata)).catch(() => undefined); },
     async acceptRead(room: string, value: unknown, threadRootId?: string | null, receipt = false): Promise<boolean> {
       const stored = await cache();
@@ -1167,7 +1199,12 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (!applied) stored?.invalidate(room, true);
       return applied;
     },
-    async refreshHistory(room: string, metadata = false) { const value = await cache(); value?.invalidate(room, metadata); await value?.snapshot(room); },
+    async refreshHistory(room: string, metadata = false) {
+      if (metadata) bumpReactorMembers(room);
+      const value = await cache();
+      value?.invalidate(room, metadata);
+      await value?.snapshot(room);
+    },
     peekSnapshot(roomId: string): (ChatSnapshot & { cacheGeneration: string }) | undefined {
       const human = account.known?.id;
       if (!human) return undefined;
@@ -1529,6 +1566,24 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
       }
       return chatId(room?.id ?? '');
+    },
+    async companionClearBoundary(actorId: string): Promise<number | null> {
+      const id = chatId(actorId);
+      const key = 'companion.session-clear.v1';
+      const rows = await request<Array<{ key?: unknown; value?: unknown }>>(
+        `/preferences?key=${encodeURIComponent(key)}`,
+        'GET',
+        undefined,
+        id,
+      );
+      if (!Array.isArray(rows)) return null;
+      const row = rows.find(item => item?.key === key);
+      const value = row?.value;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const clearedAtMs = (value as { clearedAtMs?: unknown }).clearedAtMs;
+      return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0
+        ? clearedAtMs
+        : null;
     },
     history,
     async message(roomId: string, messageId: string): Promise<ChatMessage> {
@@ -2365,29 +2420,45 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async react(roomId: string, messageId: string, emoji: string, present: boolean, operationId: string) {
       return request(`/conversations/${chatId(roomId)}/messages/${chatId(messageId)}/reactions`, 'POST', { operationId, emoji, present });
     },
-    async reactors(roomId: string, messageId: string, emoji: string, signal?: AbortSignal) {
+    async reactors(roomId: string, messageId: string, emoji: string, signal?: AbortSignal, options?: ChatReactorsOptions) {
       if (signal?.aborted) return [];
       const room = chatId(roomId);
       const message = chatId(messageId);
-      const [members, self] = await Promise.all([request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined, signal), identity()]);
+      const query = new URLSearchParams({ emoji, limit: String(CHAT_REACTORS_PAGE_LIMIT) });
+      const rows = await request<Array<{ actor_id: string }>>(`/conversations/${room}/messages/${message}/reactions?${query}`, 'GET', undefined, undefined, signal);
+      if (signal?.aborted || !Array.isArray(rows)) return [];
       const actorIds = new Set<string>();
-      for (let after = ''; !signal?.aborted;) {
-        const query = new URLSearchParams({ emoji, limit: '100', ...(after ? { after } : {}) });
-        const rows = await request<Array<{ actor_id: string }>>(`/conversations/${room}/messages/${message}/reactions?${query}`, 'GET', undefined, undefined, signal);
-        if (signal?.aborted || !Array.isArray(rows)) break;
-        const known = actorIds.size;
-        for (const row of rows) {
-          if (typeof row?.actor_id === 'string' && row.actor_id) actorIds.add(row.actor_id);
-        }
-        if (rows.length < 100 || actorIds.size === known) break;
-        after = rows[rows.length - 1]!.actor_id;
+      for (const row of rows) {
+        if (typeof row?.actor_id === 'string' && row.actor_id) actorIds.add(row.actor_id);
       }
+      if (!actorIds.size) return [];
+      let cachedMembers = options?.members;
+      const stored = historyCache ? await historyCache.catch(() => undefined)
+        : account.known?.id ? account.peekHistory?.(account.known.id) : undefined;
       if (signal?.aborted) return [];
+      if (stored) {
+        try {
+          if (stored.metadataStale(room)) cachedMembers = undefined;
+          else if (cachedMembers || stored.hasFreshMessages(room)) {
+            cachedMembers = stored.committedSnapshot<ChatSnapshot>(room)?.members ?? cachedMembers;
+          }
+        } catch {
+          cachedMembers = undefined;
+        }
+      }
+      const covered = cachedMembers ? new Set(cachedMembers.map(member => member.id)) : undefined;
+      const reusableMembers = cachedMembers && [...actorIds].every(actorId => covered!.has(actorId)) ? cachedMembers : undefined;
+      const [roster, self] = await Promise.all([
+        reusableMembers ? Promise.resolve(reusableMembers) : readReactorMembers(room, signal),
+        options?.selfId ? Promise.resolve(options.selfId) : identity({ allowStale: true, signal }),
+      ]);
+      if (signal?.aborted) return [];
+      const byId = new Map(roster.map(member => [member.id, member]));
       return [...actorIds].map(actorId => {
-        const member = members.find(candidate => candidate.id === actorId);
+        const member = byId.get(actorId);
         return {
           actorId,
-          name: member ? memberName(member, members, self) : null,
+          name: member ? memberName(member, roster, self) : null,
           isSelf: actorId === self,
           formerMember: !!member && member.state !== 'joined',
         };

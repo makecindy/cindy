@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { commitVolatileAppSession } from '../../appSessionState';
+import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
@@ -92,7 +92,7 @@ afterAll(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
 
-async function reserve() {
+async function initProject() {
   const id = randomUUID();
   const repo = path.join(root, 'repo-' + id);
   await fs.mkdir(repo);
@@ -103,6 +103,11 @@ async function reserve() {
   await fs.writeFile(path.join(repo, 'project.txt'), 'original');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'original');
+  return { id, repo };
+}
+
+async function reserve() {
+  const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
     sessionId: id, baseRepo: repo, name: 'eager-archimedes', sourceBranch: 'main',
@@ -181,6 +186,8 @@ it('discards a reserved project without creating or deleting a real branch', asy
   await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
   expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  const { readRecycleRecord } = await import('../recycleJournal');
+  expect(await readRecycleRecord(meta.path)).toBeNull();
 }, 30_000);
 
 it('refuses to resume or activate a modified reservation and leaves the replacement in place', async () => {
@@ -587,6 +594,107 @@ async function withOwnedWorkerReceiver<T>(
   }
 }
 
+async function ordinaryCheckout(sparseProfile?: string) {
+  const { id, repo } = await initProject();
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'instructions');
+  if (sparseProfile) {
+    await fs.mkdir(path.join(repo, '.cindy'));
+    await fs.writeFile(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1, profiles: { [sparseProfile]: { sparse_paths: ['src'] } },
+    }));
+  }
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'checkout inputs');
+  const name = 'ordinary';
+  const branch = 'cindy/' + name;
+  const hook = path.join(repo, '.git', 'hooks', 'post-checkout');
+  const target = path.join(repo, '.cindy-worktrees', name);
+  const create = () => createWorktree({ sessionId: id, baseRepo: repo, name, sourceBranch: 'main', sparseProfile }, {
+    trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true,
+  });
+  return { id, repo, hook, target, branch, create };
+}
+
+it.each([undefined, 'lite'])('rolls back ordinary checkout failure and permits retry with profile %s', async (profile) => {
+  const { id, repo, hook, target, branch, create } = await ordinaryCheckout(profile);
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const before = refs();
+  const worktrees = git(repo, 'worktree', 'list', '--porcelain');
+  await fs.writeFile(hook, '#!/bin/sh\necho checkout-refused >&2\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false, error: { rawStderr: expect.stringContaining('checkout-refused') } });
+  expect(getForRead(id)).toBeFalsy();
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(worktrees);
+  expect(await fs.readdir(path.dirname(target))).toEqual([]);
+  expect(refs()).toBe(before);
+
+  await fs.unlink(hook);
+  await expect(create()).resolves.toMatchObject({ ok: true, meta: { branch, path: target } });
+  await ensureBackgroundCheckoutReady(id);
+  expect(git(target, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('does not claim a branch created by a competitor just before ordinary worktree add', async () => {
+  const { repo, branch, create } = await ordinaryCheckout();
+  failure.onAdd = () => { git(repo, 'branch', branch, 'main'); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onAdd = null;
+  }
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('preserves an ordinary checkout when the failing hook moved the branch', async () => {
+  const { repo, hook, target, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\ngit update-ref HEAD HEAD^ || exit 1\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main^'));
+  expect(git(target, 'symbolic-ref', '--short', 'HEAD')).toBe(branch);
+}, 30_000);
+
+it.each(['.worktree-keep', 'user.txt'])('keeps an ordinary checkout protected by %s', async (file) => {
+  const { repo, hook, target, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\necho saved > ' + file + '\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect((await fs.readFile(path.join(target, file), 'utf8')).trim()).toBe('saved');
+  expect(git(repo, 'rev-parse', branch)).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
+it('keeps the ordinary branch when the original source ref moved after add', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  const original = git(repo, 'rev-parse', 'main');
+  await fs.writeFile(hook, '#!/bin/sh\ngit update-ref refs/heads/main HEAD^\nexit 17\n', { mode: 0o755 });
+  await expect(create()).resolves.toMatchObject({ ok: false });
+  expect(git(repo, 'rev-parse', 'main')).not.toBe(original);
+  expect(git(repo, 'rev-parse', branch)).toBe(original);
+}, 30_000);
+
+it('preserves the ordinary branch if its tip moves just before conditional deletion', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  const other = git(repo, 'rev-parse', 'main^');
+  await fs.writeFile(hook, '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  failure.onWithdrawBranch = () => { git(repo, 'update-ref', 'refs/heads/' + branch, other); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onWithdrawBranch = null;
+  }
+  expect(git(repo, 'rev-parse', branch)).toBe(other);
+}, 30_000);
+
+it('keeps the ordinary branch if another worktree takes it over during rollback', async () => {
+  const { repo, hook, branch, create } = await ordinaryCheckout();
+  await fs.writeFile(hook, '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+  const other = path.join(repo, 'other');
+  failure.onRemove = () => { git(repo, 'worktree', 'add', '-q', '--force', '--no-checkout', other, branch); };
+  try {
+    await expect(create()).resolves.toMatchObject({ ok: false });
+  } finally {
+    failure.onRemove = null;
+  }
+  expect(git(other, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
+}, 30_000);
+
 it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
   const source = await reserve();
   const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
@@ -612,6 +720,82 @@ it('Desktop worktree:create runs post-checkout through Git checkout', async () =
   } finally {
     if (previousTrace === undefined) delete process.env.GIT_TRACE;
     else process.env.GIT_TRACE = previousTrace;
+  }
+}, 30_000);
+
+it('Desktop current-size measures a borrowed registered checkout without accepting a renderer path', async () => {
+  const { id, repo } = await initProject();
+  const linked = path.join(repo, '.cindy-worktrees', 'size-checkout');
+  const borrower = randomUUID();
+  git(repo, 'worktree', 'add', '-qb', 'cindy/size-checkout', linked);
+  await registerWorktree(id, {
+    sessionId: id, path: linked, baseRepo: repo, name: 'size-checkout',
+    branch: 'cindy/size-checkout', sourceBranch: 'main', createdAt: new Date().toISOString(),
+  });
+  const trust = await import('../../security/trustedAppRenderer');
+  const trusted = vi.spyOn(trust, 'assertTrustedAppRendererEvent').mockImplementation(() => {});
+  const load = vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+  const { registerWorktreeIpc } = await import('../index');
+  const ipc = { handle: vi.fn(), removeHandler: vi.fn() };
+  registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
+  const handler = ipc.handle.mock.calls.find(([channel]) => channel === 'worktree:current-size:v1')?.[1];
+  if (!handler) throw new Error('Missing Desktop worktree:current-size:v1 handler');
+
+  try {
+    await withOwnedWorkerReceiver(async (_receiver, db) => {
+      const insert = db.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, project_dir) VALUES (?, ?, ?, ?, ?)');
+      insert.run(id, 'active', linked, linked, repo);
+      insert.run(borrower, 'active', linked, null, linked);
+      const event = { sender: { id: 1 } };
+      const measure = (sessionId: string, viewId: string) => handler(event, { sessionId, viewId });
+      await expect(handler(event, { sessionId: borrower, viewId: 'untrusted', path: linked }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      const borrowed = await measure(borrower, 'borrowed');
+      expect(borrowed?.bytes).toBeGreaterThan(0);
+      expect(await measure(id, 'registered')).toEqual(borrowed);
+      const projectDir = path.join(repo, 'apps', 'first');
+      await fs.mkdir(projectDir, { recursive: true });
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
+      expect(await measure(id, 'subproject')).toEqual(borrowed);
+      expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
+      const finishBoundary = beginAppSessionBoundary();
+      try {
+        expect(await measure(borrower, 'owner-boundary')).toBeNull();
+      } finally {
+        finishBoundary();
+      }
+
+      db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(repo, borrower);
+      expect(await measure(borrower, 'unregistered')).toBeNull();
+      db.prepare('UPDATE sessions SET working_dir = ?, project_dir = NULL WHERE id = ?').run(linked, borrower);
+      expect(await measure(borrower, 'no-project')).toEqual(borrowed);
+      const { getUserDataDir } = await import('../../userDataPath');
+      const registryPath = path.join(getUserDataDir(), 'worktrees.json');
+      const previousRegistry = await fs.readFile(registryPath, 'utf8');
+      const parsed = JSON.parse(previousRegistry) as { worktrees: Record<string, unknown> };
+      const validEntry = parsed.worktrees[id] as Record<string, unknown>;
+      const shadowedEntries = {
+        'shadow-quarantined': { ...validEntry, sessionId: 'shadow-quarantined', quarantinePath: linked + '-quarantine' },
+        'shadow-foreign': { ...validEntry, sessionId: 'shadow-foreign', ownerStamp: { dataOwnerId: 'other-owner' } },
+        'shadow-null-stamp': { ...validEntry, sessionId: 'shadow-null-stamp', ownerStamp: null },
+      };
+      for (const sid of Object.keys(shadowedEntries)) insert.run(sid, 'active', linked, linked, repo);
+      try {
+        await fs.writeFile(registryPath, JSON.stringify({ worktrees: { ...shadowedEntries, ...parsed.worktrees } }));
+        expect(await measure(borrower, 'shadowed-borrowed')).toEqual(borrowed);
+        const withoutValid: Record<string, unknown> = { ...shadowedEntries, ...parsed.worktrees };
+        delete withoutValid[id];
+        await fs.writeFile(registryPath, JSON.stringify({ worktrees: withoutValid }));
+        expect(await measure(borrower, 'shadowed-invalid-only')).toBeNull();
+      } finally {
+        await fs.writeFile(registryPath, previousRegistry);
+      }
+      db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(id);
+      expect(await measure(borrower, 'archived-owner')).toBeNull();
+    });
+  } finally {
+    load.mockRestore();
+    trusted.mockRestore();
   }
 }, 30_000);
 
@@ -727,6 +911,28 @@ it('rechecks the project identity after waiting for the Worker lock', async () =
       await held;
       await opening.catch(() => undefined);
     }
+  });
+}, 30_000);
+
+it('matches the stored working directory without relaxing the Worker checkout registration', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'stored-path', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    if (reply.state !== 'ready') throw new Error('Expected Worker worktree');
+    const status = { ...identity, action: 'status' };
+    const checkout = reply.worker.workingDir;
+    const stored = checkout.split(path.sep).join('/') + '/';
+    const update = sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ?');
+    update.run(stored, checkout, identity.sessionId);
+    await expect(receiver(status)).resolves.toEqual(reply);
+    update.run(checkout + '-other', checkout, identity.sessionId);
+    await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
+    update.run(stored, checkout + '-other', identity.sessionId);
+    await expect(receiver(status)).resolves.toMatchObject({ state: 'pending' });
   });
 }, 30_000);
 

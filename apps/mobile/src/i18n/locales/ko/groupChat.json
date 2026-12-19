@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "여기서부터 주제 모드",
     "chatModeSwitchedToStandard": "여기서부터 일반 채팅",
     "chatModeSwitchedToTopicBy": "{{name}}님이 주제 모드를 켰습니다 · 새 메시지가 주제로 표시됩니다",
-    "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다"
+    "chatModeSwitchedToStandardBy": "{{name}}님이 일반 채팅으로 전환했습니다",
+    "openOriginalSession": "원본 대화 보기"
   },
   "mask": {
     "toolAccess": "도구 권한",
@@ -834,7 +835,9 @@
     "loadReactorsFailed": "반응한 멤버를 불러올 수 없습니다",
     "unknownMember": "멤버",
     "you": "나",
-    "formerMember": "나간 멤버"
+    "formerMember": "나간 멤버",
+    "remaining_one": "외 {{count}}명",
+    "remaining_other": "외 {{count}}명"
   },
   "failureHint": {
     "title": "답변 실패",

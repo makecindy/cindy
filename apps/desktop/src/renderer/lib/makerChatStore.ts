@@ -1,3 +1,5 @@
+import { omittedImageName } from './omittedImageName';
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -7,6 +9,7 @@ import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivel
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
+import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
@@ -26,7 +29,7 @@ import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { createPluginRelayImSource, type ImMessageSource } from '../../shared/imMessageSource';
 import { splitPluginMessage } from '../../shared/pluginMessage';
-import { sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import { readBotAuthorizationCard } from '../../shared/botAuthorization';
 import { readBotStarterOptions } from '../../shared/botStarterOptions';
 import { applyCindyMakeCardAttention } from './cindyMakeAttention';
@@ -37,7 +40,7 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyAfter, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -127,7 +130,7 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
+import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -229,10 +232,11 @@ import {
 } from '@/lib/messageAttachmentPayload';
 import {
   fromOutboxAttachments,
-  hasPendingRemoteCreation,
+  isRemoteCreationBlockingSend,
   hasPersistedRemoteOutboxMessage,
   hasPersistedRemoteOutboxSession,
   isDesktopRemoteOutboxHydrated,
+  persistRemoteDispatchState,
   persistRemoteOutboxMessage,
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
@@ -269,6 +273,7 @@ import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import {
   extractUsageLimitRecoveryHint,
+  readAcpUsageLimitAttribution,
   type UsageLimitRecoveryHint,
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
@@ -425,12 +430,13 @@ export function remoteErrorMessageForBanner(error: unknown): string {
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
   if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
+  if (isMemberTokenLimitPaused(msg)) return msg;
   const key = remoteErrorI18nKey(msg);
   return key && i18n.exists(key) ? msg : decodeRemoteErrorMessage(msg);
 }
 
 function liveErrorBannerText(message: string, reason: string | undefined): string {
-  if (hasProviderErrorDetails(message)) return message;
+  if (reason === ACP_ACTION_REQUIRED_REASON || hasProviderErrorDetails(message)) return message;
   if (reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(message, reason)) {
     return message;
   }
@@ -527,6 +533,7 @@ export interface ChatMessage {
   automationOrigin?: MessageAutomationOrigin;
   sharedAuthorName?: string;
   sharedAuthorMemberId?: string;
+  sharedAuthorAccountId?: string;
   sourceDevice?: MessageSourceDevice;
   dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   sourcePlugin?: MessageSourcePlugin;
@@ -600,6 +607,8 @@ export interface ChatMessage {
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
+  errorUsageResetAt?: number;
+  actionRequired?: AcpActionRequiredDetails;
   errorDismissed?: boolean;
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
@@ -952,7 +961,11 @@ interface RemoteOptimisticMaterializationRecovery {
 }
 
 const remoteOptimisticSends = new Map<string, Map<string, RemoteOptimisticSendRecord>>();
-const remoteInputClearBoundaryBySession = new Map<string, number | null>();
+const remoteInputClearBoundaryBySession = new Map<string, {
+  deviceId: string | undefined;
+  dataOwner: DataOwnerGeneration;
+  boundary: number | null;
+}>();
 type RemoteInputProjectionProbeState = {
   deviceId: string;
   dataOwner: DataOwnerGeneration;
@@ -1139,7 +1152,7 @@ function resolveRemoteClearFenceFromProjection(
   );
   if (hasAuthoritativeBoundary) {
     const observed = normalizeAgentInputClearBoundaryMs(projection.clearBoundaryMs);
-    const known = remoteInputClearBoundaryBySession.get(sessionId);
+    const known = observedRemoteInputClearBoundary(sessionId);
     if (
       observed === undefined ||
       (typeof known === 'number' &&
@@ -1158,12 +1171,12 @@ function resolveRemoteClearFenceFromProjection(
   return true;
 }
 
-type RemoteClearOperationResult<T> =
+type ClearOperationResult<T> =
   { kind: 'value'; value: T } | { kind: 'error'; error: unknown } | { kind: 'timeout' };
 
-async function awaitRemoteClearOperation<T>(
+async function awaitClearOperation<T>(
   promise: Promise<T>,
-): Promise<RemoteClearOperationResult<T>> {
+): Promise<ClearOperationResult<T>> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -1188,7 +1201,7 @@ async function retryRemoteClearFence(sessionId: string): Promise<void> {
   try {
     if (current.deliveryUncertain) {
       const probeOperation = beginInputProjectionOperation(sessionId, current.deviceId);
-      const probeResult = await awaitRemoteClearOperation(
+      const probeResult = await awaitClearOperation(
         probeOperation.api.input.getProjection(sessionId),
       );
       if (!isRemoteClearFenceCurrent(sessionId, current)) return;
@@ -1225,7 +1238,7 @@ async function retryRemoteClearFence(sessionId: string): Promise<void> {
     if (!isRemoteClearFenceCurrent(sessionId, current)) return;
     const operation = beginInputProjectionOperation(sessionId, current.deviceId);
     current.deliveryUncertain = true;
-    const result = await awaitRemoteClearOperation(
+    const result = await awaitClearOperation(
       operation.api.input.clearSession(sessionId, current.clearedAt),
     );
     if (!isRemoteClearFenceCurrent(sessionId, current)) return;
@@ -2043,6 +2056,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
 }
 
 export function invalidateLiveIngressForDataOwnerBoundary(): void {
+  resetIdlePlanDiscovery();
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
   pendingThinkingDeltaBatches.clear();
@@ -2137,7 +2151,14 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   const currentClearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   const isRecordSupersededByClear = (record: RemoteOptimisticSendRecord): boolean => {
     if (opts.historicalHydration) {
-      return true;
+      const awaitingProofForCurrentClear =
+        record.deliveryMode === 'queue' &&
+        record.needsDeliveryProof &&
+        !record.accepted &&
+        record.expectedClearBoundaryMs === clearBoundaryMs &&
+        record.deviceId === pinnedDeviceId &&
+        isRemoteOptimisticSendScopeActive(sessionId, record);
+      return !awaitingProofForCurrentClear;
     }
     if (record.clearGeneration < currentClearGeneration) return true;
     if (record.expectedClearBoundaryMs === undefined) return false;
@@ -2320,7 +2341,9 @@ export interface SessionChatState {
   error: string | null;
   sharedTaskRecoveryAcknowledged?: string;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -2378,6 +2401,7 @@ export interface SessionChatState {
   unsentInputs?: AgentInputProjection['unsentInputs'];
   steeringQueueClientIds: string[];
   steerUnsupported: boolean;
+  queueHoldPerMessage: boolean;
   queuePaused: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -2409,7 +2433,9 @@ export type SessionChatLightState = Pick<
   | 'isStreaming'
   | 'error'
   | 'usageLimitRecovery'
+  | 'errorSourceProviderId'
   | 'errorReason'
+  | 'actionRequired'
   | 'reconnectHandoff'
   | 'toolLoop'
   | 'outputLimit'
@@ -2450,6 +2476,7 @@ export type SessionChatLightState = Pick<
   | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
+  | 'queueHoldPerMessage'
   | 'queuePaused'
   | 'queueEditLocks'
   | 'queueInteractionLocks'
@@ -2583,6 +2610,7 @@ function createInitialState(): SessionChatState {
     pendingQueue: [],
     steeringQueueClientIds: [],
     steerUnsupported: false,
+    queueHoldPerMessage: false,
     queuePaused: false,
     queueInteractionLocks: [],
     queueEditLocks: [],
@@ -2674,6 +2702,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueHoldPerMessage: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -2789,7 +2818,7 @@ function claimLocalRetryProductFromProjection(projection: AgentInputProjection):
   if (projection.error !== null || projection.recovery !== null) return;
   pendingLocalRetryIntents.delete(projection.sessionId);
   if (!sessions.has(projection.sessionId)) return;
-  const headClientId = projection.pendingQueue[0]?.clientId;
+  const headClientId = queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage)?.clientId;
   for (const item of projection.pendingQueue) {
     if (intent.queueIds.has(item.clientId)) continue;
     if (item.supersedesUserClientId) {
@@ -2822,6 +2851,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.error !== next.error ||
     prev.usageLimitRecovery !== next.usageLimitRecovery ||
     prev.errorReason !== next.errorReason ||
+    prev.actionRequired !== next.actionRequired ||
     prev.reconnectHandoff !== next.reconnectHandoff ||
     prev.toolLoop !== next.toolLoop ||
     prev.outputLimit !== next.outputLimit ||
@@ -2865,6 +2895,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.unsentInputs !== next.unsentInputs ||
     prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
     prev.steerUnsupported !== next.steerUnsupported ||
+    prev.queueHoldPerMessage !== next.queueHoldPerMessage ||
     prev.queuePaused !== next.queuePaused ||
     prev.queueEditLocks !== next.queueEditLocks ||
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
@@ -3055,7 +3086,35 @@ const _lastInboundEventAt = new Map<string, number>();
 const rendererClearBoundaryBySession = new Map<string, number>();
 const rendererClearGenerationBySession = new Map<string, number>();
 
+interface LocalHistoryClear {
+  pending: boolean;
+  boundary: number;
+  received: Set<string>;
+  owner: DataOwnerGeneration;
+}
+
+const localHistoryClears = new Map<string, LocalHistoryClear>();
+
+function currentLocalHistoryClear(sessionId: string): LocalHistoryClear | undefined {
+  const clear = localHistoryClears.get(sessionId);
+  return clear && isDataOwnerGenerationCurrent(clear.owner) && !getStickySessionDeviceId(sessionId)
+    ? clear : undefined;
+}
+
+function visibleHistoryRows(sessionId: string, rows: Message[]): Message[] {
+  const clear = currentLocalHistoryClear(sessionId);
+  if (!clear) return rows;
+  return rows.filter(row => Date.parse(row.createdAt) > clear.boundary);
+}
+
 type RemoteInputClearBoundary = number | null | undefined;
+
+function observedRemoteInputClearBoundary(sessionId: string): RemoteInputClearBoundary {
+  const entry = remoteInputClearBoundaryBySession.get(sessionId);
+  if (!entry || !isDataOwnerGenerationCurrent(entry.dataOwner) ||
+      entry.deviceId !== getStickySessionDeviceId(sessionId)) return undefined;
+  return entry.boundary;
+}
 
 function observeRemoteInputClearBoundary(
   sessionId: string,
@@ -3063,14 +3122,8 @@ function observeRemoteInputClearBoundary(
   opts: { acknowledgePendingFence?: boolean } = {},
 ): RemoteInputClearBoundary {
   const normalized = normalizeAgentInputClearBoundaryMs(rawBoundary);
-  if (normalized === undefined) {
-    return remoteInputClearBoundaryBySession.has(sessionId)
-      ? remoteInputClearBoundaryBySession.get(sessionId)
-      : undefined;
-  }
-
-  const hadPrevious = remoteInputClearBoundaryBySession.has(sessionId);
-  const previous = remoteInputClearBoundaryBySession.get(sessionId);
+  const previous = observedRemoteInputClearBoundary(sessionId);
+  if (normalized === undefined) return previous;
   const pendingFence = remoteClearFences.get(sessionId);
   const pendingFenceIsCurrent = Boolean(
     pendingFence && isRemoteClearFenceCurrent(sessionId, pendingFence),
@@ -3083,21 +3136,21 @@ function observeRemoteInputClearBoundary(
       (typeof pendingFence!.clearBoundaryBeforeRequest === 'number' &&
         normalized > pendingFence!.clearBoundaryBeforeRequest)),
   );
-  let advanced = false;
-  if (!hadPrevious) {
-    remoteInputClearBoundaryBySession.set(sessionId, normalized);
+  const advanced = previous !== undefined && typeof normalized === 'number' &&
+    (previous === null || normalized > previous);
+  if (previous === undefined || advanced) {
+    remoteInputClearBoundaryBySession.set(sessionId, {
+      deviceId: getStickySessionDeviceId(sessionId),
+      dataOwner: getDataOwnerGeneration(),
+      boundary: normalized,
+    });
+  }
+  if (previous === undefined) {
     if (typeof normalized === 'number' && !acknowledgesPendingFence && !pendingFenceIsCurrent) {
       cancelRemoteOptimisticSendsForRemoteClear(sessionId, normalized, {
         historicalHydration: true,
       });
     }
-    advanced = false;
-  } else if (
-    typeof normalized === 'number' &&
-    (previous === null || (typeof previous === 'number' && normalized > previous))
-  ) {
-    remoteInputClearBoundaryBySession.set(sessionId, normalized);
-    advanced = true;
   }
 
   if (typeof normalized === 'number') {
@@ -3117,7 +3170,7 @@ function observeRemoteInputClearBoundary(
     bumpRendererClearGeneration(sessionId);
     cancelRemoteOptimisticSendsForRemoteClear(sessionId, normalized);
   }
-  return remoteInputClearBoundaryBySession.get(sessionId);
+  return observedRemoteInputClearBoundary(sessionId);
 }
 
 function isRemoteInputProjectionProbeStateCurrent(
@@ -3140,7 +3193,7 @@ function isAcceptedRemoteProjectionBoundary(
   if (!Object.prototype.hasOwnProperty.call(projection, 'clearBoundaryMs')) return true;
   const incoming = normalizeAgentInputClearBoundaryMs(projection.clearBoundaryMs);
   if (incoming === undefined) return false;
-  const known = remoteInputClearBoundaryBySession.get(sessionId);
+  const known = observedRemoteInputClearBoundary(sessionId);
   return !(
     typeof known === 'number' &&
     (incoming === null || (typeof incoming === 'number' && incoming < known))
@@ -3206,9 +3259,8 @@ function clearRemoteInputProjectionProbeFailure(sessionId: string, deviceId?: st
 }
 
 function getKnownRemoteInputClearBoundary(sessionId: string): RemoteInputClearBoundary {
-  if (remoteInputClearBoundaryBySession.has(sessionId)) {
-    return remoteInputClearBoundaryBySession.get(sessionId);
-  }
+  const observed = observedRemoteInputClearBoundary(sessionId);
+  if (observed !== undefined) return observed;
   const deviceId = getStickySessionDeviceId(sessionId);
   if (!deviceId) return undefined;
   const session = remoteProjectsStore
@@ -3229,6 +3281,7 @@ function getRemoteInputClearBoundaryOpts(
 function observeRemoteInputClearBoundariesFromSnapshot(): void {
   for (const session of remoteProjectsStore.getMergedRemoteSessions()) {
     if (!Object.prototype.hasOwnProperty.call(session, 'clearedAt')) continue;
+    if (session.deviceLinkDeviceId !== remoteProjectsStore.getSessionDeviceId(session.id)) continue;
     observeRemoteInputClearBoundary(session.id, session.clearedAt);
   }
 }
@@ -3275,6 +3328,7 @@ function _purgeSession(
   opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
   if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
+  localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3291,7 +3345,6 @@ function _purgeSession(
     remoteSession: opts?.remoteSession,
   });
   clearWakeBridgeReconcileTimer(sessionId);
-  cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
   syncPendingIssueConfirmSession(sessionId, false);
@@ -4028,8 +4081,9 @@ function enterView(sessionId: string): () => void {
   const view = getRemoteHistoryView(sessionId);
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (deviceId) view?.setNetworkAvailable(!isRemoteDeviceMarkedDisconnected(deviceId));
-  const resumingHistory = view && !view.isActive();
-  view?.setActive(true);
+  const pausedForClear = currentLocalHistoryClear(sessionId)?.pending;
+  const resumingHistory = view && !view.isActive() && !pausedForClear;
+  if (!pausedForClear) view?.setActive(true);
   _viewedSessions.add(sessionId);
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
@@ -4409,7 +4463,6 @@ function _softEvictIdleSessions(): void {
 }
 
 function _softEvictSession(sessionId: string): void {
-  cancelIdlePlanDiscovery(sessionId);
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   setState(sessionId, (s) => ({
@@ -4469,6 +4522,9 @@ function setState(
   }
   if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
     next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
+  }
+  if (!next.error && next.errorSourceProviderId) {
+    next = { ...next, errorSourceProviderId: undefined };
   }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
@@ -4846,7 +4902,8 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
-  if (hostErrorReceiptRequired(projection.sessionId)) {
+  const tracksHostErrorReceipt = hostErrorReceiptRequired(projection.sessionId);
+  if (tracksHostErrorReceipt) {
     const current = sessions.get(projection.sessionId);
     const previous = current?.hostProjectionVersion;
     const next = projection.hostProjectionVersion;
@@ -4866,7 +4923,7 @@ function applyInputProjection(
     void requestInputProjection(projection.sessionId, undefined, undefined, snapshot.host).catch(() => undefined);
     return;
   }
-  const knownClearBoundary = remoteInputClearBoundaryBySession.get(projection.sessionId);
+  const knownClearBoundary = observedRemoteInputClearBoundary(projection.sessionId);
   if (typeof knownClearBoundary === 'number') {
     const hasBoundary = Object.prototype.hasOwnProperty.call(projection, 'clearBoundaryMs');
     const incomingBoundary = hasBoundary
@@ -4942,10 +4999,18 @@ function applyInputProjection(
     } | null;
   } = { payload: null };
   const beforeProjection = sessions.get(projection.sessionId);
+  const persistedMessageIds = new Set<string>();
   setState(projection.sessionId, (s) => {
-    const persistedMessageIds = new Set(
-      s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
-    );
+    for (const message of s.messages) {
+      if (message.isPendingPersist) continue;
+      const record = optimisticRecords?.get(message.clientId);
+      if (record?.needsDeliveryProof && !record.accepted) {
+        if (!remoteProjection || message.role !== 'user' || !message.id || message.cacheHydrated
+          || record.deviceId !== getStickySessionDeviceId(projection.sessionId)
+          || !isRemoteOptimisticSendRegistered(projection.sessionId, record)) continue;
+      }
+      persistedMessageIds.add(message.clientId);
+    }
     const authoritativeQueue = projectedQueue.filter(
       (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
@@ -5081,9 +5146,15 @@ function applyInputProjection(
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
+    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projection.errorInstanceId
+      && projection.errorInstanceId === s.errorInstanceId;
+    const sameAcpQuotaReceipt = sameErrorInstance && s.errorReason === 'acp-usage-limit';
+    const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
+      && projectionErrorReason === s.errorReason
+      && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
     const usageLimitRecovery = !projection.error
       ? null
-      : projection.error === s.error && projectionErrorReason === s.errorReason
+      : sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
@@ -5099,6 +5170,7 @@ function applyInputProjection(
       unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
       steerUnsupported: projection.steerUnsupported === true,
+      queueHoldPerMessage: projection.queueHoldPerMessage === true,
       queuePaused: projection.queuePaused,
       queueExpanded: projection.queueExpanded,
       queueInteractionLocks: projection.queueInteractionLocks,
@@ -5106,19 +5178,26 @@ function applyInputProjection(
       queueAbortPending: projection.queueAbortPending,
       error: projection.error,
       usageLimitRecovery,
-      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
+      errorSourceProviderId: sameProjectedError ? s.errorSourceProviderId : undefined,
+      errorReason: recoverableError || (sameAcpQuotaReceipt && !projectionErrorReason)
+        ? s.errorReason : projectionErrorReason,
+      actionRequired: !recoverableError && projectionErrorReason === ACP_ACTION_REQUIRED_REASON
+        ? projection.actionRequired
+          ? readAcpActionRequiredDetails(projection.actionRequired)
+          : projection.error === s.error && s.errorReason === ACP_ACTION_REQUIRED_REASON ? s.actionRequired : undefined
+        : undefined,
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? {
+      ...(tracksHostErrorReceipt ? {
         errorInstanceId: projection.errorInstanceId,
         hostProjectionVersion: projection.hostProjectionVersion,
         hostErrorTailRecoveryId: projection.tailRecovery?.id,
       } : {}),
-      errorPersistId: hostErrorReceiptRequired(projection.sessionId)
+      errorPersistId: tracksHostErrorReceipt
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
         : !projection.error
@@ -5176,7 +5255,8 @@ function applyInputProjection(
       record.currentlyQueued = current.pendingQueue.some(
         (item) => item.clientId === clientId && item.isPendingEnqueue !== true,
       );
-      if (!record.accepted || record.currentlyQueued) continue;
+      const confirmed = record.needsDeliveryProof && persistedMessageIds.has(clientId);
+      if (record.currentlyQueued || (!record.accepted && !confirmed)) continue;
       const hasPendingMessage = current.messages.some(
         (message) => message.clientId === clientId && message.isPendingPersist,
       );
@@ -5445,7 +5525,7 @@ function hydratePersistedMessage(
   };
   for (const field of [
     'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
-    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
+    'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId', 'sharedAuthorAccountId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
   }
@@ -5884,6 +5964,16 @@ export function isOmittedThinkingPlaceholder(text: string, durationMs: number): 
 
 function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean {
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
+}
+
+function omittedImageNotice(message: string, messages: readonly ChatMessage[]): string | null {
+  const name = omittedImageName(message);
+  if (name === null) return null;
+  const images = messages.findLast(item => item.role === 'user')?.images;
+  const matches = images?.filter(image => 'url' in image &&
+    image.url.split('/').pop() === name);
+  const original = matches?.length === 1 && matches[0].originalName;
+  return original ? message.replace(/^Image "(?:[^"\\]|\\.)*"/, () => `Image ${JSON.stringify(original)}`) : message;
 }
 
 function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {
@@ -6548,6 +6638,7 @@ export function handleStreamEvent(
         reconnectHandoff,
         toolLoop: toolLoopRaw,
         outputLimit: outputLimitRaw,
+        actionRequired,
       } = event.data as {
         message: string;
         reason?: string;
@@ -6555,6 +6646,7 @@ export function handleStreamEvent(
         reconnectHandoff?: unknown;
         toolLoop?: unknown;
         outputLimit?: unknown;
+        actionRequired?: unknown;
       };
       const toolLoop = parseToolLoopErrorDetails(toolLoopRaw);
       const outputLimit = parseOutputLimitDetails(outputLimitRaw);
@@ -6594,17 +6686,19 @@ export function handleStreamEvent(
             },
           };
         }
+        const omission = event.source === 'claude-code' && errorData?.isTerminal === false
+          ? omittedImageNotice(errMsg, state.messages) : null;
         const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
           usageLimitRecovery: null,
-          errorReason: reason ?? null,
+          errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
+          recoverableError: omission ?? (marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg),
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -6644,6 +6738,11 @@ export function handleStreamEvent(
             : extractUsageLimitRecoveryHint(event.data),
         errorReason:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (reason ?? null),
+        errorSourceProviderId:
+          !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError
+            ? readAcpUsageLimitAttribution(errorData).providerId : undefined,
+        actionRequired: !isPlannedUpgradeClose && !suppressAutoResumeBroadcastError && reason === ACP_ACTION_REQUIRED_REASON
+          ? readAcpActionRequiredDetails(actionRequired) : undefined,
         reconnectHandoff: suppressAutoResumeBroadcastError ? undefined : parseReconnectHandoff(reason, reconnectHandoff),
         toolLoop:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (toolLoop ?? null),
@@ -7410,6 +7509,7 @@ function handleStatusUpdate(
     error: isTurnStart ? null : state.error,
     usageLimitRecovery: isTurnStart ? null : state.usageLimitRecovery,
     errorReason: isTurnStart ? null : state.errorReason,
+    actionRequired: isTurnStart ? undefined : state.actionRequired,
     reconnectHandoff: isTurnStart ? undefined : state.reconnectHandoff,
     toolLoop: isTurnStart ? null : state.toolLoop,
     outputLimit: isTurnStart ? null : state.outputLimit,
@@ -7433,6 +7533,7 @@ const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
 type MakerEventPayload = {
   sessionId?: string;
+  sdkSessionIdPersisted?: boolean;
   event?: {
     type: string;
     data: unknown;
@@ -7752,7 +7853,8 @@ function logErrorBannerOutcome(
   before: SessionChatState | undefined,
   after: SessionChatState | undefined,
 ): void {
-  const errData = (data as { message?: string; sdkError?: string } | null) ?? {};
+  const errData = (data as { message?: string; sdkError?: string; reason?: string } | null) ?? {};
+  if (errData.reason === ACP_ACTION_REQUIRED_REASON) return;
   const message = redactSensitiveText(errData.message ?? '');
   const sdkError = errData.sdkError ?? null;
   const suppression = errorBannerSuppression(data, before, after);
@@ -8258,12 +8360,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     if (event.type === 'session_id') {
+      const persisted = payload.sdkSessionIdPersisted === true;
+      const remote = Boolean(ingress.remoteDeviceId) || isRemoteSessionSticky(sessionId);
+      if (persisted && remote) return;
       const sdkSessionId = typeof event.data === 'string' ? event.data : undefined;
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
       const current = getOrCreateState(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
-      if (isSidebarWindow()) return;
+      if (persisted || remote || isSidebarWindow()) return;
       if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
       sessionService
         .update(sessionId, { sdkSessionId })
@@ -9023,6 +9128,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const { sessionId, message } = payload;
     getRemoteHistoryView(sessionId)?.invalidate();
     if (isBeforeOrAtRendererClearBoundary(sessionId, message.createdAt)) return;
+    const clear = currentLocalHistoryClear(sessionId);
+    if (clear?.pending && Date.parse(message.createdAt) > clear.boundary) clear.received.add(message.clientId);
     const [mapped] = mapServerMessages([message]);
     if (!mapped) return;
     if (mapped.role === 'tool_use' || mapped.role === 'tool_result') durableToolRows.add(mapped);
@@ -9485,9 +9592,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             const ownsSession = getStickySessionDeviceId(p.sessionId) === push.deviceId;
-            if (Object.prototype.hasOwnProperty.call(p.patch, 'clearedAt')) {
+            if (ownsSession && Object.prototype.hasOwnProperty.call(p.patch, 'clearedAt')) {
               observeRemoteInputClearBoundary(p.sessionId, p.patch.clearedAt);
-              if (!terminal && ownsSession && typeof p.patch.clearedAt === 'string' && getRemoteHistoryView(p.sessionId)) {
+              if (!terminal && typeof p.patch.clearedAt === 'string' && getRemoteHistoryView(p.sessionId)) {
                 reloadMessages(p.sessionId);
               }
             }
@@ -9592,13 +9699,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
-        for (const records of remoteOptimisticSends.values()) {
-          for (const record of records.values()) {
-            if (!change?.dataPathChangedDeviceId || record.deviceId === change.dataPathChangedDeviceId) {
-              record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
-            }
-          }
-        }
+        invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
       if (change?.status !== 'online') return;
       const remoteOutboxSessionIds = new Set([
@@ -9630,11 +9731,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const wasOnline = remotePresenceOnlineByDevice.get(presence.deviceId);
       remotePresenceOnlineByDevice.set(presence.deviceId, presence.online === true);
       if (wasOnline !== presence.online) {
-        for (const records of remoteOptimisticSends.values()) {
-          for (const record of records.values()) {
-            if (record.deviceId === presence.deviceId) record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
-          }
-        }
+        invalidateRemoteQueueConfirmations(presence.deviceId);
       }
       if (presence.online !== true) return;
       if (wasOnline !== true) resetRemoteDataOwnerPushFence(presence.deviceId);
@@ -9931,6 +10028,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 }
 
 function __teardownGlobalListeners(): void {
+  resetIdlePlanDiscovery();
   for (const unsub of ipcUnsubscribers) unsub();
   ipcUnsubscribers.length = 0;
   globalListenersInitialized = false;
@@ -9973,6 +10071,7 @@ function __teardownGlobalListeners(): void {
   remoteInputProjectionProbeStateBySession.clear();
   remoteInputClearBoundaryBySession.clear();
   rendererClearBoundaryBySession.clear();
+  localHistoryClears.clear();
   rendererClearGenerationBySession.clear();
 }
 
@@ -10114,14 +10213,17 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 }
 
 function selectLightState(state: SessionChatState): SessionChatLightState {
-  const queueHead = state.pendingQueue[0];
+  const queueHead = state.inputRecovery?.kind === 'queue-head'
+    ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return {
     agentSwitchIntent: state.agentSwitchIntent,
     agentStatus: state.agentStatus,
     isStreaming: state.isStreaming,
     error: state.error,
     usageLimitRecovery: state.usageLimitRecovery,
+    errorSourceProviderId: state.errorSourceProviderId,
     errorReason: state.errorReason,
+    actionRequired: state.actionRequired,
     reconnectHandoff: state.reconnectHandoff,
     toolLoop: state.toolLoop,
     outputLimit: state.outputLimit,
@@ -10171,6 +10273,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
+    queueHoldPerMessage: state.queueHoldPerMessage,
     queuePaused: state.queuePaused,
     queueEditLocks: state.queueEditLocks,
     queueInteractionLocks: state.queueInteractionLocks,
@@ -10193,7 +10296,9 @@ function lightStateEqualsExceptAgentStatus(
     a.isStreaming === b.isStreaming &&
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
+    a.errorSourceProviderId === b.errorSourceProviderId &&
     a.errorReason === b.errorReason &&
+    a.actionRequired === b.actionRequired &&
     a.reconnectHandoff === b.reconnectHandoff &&
     a.toolLoop === b.toolLoop &&
     a.outputLimit === b.outputLimit &&
@@ -10238,6 +10343,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingQueue === b.pendingQueue &&
     a.steeringQueueClientIds === b.steeringQueueClientIds &&
     a.steerUnsupported === b.steerUnsupported &&
+    a.queueHoldPerMessage === b.queueHoldPerMessage &&
     a.queuePaused === b.queuePaused &&
     a.queueEditLocks === b.queueEditLocks &&
     a.queueInteractionLocks === b.queueInteractionLocks &&
@@ -11418,7 +11524,7 @@ async function prepareRemoteOptimisticSend(
               error: new Error('Remote input projection carried an invalid clear boundary'),
             };
           }
-          const currentBoundary = remoteInputClearBoundaryBySession.get(sessionId);
+          const currentBoundary = observedRemoteInputClearBoundary(sessionId);
           record.expectedClearBoundaryMs =
             typeof currentBoundary === 'number' &&
             (observedBoundary === null || observedBoundary < currentBoundary)
@@ -11535,6 +11641,18 @@ function showRemoteQueueDelivery(
   });
 }
 
+function invalidateRemoteQueueConfirmations(deviceId?: string): void {
+  for (const [sessionId, records] of remoteOptimisticSends) {
+    for (const record of records.values()) {
+      if (deviceId && record.deviceId !== deviceId) continue;
+      record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
+      if (record.localDelivery?.checking && !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)) {
+        showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+      }
+    }
+  }
+}
+
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
@@ -11621,10 +11739,11 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string): P
     return;
   }
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
-  showRemoteQueueDelivery(sessionId, record, { ...delivery, checking: true });
+  const checking = { ...delivery, checking: true };
+  showRemoteQueueDelivery(sessionId, record, checking);
   const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation, record.retrySafe)
     .catch(() => 'unknown' as const);
-  if (!isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
+  if (record.localDelivery !== checking || !isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
   if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
     showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
     return;
@@ -11683,6 +11802,17 @@ async function dispatchRemoteOptimisticSend(
       markRemoteOptimisticSendAccepted(sessionId, record.queued.clientId);
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
+    }
+    const persisted = await persistRemoteDispatchState(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'confirming',
+    );
+    if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+    if (record.accepted) return { kind: 'accepted' };
+    if (!persisted || !isRemoteOptimisticSendScopeActive(sessionId, record)
+      || hasPendingRemoteClearFence(sessionId)) {
+      showRemoteQueueDelivery(sessionId, record, { state: record.needsDeliveryProof ? 'unconfirmed' : 'failed' });
+      if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+      return { kind: 'deferred' };
     }
     const retryProof = record.retryProofCurrent;
     record.retryProofCurrent = undefined;
@@ -11743,6 +11873,16 @@ async function dispatchRemoteOptimisticSend(
         return { kind: 'deferred' };
       }
       if (isDefinitelyUndeliveredRemoteMutationError(error)) {
+        if (record.needsDeliveryProof) {
+          showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+          if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+          return { kind: 'deferred' };
+        }
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
         return { kind: 'deferred' };
       }
@@ -11870,7 +12010,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 }
 
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
-  if (hasPendingRemoteCreation(sessionId)) return;
+  if (isRemoteCreationBlockingSend(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
   const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
@@ -11879,7 +12019,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   // eslint-disable-next-line prefer-const
   run = (async () => {
     while (true) {
-      if (hasPendingRemoteCreation(sessionId)) return;
+      if (isRemoteCreationBlockingSend(sessionId)) return;
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery) return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
@@ -12021,6 +12161,21 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.content,
     files,
   );
+  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  const knownBoundary = observedRemoteInputClearBoundary(sessionId);
+  if (
+    awaitingProof &&
+    record.deviceId === getStickySessionDeviceId(sessionId) &&
+    isDataOwnerGenerationCurrent(dataOwner) &&
+    !hasPendingRemoteClearFence(sessionId) &&
+    typeof knownBoundary === 'number' &&
+    (record.expectedClearBoundaryMs === null ||
+      (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
+  ) {
+    onRecoveredFailure(record.clientId);
+    removeRemoteOutboxMessage(sessionId, record.clientId);
+    return;
+  }
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
     sessionId,
@@ -12036,10 +12191,14 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     true,
   );
   remoteRecord.composerResolvedOptimistically = true;
+  if (awaitingProof) {
+    remoteRecord.needsDeliveryProof = true;
+    remoteRecord.localDelivery = { state: 'unconfirmed' };
+  }
   const current = getOrCreateState(sessionId);
   const waitingForPrevious =
     firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+  if (record.deliveryMode === 'queue' && (remoteRecord.localDelivery || isSendBusyForQueue(current) || waitingForPrevious)) {
     const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
@@ -12118,6 +12277,8 @@ function bumpMessagesEpoch(sessionId: string): void {
 }
 
 function invalidateMessageHistoryWindow(sessionId: string): void {
+  cancelIdlePlanDiscovery(sessionId);
+  _completedIdlePlanLookups.delete(sessionId);
   getRemoteHistoryView(sessionId)?.reset();
   bumpMessagesEpoch(sessionId);
   resetSessionAutomaticHistoryLoadCompletion(sessionId);
@@ -12329,7 +12490,7 @@ function createRemoteHistoryView(sessionId: string) {
     if (!isCurrent()) throw new Error('History source changed');
     return value as T;
   };
-  const view = new HistoryViewController<HistoryChatMessage>({
+  const view: HistoryViewController<HistoryChatMessage> = new HistoryViewController({
     diagnostic: (event) => log.debug('history view changed', {
       hostRef: deviceId?.slice(0, 8) ?? 'local', sessionRef: sessionId.slice(0, 8), ...event,
     }),
@@ -12346,13 +12507,17 @@ function createRemoteHistoryView(sessionId: string) {
         latestReadRows = readRows;
         latestReadEndMs = historyViewEndMs(page);
       }
-      return { ...page, items: mapHistoryViewMessages(page.items, mapRows) };
+      const items = mapHistoryViewMessages(page.items, mapRows);
+      const clear = currentLocalHistoryClear(sessionId);
+      if (!clear) return { ...page, items };
+      const filtered = historyAfter({ ...view.getSnapshot(), ...page, items, details: new Map() }, clear.boundary + 1)!;
+      return { version: page.version, items: [...filtered.items], hasMore: filtered.hasMore, nextCursor: filtered.nextCursor };
     },
     details: async (ref, after) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;
       const page = await call<HistoryDetailPage<Message>>('local-db:messages:work-details', [sessionId, ref, { after }]);
       writeCache = writer;
-      const messages = mapRows(page.messages);
+      const messages = mapRows(visibleHistoryRows(sessionId, page.messages));
       for (const row of messages) borrowedDetailRows.add(row);
       return { ...page, messages };
     },
@@ -12538,6 +12703,7 @@ async function prefetchRemoteHistories(deviceId: string, sessionIds?: ReadonlySe
 }
 
 function ensureInitialMessages(sessionId: string): void {
+  if (currentLocalHistoryClear(sessionId)?.pending) return;
   const state = getOrCreateState(sessionId);
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) {
@@ -12561,6 +12727,7 @@ function ensureInitialMessages(sessionId: string): void {
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
+  const sdkSessionIdAtFetchStart = state.sdkSessionId;
   const planModeRevAtFetchStart = state.planModeRev;
   const contextReadingAtFetchStart = state.contextReadingRevision;
 
@@ -12596,7 +12763,7 @@ function ensureInitialMessages(sessionId: string): void {
         if (s.sessionProviderId !== nextSessionProviderId) {
           updates.sessionProviderId = nextSessionProviderId;
         }
-        if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
+        if (session.sdkSessionId && s.sdkSessionId === sdkSessionIdAtFetchStart && s.sdkSessionId !== session.sdkSessionId) {
           updates.sdkSessionId = session.sdkSessionId;
         }
         if (session.fastMode !== undefined && s.fastMode !== session.fastMode) {
@@ -12667,7 +12834,7 @@ function ensureInitialMessages(sessionId: string): void {
       if (!isHistoryViewUnavailable(snapshot.error)) throw snapshot.error;
       releaseRemoteHistoryView(sessionId, view);
     }
-    return listMessagesFor(sessionId);
+    return visibleHistoryRows(sessionId, await listMessagesFor(sessionId));
   })()
     .then(async (existing) => {
       if (existing === null) return;
@@ -12811,10 +12978,10 @@ function ensureInitialMessages(sessionId: string): void {
         pagesFetched += 1;
         if (needsPlanResolution) planResolutionPagesFetched += 1;
         try {
-          const older = await listMessagesFor(sessionId, {
+          const older = visibleHistoryRows(sessionId, await listMessagesFor(sessionId, {
             limit: 50,
             before: oldestRow.id,
-          });
+          }));
           if (
             !isCurrentHistoryFetch(
               sessionId,
@@ -12941,6 +13108,17 @@ function ensureInitialMessages(sessionId: string): void {
 
 const IDLE_PLAN_DISCOVERY_DELAY_MS = 200;
 const _idlePlanDiscoveryHandles = new Map<string, ReturnType<typeof setTimeout>>();
+const _completedIdlePlanLookups = new Map<string, {
+  owner: DataOwnerGeneration;
+  deviceId: string | undefined;
+  latestId: string | undefined;
+}>();
+
+function resetIdlePlanDiscovery(): void {
+  for (const handle of _idlePlanDiscoveryHandles.values()) clearTimeout(handle);
+  _idlePlanDiscoveryHandles.clear();
+  _completedIdlePlanLookups.clear();
+}
 
 function cancelIdlePlanDiscovery(sessionId: string): void {
   const handle = _idlePlanDiscoveryHandles.get(sessionId);
@@ -12949,15 +13127,28 @@ function cancelIdlePlanDiscovery(sessionId: string): void {
   clearTimeout(handle);
 }
 
-function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
+function pendingIdlePlanLookup(sessionId: string) {
   if (!_activeViewSessions.has(sessionId)) return;
   const state = sessions.get(sessionId);
   if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) return;
   const planState = getLatestMessageTodoState(state.messages, {
     taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
   });
-  if (planState.hasPlanEvent && planState.isResolved) return;
+  if (planState.hasPlanEvent) return planState.isResolved ? undefined : 'resolve';
+  const lastItem = getRemoteHistoryView(sessionId)?.getSnapshot().items.at(-1);
+  const latestId = lastItem?.type === 'work'
+    ? lastItem.summary.lastMessageId
+    : lastItem?.messages.at(-1)?.id ?? state.messages.at(-1)?.clientId;
+  const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const previous = _completedIdlePlanLookups.get(sessionId);
+  if (previous && isDataOwnerGenerationCurrent(previous.owner)
+    && previous.deviceId === deviceId && previous.latestId === latestId) return;
+  return { owner: getDataOwnerGeneration(), deviceId, latestId };
+}
+
+function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   if (_idlePlanDiscoveryHandles.has(sessionId)) return;
+  if (!pendingIdlePlanLookup(sessionId)) return;
 
   const run = () => {
     _idlePlanDiscoveryHandles.delete(sessionId);
@@ -12967,24 +13158,16 @@ function scheduleIdlePlanDiscoveryIfNeeded(sessionId: string): void {
   _idlePlanDiscoveryHandles.set(sessionId, setTimeout(run, IDLE_PLAN_DISCOVERY_DELAY_MS));
 }
 
-function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<boolean> {
-  if (!_activeViewSessions.has(sessionId)) return Promise.resolve(false);
-  const state = sessions.get(sessionId);
-  if (!state?.historyLoaded || state.isLoadingMore || !state.hasMoreMessages) {
-    return Promise.resolve(false);
+async function loadOneOlderPageForPlanDiscovery(sessionId: string): Promise<void> {
+  const lookup = pendingIdlePlanLookup(sessionId);
+  if (!lookup) return;
+  if (lookup !== 'resolve') {
+    const epoch = _messagesEpoch.get(sessionId);
+    if (!await loadOlderMessages(sessionId, false, 1)) return;
+    if (_messagesEpoch.get(sessionId) !== epoch || !isDataOwnerGenerationCurrent(lookup.owner)) return;
+    _completedIdlePlanLookups.set(sessionId, lookup);
   }
-  const planState = getLatestMessageTodoState(state.messages, {
-    taskHistoryMayBeIncomplete: state.hasMoreMessages || state.historyWindowIslands.length > 0,
-  });
-  if (planState.hasPlanEvent && planState.isResolved) return Promise.resolve(false);
-  if (planState.hasPlanEvent && !planState.isResolved) {
-    return continuePlanResolutionAfterIdleDiscovery(sessionId).then(() => true);
-  }
-  return loadOlderMessages(sessionId, false, 1).then(async (advanced) => {
-    if (!advanced) return false;
-    await continuePlanResolutionAfterIdleDiscovery(sessionId);
-    return advanced;
-  });
+  await continuePlanResolutionAfterIdleDiscovery(sessionId);
 }
 
 const MAX_IDLE_PLAN_RESOLUTION_PAGES = 10;
@@ -13612,6 +13795,7 @@ function loadOlderMessages(
 ): Promise<boolean> {
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return Promise.resolve(false);
+  if (currentLocalHistoryClear(sessionId)?.pending) return Promise.resolve(false);
   const view = getRemoteHistoryView(sessionId);
   if (view?.getSnapshot().ready) {
     const before = view.getSnapshot().nextCursor;
@@ -13662,7 +13846,7 @@ function loadOlderMessages(
       let oldestId: string | null = state.oldestMessageId;
       try {
         for (let page = 0; page < maxPages; page++) {
-          const rows = await listMessagesFor(sessionId, pageOpts);
+          const rows = visibleHistoryRows(sessionId, await listMessagesFor(sessionId, pageOpts));
           if (rows.length === 0) {
             hasMore = false;
             break;
@@ -13815,7 +13999,7 @@ async function backfillHistoryUntil(
       const opts: { limit: number; before?: string } = { limit: pageLimit };
       if (cursorId) opts.before = cursorId;
 
-      const rows = await listMessagesFor(sessionId, opts);
+      const rows = visibleHistoryRows(sessionId, await listMessagesFor(sessionId, opts));
       if (!isCurrent() || epochChanged()) return { outcome: 'cancelled', ownsPagingLock: true };
       if (rows.length === 0) {
         hasMoreAtEnd = false;
@@ -13939,9 +14123,11 @@ async function loadAroundMessage(
   messageId: string,
   opts?: { radius?: number },
 ): Promise<ChatMessage | null> {
+  if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const view = getRemoteHistoryView(sessionId);
-  const rows = await aroundMessagesFor(sessionId, messageId, view?.getSnapshot().ready ? { radius: 0 } : opts);
+  const rows = visibleHistoryRows(sessionId,
+    await aroundMessagesFor(sessionId, messageId, view?.getSnapshot().ready ? { radius: 0 } : opts));
   if (view?.getSnapshot().ready) {
     const target = rows.find((row) => row.id === messageId);
     try {
@@ -13992,12 +14178,15 @@ async function loadAroundMessage(
 async function loadAroundMessageClientId(
   sessionId: string,
   clientId: string,
-  opts?: { radius?: number },
+  opts?: { radius?: number; skipBackfill?: boolean },
   isCurrent?: () => boolean,
 ): Promise<ChatMessage | null> {
+  if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const view = getRemoteHistoryView(sessionId);
-  const rows = await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : opts);
+  const aroundOpts = opts?.radius !== undefined ? { radius: opts.radius } : undefined;
+  const rows = visibleHistoryRows(sessionId,
+    await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : aroundOpts));
   if (isCurrent && !isCurrent()) return null;
   if (view?.getSnapshot().ready) {
     const target = rows.find((row) => row.clientId === clientId);
@@ -14018,7 +14207,12 @@ async function loadAroundMessageClientId(
     (message) => message.clientId === clientId,
   );
 
-  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
+  const { outcome, ownsPagingLock } = opts?.skipBackfill
+    ? {
+        outcome: (targetRowBeforeBackfill ? 'covered' : 'unavailable') as JumpBackfillOutcome,
+        ownsPagingLock: false,
+      }
+    : await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
 
   if (isCurrent && !isCurrent()) {
     if (ownsPagingLock && (_messagesEpoch.get(sessionId) ?? 0) === epochAtStart) {
@@ -14330,7 +14524,7 @@ function resumeQueue(sessionId: string): void {
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
     preResumeState && isQueueEffectivelyPaused(preResumeState)
-      ? (preResumeState.pendingQueue[0]?.clientId ?? null)
+      ? (queueDispatchRow(preResumeState.pendingQueue, preResumeState.queueHoldPerMessage)?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
     markLocalSentUserMessage(sessionId, preResumeHeadClientId);
@@ -14393,12 +14587,13 @@ function mergeQueueItems(sessionId: string, clientIds: string[]): Promise<void> 
   });
 }
 
-function setQueueHold(sessionId: string, clientId: string | null): void {
+function setQueueHold(sessionId: string, clientId: string | null, releaseClientId?: string): void {
   if (!sessionId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const opts = clientId === null && releaseClientId ? { ...boundaryOpts, releaseClientId } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
-      ? input.setHold(sessionId, clientId, boundaryOpts)
+    opts
+      ? input.setHold(sessionId, clientId, opts)
       : input.setHold(sessionId, clientId),
   ).catch((err) => log.warn('setQueueHold failed:', err));
 }
@@ -16236,7 +16431,7 @@ function retryLastError(
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
       if (retryTookEffect) {
-        if (clickedErrorRow && matchesRetriedInput(projection.pendingQueue[0], preRetryRecovery, preRetryQueueIds)) {
+        if (clickedErrorRow && matchesRetriedInput(queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage), preRetryRecovery, preRetryQueueIds)) {
           void Promise.resolve(clickedErrorRow).then((id) => {
             if (id && sessionIncarnations.get(sessionId) === incarnation &&
                 (!hostReceipt || isDataOwnerGenerationCurrent(dataOwner))) {
@@ -16251,7 +16446,7 @@ function retryLastError(
           } else if (
             item.originalSyntheticTrigger === 'continue' &&
             item.autoResume !== true &&
-            projection.pendingQueue[0]?.clientId === item.clientId
+            queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage)?.clientId === item.clientId
           ) {
             markLocalSentUserMessage(sessionId, item.clientId);
           }
@@ -16321,6 +16516,33 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
+async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
+  const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
+  const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
+  const result = await awaitClearOperation(write);
+  if (currentLocalHistoryClear(sessionId) !== clear) return;
+  clear.pending = false;
+  clear.received.clear();
+  if (result.kind === 'value') {
+    localHistoryClears.delete(sessionId);
+    notify();
+  } else if (result.kind === 'error') {
+    if (onConflict(result.error)) return;
+    log.error('clearSession failed:', result.error);
+  } else {
+    log.warn('local history clear write timed out');
+    void write.then(() => {
+      if (currentLocalHistoryClear(sessionId) === clear) notify();
+    }, err => {
+      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      log.error('clearSession failed:', err);
+    });
+  }
+  if (!sessions.has(sessionId) || remoteHistoryViews.get(sessionId)?.mirrorPaused) return;
+  getRemoteHistoryView(sessionId)?.setActive(true);
+  if (!sessions.get(sessionId)?.historyLoaded) ensureInitialMessages(sessionId);
+}
+
 function clearSession(sessionId: string): Promise<void> {
   if (!sessionId) return Promise.resolve();
   const clearedAt = new Date().toISOString();
@@ -16329,7 +16551,7 @@ function clearSession(sessionId: string): Promise<void> {
 }
 
 async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Promise<void> {
-  if (remoteClearInFlight.has(sessionId)) return;
+  if (remoteClearInFlight.has(sessionId) || currentLocalHistoryClear(sessionId)?.pending) return;
   remoteClearInFlight.add(sessionId);
   try {
     await clearSessionAfterGuardImpl(sessionId, clearedAt);
@@ -16340,14 +16562,39 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  const previousBoundary = rendererClearBoundaryBySession.get(sessionId);
   windowSystemCards.delete(sessionId);
   noteRendererClearBoundary(sessionId, clearedAt);
+  const localClear = remoteDeviceId ? undefined : {
+    pending: true, boundary: Date.parse(clearedAt), owner: getDataOwnerGeneration(), received: new Set<string>(),
+  };
+  if (localClear) {
+    localHistoryClears.set(sessionId, localClear);
+    getRemoteHistoryView(sessionId)?.setActive(false);
+  }
   invalidateMessageHistoryWindow(sessionId);
   bumpInteractionReconcileEpoch(sessionId);
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   if (remoteDeviceId) {
     armRemoteClearFence(sessionId, remoteDeviceId, clearedAt);
   }
+  const onHomeConflict = (error: unknown) => {
+    if (!formatRemoteError(error).includes('COMPANION_HOME_CHANGING')) return false;
+    if (localClear && currentLocalHistoryClear(sessionId) !== localClear) return true;
+    if (remoteDeviceId && remoteClearFences.get(sessionId)?.clearedAt !== clearedAt) return true;
+    if (rendererClearBoundaryBySession.get(sessionId) === Date.parse(clearedAt)) {
+      if (previousBoundary === undefined) rendererClearBoundaryBySession.delete(sessionId);
+      else rendererClearBoundaryBySession.set(sessionId, previousBoundary);
+    }
+    if (localClear) localHistoryClears.delete(sessionId);
+    if (remoteDeviceId) clearRemoteClearFence(sessionId);
+    if (sessions.has(sessionId) && !remoteHistoryViews.get(sessionId)?.mirrorPaused) {
+      getRemoteHistoryView(sessionId)?.setActive(true);
+      ensureInitialMessages(sessionId);
+    }
+    toast.warning(i18n.t('ipcError.INTERNAL'));
+    return true;
+  };
   clearRemoteOptimisticMaterializationRecoveriesForSession(sessionId, {
     preserveComposerTransitions: true,
     markComposerTransitionsPurged: true,
@@ -16380,6 +16627,10 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
   } finally {
     if (guardTimeoutId) clearTimeout(guardTimeoutId);
   }
+  if (localClear && currentLocalHistoryClear(sessionId) !== localClear) {
+    if (localHistoryClears.get(sessionId) === localClear) localHistoryClears.delete(sessionId);
+    return;
+  }
   if (guardResult.kind === 'projection') {
     let remoteClearResolved = true;
     if (remoteDeviceId) {
@@ -16398,6 +16649,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     }
   } else if (guardResult.kind === 'error') {
     const err = guardResult.err;
+    if (onHomeConflict(err)) return;
     log.warn('maker.input.clearSession failed:', err);
     if (remoteDeviceId) {
       noteRemoteClearDispatchError(sessionId, remoteDeviceId, clearedAt, err);
@@ -16429,7 +16681,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     return {
       ...s,
       messages: s.messages.filter(
-        (message) => cardsAddedAfterClear?.has(message.clientId)
+        (message) => cardsAddedAfterClear?.has(message.clientId) || localClear?.received.has(message.clientId)
           || (message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId)),
       ),
       taskUpdates: new Map(),
@@ -16498,16 +16750,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (remoteDeviceId) {
-    await closePromise;
-    return;
-  }
-  sessionService
-    .update(sessionId, { sdkSessionId: null, clearedAt })
-    .then(() => {
-      emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
-    })
-    .catch((err) => log.error('clearSession failed:', err));
+  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
   await closePromise;
 }
 
@@ -19220,8 +19463,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
       const outputLimit = parseOutputLimitDetails(c.outputLimit);
-      const errorProviderId =
-        typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
+      const acpQuota = readAcpUsageLimitAttribution(c);
+      const errorProviderId = reason === 'acp-usage-limit' ? acpQuota.providerId
+        : typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
       return {
         clientId: m.clientId,
         role: m.role,
@@ -19233,6 +19477,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(acpQuota.usageResetAt !== undefined ? { errorUsageResetAt: acpQuota.usageResetAt } : {}),
+        ...(reason === ACP_ACTION_REQUIRED_REASON ? { actionRequired: readAcpActionRequiredDetails(c.actionRequired) } : {}),
         ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };
@@ -19436,6 +19682,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
         ...(dispatchRoute ? { dispatchRoute } : {}),
         sharedAuthorMemberId: sharedTaskAuthorMemberId(m.agentMeta),
+        sharedAuthorAccountId: sharedTaskAuthorAccountId(m.agentMeta),
         clientId: m.clientId,
         role: m.role,
         content: parsed.text,

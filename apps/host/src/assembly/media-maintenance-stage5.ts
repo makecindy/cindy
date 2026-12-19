@@ -7,6 +7,7 @@ import { createWallpaperAssets, type WallpaperAssetPorts } from '../../../deskto
 import { createCompanionWallpaperCommands, withProfileWallpaperLock } from '../../../desktop/src/main/companionWallpaperCommandsCore.js';
 import { createChatAttachmentStageHandler, type ChatAttachmentStageDeps } from '../../../desktop/src/main/chatAttachmentStage.js';
 import { cleanupStagedAttachments, stagePinnedAttachment } from '../../../desktop/src/main/cindy-media/stagedAttachmentCore.js';
+import { clearPinnedOwnerChatAttachments } from '../../../desktop/src/main/cindy-media/fixedDirectoryClearCore.js';
 import { createDraftProtection, createStorageMaintenance, removeMediaCandidates, scanCache, scanZeroRef } from '../../../desktop/src/main/cindy-media/storageMaintenanceCore.js';
 import { chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.js';
 import { createChatAttachments } from '../../../desktop/src/main/cindy-media/chatAttachmentsCore.js';
@@ -96,6 +97,10 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
   })(raw as Parameters<ReturnType<typeof createChatAttachmentStageHandler>>[0]));
   bind('chat-attachment:cleanup', (s, [paths], check) => Array.isArray(paths) && cleanupStagedAttachments(s.profile,
     chatAttachmentOwnerCacheRoot(s.profile, s.owner), paths, file => { check(); return s.canDiscard(file); }));
+  bind('cindy-media:chat-attachments-clear', async (s, _args, check) => {
+    await clearPinnedOwnerChatAttachments(s.profile, s.owner, check);
+    return { cleared: true };
+  });
   for (const kind of ['from-path', 'from-buffer'] as const) {
     bind('image-cache:' + kind, async (s, [raw], check) => {
       const image = createChatAttachments({ blobStore: createBlobStore({ pinnedMaintenance: true, getUserDataDir: () => s.profile }) });

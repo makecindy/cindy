@@ -23,6 +23,7 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
@@ -42,6 +43,7 @@ export interface WorkerInfo {
   idleSince: string | null;
   agentDeviceId?: string;
   executionDevice?: WorkerExecutionDevice;
+  executionDeviceUnresolved?: true;
 }
 
 export interface WorkerExecutionDevice {
@@ -227,6 +229,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
@@ -252,7 +255,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
       ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(executionDevice ? { executionDevice } : {}),
+    ...(executionDevice ? { executionDevice } : raw.executionDevice ? { executionDeviceUnresolved: true as const } : {}),
   };
 }
 
@@ -304,6 +307,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.focused === b.focused &&
     a.idleSince === b.idleSince &&
     a.agentDeviceId === b.agentDeviceId &&
+    a.executionDeviceUnresolved === b.executionDeviceUnresolved &&
     sameExecutionDevice(a.executionDevice, b.executionDevice)
   );
 }

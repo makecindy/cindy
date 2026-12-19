@@ -2,6 +2,7 @@ import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import type Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { localDbHostUi } from './hostUi.js';
+import { betaRestoreSuffix } from '../../shared/betaRecovery.js';
 import { userDataPath } from '../userDataPath.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
@@ -235,11 +236,28 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
     }),
   );
 
+  let checkingRecovery = false;
   try {
     bindProfile();
+    checkingRecovery = true;
+    const record = filePath + betaRestoreSuffix;
+    if (fs.lstatSync(record, { bigint: true, throwIfNoEntry: false })) {
+      const prepareRecovery = localDbHostUi().prepareBetaRecovery;
+      if (!prepareRecovery || startupLease.kind !== 'writer') throw new Error('BETA_RECOVERY_BLOCKED');
+      await prepareRecovery(filePath, true);
+      bindProfile();
+      assertRuntimeDbAvailable(filePath);
+      if (fs.lstatSync(record, { bigint: true, throwIfNoEntry: false })) throw new Error('BETA_RECOVERY_BLOCKED');
+    }
+    checkingRecovery = false;
     await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
+    if (checkingRecovery) {
+      const message = localDbText('localDbFatal.initFailed.description') + ' (BETA_RECOVERY_BLOCKED)';
+      showFatalDialog(localDbText('localDbFatal.initFailed.title'), message, 'DB_INIT_FAILED');
+      return { ready: false, error: { code: 'DB_INIT_FAILED', message } };
+    }
     const reason = error instanceof Error ? error.message : 'WORKSPACE_MOVE_RECOVERY_REQUIRED';
     const blocked = reason === 'WORKSPACE_MOVE_REQUIRES_EXCLUSIVE_STARTUP' || reason === 'WORKSPACE_MOVE_IN_PROGRESS' || reason === 'MIGRATION_BUSY';
     const code = blocked ? 'DB_SCHEMA_LOCKED' : 'DB_INIT_FAILED';
@@ -306,7 +324,7 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
           error: { code: 'DB_SCHEMA_LOCKED', message: readOnlyStartupMessage },
         };
       }
-      const restored = tryRestoreWithFallback(filePath);
+      const restored = tryRestoreWithFallback(filePath, getDrizzleDir());
       if (!restored) {
         showFatalDialog(localDbText('localDbFatal.corrupt.title'), message, 'DB_CORRUPT_NO_BACKUP');
         releaseSchemaLeasesAfterFailure();
@@ -521,6 +539,7 @@ async function openOwnerDatabase(userId: string, filePath: string, bindProfile: 
   }
 
   log.info(JSON.stringify({ event: 'localDb.ensureReady.ok', userId, dbPath: filePath }));
+  if (startupLease.kind === 'writer') localDbHostUi().ownerDatabaseReady?.(filePath);
   return { ready: true };
 }
 
@@ -536,6 +555,7 @@ function openWithPragmas(filePath: string): Database.Database {
     db.pragma('mmap_size = 268435456');
     db.pragma('cache_size = -65536');
     db.pragma('busy_timeout = 5000');
+    db.pragma('analysis_limit = 1000');
     ensureCjkFtsTempTriggersInstalled(db);
     return db;
   } catch (err) {

@@ -50,6 +50,9 @@ import {
   readMemoryEntriesTask,
 } from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
+import { useSettingsTarget } from './settingsTarget';
+import { isProviderCardVisible } from './imBotVisibility';
+import type { SlackHookView } from '../../../shared/hookControlIpc';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
 import { UserProfileCard } from './UserProfileCard';
@@ -138,6 +141,34 @@ export function SettingsView() {
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
 }
 
+const HIDDEN_ORG_IM_CARDS = { wecom: false, dingtalk: false } as const;
+
+function orgImCardsVisible(hook: SlackHookView | undefined): { wecom: boolean; dingtalk: boolean } {
+  return { wecom: isProviderCardVisible(hook?.wecom), dingtalk: isProviderCardVisible(hook?.dingtalk) };
+}
+
+function useOfficialOrgImVisible(mode: SettingsSearchContext['mode']) {
+  const { api } = useSettingsTarget();
+  const [visible, setVisible] = useState<{ wecom: boolean; dingtalk: boolean }>(HIDDEN_ORG_IM_CARDS);
+  useEffect(() => {
+    const { hookControl } = api;
+    if (mode !== 'cloud' || !hookControl) return;
+    let acceptSnapshot = true;
+    const unsubscribe = hookControl.onStatusChanged((hook) => {
+      acceptSnapshot = false;
+      setVisible(orgImCardsVisible(hook));
+    });
+    void hookControl.get().catch(() => null).then((snapshot) => {
+      if (acceptSnapshot) setVisible(orgImCardsVisible(snapshot?.hook));
+    });
+    return () => {
+      acceptSnapshot = false;
+      unsubscribe();
+    };
+  }, [api, mode]);
+  return visible;
+}
+
 function SettingsViewContent() {
   const { locale } = useLocale();
   const { wallpaperId, customWallpaperUrl } = useWallpaperSettings();
@@ -170,6 +201,9 @@ function SettingsViewContent() {
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
+  const officialOrgImVisible = useOfficialOrgImVisible(mode);
+  const officialWecomVisible = officialOrgImVisible.wecom;
+  const officialDingtalkVisible = officialOrgImVisible.dingtalk;
   const canAccessCloudInstances = useCloudInstanceAccess() === 'allowed';
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
@@ -443,7 +477,11 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    unattendedService: window.electronAPI?.unattendedService
+      ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,
+    officialWecomVisible,
+    officialDingtalkVisible,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     waylandGlobalShortcuts: {
@@ -472,7 +510,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
