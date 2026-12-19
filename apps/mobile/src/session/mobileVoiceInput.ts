@@ -116,7 +116,7 @@ export function resolveVoiceDraftAtFinish(
     ...merged,
     selection,
     replacement: merged.insertion ? merged.draft.slice(selection.start, merged.insertion.end) : '',
-    shouldSend: action.type === 'send' && !changed && !!merged.insertion,
+    shouldSend: action.type === 'send' && !changed && Boolean(merged.draft.trim()),
   };
 }
 
