@@ -9,6 +9,9 @@ const native = vi.hoisted(() => ({
   hide: vi.fn<() => Promise<void>>(),
   expand: vi.fn<() => Promise<void>>(),
   mode: "light",
+  width: 400,
+  divided: false,
+  finish: undefined as undefined | ((result: { finished: boolean }) => void),
 }));
 vi.mock("@expo/ui/jetpack-compose", () => ({
   Host: ({ children, colorScheme }: any) => (
@@ -28,20 +31,43 @@ vi.mock("@expo/ui/jetpack-compose", () => ({
     return <div data-testid="native-sheet">{props.children}</div>;
   },
 }));
+vi.mock("@/session/NativeBottomSheet", () => import("@/session/NativeBottomSheet.android"));
+vi.mock("@/session/useMobileKeyboardState", () => ({ useMobileKeyboardState: () => ({ height: 0 }) }));
+vi.mock("@/session/BlurBackdrop", () => ({ BlurBackdrop: () => null }));
+vi.mock("@/hooks/useReduceMotion", () => ({ useReduceMotionEnabled: () => false }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  View: ({ children }: React.PropsWithChildren) => children,
+  Pressable: () => null,
+  KeyboardAvoidingView: ({ children }: React.PropsWithChildren) => children,
+  Modal: ({ visible, children }: React.PropsWithChildren<{ visible: boolean }>) => visible ? children : null,
+  Easing: { bezier: () => 0 },
+  Animated: {
+    View: ({ children }: React.PropsWithChildren) => children,
+    Value: class { interpolate() { return 0; } },
+    timing: () => ({ start: (finish: typeof native.finish) => { native.finish = finish; } }),
+  },
   ScrollView: ({ children, nestedScrollEnabled }: any) => (
     <div data-nested-scroll={nestedScrollEnabled ? "true" : "false"}>{children}</div>
   ),
   StyleSheet: { create: (s: any) => s },
-  useWindowDimensions: () => ({ width: 400, height: 800 }),
+  useWindowDimensions: () => ({ width: native.width, height: 800 }),
 }));
 vi.mock("@/platform/gestureHandler", () => ({
   GestureHandlerRootView: ({ children }: any) => children,
 }));
 vi.mock("@/platform/AdaptiveWindowContext", () => ({
+  useAdaptiveWindow: () => ({
+    width: native.width, height: 800, barEdge: "none",
+    regions: native.divided ? [{ kind: "division", x: 240, y: 0, width: 1, height: 800 }] : [],
+    insets: { left: 0, top: 0, right: 0, bottom: 0 },
+  }),
+  FloatingSheetContext: { Provider: ({ children }: React.PropsWithChildren) => children },
   PaneViewportProvider: ({ children }: any) => children,
 }));
 vi.mock("@/theme", () => ({
+  useThemedStyles: () => ({}),
   useTheme: () => ({
     mode: native.mode,
     colors: {
@@ -52,6 +78,7 @@ vi.mock("@/theme", () => ({
   }),
 }));
 
+import { SheetModal } from "@/session/SheetModal";
 import { SessionActionSheetFrame } from "@/session/SessionActionSheetFrame.android";
 import { NativeBottomSheet } from "@/session/NativeBottomSheet.android";
 
@@ -77,6 +104,9 @@ beforeEach(() => {
   native.hide.mockReset().mockResolvedValue();
   native.expand.mockReset().mockResolvedValue();
   native.mode = "light";
+  native.width = 400;
+  native.divided = false;
+  native.finish = undefined;
   native.hostProps = null;
   native.props = null;
   container = document.createElement("div");
@@ -241,4 +271,84 @@ it("enables nested scrolling for the native action-sheet content", () => {
     ),
   );
   expect(container.querySelector('[data-nested-scroll="true"]')).not.toBeNull();
+});
+
+function renderSheet(width: number, visible: boolean, onClosed: () => void, nativePresentation = true) {
+  native.width = width;
+  act(() => root.render(
+    <SheetModal visible={visible} nativePresentation={nativePresentation}
+      onClosed={onClosed} onRequestClose={vi.fn()} onBackdropPress={vi.fn()}>
+      <input />
+    </SheetModal>,
+  ));
+}
+
+describe.each([[480, 720], [720, 480]])("Android split resize from %i to %i", (start, end) => {
+  it("keeps a draft mounted until closed, then chooses the next presentation at the new width", async () => {
+    const closed = vi.fn();
+    renderSheet(start, true, closed);
+    const draft = container.querySelector("input")!;
+    draft.value = "new tag";
+    renderSheet(end, true, closed);
+    expect(container.querySelector("input")?.value).toBe("new tag");
+    expect(closed).not.toHaveBeenCalled();
+    renderSheet(end, false, closed);
+    await act(async () => { native.finish?.({ finished: true }); });
+    flushFrames();
+    expect(closed).toHaveBeenCalledOnce();
+    renderSheet(end, true, closed);
+    expect(!!container.querySelector('[data-testid="native-sheet"]')).toBe(end < 600);
+    expect(container.querySelector("input")?.value).toBe("");
+  });
+
+  it("delivers a pending selection exactly once when resized during dismissal", async () => {
+    const closed = vi.fn();
+    renderSheet(start, true, closed);
+    renderSheet(start, false, closed);
+    renderSheet(end, false, closed);
+    expect(closed).not.toHaveBeenCalled();
+    await act(async () => { native.finish?.({ finished: true }); });
+    flushFrames();
+    expect(closed).toHaveBeenCalledOnce();
+    renderSheet(start, false, closed);
+    flushFrames();
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the old dismissal when reopened in the other layout", async () => {
+    const closed = vi.fn();
+    renderSheet(start, true, closed);
+    renderSheet(end, false, closed);
+    const finish = native.finish;
+    renderSheet(end, true, closed);
+    await act(async () => { finish?.({ finished: true }); });
+    flushFrames();
+    expect(closed).not.toHaveBeenCalled();
+    expect(container.querySelector("input")).not.toBeNull();
+    expect(!!container.querySelector('[data-testid="native-sheet"]')).toBe(end < 600);
+  });
+});
+
+it("switches to the compatible sheet when a fold divides the active window", () => {
+  const closed = vi.fn();
+  renderSheet(480, true, closed);
+  native.divided = true;
+  renderSheet(480, true, closed);
+  expect(container.querySelector('[data-testid="native-sheet"]')).toBeNull();
+  const draft = container.querySelector("input")!;
+  draft.value = "after the fold";
+  native.divided = false;
+  renderSheet(480, true, closed);
+  expect(container.querySelector("input")?.value).toBe("after the fold");
+  expect(closed).not.toHaveBeenCalled();
+});
+
+it("respects an explicit presentation change without closing the sheet", () => {
+  const closed = vi.fn();
+  renderSheet(480, true, closed);
+  expect(container.querySelector('[data-testid="native-sheet"]')).not.toBeNull();
+  renderSheet(480, true, closed, false);
+  expect(container.querySelector('[data-testid="native-sheet"]')).toBeNull();
+  expect(container.querySelector("input")).not.toBeNull();
+  expect(closed).not.toHaveBeenCalled();
 });
