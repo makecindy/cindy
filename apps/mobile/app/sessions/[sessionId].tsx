@@ -2302,7 +2302,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => ({ current: [] }),
     [activeComposerDraftScopeKey],
   );
-  const sendButtonFrameRef = useRef<{ height: number; width: number; x: number; y: number;
+  const sendButtonMeasureSeq = useRef(0);
+  const sendButtonFrameRef = useRef<{ target: ViewInstance; height: number; width: number; x: number; y: number;
   } | null>(null);
   const capabilitiesLoadSeqRef = useRef(0);
   const alternateCapabilitiesLoadSeqRef = useRef(0);
@@ -3579,13 +3580,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setSettingsOpen(true);
   }, []);
   const measureSendButtonTarget = useCallback(() => {
-    sendButtonRef.current?.measureInWindow((x, y, width, height) => {
-      sendButtonFrameRef.current = { x, y, width, height };
+    const target = sendButtonRef.current;
+    const seq = ++sendButtonMeasureSeq.current;
+    if (Platform.OS === 'android') sendButtonFrameRef.current = null;
+    if (!target) return;
+    target.measureInWindow((x, y, width, height) => {
+      if (Platform.OS === 'android' && (seq !== sendButtonMeasureSeq.current
+        || target !== sendButtonRef.current || !(width > 0 && height > 0))) return;
+      sendButtonFrameRef.current = { target, x, y, width, height };
     });
   }, []);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'android' || !voiceLongPressActiveRef.current) return;
+    setVoiceReleaseToSendActive(false);
+    measureSendButtonTarget();
+  }, [composerRegion.height, composerRegion.width, composerRegion.x, composerRegion.y, detailViewport, measureSendButtonTarget]);
   const isPointInsideSendButton = useCallback((event: GestureResponderEvent) => {
     const frame = sendButtonFrameRef.current;
     if (!composerSendTargetEnabledRef.current || !frame || !canUseComposer) return false;
+    if (Platform.OS === 'android' && frame.target !== sendButtonRef.current) return false;
     const { pageX, pageY } = event.nativeEvent;
     const pad = 10;
     return (

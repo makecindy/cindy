@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, createRef } from 'react';
+import { act, createElement, createRef, useCallback, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
@@ -1386,4 +1386,79 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
+});
+
+function voiceReleaseTarget() {
+  const start = pageSource.text.indexOf('const measureSendButtonTarget =');
+  const block = pageSource.text.slice(start, pageSource.text.indexOf('const bottomOverlayHeight =', start));
+  const compiled = ts.transpileModule(`((detailViewport, composerRegion) => {
+    ${block}
+    return { measure: measureSendButtonTarget, hit: updateVoiceReleaseToSendTarget };
+  })`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  type Measure = (x: number, y: number, width: number, height: number) => void;
+  const pending: Measure[] = [];
+  const button = { current: { measureInWindow: (done: Measure) => pending.push(done) } };
+  const highlight = vi.fn();
+  const held = { current: false };
+  const useTarget = runInNewContext(compiled, {
+    useCallback, useLayoutEffect, Platform, canUseComposer: true, composerSendTargetEnabledRef: { current: true },
+    sendButtonFrameRef: { current: null }, sendButtonMeasureSeq: { current: 0 },
+    sendButtonRef: button,
+    voiceLongPressActiveRef: held, setVoiceReleaseToSendActive: highlight,
+  });
+  let target: { measure(): void; hit(event: { nativeEvent: { pageX: number; pageY: number } }): boolean };
+  function Probe({ width }: { width: number }) {
+    target = useTarget({ width, height: 680 }, { x: 0, y: 0, width, height: 680 });
+    return null;
+  }
+  root = createRoot(document.createElement('div'));
+  const resize = (width: number) => act(() => root!.render(createElement(Probe, { width })));
+  resize(390);
+  held.current = true;
+  return { resize, pending, button, highlight, measure: () => target.measure(),
+    hit: (pageX: number) => target.hit({ nativeEvent: { pageX, pageY: 640 } }) };
+}
+
+it('does not release voice onto the old Android send button while a resized pane is measuring', () => {
+  Platform.OS = 'android';
+  const target = voiceReleaseTarget();
+  target.measure();
+  target.pending[0](330, 620, 40, 40);
+  expect(target.hit(350)).toBe(true);
+  target.resize(780);
+  expect(target.highlight).toHaveBeenLastCalledWith(false);
+  expect(target.hit(350)).toBe(false);
+  target.pending[1](720, 620, 40, 40);
+  expect(target.hit(740)).toBe(true);
+});
+
+it('ignores old and empty Android send measurements without losing the current target', () => {
+  Platform.OS = 'android';
+  const target = voiceReleaseTarget();
+  target.measure();
+  target.resize(780);
+  target.measure();
+  target.pending.at(-1)!(720, 620, 40, 40);
+  target.pending[0](330, 620, 40, 40);
+  expect(target.hit(350)).toBe(false);
+  expect(target.hit(740)).toBe(true);
+  target.measure();
+  target.pending.at(-1)!(740, 640, 0, 0);
+  expect(target.hit(740)).toBe(false);
+});
+
+it('does not reuse a measured Android button after the composer replaces it', () => {
+  Platform.OS = 'android';
+  const target = voiceReleaseTarget();
+  target.measure();
+  target.pending[0](330, 620, 40, 40);
+  target.button.current = { ...target.button.current };
+  expect(target.hit(350)).toBe(false);
+});
+
+it('does not add measurements on iOS during a held voice gesture', () => {
+  const target = voiceReleaseTarget();
+  target.measure();
+  target.resize(780);
+  expect(target.pending).toHaveLength(1);
 });
