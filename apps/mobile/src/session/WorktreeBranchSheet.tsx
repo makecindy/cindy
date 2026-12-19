@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Dimensions,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -104,6 +106,9 @@ export function WorktreeBranchSheet({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const androidTablet = Boolean(screen && Math.min(screen.width, screen.height) >= 600);
 
   const { count, hasRemote, remoteBranches, localBranches } = useMemo(
     () => worktreeBranchGroups(branches, remoteDefaultBranch, fetchedBranches, query),
@@ -131,13 +136,20 @@ export function WorktreeBranchSheet({
     : null;
   const checkoutBannerError = checkout.errorMessage ?? checkoutBlockedMessage;
 
+  const showSearch = (!loading && !failed && (count > 6 || query.length > 0))
+    || (visible && androidTablet && (searchFocused || query.length > 0));
+
   const handleClose = () => {
     setQuery('');
+    setSearchFocused(false);
     onClose();
   };
 
   useEffect(() => {
-    if (!visible) setQuery('');
+    if (!visible) {
+      setQuery('');
+      setSearchFocused(false);
+    }
   }, [visible]);
 
   const title = creationMode
@@ -384,7 +396,7 @@ export function WorktreeBranchSheet({
             </View>
           ) : null}
 
-          {!loading && !failed && (count > 6 || query.length > 0) ? (
+          {showSearch ? (
             <View style={styles.searchBar}>
               <Search color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
               <TextInput
@@ -398,6 +410,8 @@ export function WorktreeBranchSheet({
                 testID="newSession.worktreeBranchSearch"
                 value={query}
                 onChangeText={setQuery}
+                onFocus={androidTablet ? () => setSearchFocused(true) : undefined}
+                onBlur={androidTablet ? () => setSearchFocused(false) : undefined}
               />
               {query.length > 0 ? (
                 <Pressable
