@@ -85,7 +85,7 @@ const replySessions = ctx.case === 'bound-im'
   ? [{ ...sessions[0], id: 'im-task', title: '飞书 · 本周项目进度', source: 'feishu' as const, imInboxBound: true,
       lastActivityAt: new Date(now - 5000).toISOString(), inboxHandledAt: null }, ...sessions.slice(1)]
   : ctx.case === 'reply'
-  ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
+  ? [...sessions, ...Array.from({ length: 16 }, (_, index) => ({ ...sessions[0], id: `note-${index + 1}`, title: `待看的结果 ${index + 1}` }))]
   : ctx.case === 'cleared'
     ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
     : sessions;
@@ -101,7 +101,7 @@ function Specimen() {
   return (
     <div
       data-inbox-scroller=""
-      className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
+      className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground px-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
     >
       <TaskInbox
         sessionVariant={ctx.case === 'list' ? 'list' : 'text'}

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noteSidebarProgrammaticScroll } from '../../lib/sidebarScrollAnchor';
+import { usePreserveActiveTaskScroll, useScrollActiveRowIntoView } from '../../lib/scrollIntoNearestView';
 import {
   SidebarScrollAnchorProbe,
   useSidebarScrollAnchor,
@@ -16,6 +17,28 @@ vi.mock('@/components/sidebar/SortableList', () => ({
 
 const ROW_HEIGHT = 40;
 const VIEWPORT_HEIGHT = 120;
+
+it('preserves the open task on mode switches but still reveals a newly selected task', () => {
+  const reveal = vi.fn();
+  function ActiveRow({ id }: { id: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useScrollActiveRowIntoView(ref, true, { navigationOnly: false, inboxMode: false });
+    return <div data-session-id={id} ref={node => {
+      ref.current = node;
+      if (node) node.scrollIntoView = reveal;
+    }} />;
+  }
+  function List({ mode, id }: { mode: 'tasks' | 'inbox'; id: string }) {
+    usePreserveActiveTaskScroll({ sessionId: id, mode }, false);
+    return mode === 'tasks' ? <ActiveRow id={id} /> : null;
+  }
+  const view = render(<List mode="inbox" id="open" />);
+  view.rerender(<List mode="tasks" id="open" />);
+  expect(reveal).not.toHaveBeenCalled();
+  view.rerender(<List mode="inbox" id="open" />);
+  view.rerender(<List mode="tasks" id="other" />);
+  expect(reveal).toHaveBeenCalledTimes(1);
+});
 
 interface Group {
   key: string;

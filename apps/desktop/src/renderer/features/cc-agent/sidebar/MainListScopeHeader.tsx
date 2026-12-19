@@ -73,9 +73,10 @@ export function MainListScopeHeader({
   const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter, mode) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   const multipleDevices = useMachineSwitcher().devices.length > 0;
-  const showDeviceChips = useSidebarDeviceView() === 'devices' && multipleDevices;
+  const deviceView = useSidebarDeviceView();
+  const showDeviceChips = mode === 'tasks' && multipleDevices && deviceView === 'devices';
   return (
-    <div className="flex flex-col">
+    <>
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <MachineSwitcherMenu />
@@ -105,6 +106,6 @@ export function MainListScopeHeader({
         </div>
       </div>
       {showDeviceChips ? <DeviceChipStrip /> : null}
-    </div>
+    </>
   );
 }

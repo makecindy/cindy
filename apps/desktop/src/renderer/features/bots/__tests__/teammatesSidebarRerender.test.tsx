@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -123,6 +123,9 @@ vi.mock('../BotTaskStatusIcon', () => ({
 import { __resetAgentIslandActivityForTests } from '@/state/agentIslandActivity';
 import { BotIconStripActiveTasks, useStableIconStripEntries, type IconStripPartnerTaskEntry } from '../BotSidebarNestedTasks';
 import { TeammatesSection } from '../TeammatesSection';
+import { writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import * as nestedTasks from '../useCompanionNestedTasks';
+import * as remoteRoster from '../useRemoteBots';
 
 const noop = () => {};
 
@@ -304,6 +307,26 @@ describe('图标条任务区渲染次数', () => {
       },
     };
   }
+
+  it('图标模式首次渲染远程伙伴的进行中任务', () => {
+    writeTeammatesViewMode('owner', 'icons');
+    vi.spyOn(remoteRoster, 'useRemoteBots').mockReturnValue([{
+      ...bot('writer', '写手'), deviceId: 'home', deviceName: 'Home', online: true,
+      preview: '', activityAt: 12, sessionId: 'writer-chat', status: 'active',
+    }]);
+    const tasks = [taskEntry('running').item];
+    vi.spyOn(nestedTasks, 'useCompanionNestedTasks').mockReturnValue({
+      nestedTasksByGroup: new Map(),
+      nestedTasksByPartner: new Map([['home:writer', {
+        allTasks: tasks, sidebarTasks: tasks, working: tasks, inbox: [], snoozed: [], archived: [],
+        inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0,
+        awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [],
+      }]]),
+    });
+    render(<TeammatesSection />);
+    fireEvent.click(screen.getByTestId('bot-icons-active-toggle'));
+    expect(screen.getByTestId('bot-icons-active-tasks').textContent).toContain(taskSession.title);
+  });
 
   function IconStripHarness({ status }: { status: 'running' | 'awaiting' }) {
     const entries = useStableIconStripEntries([taskEntry(status)]);

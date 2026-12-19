@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkInboxActions, checkInboxScroll } from './check-inbox-actions.mjs';
 export default {
   name: 'task-inbox',
   entry: './fixture.tsx',
@@ -73,8 +74,7 @@ export default {
       await pending.hover();
       await ui.capture('pending');
       await pending.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.complete'), exact: true }).click();
-      const toggle = page.locator('[data-task-inbox-section="archived"] > button').first();
-      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      await page.getByTestId('inbox-tab-archived').click();
       const done = target('archived');
       await done.hover();
       await ui.capture('handled');
@@ -85,6 +85,7 @@ export default {
       await page.keyboard.press('Escape');
       await done.hover();
       await done.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.restore'), exact: true }).click();
+      await page.getByTestId('inbox-tab-inbox').click();
       await pending.waitFor();
       await ui.capture('reopened');
       return;
@@ -122,10 +123,9 @@ export default {
       await page.locator('[data-inbox-cleared]').waitFor();
       assert.equal(await page.evaluate(() => window.__confettiSeen), false);
       const mood = await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared');
-      const pendingHeader = page.locator('[data-task-inbox-section="inbox"] > button');
-      await pendingHeader.click();
-      await page.locator('[data-inbox-cleared]').waitFor({ state: 'detached' });
-      await pendingHeader.click();
+      await page.getByTestId('inbox-tab-working').click();
+      await page.locator('[data-inbox-cleared]').waitFor({ state: 'hidden' });
+      await page.getByTestId('inbox-tab-inbox').click();
       await page.locator('[data-inbox-cleared]').waitFor();
       assert.equal(await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared'), mood);
       assert.equal(await page.evaluate(() => window.__confettiSeen), false);
@@ -205,26 +205,26 @@ export default {
       await ui.capture('offline-actions');
 
       await doneTarget.getByRole('button', { name: completeLabel, exact: true }).click();
-      const archivedSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') }).locator('..');
-      await archivedSection.locator('> button').click();
+      await page.getByTestId('inbox-tab-archived').click();
+      const archivedSection = page.locator('[data-task-inbox-section="archived"]');
       await archivedSection.locator('[data-session-id="offline-done-target"]').waitFor();
       await archivedSection.getByText(await ui.t('ccAgent.sidebar.inbox.pendingArchiveSync')).waitFor();
 
+      await page.getByTestId('inbox-tab-inbox').click();
       await snoozeTarget.hover();
       await snoozeTarget.getByRole('button', { name: snoozeLabel, exact: true }).click();
       await page.getByRole('menuitem').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.tomorrow') }).click();
-      const snoozedSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.snoozed') }).locator('..');
-      await snoozedSection.locator('> button').click();
+      await page.getByTestId('inbox-tab-snoozed').click();
+      const snoozedSection = page.locator('[data-task-inbox-section="snoozed"]');
       await snoozedSection.locator('[data-session-id="offline-snooze-target"]').waitFor();
       await snoozedSection.getByText(new RegExp(await ui.t('ccAgent.sidebar.inbox.pendingSync'))).waitFor();
       await ui.capture('offline-queued-states');
 
+      await page.getByTestId('inbox-tab-archived').click();
       await doneTarget.hover();
       await doneTarget.getByRole('button', { name: unarchiveLabel, exact: true }).click();
-      const pendingSection = page.locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') }).locator('..');
+      await page.getByTestId('inbox-tab-inbox').click();
+      const pendingSection = page.locator('[data-task-inbox-section="inbox"]');
       await pendingSection.locator('[data-session-id="offline-done-target"]').waitFor();
       await ui.capture('offline-undo');
       return;
@@ -292,15 +292,16 @@ export default {
     }
     if (ui.case === 'reply') {
       const scroller = page.locator('[data-inbox-scroller]');
-      const working = page.locator('section').filter({ has: page.locator('button', { hasText: await ui.t('ccAgent.sidebar.inbox.working') }) });
-      await working.locator('> button').click();
+      await checkInboxScroll(page, ui, scroller);
+      const working = page.locator('[data-task-inbox-section="working"]');
       await page.locator('[data-session-id="ready"]').click();
       await scroller.evaluate((node) => { node.scrollTop = 0; });
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());
-      await working.locator('[data-session-id="ready"]').waitFor();
+      await working.locator('[data-session-id="ready"]').waitFor({ state: 'attached' });
       await page.waitForTimeout(400);
       assert.equal(await scroller.evaluate((node) => node.scrollTop), 0, 'The sidebar does not scroll after the moved row');
+      await page.getByTestId('inbox-tab-working').click();
       await ui.capture('replied');
       return;
     }
@@ -322,7 +323,7 @@ export default {
     }
     if (ui.case === 'structure') {
       const project = page.locator('[data-project-header]').first();
-      const inbox = page.locator('section > button').first();
+      const inbox = page.getByTestId('inbox-tab-inbox');
       await project.waitFor();
       await project.click();
       assert.equal(await inbox.count(), 0);
@@ -334,6 +335,18 @@ export default {
       await toggle.click();
       await inbox.waitFor();
       assert.equal(await toggle.getAttribute('aria-description'), null, 'Entering the inbox hides the unread indicator');
+      const unreadDot = inbox.locator('.inbox-tab-unread');
+      assert.ok(await unreadDot.isVisible(), 'Opening the selected section keeps its unread result');
+      const pendingCount = inbox.locator('.tabular-nums');
+      const countBox = await pendingCount.boundingBox();
+      const dotBox = await unreadDot.boundingBox();
+      const tabBox = await inbox.boundingBox();
+      const gap = dotBox.x - countBox.x - countBox.width;
+      assert.ok(gap >= 0 && gap <= 2, 'The unread dot stays next to the count');
+      assert.ok(dotBox.y < countBox.y && dotBox.y >= tabBox.y + 3, 'The dot is raised but inset from the top');
+      assert.ok(dotBox.x + dotBox.width <= tabBox.x + tabBox.width - 3, 'The dot clears the rounded end');
+      assert.equal(await inbox.getByText(await ui.t('bots.glance.unread')).count(), 0);
+      assert.ok((await inbox.getAttribute('aria-label')).includes(await ui.t('bots.glance.unread')));
       await toggle.click();
       await project.waitFor();
       assert.ok(await toggle.getAttribute('aria-description'), 'Leaving with unread results restores the indicator');
@@ -341,17 +354,17 @@ export default {
       await inbox.waitFor();
       assert.equal(await project.count(), 0);
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-      await page
-        .locator('section > button')
-        .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') })
-        .click();
+      await page.getByTestId('inbox-tab-archived').click();
       await page.locator('[data-session-id="done"]').waitFor();
+      assert.ok(await unreadDot.isVisible(), 'An inactive section still signals unread results');
+      assert.equal(await page.locator('.inbox-tab-unread').count(), 1);
       assert.equal(await page.locator('[data-project-source]').count(), 0, 'No project name beside inbox titles');
       await ui.capture('inbox-mode');
-      const pending = page.locator('section > button').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') });
+      const pending = page.getByTestId('inbox-tab-inbox');
+      await pending.click();
       const report = page.locator('[data-session-id="report"]');
       await report.waitFor();
-      const count = Number(await pending.locator('span').last().innerText());
+      const count = Number(await pendingCount.innerText());
       const settings = page.getByRole('button').filter({ has: page.locator('svg.lucide-sliders-horizontal') });
       const taskStatusHeading = new RegExp(await ui.t('ccAgent.sidebar.taskStatusHeading'));
       const menuRow = async (key) => page.getByRole('menuitem', { name: new RegExp(`^${await ui.t(key)}`) });
@@ -381,8 +394,9 @@ export default {
       await hide.click();
       await report.waitFor({ state: 'detached' });
       assert.equal(await hide.getAttribute('aria-checked'), 'true');
-      assert.equal(Number(await pending.locator('span').last().innerText()), count - 1);
+      assert.equal(Number(await pendingCount.innerText()), count - 1);
       assert.equal(await toggle.getAttribute('aria-description'), null, 'Only the hidden automation was unread');
+      assert.equal(await unreadDot.count(), 0, 'Filtered results do not light the tab');
       await ui.capture('inbox-filter');
       await closeMenu();
       await toggle.click();
@@ -406,24 +420,32 @@ export default {
       await openHidden();
       await hide.click();
       await report.waitFor();
-      assert.equal(Number(await pending.locator('span').last().innerText()), count);
+      assert.equal(Number(await pendingCount.innerText()), count);
       await closeMenu();
 
-      const rowStyle = async (key) => page.getByRole('radio', { name: await ui.t(key), exact: true });
+      const rowStyle = async (key) => {
+        await (await menuRow('ccAgent.sidebar.displayHeading')).press('ArrowRight');
+        const item = page.getByRole('menuitem', { name: await ui.t(key), exact: true });
+        await item.waitFor();
+        return item;
+      };
       const compact = 'ccAgent.sidebar.viewStyleList';
       const wide = 'ccAgent.sidebar.viewStyleListWide';
       await openSettings();
       await (await rowStyle(compact)).click();
+      await page.keyboard.press('ArrowLeft');
       await closeMenu();
       await toggle.click();
       await project.waitFor();
       await openSettings();
-      assert.equal(await (await rowStyle(wide)).getAttribute('aria-checked'), 'true', 'Regular list retains its own row style');
+      assert.equal(await (await rowStyle(wide)).locator('svg.lucide-check').count(), 1, 'Regular list retains its own row style');
+      await page.keyboard.press('ArrowLeft');
       await closeMenu();
       await toggle.click();
       await pending.waitFor();
       await openSettings();
-      assert.equal(await (await rowStyle(compact)).getAttribute('aria-checked'), 'true', 'Inbox restores its row style');
+      assert.equal(await (await rowStyle(compact)).locator('svg.lucide-check').count(), 1, 'Inbox restores its row style');
+      await page.keyboard.press('ArrowLeft');
       await (await menuRow('ccAgent.sidebar.taskListMode.inboxTips')).click();
       const introduction = page.getByRole('dialog', { name: await ui.t('featureIntro.taskInbox.title') });
       await introduction.waitFor();
@@ -438,134 +460,6 @@ export default {
       return;
     }
 
-    await page.mouse.move(1, 639);
-    const ready = page.locator('[data-session-id="ready"]');
-    const sectionHeader = page.locator('section > button').first();
-    const rowBox = await ready.boundingBox();
-    const headerBox = await sectionHeader.boundingBox();
-    assert.ok(rowBox && headerBox);
-    assert.ok(
-      Math.abs(rowBox.width - headerBox.width) <= 2,
-      `Task row must use section width: ${rowBox.width} / ${headerBox.width}`,
-    );
-    await page.locator('[data-session-id="ready"]').click();
-    assert.equal(await page.locator('[data-session-id="ready"]').count(), 1);
-    for (const section of ['working', 'snoozed', 'archived']) {
-      await page
-        .locator('section > button')
-        .filter({ hasText: await ui.t(`ccAgent.sidebar.inbox.${section}`) })
-        .first()
-        .click();
-    }
-    await page.locator('[data-session-id="done"]').waitFor();
-    const workingSection = page.locator('section > button').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.working') }).locator('..');
-    await workingSection.locator('[data-session-id="following"]').waitFor();
-    assert.equal(await workingSection.locator('[data-session-id="running"]').count(), 1);
-    assert.equal(await workingSection.locator('[data-session-id="waiting"]').count(), 0);
-    for (const key of ['ccAgent.sidebar.scheduleBinding.viewTask', 'ccAgent.sidebar.scheduleBinding.label']) {
-      assert.equal(await page.locator(`[aria-label="${await ui.t(key)}"]`).count(), 0, 'No automation mark in inbox rows');
-    }
-    await ui.capture('all-sections');
-    await ready.hover();
-    const archiveLabel = await ui.t('ccAgent.sidebar.inbox.complete');
-    const snoozeLabel = await ui.t('ccAgent.sidebar.inbox.snooze');
-    const pinned = page.locator('[data-session-id="waiting"]');
-    assert.equal(await pinned.getByRole('button', { name: archiveLabel, exact: true }).count(), 1);
-    assert.equal(await pinned.getByRole('button', { name: snoozeLabel, exact: true }).count(), 1);
-    const moreLabel = await ui.t('ccAgent.sidebar.sessionMenu.moreActions');
-    assert.equal(await ready.getByRole('button', { name: archiveLabel, exact: true }).count(), 1);
-    assert.equal(await page.getByRole('button', { name: moreLabel, exact: true }).count(), 0);
-    const hoverBox = await ready.boundingBox();
-    assert.ok(Math.abs(hoverBox.width - headerBox.width) <= 2);
-    await ui.capture('row-actions');
-    await ready.click({ button: 'right' });
-    await page.getByRole('menu').waitFor();
-    await page.getByRole('menuitem', { name: snoozeLabel, exact: true }).waitFor();
-    await ui.capture('context-menu');
-    await page.keyboard.press('Escape');
-    await ready.hover();
-    await ready.getByRole('button', { name: archiveLabel, exact: true }).click();
-    const archivedSection = page.locator('section > button')
-      .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') }).locator('..');
-    await archivedSection.locator('[data-session-id="ready"]').waitFor();
-    assert.equal(await ready.getByRole('button', {
-      name: await ui.t('ccAgent.sidebar.sessionMenu.archived'), exact: true,
-    }).count(), 0);
-    await ready.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.unarchive'), exact: true }).waitFor();
-    assert.equal(await page.getByRole('menuitem', { name: snoozeLabel, exact: true }).count(), 0);
-    await page.keyboard.press('Escape');
-    await ready.hover();
-    await ready
-      .getByRole('button', {
-        name: await ui.t('ccAgent.sidebar.sessionMenu.unarchive'),
-        exact: true,
-      })
-      .click();
-    await ready.getByRole('button', { name: archiveLabel, exact: true }).waitFor();
-    await page.locator('[data-session-id="later"]').hover();
-    await page
-      .locator('[data-session-id="later"]')
-      .getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.snooze'), exact: true })
-      .click();
-    await page
-      .getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.inbox.wake'), exact: true })
-      .waitFor();
-    await ui.capture('snooze-menu');
-    const tomorrow = page
-      .getByRole('menuitem')
-      .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.tomorrow') });
-    assert.equal(await tomorrow.locator('time').count(), 1);
-    const previewedUntil = await tomorrow.locator('time').getAttribute('datetime');
-    await tomorrow.click();
-    await page.waitForFunction(
-      (expected) => document.documentElement.dataset.snoozedUntil === expected,
-      previewedUntil,
-    );
-    const later = page.locator('[data-session-id="later"]');
-    await later.getByRole('button', { name: snoozeLabel, exact: true }).click();
-    const indefinite = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.inbox.indefinite'), exact: true });
-    assert.equal(await indefinite.locator('time').count(), 0);
-    await indefinite.click();
-    await page.waitForFunction(() => document.documentElement.dataset.snoozedUntil === '9999-12-31T23:59:59.999Z');
-    await later.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: snoozeLabel, exact: true }).click();
-    await page
-      .getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.inbox.custom'), exact: true })
-      .click();
-    const dialog = page.getByRole('alertdialog');
-    const input = dialog.locator('input[type="datetime-local"]');
-    await input.fill('2000-01-01T09:00');
-    const confirm = dialog.getByRole('button', {
-      name: await ui.t('ccAgent.sidebar.inbox.snooze'),
-      exact: true,
-    });
-    assert.equal(await confirm.isDisabled(), true);
-    const customValue = await page.evaluate(() => {
-      const date = new Date();
-      date.setDate(date.getDate() + 2);
-      date.setHours(10, 30, 0, 0);
-      const pad = (value) => String(value).padStart(2, '0');
-      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T10:30`;
-    });
-    await input.fill(customValue);
-    await ui.capture('custom-time');
-    const expectedCustom = await page.evaluate(
-      (value) => new Date(value).toISOString(),
-      customValue,
-    );
-    await confirm.click();
-    await page.waitForFunction(
-      (expected) => document.documentElement.dataset.snoozedUntil === expected,
-      expectedCustom,
-    );
-    assert.equal(await dialog.count(), 0);
-    const pinnedTask = page.locator('[data-session-id="waiting"]');
-    await pinnedTask.hover();
-    await pinnedTask.getByRole('button', { name: snoozeLabel, exact: true }).click();
-    await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.inbox.indefinite'), exact: true }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.snoozedSession === 'waiting'
-      && document.documentElement.dataset.snoozedUntil === '9999-12-31T23:59:59.999Z'
-      && document.documentElement.dataset.patchKeys === 'snoozedUntil');
+    await checkInboxActions(page, ui);
   },
 };

@@ -35,7 +35,7 @@ import { applyLocalProjectInfoSnapshot } from '../../hooks/useProjectInfo';
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
 import { isNestedSessionRowAction, SessionItem } from '../SessionItem';
-import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
+import { usePreserveActiveTaskScroll } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -441,7 +441,7 @@ describe('SessionCard visual cases', () => {
     };
     type Place = 'pinned' | 'pinnedProject' | 'main' | 'none';
     function Sidebar({ pinned, place }: { pinned: boolean; place: Place }) {
-      useMarkActiveTaskUnpinned(props.session.id, pinned);
+      usePreserveActiveTaskScroll({ sessionId: props.session.id, mode: 'tasks' }, pinned);
       const row = (at: Place) => (place === at ? createElement(SessionItem, props) : null);
       return createElement(
         'div',
