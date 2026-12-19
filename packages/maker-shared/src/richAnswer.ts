@@ -1398,7 +1398,8 @@ export class RichInteractionMemory {
   private entries = new Map<string, RichValues>();
   private empty: RichValues = Object.freeze({});
   private listeners = new Set<() => void>();
-  private loading?: Promise<void>;
+  private loading: Promise<void> | undefined;
+  private canPersist = false;
   private timer?: ReturnType<typeof setTimeout>;
   private writes = Promise.resolve();
   constructor(private storage?: RichStateStorage) {}
@@ -1417,9 +1418,13 @@ export class RichInteractionMemory {
   load(): Promise<void> {
     return (this.loading ??= (async () => {
       if (!this.storage) return;
+      const raw = await this.storage.read();
+      if (raw === null || raw === "") {
+        this.canPersist = true;
+        return;
+      }
       try {
-        const raw = await this.storage.read();
-        if (!raw || raw.length > 524288) return;
+        if (raw.length > 524288) return;
         const parsed: unknown = JSON.parse(raw);
         if (
           !record(parsed) ||
@@ -1428,6 +1433,7 @@ export class RichInteractionMemory {
         )
           return;
         const stored = new Map<string, RichValues>();
+        let complete = true;
         for (const pair of parsed.entries.slice(-256)) {
           if (
             !Array.isArray(pair) ||
@@ -1441,17 +1447,23 @@ export class RichInteractionMemory {
               return data === undefined ? [] : [[key, data]];
             }),
           );
-          if (JSON.stringify(values).length <= MAX_ENTRY_CHARS)
+          const serialized = JSON.stringify(values);
+          if (serialized.length <= MAX_ENTRY_CHARS)
             stored.set(pair[0], values as Record<string, RichData>);
+          if (pair.length !== 2 || serialized !== JSON.stringify(pair[1])) complete = false;
         }
+        const canPersist = complete && stored.size === parsed.entries.length;
         for (const [key, edited] of this.entries)
           stored.set(key, { ...stored.get(key), ...edited });
         this.entries = stored;
         this.trim();
+        this.canPersist = canPersist;
         this.notify();
       } catch {
       }
-    })());
+    })().catch(() => {
+      this.loading = undefined;
+    }));
   }
   set(key: string, patch: RichValues): RichValues {
     const next = { ...this.get(key), ...patch };
@@ -1477,6 +1489,7 @@ export class RichInteractionMemory {
       this.entries.delete(this.entries.keys().next().value!);
   }
   flushSync(): void {
+    if (!this.canPersist) return;
     clearTimeout(this.timer);
     try {
       this.storage?.writeSync?.(this.serialize());
@@ -1486,6 +1499,7 @@ export class RichInteractionMemory {
   async flush(): Promise<void> {
     clearTimeout(this.timer);
     await this.load();
+    if (!this.canPersist) return;
     const serialized = this.serialize();
     this.writes = this.writes
       .then(() => this.storage?.write(serialized))

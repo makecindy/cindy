@@ -180,6 +180,74 @@ it('restores persisted controls without overwriting input entered during a slow 
   expect(restored.get('owner/device/message')).toEqual({ months: 9, enabled: true });
 });
 
+it('does not flush a failed read and coalesces the next read with pending edits', async () => {
+  const original = JSON.stringify({ version: 1, entries: [
+    ['task', { count: 1, keep: true }], ['other', { text: 'saved' }],
+  ] });
+  let reads = 0;
+  let release!: (raw: string) => void;
+  const writes: string[] = [];
+  const memory = new RichInteractionMemory({
+    read: () => {
+      if (++reads === 1) return Promise.reject(new Error('storage unavailable'));
+      return new Promise(resolve => { release = resolve; });
+    },
+    write: async value => { writes.push(value); },
+    writeSync: value => { writes.push(value); },
+  });
+  await Promise.all([memory.load(), memory.flush(), memory.flush()]);
+  expect(reads).toBe(1);
+  expect(writes).toEqual([]);
+  memory.set('task', { count: 2 });
+  const retry = Promise.all([memory.flush(), memory.load(), memory.flush()]);
+  expect(reads).toBe(2);
+  memory.set('task', { count: 3 });
+  memory.flushSync();
+  expect(writes).toEqual([]);
+  release(original);
+  await retry;
+  expect(memory.get('task')).toEqual({ count: 3, keep: true });
+  expect(memory.get('other')).toEqual({ text: 'saved' });
+  expect(writes.length).toBeGreaterThan(0);
+  for (const value of writes) expect(Object.fromEntries(JSON.parse(value).entries)).toEqual({
+    task: { count: 3, keep: true }, other: { text: 'saved' },
+  });
+  const beforeSync = writes.length;
+  memory.flushSync();
+  expect(writes).toHaveLength(beforeSync + 1);
+  expect(writes.at(-1)).toBe(writes[0]);
+  expect(reads).toBe(2);
+});
+
+it.each([null, '', '{"version":1,"entries":[]}'])('allows a first edit after an empty read: %s', async raw => {
+  const writes: string[] = [];
+  const memory = new RichInteractionMemory({
+    read: async () => raw,
+    write: async value => { writes.push(value); },
+  });
+  memory.set('task', { count: 2 });
+  await memory.flush();
+  expect(JSON.parse(writes[0]!)).toEqual({ version: 1, entries: [['task', { count: 2 }]] });
+});
+
+it.each(['{', '{"version":2,"entries":[]}', '{"version":1,"entries":[null]}',
+  '{"version":1,"entries":[["task",{"count":1}],["other",null]]}',
+  '{"version":1,"entries":[["task",{"invalid key":3}]]}',
+])('leaves an unreadable snapshot intact: %s', async raw => {
+  const writes: string[] = [];
+  const memory = new RichInteractionMemory({
+    read: async () => raw,
+    write: async value => { writes.push(value); },
+    writeSync: value => { writes.push(value); },
+  });
+  await memory.load();
+  memory.set('current', { count: 2 });
+  memory.flushSync();
+  await memory.flush();
+  expect(writes).toEqual([]);
+  expect(memory.get('current')).toEqual({ count: 2 });
+});
+
 it('resolves calculated references and updates dependent labels and charts after input', () => {
   const source = [
     { id: 'months', kind: 'range', props: { default: 6 } },
