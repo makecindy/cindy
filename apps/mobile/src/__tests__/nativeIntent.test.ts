@@ -434,6 +434,17 @@ describe('mobile native deep-link redirects', () => {
     })).toBeNull();
   });
 
+  it('intercepts incoming file:// URLs without routing to an unmatched screen', () => {
+    expect(redirectSystemPath({
+      path: 'file:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/report.pdf',
+      initial: true,
+    })).toBe('/');
+    expect(redirectSystemPath({
+      path: 'FILE:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/notes.md',
+      initial: false,
+    })).toBeNull();
+  });
+
   it.each(['cindy://auth?code=fixture&state=fixture', 'cindycn://auth?error=access_denied&state=fixture', '/auth?code=fixture'])('keeps the current route for warm OAuth callbacks: %s', path => {
     expect(redirectSystemPath({path, initial: false})).toBeNull();
     expect(redirectSystemPath({path, initial: true})).toBe('/');

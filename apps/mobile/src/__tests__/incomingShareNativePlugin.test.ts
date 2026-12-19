@@ -9,6 +9,8 @@ const require = createRequire(import.meta.url);
 const {
   patchShareExtension,
   resolveShareScheme,
+  applyOpenWithDocumentTypes,
+  OPEN_WITH_DOCUMENT_TYPES,
 } = require("../../plugins/with-incoming-share-files.js");
 const template = readFileSync(
   join(
@@ -109,6 +111,52 @@ describe("incoming share native file ownership", () => {
     expect(resolveShareScheme({})).toBe("cindy");
   });
 
+  it("declares iOS Open-With document types with Alternate rank and excludes audio/video/generic binary", () => {
+    const existingEntry = {
+      CFBundleTypeName: "Custom",
+      LSHandlerRank: "Alternate",
+      LSItemContentTypes: ["com.example.custom"],
+    };
+    const once = applyOpenWithDocumentTypes({ CFBundleDocumentTypes: [existingEntry] });
+    const twice = applyOpenWithDocumentTypes(once);
+
+    expect(twice).toEqual(once);
+    expect(once.LSSupportsOpeningDocumentsInPlace).toBe(false);
+    expect(once.CFBundleDocumentTypes[0]).toEqual(existingEntry);
+
+    const managed = once.CFBundleDocumentTypes.slice(1);
+    expect(managed).toHaveLength(OPEN_WITH_DOCUMENT_TYPES.length);
+    for (const entry of managed) {
+      expect(entry.LSHandlerRank).toBe("Alternate");
+      expect(entry.LSItemContentTypes.length).toBeGreaterThan(0);
+    }
+
+    const allUtis = managed.flatMap((entry: { LSItemContentTypes: string[] }) => entry.LSItemContentTypes);
+    expect(allUtis).toContain("com.adobe.pdf");
+    expect(allUtis).toContain("org.openxmlformats.wordprocessingml.document");
+    expect(allUtis).toContain("org.openxmlformats.spreadsheetml.sheet");
+    expect(allUtis).toContain("org.openxmlformats.presentationml.presentation");
+    expect(allUtis).toContain("public.plain-text");
+    expect(allUtis).toContain("net.daringfireball.markdown");
+    expect(allUtis).toContain("public.json");
+    expect(allUtis).toContain("public.source-code");
+    expect(allUtis).toContain("public.image");
+    expect(allUtis).toContain("public.zip-archive");
+
+    for (const disallowed of [
+      "public.item",
+      "public.data",
+      "public.content",
+      "public.audio",
+      "public.movie",
+      "public.audiovisual-content",
+      "public.executable",
+      "com.apple.application",
+    ]) {
+      expect(allUtis).not.toContain(disallowed);
+    }
+  });
+
   it("embeds complete localized feedback in the extension, without relying on the JS app", () => {
     const strings = require("../../plugins/incoming-share-strings.json");
     expect(Object.keys(strings).sort()).toEqual([
@@ -180,4 +228,5 @@ it("preserves original exports ahead of previews and copies temporary URLs withi
   expect(result.stdout).toContain("PASS: unreadable public.file-url falls back to loadFileRepresentation and preserves image type");
   expect(result.stdout).toContain("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy");
   expect(result.stdout).toContain("PASS: durable exact-snapshot rejection, retry and replacement");
+  expect(result.stdout).toContain("PASS: iOS open-file intake copies Inbox and external files, enforces sandbox/budget boundaries, and rolls back on failure");
 }, 180_000);
