@@ -130,7 +130,10 @@ export function mergeMessageEditDraft(input: {
   stash: ComposerDocument;
   replacement: ComposerDocument | null;
 }): ComposerDocument {
-  const stored = input.stored && !composerDocumentsEqual(input.stored, input.stash) ? input.stored : null;
+  const stored = input.stored
+    && !composerDocumentsEqual(input.stored, input.stash)
+    && (!input.replacement || !composerDocumentsEqual(input.stored, input.replacement))
+    ? input.stored : null;
   const nodes: ComposerDocument['nodes'] = [];
   for (const part of [input.replacement, stored, input.stash]) {
     if (!part || !composerDocumentHasContent(part)) continue;

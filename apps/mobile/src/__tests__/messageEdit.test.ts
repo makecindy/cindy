@@ -11,6 +11,7 @@ import {
 } from '@/session/messageEdit';
 import {
   composerDocumentProjectedText,
+  composerDocumentQuotes,
   emptyComposerDocument,
   textComposerDocument,
   type ComposerDocument,
@@ -148,6 +149,29 @@ describe('mergeMessageEditDraft', () => {
 
   it('keeps the unsent replacement ahead of the stash, once each', () => {
     expect(text(mergeMessageEditDraft({ stored: stash, stash, replacement }))).toBe('改后的消息\n\n原草稿');
+  });
+
+  it('does not repeat a blocked resend already saved before leaving the task', () => {
+    const stored = textComposerDocument('改后的消息');
+    expect(text(mergeMessageEditDraft({ stored, stash, replacement }))).toBe('改后的消息\n\n原草稿');
+    expect(mergeMessageEditDraft({ stored, stash: emptyComposerDocument(), replacement })).toEqual(replacement);
+  });
+
+  it('keeps a distinct draft written while the edit was syncing', () => {
+    const stored = textComposerDocument('后来写的草稿');
+    expect(text(mergeMessageEditDraft({ stored, stash, replacement }))).toBe('改后的消息\n\n后来写的草稿\n\n原草稿');
+  });
+
+  it('deduplicates the same quote but keeps matching text from another file', () => {
+    const quoted = (sourcePath: string): ComposerDocument => ({
+      version: 1,
+      nodes: [{ type: 'quote', quote: { text: '引用内容', sourcePath } }],
+    });
+    const merge = (stored: ComposerDocument) => composerDocumentQuotes(
+      mergeMessageEditDraft({ stored, stash, replacement: quoted('a.ts') }),
+    ).map(quote => quote.sourcePath);
+    expect(merge(quoted('b.ts'))).toEqual(['a.ts', 'b.ts']);
+    expect(merge(quoted('a.ts'))).toEqual(['a.ts']);
   });
 
   it('keeps a quote-only stash that has no projected text', () => {
