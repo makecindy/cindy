@@ -378,6 +378,10 @@ function groupUnavailableAfterStartup(
   plan: Extract<GroupRelayPlan, { kind: 'unavailable' }>,
   failure: unknown,
 ): Error {
+  if (plan.cooling && failure instanceof Error) {
+    const { code } = remoteAgentErrorInfo(failure);
+    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') return failure;
+  }
   const error = providerGroupUnavailableError(plan);
   return failure instanceof Error && (failure.name === 'AgentStartupStoppedError' || failure.name === 'AgentNotAuthenticatedError')
     ? new AgentStartupStoppedError(error)

@@ -4187,6 +4187,61 @@ describe('provider group reshare consent', () => {
     await second.client.close('close', 'navigation');
   });
 
+  it.each([
+    ['REMOTE_AGENT_MEMBER_BUDGET_PAUSED', 'This model has reached your shared-provider model limit.'],
+    ['REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED', 'This shared provider has reached the 30-day token usage limit set by the owner.'],
+  ])('keeps the admission refusal %s when the remaining computers are cooling', async (code, message) => {
+    const shared: GroupRelayMember = {
+      memberKey: 'share:a-share:anthropic', agentDeviceId: 'share:a-share', providerId: 'anthropic', sameAccount: false,
+    };
+    const started: Started[] = [];
+    const refusal = new Error(`[${code}] ${message}`);
+    const isAllowed = vi.fn(() => { throw refusal; });
+    const remote = fakeAgentHost('a', started, {
+      trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+      reshare: { sync: async () => ({ entries: [] }), allows: (controller, key) => controller === B_GROUP && key === C_KEY },
+      modelAccess: { isAllowed },
+    });
+    const env = setup({
+      plans: [
+        { kind: 'member', ...shared },
+        { kind: 'unavailable', cooling: { model: 'claude-opus', resetAtMs: 1_900_000_000_000 } },
+      ],
+      intercept: async (id, request, forward) => id === shared.agentDeviceId
+        ? jsonRoundTrip(await remote.handle(B_GROUP, request))
+        : forward(),
+    });
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(true, { members: [shared, MEMBER_MINI] }));
+    const result = await openAsGuest(env, C_AT_B, openPayload(SESSION)).catch((error: unknown) => error);
+    expect(isAllowed).toHaveBeenCalledWith(shared.providerId, B_GROUP, 'claude-opus', expect.any(String));
+    expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', shared, refusal, 'claude-opus');
+    expect(env.relay.plan).toHaveBeenCalledTimes(2);
+    expect(started).toHaveLength(0);
+    expect(remote.runCount()).toBe(0);
+    expect(result).toBeInstanceOf(RemoteAgentRemoteError);
+    expect(result).toMatchObject({ info: { code, message: refusal.message } });
+  });
+
+  it('still tries a usable computer after a shared-in computer refuses admission', async () => {
+    const shared: GroupRelayMember = {
+      memberKey: 'share:a-share:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: false,
+    };
+    const env = setup({
+      plans: [{ kind: 'member', ...shared }, { kind: 'member', ...MEMBER_MINI }],
+      intercept: async (id, request, forward) => {
+        if (id === 'studio' && request.op === 'caps') return { ...await forward() as object, reshareConsent: true };
+        if (id === 'studio' && request.op === 'open') throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] Model limit');
+        return forward();
+      },
+    });
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(true, { members: [shared, MEMBER_MINI] }));
+    const { client } = await openAsGuest(env, C_AT_B, openPayload(SESSION));
+    expect(env.relay.plan).toHaveBeenCalledTimes(2);
+    expect(env.memberStarted.studio).toHaveLength(0);
+    expect(env.memberStarted.mini).toHaveLength(1);
+    await client.close('close', 'navigation');
+  });
+
   it('marks consent for re-checking when the shared-in computer refuses the person, then tries the next computer', async () => {
     const SHARED_IN: GroupRelayMember = { memberKey: 'share:a-share:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: false };
     const noteReshareDenied = vi.fn();
