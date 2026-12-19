@@ -7,6 +7,7 @@ import {
 import {
   handoffWindowCapabilities,
   isRemoteDesktopPrivacyStartUnsupported,
+  supportsRemoteDesktopPrivacyStart,
   liveScreenCapabilities,
   remoteDesktopFailureKey,
   RemoteDesktopViewerSession,
@@ -97,6 +98,7 @@ it.each([
   ],
   [{ platform: "linux", privacyScreenOnStart: false }, false],
 ])("never starts an unprotected fallback when capabilities change %o", async (change, unsupported) => {
+  expect(supportsRemoteDesktopPrivacyStart({ ...caps, ...change })).toBe(false);
   const { session, send } = setup({ ...caps, ...change });
   const caught = await session.connect(options).catch((error) => error);
   expect(caught).toBeInstanceOf(Error);

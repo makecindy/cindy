@@ -1533,6 +1533,8 @@
     "privacyScreen": "連時啟隱私畫面",
     "privacyScreenHint": "遠端控制時覆此機之屏。有人於機前點按或按鍵，先問斷連與否。",
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
+    "windowsPrivacyScreenHint": "先蔽彼機諸屏，乃連。於彼機連按 Esc 兩次，即斷連。",
+    "windowsPrivacyActive": "諸屏已蔽。於彼機連按 Esc 兩次，即斷連。",
     "privacyStarting": "正啟隱私畫面",
     "privacyStartFailed": "未能確知諸屏皆蔽，已斷連。請察彼機版本及權限。",
     "privacyStartUnsupported": "彼機暫不支連前啟隱私畫面，已斷連。",
@@ -8720,6 +8722,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -17728,14 +17731,18 @@
       },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前須先為君備帳號，請預先申請",
-        "groupNoLink": "使用 {{provider}} 前須先為君備帳號，請循司內流程申請",
+        "groupNoLink": "使用 {{provider}} 前須先為君備帳號，請循組織程式申請",
         "row": "使用前須為君備帳號，請預先申請",
-        "rowNoLink": "使用前須為君備帳號，請循司內流程申請",
+        "rowNoLink": "使用前須為君備帳號，請循組織程式申請",
         "action": "前往申請",
         "title": "使用前須先備帳號",
         "description": "使用 {{model}} 前，須先為君備妥帳號，故請預先申請。",
-        "descriptionNoLink": "使用 {{model}} 前，須先為君備妥帳號，請循司內流程申請。",
-        "dismiss": "知悉"
+        "descriptionNoLink": "使用 {{model}} 前，須先為君備妥帳號，請循組織程式申請。",
+        "dismiss": "知悉",
+        "customTitle": "用前須知",
+        "customHint": "欲用先請，點此閱詳",
+        "provider": "供應商：{{provider}}",
+        "destination": "將往 {{domain}}"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
@@ -20462,6 +20469,10 @@
       "providerGroupMemberPaused": "此差事所配之機已於所屬機組中暫停分配，且無可用替補。請察對應機組設定，或另選模型來源。",
       "providerGroupMemberRemoved": "此差事所配之機已自所屬機組中移出，且無可用替補。請察對應機組設定，或另選模型來源。",
       "providerGroupMemberUnavailable": "此差事所配之機於所屬機組中已暫停分配或不可再用。請察對應機組設定，或另選模型來源。",
+      "providerGroupModelCoolingUntil": "機組中模型 {{model}} 尚在冷卻，期至 {{resetAt}} 止。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupModelCooling": "機組中模型 {{model}} 尚在冷卻。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupCoolingUntil": "機組中諸機尚在冷卻，期至 {{resetAt}} 止。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupCooling": "機組中諸機尚在冷卻。可先易他模型，或俟冷卻期滿再試。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
     },
     "forkRecovery": {

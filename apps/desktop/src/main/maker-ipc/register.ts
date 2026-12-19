@@ -1318,6 +1318,7 @@ import {
   AcceptedCallbackDispatchCancelled,
   runAcceptedCallback,
 } from './acceptedCallbackRunner.js';
+import { desktopCompanionReceiver } from './companionLiveDeviceCore.js';
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { refreshCodexMcpEnvironment } from './codexMcpRefresh.js';
 
@@ -2327,7 +2328,7 @@ async function resolveSessionUsageResetAt(
   const agentKind = row?.agentKind && row.agentKind !== 'acp' ? dbToMakerAgentKind(row.agentKind) : null;
   if (!row || !agentKind) return null;
   const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
-  return resolveSessionUsageReset({ agentKind, providerId, modelId,
+  return resolveSessionUsageReset({ sessionId, agentKind, providerId, modelId,
     agentDeviceId: row.agentDeviceId ?? null, remoteHostId: row.remoteHostId ?? null,
     sdkSessionId: row.sdkSessionId ?? null }, signals, {
     now: () => Date.now(),
@@ -19899,7 +19900,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
   });
-  makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, (_event, raw: unknown) => companionHost.serveRemote(raw));
+  const liveReader = desktopCompanionReceiver(companionHost.serveRemote);
+  if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
     list: guard => {

@@ -1545,6 +1545,8 @@
     "privacyScreen": "Privacy screen while connected",
     "privacyScreenHint": "Covers this computer’s screen during remote control. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
+    "windowsPrivacyScreenHint": "Covers all screens on the remote computer before connecting. Press Esc twice on that computer to disconnect.",
+    "windowsPrivacyActive": "Privacy screen is on. Press Esc twice on that computer to disconnect.",
     "privacyStarting": "Turning on the privacy screen",
     "privacyStartFailed": "Could not confirm that all screens were covered. The connection stopped. Check the remote computer’s version and permissions.",
     "privacyStartUnsupported": "This computer doesn’t support turning on the privacy screen before connecting yet. Connection stopped.",
@@ -8781,6 +8783,7 @@
           "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
+          "reasonHostOutdated": "The Cindy background service on this cloud computer is too old to update online. Reinstall it once from the web console to enable online updates. Reinstalling wipes the system disk.",
           "outcomeUpdated": "Updated to {{version}}.",
           "outcomeAlreadyCurrent": "Already up to date.",
           "outcomeBusy": "A session was running, so it wasn’t updated.",
@@ -17822,7 +17825,11 @@
         "title": "An account needs to be set up first",
         "description": "Before you can use {{model}}, we need to set up an account for you. Apply in advance.",
         "descriptionNoLink": "Before you can use {{model}}, we need to set up an account for you. Apply through your organization’s internal process.",
-        "dismiss": "Got it"
+        "dismiss": "Got it",
+        "customTitle": "Before using this model",
+        "customHint": "Application required before use. Click for details.",
+        "provider": "Provider: {{provider}}",
+        "destination": "Opens {{domain}}"
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
@@ -20574,6 +20581,10 @@
       "providerGroupMemberPaused": "The computer assigned to this session is paused in its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
       "providerGroupMemberRemoved": "The computer assigned to this session was removed from its computer group, and no replacement is available. Check the computer group settings or choose another model source.",
       "providerGroupMemberUnavailable": "The computer assigned to this session is paused or no longer available in its computer group. Check the computer group settings or choose another model source.",
+      "providerGroupModelCoolingUntil": "Model {{model}} is cooling down in the computer group until {{resetAt}}. Switch models or retry after cooldown ends.",
+      "providerGroupModelCooling": "Model {{model}} is cooling down in the computer group. Switch models or retry after cooldown ends.",
+      "providerGroupCoolingUntil": "Computers in the computer group are cooling down until {{resetAt}}. Switch models or retry after cooldown ends.",
+      "providerGroupCooling": "Computers in the computer group are cooling down. Switch models or retry after cooldown ends.",
       "legacy": "The subscription account assigned to this session is unavailable. Check its sign-in and usage status on the computer running the session, or choose another model source. This session does not switch accounts automatically."
     },
     "forkRecovery": {

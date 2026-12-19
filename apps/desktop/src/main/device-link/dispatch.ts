@@ -1,4 +1,5 @@
 import type { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppFileInvoke, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
@@ -123,6 +124,7 @@ import {
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  COMPANION_LIVE_CHANNEL,
   type OutboundSendGuard,
   type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
@@ -363,6 +365,8 @@ interface RemoteTerminalAuthSnapshot {
   deviceEpoch: number;
   wireEpochs: readonly WsWireEpochCheck[];
 }
+type CompanionReplyGuard = OutboundSendGuard & { revokedPayload: InvokeResultPayload };
+
 interface MemberReplyGuard {
   isLinkCurrent: () => boolean;
   isAuthorized: () => boolean;
@@ -490,6 +494,7 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
+  companionLiveGuard?(controller: string, result: unknown): CompanionReplyGuard | undefined;
   receivedCatalogGuard?(controller: string, result: unknown): OutboundSendGuard & { revokedPayload: InvokeResultPayload };
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
@@ -1097,7 +1102,7 @@ function projectVisibleModelList(
   if (!Array.isArray(value)) return value;
   return value.flatMap((model) => {
     if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
-    const { availability, ...legacyModel } = model as Record<string, unknown>;
+    const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
     const visible = isModelVisible(
       visibility[`${agent}:${providerId}:${legacyModel.id}`],
       typeof legacyModel.defaultEnabled === 'boolean' ? legacyModel.defaultEnabled : undefined,
@@ -1321,7 +1326,7 @@ function projectInvokeResultForTunnel(
       )
     : {};
   const providers = (r.providers as Record<string, unknown>[]).map((p) => {
-    const rest = { ...p };
+    const { upstreamGuide: _guide, ...rest } = p;
     const userThumbnail = supportsFullLogoKinds && p.source === 'user' && isProviderConnectionImage(p.customIcon);
     if (!sameAccountController || (p.source !== 'organization' && !userThumbnail)) delete rest.customIcon;
     if (!sameAccountController) {
@@ -1357,6 +1362,14 @@ function projectInvokeResultForTunnel(
     if (remoteModels != null) rest.remoteModelIds = remoteModels;
     const visibility = modelVisibilityOverrides ?? {};
     rest.models = projectModelsForController(p.models, providerId, visibility);
+    if (Array.isArray(p.byokPluginModels)) {
+      rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
+        if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
+        if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
+        const { upstreamGuide: _guide, ...remoteModel } = model;
+        return [remoteModel];
+      });
+    }
     const mediaAgent = Array.isArray(p.agents) && typeof p.agents[0] === 'string'
       ? p.agents[0] : 'claude-code';
     for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels'] as const) {
@@ -1728,6 +1741,34 @@ function templatePeerAtIngress(channel: string | undefined, peer: string, connec
     broadcastTap.isDataOwnerBroadcastScopeCurrent(owner), () =>
     [remoteInvokeEpoch(peer), accepted?.connection.getPeerLinkGeneration(peer), syncRemoteControlAccessGeneration()].join(':'));
 }
+function captureDesktopCompanionReply(client: PeerLinks, peer: string): CompanionReplyGuard {
+  const access = ports.captureMemberAccess?.(peer, false);
+  const link = captureInboundController(peer);
+  const epoch = remoteInvokeEpoch(peer);
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const connection = connectionOf(client, peer);
+  const generation = connection.getPeerLinkGeneration(peer);
+  const current = (): boolean => {
+    try {
+      if (!access || isHostClientMode() || activeClient !== client || !link() ||
+          epoch !== remoteInvokeEpoch(peer) || generation !== connection.getPeerLinkGeneration(peer) ||
+          !isSameAccountController(peer) || isScopedPeer(peer) ||
+          !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return false;
+      access();
+      const settings = readDeviceLinkSettings();
+      return settings.remoteControlEnabled && !isControllerRevoked(peer) &&
+        !isExistingLinkStaleForSettings(peer, settings) && canUsePeerDataPath(client, peer) && !isKnownUnroutable(peer);
+    } catch {
+      return false;
+    }
+  };
+  let valid = current();
+  return {
+    isAuthorized: () => valid &&= current(),
+    revokedPayload: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' } },
+  };
+}
+
 function captureInboundController(peer: string): () => boolean {
   const link = acceptedLinkControllers.get(peer);
   const epoch = link && (readConnectionEpoch(link.connection) ?? 0);
@@ -4312,6 +4353,8 @@ async function handleInvoke(
     }
     return;
   }
+  const desktopCompanion = payload?.channel === COMPANION_LIVE_CHANNEL && !ports.companionLiveGuard
+    ? captureDesktopCompanionReply(client, src) : undefined;
   const templatePeer = templatePeerAtIngress(payload?.channel, src, client);
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
@@ -4456,6 +4499,7 @@ async function handleInvoke(
       return;
     }
     if (inFlight.linkEpoch !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
+    if (payload?.channel === COMPANION_LIVE_CHANNEL) return;
     const rawResult = await inFlight.promise;
     if (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent()) return;
     const inFlightControlVer = inFlight.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
@@ -4816,6 +4860,8 @@ async function handleInvoke(
     false,
     invokeTerminalAuth,
     memberGuard,
+    undefined,
+    desktopCompanion,
   );
   if (slowResultLabel) log.debug(`remote invoke slow result handed off ${slowResultLabel} accepted=${accepted}`);
   if (!accepted) {
@@ -5415,6 +5461,7 @@ function sendInvokeResultSafe(
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
   transientAdmission?: true,
+  desktopCompanion?: CompanionReplyGuard,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -5455,6 +5502,7 @@ function sendInvokeResultSafe(
     !retryingQueued,
     remoteTerminalAuthAtCapture,
     memberGuard,
+    desktopCompanion,
   );
   if (attempt.dropped) {
     removeRemoteInvokeResultOutboxEntry(key, false);
@@ -5481,6 +5529,7 @@ function sendInvokeResultSafe(
     && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    && channel !== COMPANION_LIVE_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isMcpAppFileInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
@@ -5536,6 +5585,7 @@ function trySendInvokeResult(
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  desktopCompanion?: CompanionReplyGuard,
 ): { sent: true; dropped?: false; result: InvokeResultPayload } | { sent: false; dropped?: boolean; result: InvokeResultPayload } {
   if (memberGuard && !memberGuard.isLinkCurrent()) {
     return { sent: false, dropped: true, result };
@@ -5591,6 +5641,14 @@ function trySendInvokeResult(
   }
   const catalogGuard = candidate.ok && channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
     ? ports.receivedCatalogGuard?.(src, candidate.result) : undefined;
+  const companionGuard = candidate.ok && channel === COMPANION_LIVE_CHANNEL
+    ? (ports.companionLiveGuard ? ports.companionLiveGuard(src, candidate.result) : desktopCompanion)
+    : undefined;
+  if (candidate.ok && channel === COMPANION_LIVE_CHANNEL) {
+    if (!companionGuard) return { sent: false, dropped: true, result: candidate };
+    if (!companionGuard.isAuthorized()) candidate = companionGuard.revokedPayload;
+    else sendGuard = companionGuard;
+  }
   if (catalogGuard) {
     if (!catalogGuard.isAuthorized()) candidate = catalogGuard.revokedPayload;
     else sendGuard = catalogGuard;
@@ -5622,6 +5680,7 @@ function trySendInvokeResult(
     if (logFailure) {
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
+    if (companionGuard) return { sent: false, result: companionGuard.revokedPayload };
     if (catalogGuard) return { sent: false, result: catalogGuard.revokedPayload };
     if (code === 'PAYLOAD_TOO_LARGE') {
       if (memberGuard && !memberGuard.isLinkCurrent()) {
@@ -7844,6 +7903,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
+    const companionLink = payload.channel === COMPANION_LIVE_CHANNEL ? captureInboundController(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE ||
       payload.channel === ORCA_WORKER_ROLES_GET || payload.channel === ORCA_WORKER_ROLES_APPLY
       ? captureInboundController(src) : undefined;
@@ -7921,6 +7981,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && typeof args[0] === 'string' ? subscriptions.prepareHistoryView(src, args[0]) : undefined;
     if (payload.channel === 'local-db:messages:list' && typeof args[0] === 'string') subscriptions.forgetFoldedAcrossLink(src, args[0]);
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeBefore', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (companionLink && (!companionLink() || !isSameAccountController(src) || isScopedPeer(src) ||
+        !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+        !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src) ||
+        isExistingLinkStaleForSettings(src, readDeviceLinkSettings()))) {
+      return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' } };
+    }
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;
     if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel, args) === false) {

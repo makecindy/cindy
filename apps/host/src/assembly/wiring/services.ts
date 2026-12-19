@@ -7,6 +7,7 @@ import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoint
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { requireAppCapability } from '../../../../desktop/src/main/appCapabilities.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
 import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
@@ -22,6 +23,7 @@ import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
+import { createHostSessionMovePorts } from '../../agent/session-move.js';
 import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
@@ -40,6 +42,7 @@ import { mapCodexAppServerModelsToCatalog } from '../../../../desktop/src/main/m
 import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
+import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -58,6 +61,9 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { createHostDeviceLink } from '../../device-link.js';
 import type { createHostPluginGateway } from '../../plugins/gateway.js';
+import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../../../desktop/src/main/device-link/mediaTransfer.js';
+import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
+import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -97,7 +103,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
@@ -425,6 +431,16 @@ type BatchSource = SharedWiringServices & Omit<NonNullable<BatchOnePorts['market
   readonly mcpProviders?: readonly McpProvider[];
   readonly orca: ReturnType<NonNullable<BatchOnePorts['sessions']>['orca']>;
   readonly plugins: ReturnType<NonNullable<BatchOnePorts['plugin']>>;
+  readonly hostSessionStop?: { readonly busy?: { forIdleClose(id: string): boolean } };
+  readonly interactionBroker?: {
+    findPending?(requestId: string): {
+      sessionId: string;
+      kind: string;
+      toolName?: string;
+      suggestions?: unknown[];
+      hostOwnedConfirmation?: boolean;
+    } | undefined;
+  };
 };
 
 function missing(): never {
@@ -704,6 +720,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
   members: BatchTwoPorts['members'];
   setupLink?: BatchTwoPorts['setupLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
+  captureSharedTaskTransport?: () => ReturnType<ReturnType<typeof createHostDeviceLink>['captureSharedTaskTransport']>;
+  configDir?: string;
 }): BatchTwoPorts {
   const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
   const check = () => {
@@ -784,6 +802,62 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
       publish,
       warn: message => s.hostLog.warn(message),
+    },
+    taskSharing: {
+      sessionBusy: () => s.hostSessionStop?.busy?.forIdleClose ?? null,
+      moveSession: createHostSessionMovePorts({
+        profileDir,
+        getMakerIfReady: () => s.agentGraph?.maker ?? null,
+        isTurnRunning: id => s.inputQueue.isTurnRunning(id),
+        closeRuntime: id => s.inputQueue.closeRuntime(id),
+        publish: event => s.eventHub.publish(event),
+      }).move,
+      publishSessionUpdated: (sessionId, patch, status, ownerStamp) => {
+        s.eventHub.publish({ type: 'session_changed', action: 'update', sessionId, patch, status, ownerStamp });
+      },
+      publishProjectAliasesChanged: ownerStamp => {
+        s.eventHub.publish({ type: 'plugin_push', channel: 'local-db:project-aliases:changed', payload: undefined, ownerStamp });
+      },
+      warn: (message, meta) => s.hostLog.warn(message, meta),
+      sharedTasks: {
+        deviceId: () => { check(); return s.currentDeviceId === device ? device : null; },
+        realm: () => s.account.realm === 'cn' || s.account.realm === 'global' ? s.account.realm : hostPackageRegion(),
+        credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
+        transport: () => source.captureSharedTaskTransport?.() ?? null,
+        network: createHostSharedTaskNetworkPorts({
+          profileDir,
+          current: source.current,
+          account: () => s.account,
+          accountUser: () => s.accountUser,
+          runtimeOwner: () => s.runtime.owner,
+          deviceId: () => (s.currentDeviceId === device ? device : null),
+          hasExplicitDeviceId: () => device !== undefined || s.currentDeviceId !== undefined,
+          endpointDir: () => source.configDir ?? (process.env.CINDY_HOST_ENDPOINT_DIR?.trim() || s.layout?.configDir),
+          transport: () => source.captureSharedTaskTransport?.() ?? null,
+          credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
+          serverApi: s.serverApi,
+        }),
+        queue: (sessionId, clientId) => {
+          const items = queue?.projection?.(sessionId)?.items;
+          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
+          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
+        },
+        interaction: requestId => {
+          const match = s.interactionBroker?.findPending?.(requestId);
+          if (!match) return undefined;
+          const kind = match.kind;
+          if (kind !== 'permission' && kind !== 'ask_user_question' && kind !== 'plan_review') return undefined;
+          return {
+            sessionId: match.sessionId,
+            kind,
+            ...(typeof match.toolName === 'string' ? { toolName: match.toolName } : {}),
+            ...(Array.isArray(match.suggestions) ? { suggestions: match.suggestions } : {}),
+            ...(match.hostOwnedConfirmation === true ? { hostOwnedConfirmation: true } : {}),
+          };
+        },
+        changed: id => publish({ type: 'plugin_push', channel: 'shared-task:changed', payload: { sharedTaskId: id } }),
+        refreshFailed: error => s.hostLog.warn('shared task refresh failed', { error: error instanceof Error ? error.message : String(error) }),
+      },
     },
     async personal(name, payload, grant) {
       const runtime = original();
@@ -879,6 +953,13 @@ export function batchThreeSources(s: BatchSource, source: {
   recycleMaintenance?: DbMaintenanceSourceDeps['recycleMaintenance'];
   plugins(): Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   market: ReturnType<ReturnType<BatchThreePorts['plugin']>['marketApi']>;
+  deviceLink?(): {
+    listCompanionDevices?: () => Promise<readonly { deviceId: string; online: boolean }[]>;
+    invokeRemoteWorker?: (peer: string, channel: string, args: unknown[], check?: () => void) => Promise<{
+      ok: boolean; result?: unknown; error?: { code?: string; message?: string };
+    }>;
+    getRemoteLinkCloseEpoch?: (deviceId: string) => number;
+  } | null | undefined;
   refresh(): Promise<boolean>;
   invalidate(reason: string): Promise<void>;
   groupEntry: BatchThreePorts['groupEntry'];
@@ -923,8 +1004,130 @@ export function batchThreeSources(s: BatchSource, source: {
     },
   });
   const untitledAttachment = () => 'Attachment';
+  const mediaRoute = new DirectMediaRouteState(() => Date.now());
+  const readLocalProfiles = async (botIds: string[]) => (
+    botIds.length ? getDbClient().drizzle.select({
+      id: botProfiles.id, status: botProfiles.status, avatar: botProfiles.avatar,
+      avatarColor: botProfiles.avatarColor, displayName: botProfiles.displayName, description: botProfiles.description,
+    }).from(botProfiles).where(inArray(botProfiles.id, [...new Set(botIds)])).all() : []
+  );
   return {
     dbMaintenance, captureMaintenance: s.captureMaintenance,
+    cloudChat: {
+      ossBaseUrl: () => endpoints().ossApiBaseUrl,
+      token,
+      outboundFetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+      listCompanionDevices: async () => await source.deviceLink?.()?.listCompanionDevices?.() ?? [],
+      readLocalProfiles,
+      publishAttachments(groupId, attachments) {
+        if (!source.current()) return;
+        s.eventHub.publish({
+          type: 'plugin_push',
+          channel: 'maker:bot-group:attachments-changed',
+          payload: { groupId, attachments },
+          ownerStamp: getActiveDataOwnerPushStamp(),
+        });
+      },
+    },
+    companionAvatar: {
+      blobStore: hostBlobStore,
+      ingestMedia: hostMediaIngest.ingestMedia,
+      outboundFetch: hostOutbound.guardedOutboundFetch,
+      remoteTransport() {
+        if (!source.current() || !s.account.authenticated || isAppSessionBoundaryPending()) return null;
+        const session = getActiveAppSession();
+        const ownerScope = activeOwnerScopeKey();
+        const accountUserId = s.accountUser?.id ?? null;
+        const link = source.deviceLink?.();
+        const deviceLinkBase = endpoints().deviceLinkApiBaseUrl;
+        if (session.mode !== 'cloud' || !session.dataOwnerId || !accountUserId || accountUserId !== session.dataOwnerId
+          || !link?.invokeRemoteWorker || typeof link.getRemoteLinkCloseEpoch !== 'function' || !deviceLinkBase) {
+          return null;
+        }
+        const assertTransport = (extra?: () => void, signal?: AbortSignal) => {
+          signal?.throwIfAborted();
+          requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
+          if (!source.current() || !s.account.authenticated || isAppSessionBoundaryPending()) {
+            throwIpcError('PERMISSION_DENIED', 'Device Link capability unavailable');
+          }
+          if (s.hostWriteRefusal()) {
+            throwIpcError('PRECONDITION_FAILED', 'Host write held');
+          }
+          const latest = getActiveAppSession();
+          if (latest.mode !== 'cloud' || latest.dataOwnerId !== session.dataOwnerId
+            || latest.generation !== session.generation || activeOwnerScopeKey() !== ownerScope
+            || s.accountUser?.id !== accountUserId) {
+            throwIpcError('OWNER_CHANGED', 'Original account session retired');
+          }
+          if (source.deviceLink?.() !== link || endpoints().deviceLinkApiBaseUrl !== deviceLinkBase) {
+            throwIpcError('PRECONDITION_FAILED', 'Device Link transport retired');
+          }
+          extra?.();
+        };
+        const transferScope = new AsyncLocalStorage<{ check: () => void; signal?: AbortSignal }>();
+        const scopedCheck = () => {
+          const op = transferScope.getStore();
+          if (!op) throwIpcError('PRECONDITION_FAILED', 'Missing media transfer authority scope');
+          assertTransport(op.check, op.signal);
+        };
+        const combineSignal = (inner?: AbortSignal | null) => {
+          const outer = transferScope.getStore()?.signal;
+          return outer && inner ? AbortSignal.any([outer, inner]) : outer ?? inner ?? undefined;
+        };
+        const apiFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
+          apiPath: string,
+          opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
+        ) => {
+          scopedCheck();
+          const hop = (resolvedBase: string) => { scopedCheck(); opts?.beforeHop?.(resolvedBase); };
+          const dispatch = () => { scopedCheck(); opts?.beforeDispatch?.(); };
+          return s.serverApi<T>(apiPath, {
+            ...opts,
+            baseUrl: () => { scopedCheck(); return deviceLinkBase; },
+            cache: 'no-store',
+            redactErrorDetails: true,
+            signal: combineSignal(opts?.signal),
+            beforeHop: hop,
+            beforeDispatch: dispatch,
+            authAdmission: () => { try { scopedCheck(); return true; } catch { return false; } },
+          });
+        };
+        const transfer = createMediaTransfer({
+          fetch: (url, init) => {
+            scopedCheck();
+            return hostOutbound.outboundFetch(
+              url,
+              { ...init, signal: combineSignal(init?.signal) },
+              scopedCheck,
+            );
+          },
+          uploadFetch: async () => { throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion avatar transport is download-only'); },
+          deviceLinkApiFetch: apiFetch,
+          officialDeviceLinkApiFetch: apiFetch,
+          requireAppCapability: (capability, message) => {
+            scopedCheck();
+            requireAppCapability(capability, message);
+          },
+          mediaRouteForUpload: () => mediaRoute,
+        });
+        return createHostRemoteAvatarTransport({
+          invokeRemoteWorker: (peer, channel, args, check) => {
+            const guarded = () => assertTransport(check);
+            guarded();
+            return link.invokeRemoteWorker!(peer, channel, args, guarded);
+          },
+          getRemoteLinkCloseEpoch: link.getRemoteLinkCloseEpoch.bind(link),
+          openMediaStream: (ossKey, check, signal) => transferScope.run({ check, signal }, () => {
+            scopedCheck();
+            return transfer.openMediaStream(ossKey, undefined, combineSignal(signal));
+          }),
+          removeRemote: (ossKey, check, signal) => transferScope.run({ check, signal }, () => {
+            scopedCheck();
+            return transfer.removeRemote(ossKey, scopedCheck);
+          }),
+        });
+      },
+    },
     maintenance: {
       heldReason: s.hostWriteRefusal, queue: {
         profileHoldGeneration: s.inputQueue.profileHoldGeneration, isTurnRunning: s.inputQueue.isTurnRunning,
@@ -1049,6 +1252,9 @@ export function batchThreeSources(s: BatchSource, source: {
         const manifest = parseClientEndpointManifest(fs.readFileSync(file, 'utf8'));
         return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
       },
+    },
+    deviceTraffic: {
+      log: s.hostLog,
     },
   };
 }

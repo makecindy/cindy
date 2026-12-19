@@ -42,6 +42,7 @@ import {
   DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, parseProviderSharePeer,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
+  SHARED_TASK_CAPABILITY, SHARED_TASK_HOST_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
   botGroupViewTopic,
 } from '@cindy/device-link';
@@ -91,6 +92,7 @@ import {
   type ReceivedCatalogInboundCallback,
   type ReceivedCatalogOutboundOptions,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
@@ -256,6 +258,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
   receivedCatalogGuard: 'service-gate',
+  companionLiveGuard: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
   projectRemoteSessionResult: 'read',
@@ -425,6 +428,7 @@ export interface HostDeviceLinkPorts {
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
   makerMemory?: RemoteResourceProvider;
+  companionLive?: CompanionLiveMount;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -2007,6 +2011,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return check;
     },
     receivedCatalogGuard: catalogSendGuard,
+    companionLiveGuard: (peer, result) => companionLive?.sendGuard(peer, result),
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
@@ -2513,13 +2518,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await prepareDeviceInfo();
     return current() && deps.canRegister() ? deps.getToken() : null;
   };
+  let sharedTaskCapabilityActive = false;
+  let sharedTaskHandlerToken: symbol | null = null;
+  let routedClient: RoutedDeviceLinkClient | undefined;
   const relayOptions: DeviceLinkClientOptions = {
     getWsUrl: deps.getWsUrl,
     getToken: () => readRelayToken(issue),
     getHello: () => ({ platform: process.platform, deviceName: normalizeAgentNetReportedName(deviceName()),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
       remoteDesktopEnabled: false,
-      busy: pending.size > 0, capabilities: [], deviceInfo }),
+      busy: pending.size > 0, capabilities: sharedTaskCapabilityActive ? [SHARED_TASK_CAPABILITY] : [], deviceInfo }),
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,
     timing: { pingIntervalMs: 15_000 },
@@ -2573,6 +2581,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         transportAttestation: node.transportAttestation, verifyTransportAttestation: node.verifyTransportAttestation,
         getToken: () => readRelayToken(compatibilityIssue) },
     });
+    routedClient = routed;
     compatibility.watch = (cb) => routed.onLegacyConnectionIssue(cb);
     let facade: PeerLinks | null = null;
     const sessionLinks = new AgentNetSessionLinks({
@@ -2693,6 +2702,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const unbind = dispatch.wireInboundDispatch(reviewTransport);
   const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
+  const companionLive = deps.companionLive && assembleCompanionLiveReader({
+    registry, captureResourceAccess, connectionFor: peer => client.connectionFor(peer),
+    captureInboundController: dispatch.captureInboundController,
+    inboundEpoch: dispatch.remoteInvokeEpoch,
+    closeEpoch: peer => remoteLinkCloseEpochs.get(peer) ?? 0,
+    isOffline: peer => offlineControllers.has(peer),
+    scrubPending: () => client.scrubUnauthorizedPending(),
+  }, deps.companionLive, activityTracker);
   function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
     const connection = client.connectionFor(deviceId);
     const connectionEpoch = connection.getConnectionEpoch();
@@ -3025,10 +3042,80 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
+  function bindSharedTaskHandler(
+    handler: ((peer: string, raw: unknown, assertAuthorized: () => void) => Promise<unknown>) | null,
+  ): () => void {
+    if (!handler || closed) {
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
+      registry.remove(SHARED_TASK_HOST_CHANNEL);
+      return () => {};
+    }
+    const token = Symbol();
+    sharedTaskHandlerToken = token;
+    sharedTaskCapabilityActive = true;
+    registry.register(SHARED_TASK_HOST_CHANNEL, async ([raw]) => {
+      const origin = getDeviceLinkInvokeContext();
+      if (!origin || origin.sharedTask || !origin.controllerDeviceId || isScopedPeer(origin.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'Only the sharedTask owner can manage members');
+      }
+      assertCurrent();
+      refuseWhileHeld();
+      const guard = captureRemoteAgentAccess(origin.controllerDeviceId, false);
+      guard();
+      return handler(origin.controllerDeviceId, raw, () => {
+        if (closed || sharedTaskHandlerToken !== token) {
+          throwIpcError('PRECONDITION_FAILED', 'Shared task handler retired');
+        }
+        assertCurrent();
+        guard();
+      });
+    });
+    return () => {
+      if (sharedTaskHandlerToken !== token) return;
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
+      registry.remove(SHARED_TASK_HOST_CHANNEL);
+    };
+  }
+  function captureSharedTaskTransport() {
+    if (closed || !current()) return null;
+    return {
+      links: client,
+      routed: routedClient,
+      dispatch,
+      settings,
+      getHello: relayOptions.getHello,
+      deviceId: () => client.getSelfDeviceId() ?? null,
+      generation: () => client.crossAccountConnection().getConnectionEpoch(),
+      hasCapability: (capability: string) => client.crossAccountConnection().hasServerCapability(capability),
+      isOnline: () => client.crossAccountConnection().getStatus() === 'online',
+      networkId: () => (current() && !closed ? agentNet?.currentMember()?.certificate.networkId : undefined),
+      encryptedMember: agentNet ? {
+        active: () => current() && !closed && agentNet.active(),
+        current: () => (current() && !closed ? agentNet.currentMember() : null),
+        resolve: async (guard: () => void) => {
+          guard();
+          assertCurrent();
+          if (closed || !agentNet.active()) {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client unavailable');
+          }
+          const resolved = await agentNet.member();
+          guard();
+          assertCurrent();
+          return resolved;
+        },
+      } : undefined,
+      assertCurrent,
+      bindSharedTaskHandler,
+    };
+  }
   void sshAccess?.activate();
   return {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       !desktopOwnsSettings && current() && deps.canRegister()),
+    captureSharedTaskTransport,
+    bindSharedTaskHandler,
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     readRelaySettings() {
@@ -3486,6 +3573,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true;
+      companionLive?.dispose();
+      sharedTaskHandlerToken = null;
+      sharedTaskCapabilityActive = false;
       for (const stopRequest of receivedCatalogStops) {
         try { stopRequest(); } catch { }
       }
