@@ -8720,6 +8720,7 @@
           "reasonExpired": "云主机期满，续费后方可更新。",
           "reasonReleaseUnavailable": "暂未能取新版，请稍后再试。",
           "reasonUnsupported": "此云主机暂不可于此更新。",
+          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，不可在线更新。于网页控制台重装系统一次，即可在线更新；重装将清系统盘之环境与文档。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -20466,6 +20467,10 @@
       "providerGroupMemberPaused": "此差事所配之机已于所属机组中暂停分配，且无可用替补。请察对应机组设置，或另选模型来源。",
       "providerGroupMemberRemoved": "此差事所配之机已自所属机组中移出，且无可用替补。请察对应机组设置，或另选模型来源。",
       "providerGroupMemberUnavailable": "此差事所配之机于所属机组中已暂停分配或不可再用。请察对应机组设置，或另选模型来源。",
+      "providerGroupModelCoolingUntil": "机组中模型 {{model}} 尚在冷却，期至 {{resetAt}} 止。可先易他模型，或俟冷却期满再试。",
+      "providerGroupModelCooling": "机组中模型 {{model}} 尚在冷却。可先易他模型，或俟冷却期满再试。",
+      "providerGroupCoolingUntil": "机组中诸机尚在冷却，期至 {{resetAt}} 止。可先易他模型，或俟冷却期满再试。",
+      "providerGroupCooling": "机组中诸机尚在冷却。可先易他模型，或俟冷却期满再试。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
     },
     "forkRecovery": {

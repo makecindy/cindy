@@ -8872,6 +8872,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para atualizá-lo.",
           "reasonReleaseUnavailable": "A nova versão não está disponível no momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é antigo demais para ser atualizado online. Reinstale uma vez pelo console web para ativar as atualizações online. Reinstalar apaga o disco do sistema.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, então não foi atualizado.",
@@ -20795,6 +20796,10 @@
       "providerGroupMemberPaused": "O computador atribuído a esta tarefa está pausado no grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
       "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
       "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está pausado ou não está mais disponível no grupo de computadores. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+      "providerGroupModelCoolingUntil": "O modelo {{model}} está em período de espera no grupo de computadores até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupModelCooling": "O modelo {{model}} está em período de espera no grupo de computadores. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupCoolingUntil": "Os computadores do grupo de computadores estão em período de espera até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+      "providerGroupCooling": "Os computadores do grupo de computadores estão em período de espera. Troque de modelo ou tente novamente quando ele terminar.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {

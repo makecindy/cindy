@@ -8872,6 +8872,7 @@
           "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
           "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
           "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
+          "reasonHostOutdated": "Le service d’arrière-plan de Cindy sur cet hôte cloud est trop ancien pour être mis à jour en ligne. Réinstallez-le une fois depuis la console web pour activer les mises à jour en ligne. La réinstallation efface le disque système.",
           "outcomeUpdated": "Mis à jour vers {{version}}.",
           "outcomeAlreadyCurrent": "Déjà à jour.",
           "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
@@ -20795,6 +20796,10 @@
       "providerGroupMemberPaused": "L’ordinateur affecté à cette tâche est en pause dans son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberRemoved": "L’ordinateur affecté à cette tâche a été retiré de son groupe d’ordinateurs et aucun remplacement n’est disponible. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
       "providerGroupMemberUnavailable": "L’ordinateur affecté à cette tâche est en pause ou n’est plus disponible dans son groupe d’ordinateurs. Vérifiez les paramètres du groupe d’ordinateurs ou choisissez une autre source de modèles.",
+      "providerGroupModelCoolingUntil": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupModelCooling": "Le modèle {{model}} est temporairement en pause dans le groupe d’ordinateurs. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCoolingUntil": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause jusqu’à {{resetAt}}. Changez de modèle ou réessayez à la fin du délai.",
+      "providerGroupCooling": "Les ordinateurs du groupe d’ordinateurs sont temporairement en pause. Changez de modèle ou réessayez à la fin du délai.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
     },
     "forkRecovery": {

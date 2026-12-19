@@ -8782,6 +8782,7 @@
           "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
           "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
           "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
+          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Installiere ihn einmal über die Web-Konsole neu, danach sind Online-Updates möglich. Die Neuinstallation setzt das Systemlaufwerk zurück.",
           "outcomeUpdated": "Auf {{version}} aktualisiert.",
           "outcomeAlreadyCurrent": "Bereits auf dem neuesten Stand.",
           "outcomeBusy": "Es lief eine Aufgabe, daher wurde nicht aktualisiert.",
@@ -20580,6 +20581,10 @@
       "providerGroupMemberPaused": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
       "providerGroupMemberRemoved": "Der dieser Aufgabe zugewiesene Computer wurde aus seiner Computergruppe entfernt, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
       "providerGroupMemberUnavailable": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert oder nicht mehr verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+      "providerGroupModelCoolingUntil": "Modell {{model}} befindet sich in der Computergruppe bis {{resetAt}} in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+      "providerGroupModelCooling": "Modell {{model}} befindet sich in der Computergruppe in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+      "providerGroupCoolingUntil": "Die Computer in der Computergruppe befinden sich bis {{resetAt}} in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
+      "providerGroupCooling": "Die Computer in der Computergruppe befinden sich in einer Wartezeit. Wechsle das Modell oder versuche es danach erneut.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
     },
     "forkRecovery": {
