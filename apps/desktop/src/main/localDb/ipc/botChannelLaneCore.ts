@@ -2,6 +2,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
+import { ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { getDbClient } from '../client/current.js';
 import type { BotGroupsCreateLaneResult } from '../client/tx/types.js';
@@ -13,6 +14,14 @@ import { botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
 export type EnsureBotChannelLaneResult =
   | { ok: true; sessionId: string; created: boolean }
   | { ok: false; errorCode: 'BOT_UNAVAILABLE' | 'NO_MODEL'; message: string };
+
+interface ChannelLaneInput {
+  botId: string;
+  routeKey: string;
+  title: string;
+  isolatedGuestWorkspace?: true;
+  assertCurrent?: () => void;
+}
 
 export async function findBotChannelLaneSession(botId: string, routeKey: string): Promise<string | null> {
   return findBotOwnedLaneSession(botId, routeKey, 'channel');
@@ -46,22 +55,24 @@ export function createBotChannelLanes(ports: {
   syncLane(id: string): Promise<void>; syncLinked(id: string): Promise<void>;
   created(id: string): void;
 }) {
-  async function ensureBotChannelLaneSession(input: {
-    botId: string;
-    routeKey: string;
-    title: string;
-  }): Promise<EnsureBotChannelLaneResult> {
+  async function ensureBotChannelLaneSession(input: ChannelLaneInput): Promise<EnsureBotChannelLaneResult> {
     return ensureBotOwnedLaneSession(input, 'channel');
   }
 
-  async function ensureBotOwnedLaneSession(input: { botId: string; routeKey: string; title: string }, role: 'channel'): Promise<EnsureBotChannelLaneResult> {
+  async function ensureBotOwnedLaneSession(input: ChannelLaneInput, role: 'channel'): Promise<EnsureBotChannelLaneResult> {
     const owner = ports.captureOwner();
+    const assertCurrent = () => {
+      owner.assertCurrent();
+      input.assertCurrent?.();
+    };
+    assertCurrent();
     const client = getDbClient();
     const db = client.drizzle;
     const existing = await findBotOwnedLaneSession(input.botId, input.routeKey, role);
+    assertCurrent();
     if (existing) {
       await ports.syncLane(existing);
-      owner.assertCurrent();
+      assertCurrent();
       return { ok: true, sessionId: existing, created: false };
     }
     const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
@@ -80,14 +91,24 @@ export function createBotChannelLanes(ports: {
     const config = parseJson(profileVersion.capabilitiesJson);
     const primaryRoute = await ports.primaryRoute(config);
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-    const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+    assertCurrent();
+    const workspace = input.isolatedGuestWorkspace
+      ? {
+        workingDir: await ensureBotChatOnlyWorkspaceDir(owner.userDataDir, input.botId, input.routeKey),
+        projectDir: null,
+        workspaceKind: 'dialogue' as const,
+      }
+      : await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+    assertCurrent();
+    const route = botSessionRouteFields(config, primaryRoute);
     const now = Date.now();
     const sessionId = resolveBusinessSessionId(undefined);
     let result: BotGroupsCreateLaneResult;
     try {
       ({ value: result } = await openSession({
-        id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-        body: { title: input.title, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
+        id: sessionId, now, source: 'bot', assertCurrent,
+        body: { title: input.title, ...workspace, ...route,
+          ...(input.isolatedGuestWorkspace ? { permissionMode: 'ask' as const } : {}) },
       }, row => client.tx<BotGroupsCreateLaneResult>('bots.createChannelLane', {
         botId: input.botId,
         routeKey: input.routeKey,
@@ -100,10 +121,10 @@ export function createBotChannelLanes(ports: {
       }
       throw cause;
     }
-    owner.assertCurrent();
+    assertCurrent();
     if (result.permissionRepairCanonicalSessionId) {
       await ports.syncLinked(result.permissionRepairCanonicalSessionId);
-      owner.assertCurrent();
+      assertCurrent();
     }
     if (result.created) ports.created(result.sessionId);
     return { ok: true, sessionId: result.sessionId, created: result.created };

@@ -211,6 +211,8 @@ type ProjectHeaderProps = Pick<
   | 'onArchiveAll'
 >;
 
+type ProjectRenamePhase = 'idle' | 'editing' | 'saving';
+
 const ProjectHeader = memo(function ProjectHeader({
   lamp,
   project,
@@ -247,31 +249,40 @@ const ProjectHeader = memo(function ProjectHeader({
           ? null
           : collapsedAttentionTone;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [isEditingName, setIsEditingName] = useState(false);
+  const [renamePhase, setRenamePhase] = useState<ProjectRenamePhase>('idle');
+  const renamePhaseRef = useRef<ProjectRenamePhase>('idle');
+  const isEditingName = renamePhase !== 'idle';
+  const isSavingName = renamePhase === 'saving';
   const [editValue, setEditValue] = useState(project.displayName);
   const inputRef = useRef<HTMLInputElement>(null);
-  const committedRef = useRef(false);
+
+  const updateRenamePhase = useCallback((phase: ProjectRenamePhase) => {
+    renamePhaseRef.current = phase;
+    setRenamePhase(phase);
+  }, []);
 
   const beginRename = useCallback(() => {
+    if (renamePhaseRef.current !== 'idle') return;
     setMenuPos(null);
     setEditValue(project.displayName);
-    committedRef.current = false;
-    setIsEditingName(true);
-  }, [project.displayName]);
+    updateRenamePhase('editing');
+  }, [project.displayName, updateRenamePhase]);
 
   const commitRename = useCallback(async () => {
-    if (committedRef.current) return;
-    committedRef.current = true;
+    if (renamePhaseRef.current !== 'editing') return;
     const trimmed = editValue.trim();
-    setIsEditingName(false);
-    if (trimmed !== project.displayName) {
-      try {
-        await onRenameProject(project, trimmed);
-      } catch {
-        committedRef.current = false;
-      }
+    if (trimmed === project.displayName) {
+      updateRenamePhase('idle');
+      return;
     }
-  }, [editValue, onRenameProject, project]);
+    updateRenamePhase('saving');
+    try {
+      await onRenameProject(project, trimmed);
+      updateRenamePhase('idle');
+    } catch {
+      updateRenamePhase('editing');
+    }
+  }, [editValue, onRenameProject, project, updateRenamePhase]);
 
   useEffect(() => {
     if (isEditingName && inputRef.current) {
@@ -346,7 +357,11 @@ const ProjectHeader = memo(function ProjectHeader({
               ref={inputRef}
               value={editValue}
               aria-label={t('ccAgent.sidebar.projectAlias.inputLabel')}
-              onChange={(e) => setEditValue(e.target.value)}
+              readOnly={isSavingName}
+              aria-busy={isSavingName || undefined}
+              onChange={(e) => {
+                if (renamePhaseRef.current === 'editing') setEditValue(e.target.value);
+              }}
               onBlur={() => void commitRename()}
               onKeyDown={(e) => {
                 e.stopPropagation();
@@ -356,10 +371,11 @@ const ProjectHeader = memo(function ProjectHeader({
                 }
                 if (e.key === 'Escape') {
                   e.preventDefault();
-                  setIsEditingName(false);
+                  if (renamePhaseRef.current === 'editing') updateRenamePhase('idle');
                 }
               }}
               onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
               className={cn(
                 'min-w-0 flex-1 h-6 px-1.5 rounded-full',
                 'text-sm font-normal text-foreground',

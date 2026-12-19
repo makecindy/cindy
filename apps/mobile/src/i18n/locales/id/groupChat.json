@@ -100,7 +100,11 @@
     "removeTitle": "Hapus judul",
     "managersOnlyTopicNotice": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk membalas.",
     "newTopic": "Topik baru",
-    "closeNewTopic": "Tutup kolom topik"
+    "closeNewTopic": "Tutup kolom topik",
+    "slowmodeActive": "Mode lambat: 1 pesan setiap {{duration}}",
+    "slowmodeTopicActive": "Mode lambat: 1 topik baru setiap {{duration}}",
+    "slowmodeCooldown": "Mode lambat · tunggu {{duration}} untuk mengirim",
+    "slowmodeTopicCooldown": "Mode lambat · tunggu {{duration}} untuk membuat topik"
   },
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
@@ -378,6 +382,8 @@
     "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
     "allowMentionAllBots": "Izinkan @semua Rekan",
     "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
+    "botReplyInThread": "Balasan bot di utas",
+    "botReplyInThreadHint": "Cindy grup dan rekan membalas di utas pesan asli. Utas yang ada tidak berubah.",
     "topicModeSection": "Mode Topik",
     "topicMode": "Mode Topik",
     "topicModeHint": "Mengatur beranda grup menjadi daftar topik. Balasan tetap di dalam masing-masing topik dan tidak bisa dibagikan ke beranda grup.",
@@ -387,7 +393,18 @@
     "topicPostPermission": "Siapa yang dapat membuat topik baru",
     "topicPostPermissionAll": "Semua anggota",
     "topicPostPermissionManagers": "Hanya pemilik grup dan admin",
-    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan."
+    "replyModeTopicAllNote": "Di Mode Topik, balas otomatis hanya berlaku untuk topik baru di beranda grup. Balasan di dalam topik tetap memerlukan @mention atau kutipan.",
+    "slowmodeSection": "Mode lambat",
+    "slowmodeOff": "Nonaktif",
+    "slowmodeSeconds": "{{count}} dtk",
+    "slowmodeMinutes": "{{count}} mnt",
+    "slowmodeHours": "{{count}} jam",
+    "messageSlowmode": "Jeda pesan",
+    "messageSlowmodeHint": "Jeda minimum antar pesan untuk anggota. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicPostSlowmode": "Jeda topik baru",
+    "topicPostSlowmodeHint": "Jeda minimum untuk topik baru dan balasan. Pemilik grup, admin, dan rekan dikecualikan.",
+    "topicReplySlowmode": "Jeda balasan topik",
+    "topicReplySlowmodeHint": "Jeda minimum antar balasan di dalam topik. Pemilik grup, admin, dan rekan dikecualikan."
   },
   "errors": {
     "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -421,7 +438,10 @@
     "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
     "threadShareForbidden": "Berbagi balasan ke beranda grup tidak tersedia di Mode Topik.",
     "topicRootDeleted": "Topik ini telah dihapus dan tidak menerima balasan lagi.",
-    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini."
+    "messageDeleteForbidden": "Kamu tidak memiliki izin untuk menghapus pesan ini.",
+    "slowmodeLimited": "Mode lambat aktif. Tunggu hingga jeda selesai sebelum mengirim lagi.",
+    "topicLocked": "Topik ini dikunci dan tidak lagi menerima balasan.",
+    "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka kunci topik."
   },
   "followUp": {
     "next": "Pembagian kerja · Langkah berikutnya",
@@ -448,7 +468,7 @@
   },
   "lifecycle": {
     "dissolve": "Bubarkan grup",
-    "dissolveNote": "Setelah dibubarkan, grup tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
+    "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
     "hide": "Hapus dari daftarku",
     "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
     "leave": "Keluar dari grup",
@@ -456,7 +476,9 @@
     "unavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
     "dissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
     "failed": "Tindakan belum selesai. Coba lagi.",
-    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
+    "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
+    "leaveAndDissolve": "Keluar dan bubarkan grup",
+    "leaveAndDissolveNote": "Tidak ada anggota lain di grup ini. Keluar akan membubarkan grup dan menghapusnya dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian."
   },
   "thread": {
     "openFailed": "Tidak bisa membuka topik ini. Coba lagi.",
@@ -550,11 +572,20 @@
     "deleteMessageBody": "Pesan ini akan dihapus permanen untuk semua anggota grup.",
     "deleteTopicTitle": "Hapus topik ini?",
     "deleteTopicMessage": "Topik asli akan dihapus permanen. Balasan yang ada tetap bersifat hanya baca.",
-    "deleteMessageConfirm": "Hapus"
+    "deleteMessageConfirm": "Hapus",
+    "lockTopic": "Kunci topik",
+    "unlockTopic": "Buka kunci topik",
+    "lockTopicFailed": "Tidak dapat memperbarui status kunci topik.",
+    "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
+    "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
+    "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
+    "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar",
+    "openOriginalSession": "Lihat percakapan asli"
   },
   "mask": {
     "toolAccess": "Izin tool",
     "catchup": {
+      "mentionedYou": "Menyebut Anda",
       "title": "Sebutan untukmu",
       "me": "Kamu",
       "markAll": "Tandai semua sudah dibaca",
@@ -736,7 +767,14 @@
     "saveFailed": "Gagal menyimpan. Coba lagi.",
     "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
     "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
-    "yourTeammate": "Rekanmu"
+    "yourTeammate": "Rekanmu",
+    "leaveAndDissolveHint": "Tidak ada anggota lain; membubarkan dan menghapus dari daftar",
+    "transferLeaveTitle": "Alihkan kepemilikan dan keluar",
+    "transferLeaveDescription": "Pilih pemilik grup baru sebelum keluar. Rekanmu juga akan keluar dari grup ini.",
+    "transferLeaveLabel": "Pemilik grup baru",
+    "transferLeaveConfirm": "Alihkan dan keluar",
+    "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
+    "hideQuiet": "Hanya sembunyikan dari daftarku"
   },
   "invitation": {
     "join": "Bergabung ke grup",
@@ -797,7 +835,9 @@
     "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
     "unknownMember": "Anggota",
     "you": "Kamu",
-    "formerMember": "Mantan anggota"
+    "formerMember": "Mantan anggota",
+    "remaining_one": "dan {{count}} orang lainnya",
+    "remaining_other": "dan {{count}} orang lainnya"
   },
   "failureHint": {
     "title": "Rekan gagal membalas",
@@ -808,6 +848,8 @@
   "topicCard": {
     "replyTopic": "Balas topik",
     "expand": "Luaskan",
-    "collapse": "Ciutkan"
+    "collapse": "Ciutkan",
+    "lockedBadge": "Dikunci",
+    "viewTopic": "Lihat topik"
   }
 }

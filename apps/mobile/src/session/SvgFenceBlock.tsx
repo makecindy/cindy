@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
-import { Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Copy, Download, Grid2x2, Moon, Scan, Sun } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { formatSvgBytes, svgSourceInfo, svgToRichVector } from '@cindy/maker-sha
 import { Text } from '@/components/AppText';
 import { darkColors, lightColors, radius, spacing, textStyles, useTheme } from '@/theme';
 import { writeClipboardText } from './messageActions';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { PreviewFooter, PreviewHeader, PreviewIconButton } from './PreviewChrome';
 import { AnswerVector, richPalette } from './RichAnswer';
 import { svgOriginalHtml, type SvgOriginalBackdrop, type SvgOriginalSize } from './svgOriginalHtml';
@@ -17,10 +18,12 @@ const BACKDROPS: readonly SvgOriginalBackdrop[] = ['light', 'dark', 'checker'];
 export const SvgFenceBlock = memo(function SvgFenceBlock({
   text,
   source,
+  renderSource,
   interactive = true,
 }: {
   text: string;
-  source: ReactNode;
+  source?: ReactNode;
+  renderSource?: (text: string) => ReactNode;
   interactive?: boolean;
 }) {
   const { t } = useTranslation();
@@ -98,7 +101,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           )}
         </Pressable>
       ) : (
-        source
+        renderSource ? renderSource(text) : source
       )}
       {!result.ok ? (
         <Text style={[textStyles.caption, styles.note, { color: colors.textTertiary }]} testID="message.svgUnsupported">
@@ -132,9 +135,16 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
 function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: string; onClose: () => void }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'svg-original-viewer',
+    visible: true,
+    awaitDismiss: Platform.OS === 'ios',
+  });
   const [backdrop, setBackdrop] = useState<SvgOriginalBackdrop>('light');
   const [size, setSize] = useState<SvgOriginalSize>('fit');
   const [copied, setCopied] = useState(false);
+  const [recoveryCount, setRecoveryCount] = useState(0);
   const info = useMemo(() => svgSourceInfo(text), [text]);
   const html = useMemo(
     () =>
@@ -181,13 +191,24 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
   };
 
   return (
-    <Modal visible animationType="fade" presentationStyle="fullScreen" onRequestClose={onClose} statusBarTranslucent>
+    <Modal
+      visible
+      animationType="fade"
+      presentationStyle="fullScreen"
+      onRequestClose={onClose}
+      onShow={presentation.markShown}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
+      statusBarTranslucent
+    >
       <View style={[styles.viewer, { backgroundColor: colors.surface }]} testID="message.svgOriginalViewer">
         <WebView
-          key={`${backdrop}:${size}`}
+          key={`${backdrop}:${size}:${recoveryCount}`}
           source={{ html }}
           originWhitelist={['about:*']}
           onShouldStartLoadWithRequest={(request) => request.url === 'about:blank'}
+          onRenderProcessGone={() => {
+            setRecoveryCount((value) => (value < 1 ? value + 1 : value));
+          }}
           javaScriptEnabled={false}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

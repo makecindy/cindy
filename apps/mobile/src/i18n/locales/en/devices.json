@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Year in review",
+    "poster": "Poster",
+    "share": "Share video",
+    "templates": "Templates",
+    "done": "Done",
+    "saved": "Saved to photos",
+    "connect": "Connect a computer to sync usage history",
+    "partial": "Some computers haven’t synced",
+    "retry": "Retry",
+    "failed": "Could not save. Check permissions or try without music.",
+    "hint": "Swipe up for templates, sideways for chapters. Hold to pause.",
+    "single": "Selected computer",
+    "invite": "Your {{year}} recap",
+    "daysTogether": "{{days}} days with Cindy",
+    "oneDay": "A day with Cindy",
+    "save": "Save video",
+    "empty": "No usage",
+    "watch": "{{year}} in review"
+  },
   "widgetGuideAction": "Add widget",
   "widgetGuideIntro": "Widgets are small cards on your Home Screen. See your remaining quota and today’s token usage without opening Cindy.",
   "widgetGuideExample": "A Cindy widget beside app icons on a phone’s Home Screen.",
@@ -11,6 +31,7 @@
   "widgetGuideDismiss": "Got it",
   "usageOther": "Other",
   "usageTitle": "Usage overview",
+  "usageAutomatic": "Automatic",
   "usageAllComputers": "All computers",
   "usageAllWaitingNotice": "Waiting for data: {{names}}",
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
@@ -30,6 +51,7 @@
     "title": "Device Management",
     "openDevice": "View details for {{name}}",
     "details": "Device details",
+    "savedDetails": "Saved details",
     "retry": "Retry",
     "unknown": "Not available",
     "notFound": "This device is no longer in your account.",
@@ -137,10 +159,30 @@
       "recheckA11y": "Check for Cindy updates again",
       "checkFailed": "Could not check for updates.",
       "listBadgeA11y": "Update {{name}} to Cindy {{version}}",
+      "noAvailableNow": "No installable update in the current channel",
+      "verifiedAt": "Checked {{time}}",
+      "checkAgain": "Check for updates",
+      "unsupported": "This computer does not support remote update checks.",
+      "legacyChannel": "This computer could not verify the latest release in its current channel.",
+      "downloadedTitle": "Version {{version}} downloaded",
+      "computerOffline": "The computer is offline. Check again once it reconnects.",
+      "restartUnverified": "Could not verify the version after restart. Check again when the computer reconnects.",
+      "installUnverified": "Cindy could not confirm installation. Check the target computer for a system prompt or a required manual install.",
+      "idleInstall": "Install updates when idle",
+      "windowStart": "Start time",
+      "anyTime": "Any time when idle",
+      "windowDuration": "Duration",
+      "windowHours_one": "{{count}} hour",
+      "windowHours_other": "{{count}} hours",
+      "desktopTimeZone": "Computer time zone: {{zone}}",
+      "savingPolicy": "Saving and checking on the computer…",
+      "policyUnverified": "Could not verify the saved settings. Check the computer and try again.",
       "confirm": {
         "title": "Update Cindy on “{{name}}”?",
         "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
         "busyWarning": "Sessions or background work are running on that device. Eligible conversation sessions will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
+        "interruptionHint": "The restart can interrupt work. Background commands and in-flight generation may stop.",
+        "localPermissionHint": "If the system asks for permission, someone must confirm it on the target computer.",
         "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
         "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
         "action": "Update now"
@@ -222,6 +264,19 @@
         "handheld": "Handheld"
       },
       "defaultDetectedHint": "Default · Detected {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Enable Agent-Net on this computer",
+      "enableDescription": "{{name}} is still using legacy Device Link. Turn on Agent-Net for faster, encrypted connections.",
+      "enableManualDescription": "{{name}} is still using legacy Device Link. Open Settings → Remote Connection on that computer to turn on Agent-Net.",
+      "updateTitle": "Update Cindy for Agent-Net",
+      "updateDescription": "{{name}} is on an older version using legacy Device Link. Update Cindy on that computer to enable Agent-Net.",
+      "openSettings": "Open Agent-Net settings on computer",
+      "openSettingsShort": "Enable",
+      "opening": "Opening…",
+      "openedOnComputer": "Opened Remote Connection settings on {{name}}.",
+      "openFailed": "Could not open settings on this computer. Open Settings → Remote Connection on the computer.",
+      "dismiss": "Dismiss"
     }
   },
   "common": {
@@ -281,9 +336,12 @@
         "never": "Never online",
         "unknown": "Last online time unknown",
         "justNow": "Online just now",
-        "minutesAgo": "Online {{count}} minutes ago",
-        "hoursAgo": "Online {{count}} hours ago",
-        "daysAgo": "Online {{count}} days ago",
+        "minutesAgo_one": "Online {{count}} minute ago",
+        "minutesAgo_other": "Online {{count}} minutes ago",
+        "hoursAgo_one": "Online {{count}} hour ago",
+        "hoursAgo_other": "Online {{count}} hours ago",
+        "daysAgo_one": "Online {{count}} day ago",
+        "daysAgo_other": "Online {{count}} days ago",
         "onDate": "Last online {{date}}"
       }
     },
@@ -690,7 +748,9 @@
         "pendingSync": "Pending sync",
         "pendingArchiveSync": "Will archive when computer is online",
         "offlineCompleteRejectedDirty": "“{{title}}” returned to Pending: uncommitted changes in its worktree need confirmation before archiving.",
-        "offlineCompleteRejectedNewActivity": "“{{title}}” returned to Pending: new activity arrived on its computer while offline.",
+        "offlineCompleteRejectedNewActivity": "“{{title}}” has new activity and stays open.",
+        "offlineNewActivityCount": "{{count}} sessions have new activity and stay open.",
+        "offlineChangesSkipped": "Changes to {{count}} sessions didn’t sync. Check your inbox.",
         "offlineCompleteRejectedRunning": "“{{title}}” returned to Pending: the session is currently running.",
         "offlineCompleteRejectedAttached": "“{{title}}” returned to Pending: the session is currently attached or shared and could not be archived automatically.",
         "offlineCompleteRejectedPreflight": "“{{title}}” returned to Pending: could not verify its worktree before archiving."
@@ -1046,7 +1106,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "pinned": "Pinned",
+    "pinFailed": "Couldn’t change the buddy’s pin."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1132,7 +1196,10 @@
       "discord": "Discord"
     },
     "voice": "Voice Call",
-    "wallpaper": "Wallpaper"
+    "wallpaper": "Wallpaper",
+    "keepLocalProject": "Keep local project folder and automations",
+    "deleteDescriptionPurge": "Removes {{name}}, disconnects group chats and external IM channels, and clears its local folder, automations, chat history, and worktrees. This cannot be undone.",
+    "deleteDescriptionKeepProject": "Removes {{name}} and disconnects group chats and external IM channels, while keeping its local folder, files, and automations as a regular project."
   },
   "companionImport": {
     "title": "Import a buddy",
@@ -1269,7 +1336,12 @@
     "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
     "homeOutdated": "The main computer “{{device}}” runs an older Cindy. Update it, or change the main computer there",
     "homeUnreachable": "Can’t reach “{{device}}”. It must be online with “Allow same-account devices to control this machine” turned on",
-    "sendUnreachable": "Your message hasn’t reached the main computer “{{device}}”; it may be offline. You can continue on another computer."
+    "sendUnreachable": "Your message hasn’t reached the main computer “{{device}}”; it may be offline. You can continue on another computer.",
+    "deleteAction": "Delete Buddy",
+    "deleteTitle": "Delete “{{name}}”?",
+    "deleteConfirm": "Delete Buddy",
+    "deleteDescriptionPurge": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently clear the local folder, automations, chat history, and worktrees.",
+    "deleteDescriptionKeepProject": "Immediately removes {{name}} and disconnects group chats and external IM channels. When the original computer comes back online, it will silently keep the local folder, files, and automations as a regular project."
   },
   "sessionImport": {
     "entry": "Import from Other Tools",

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,18 +18,23 @@ use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_gatherer_state::RTCIceGathererState;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::media::Sample;
 use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::policy::bundle_policy::RTCBundlePolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
 use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtp::extension::{playout_delay_extension::PlayoutDelayExtension, HeaderExtension};
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpHeaderExtensionCapability;
 use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTPCodecType};
 use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
@@ -44,10 +49,10 @@ use crate::protocol::{
     MAX_INPUT_EVENTS_PER_BATCH, VIEW_PING_INTERVAL_MS,
 };
 
-async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: u8) {
+async fn send_h264_child_cmd(stdin_slot: &Arc<Mutex<Option<ChildStdin>>>, cmd: &[u8]) {
     let mut guard = stdin_slot.lock().await;
     if let Some(stdin) = guard.as_mut() {
-        if stdin.write_all(&[cmd]).await.is_ok() {
+        if stdin.write_all(cmd).await.is_ok() {
             let _ = stdin.flush().await;
         }
     }
@@ -58,7 +63,158 @@ async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: 
     capture_keyframe.store(true, Ordering::SeqCst);
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_frame_interval(fps: u32, background: bool) -> Duration {
+    let rate = fps.clamp(5, if background { 15 } else { 60 });
+    Duration::from_secs_f64(1.0 / f64::from(rate))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_frame_wait(
+    deadline: &mut std::time::Instant,
+    interval: Duration,
+    now: std::time::Instant,
+) -> Duration {
+    *deadline = (*deadline + interval).max(now);
+    deadline.saturating_duration_since(now)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_capture_rates(
+    fps: u32,
+    auto: bool,
+    background: bool,
+    hardware: bool,
+    interacting: bool,
+) -> (u32, u32) {
+    if background {
+        let limited = fps.min(15);
+        return (limited, limited);
+    }
+    if auto && fps == 30 && hardware {
+        return (if interacting { 60 } else { 30 }, 60);
+    }
+    (fps, fps)
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct WindowsFrameDelivery {
+    last_sent: Option<u64>,
+    failures: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsFrameDelivery {
+    fn skip_id(&self, force_keyframe: bool) -> Option<u64> {
+        if force_keyframe {
+            None
+        } else {
+            self.last_sent
+        }
+    }
+
+    fn record(
+        &mut self,
+        hash: u64,
+        outcome: FrameOutcome,
+        requested: bool,
+        keyframe: &AtomicBool,
+    ) -> Option<&'static str> {
+        let reason = match outcome {
+            FrameOutcome::Sent => {
+                self.last_sent = Some(hash);
+                self.failures = 0;
+                return None;
+            }
+            FrameOutcome::Skipped => {
+                if requested {
+                    keyframe.store(true, Ordering::SeqCst);
+                }
+                return None;
+            }
+            FrameOutcome::EncodeFailed => "windows-encode-failed",
+            FrameOutcome::WriteFailed => "windows-write-failed",
+        };
+        keyframe.store(true, Ordering::SeqCst);
+        self.failures += 1;
+        (self.failures >= 10).then_some(reason)
+    }
+}
+
+enum FrameOutcome {
+    Sent,
+    Skipped,
+    EncodeFailed,
+    WriteFailed,
+}
+
+fn register_video_playout(engine: &mut MediaEngine) -> Result<()> {
+    engine
+        .register_header_extension(
+            RTCRtpHeaderExtensionCapability {
+                uri: zero_playout_delay().uri().into_owned(),
+            },
+            RTPCodecType::Video,
+            None,
+        )
+        .context("register video playout delay")
+}
+
+fn zero_playout_delay() -> HeaderExtension {
+    HeaderExtension::PlayoutDelay(PlayoutDelayExtension {
+        min_delay: 0,
+        max_delay: 0,
+    })
+}
+
+async fn write_captured_frame(
+    track: &TrackLocalStaticSample,
+    encoded: Option<Vec<u8>>,
+    duration: Duration,
+) -> FrameOutcome {
+    let Some(nal) = encoded else {
+        return FrameOutcome::EncodeFailed;
+    };
+    if nal.is_empty() {
+        return FrameOutcome::Skipped;
+    }
+    let sample = Sample {
+        data: Bytes::from(nal),
+        duration,
+        ..Default::default()
+    };
+    match track
+        .write_sample_with_extensions(&sample, &[zero_playout_delay()])
+        .await
+    {
+        Ok(()) => FrameOutcome::Sent,
+        Err(_) => FrameOutcome::WriteFailed,
+    }
+}
+
+#[derive(Default)]
+struct VideoWrites {
+    direct_uhd: AtomicU64,
+    other: AtomicU64,
+}
+
+impl VideoWrites {
+    fn record(&self, outcome: &FrameOutcome, direct_uhd: bool) {
+        if matches!(outcome, FrameOutcome::Sent) {
+            let count = if direct_uhd {
+                &self.direct_uhd
+            } else {
+                &self.other
+            };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 struct ActiveSession {
+    stream_id: Uuid,
+    writes: Arc<VideoWrites>,
     lease: String,
     attempt_id: Option<String>,
     pc: Arc<RTCPeerConnection>,
@@ -101,7 +257,122 @@ impl ActiveSession {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IceMode {
+    Normal,
+    LoopbackOnly,
+}
+
+impl IceMode {
+    fn current() -> Self {
+        if cfg!(test) || std::env::var("CINDY_REMOTE_MEDIA_LOOPBACK_ONLY").as_deref() == Ok("1") {
+            Self::LoopbackOnly
+        } else {
+            Self::Normal
+        }
+    }
+
+    fn settings(self) -> SettingEngine {
+        let mut engine = SettingEngine::default();
+        if self == Self::LoopbackOnly {
+            engine.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+            engine.set_network_types(vec![NetworkType::Udp4]);
+            engine.set_include_loopback_candidate(true);
+            engine.set_ip_filter(Box::new(|ip| ip == std::net::Ipv4Addr::LOCALHOST));
+        } else if std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1") {
+            engine.set_include_loopback_candidate(true);
+        }
+        engine
+    }
+
+    fn offer(
+        self,
+        sdp: String,
+        servers: &[IceServerConfig],
+        relay_only: bool,
+    ) -> Result<RTCSessionDescription> {
+        if self == Self::LoopbackOnly && (relay_only || !servers.is_empty()) {
+            return Err(anyhow!("loopback ICE does not allow servers or relay"));
+        }
+        let offer = RTCSessionDescription::offer(sdp).context("parse remote offer SDP")?;
+        if self == Self::LoopbackOnly {
+            validate_loopback_sdp(&offer)?;
+        }
+        Ok(offer)
+    }
+
+    fn validate_trickle(self, candidates: &[IceCandidateWire]) -> Result<()> {
+        if self == Self::LoopbackOnly {
+            for candidate in candidates {
+                let raw = candidate.candidate.as_str();
+                if !raw.is_empty()
+                    && !loopback_candidate(raw.strip_prefix("candidate:").unwrap_or(raw))
+                {
+                    return Err(anyhow!("invalid loopback ICE candidate"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn loopback_candidate(raw: &str) -> bool {
+    let fields: Vec<_> = raw.split_whitespace().collect();
+    let [_, "1" | "2", transport, priority, "127.0.0.1", port, "typ", "host", extensions @ ..] =
+        fields.as_slice()
+    else {
+        return false;
+    };
+    !raw.contains(['\r', '\n'])
+        && transport.eq_ignore_ascii_case("udp")
+        && priority.parse::<u32>().is_ok()
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+        && extensions.chunks(2).all(|pair| {
+            matches!(pair, ["generation" | "ufrag" | "network-id" | "network-cost", _])
+        })
+}
+
+fn validate_loopback_sdp(description: &RTCSessionDescription) -> Result<()> {
+    let parsed = description.unmarshal().context("parse loopback SDP")?;
+    let local_or_placeholder = |addr: &str| matches!(addr, "127.0.0.1" | "0.0.0.0");
+    if parsed.origin.address_type != "IP4" || !local_or_placeholder(&parsed.origin.unicast_address) {
+        return Err(anyhow!("invalid loopback SDP origin"));
+    }
+    let sections = std::iter::once((&parsed.connection_information, &parsed.attributes)).chain(
+        parsed.media_descriptions.iter().map(|m| (&m.connection_information, &m.attributes)),
+    );
+    for (connection, attributes) in sections {
+        if let Some(c) = connection {
+            if c.address_type != "IP4"
+                || !c.address.as_ref().is_some_and(|a| local_or_placeholder(&a.address))
+            {
+                return Err(anyhow!("invalid loopback SDP connection"));
+            }
+        }
+        for attr in attributes {
+            let value = attr.value.as_deref().unwrap_or_default();
+            let valid = match attr.key.as_str() {
+                "candidate" => loopback_candidate(value),
+                "remote-candidates" => false,
+                "rtcp" => match value.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    [port] => port.parse::<u16>().is_ok(),
+                    [port, "IN", "IP4", addr] => {
+                        port.parse::<u16>().is_ok() && local_or_placeholder(addr)
+                    }
+                    _ => false,
+                },
+                _ => true,
+            };
+            if !valid {
+                return Err(anyhow!("invalid loopback SDP target"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct MediaHost {
+    ice_mode: IceMode,
     events_tx: mpsc::UnboundedSender<HostEvent>,
     failure_tx: mpsc::UnboundedSender<MediaFailure>,
     active: Option<ActiveSession>,
@@ -131,6 +402,7 @@ impl MediaHost {
         failure_tx: mpsc::UnboundedSender<MediaFailure>,
     ) -> Self {
         Self {
+            ice_mode: IceMode::current(),
             events_tx,
             failure_tx,
             active: None,
@@ -145,6 +417,28 @@ impl MediaHost {
         {
             self.stop(None, failure.reason).await;
         }
+    }
+
+    pub async fn video_stats(&self, lease: &str) -> Value {
+        let Some(session) = &self.active else {
+            return Value::Null;
+        };
+        if session.lease != lease
+            || session.stopped.load(Ordering::SeqCst)
+            || session.pc.connection_state() != RTCPeerConnectionState::Connected
+        {
+            return Value::Null;
+        }
+        let settings = session.settings.lock().await;
+        json!({
+            "stream": session.stream_id.to_string(),
+            "pid": std::process::id(),
+            "hd60": settings.quality == "hd" && settings.fps == 60
+                && !session.viewer_hidden.load(Ordering::Relaxed)
+                && !session.background.load(Ordering::Relaxed),
+            "directUhdFrames": session.writes.direct_uhd.load(Ordering::Relaxed),
+            "otherFrames": session.writes.other.load(Ordering::Relaxed),
+        })
     }
 
     pub async fn stop(&mut self, lease: Option<&str>, reason: &str) {
@@ -172,6 +466,7 @@ impl MediaHost {
         attempt_id: Option<String>,
         sdp: String,
         ice_servers: Vec<IceServerConfig>,
+        relay_only: bool,
         settings: VideoSettings,
         cursor_overlay: bool,
         background: bool,
@@ -181,26 +476,34 @@ impl MediaHost {
             previous.shutdown().await;
         }
 
+        let offer = self.ice_mode.offer(sdp, &ice_servers, relay_only)?;
         let mut media_engine = MediaEngine::default();
         media_engine
             .register_default_codecs()
             .context("register default codecs")?;
 
+        let native_capture = matches!(
+            video_source,
+            Some(VideoSourceConfig::WindowsDisplay { .. } | VideoSourceConfig::H264Command { .. })
+        );
+        let pointer_channel = native_capture
+            || matches!(video_source, Some(VideoSourceConfig::Synthetic { .. }));
+        if !relay_only && pointer_channel {
+            register_video_playout(&mut media_engine)?;
+        }
         let mut registry = Registry::new();
         registry = register_default_interceptors(registry, &mut media_engine)
             .context("register default interceptors")?;
 
-        let mut setting_engine = SettingEngine::default();
-        if cfg!(test)
-            || std::env::var("CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE").as_deref() == Ok("1")
-        {
-            setting_engine.set_include_loopback_candidate(true);
+        let flight = crate::video_flight::VideoFlight::default();
+        if native_capture {
+            registry.add(Box::new(flight.clone()));
         }
 
         let api = APIBuilder::new()
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
-            .with_setting_engine(setting_engine)
+            .with_setting_engine(self.ice_mode.settings())
             .build();
 
         let rtc_ice_servers: Vec<RTCIceServer> = ice_servers
@@ -215,6 +518,11 @@ impl MediaHost {
 
         let config = RTCConfiguration {
             ice_servers: rtc_ice_servers,
+            ice_transport_policy: if relay_only {
+                RTCIceTransportPolicy::Relay
+            } else {
+                RTCIceTransportPolicy::All
+            },
             bundle_policy: RTCBundlePolicy::MaxBundle,
             ..Default::default()
         };
@@ -258,11 +566,29 @@ impl MediaHost {
             settings.target_bitrate_bps(background),
             settings.effective_fps(background),
         )));
+        let mut feedback = if let Some(source) = video_source.as_ref().filter(|_| native_capture) {
+            let parameters = rtp_sender.get_parameters().await;
+            parameters.encodings.first().and_then(|encoding| {
+                crate::video_bitrate::VideoBitrate::for_source(
+                    source,
+                    &settings,
+                    encoding.ssrc,
+                    flight.clone(),
+                    std::time::Instant::now(),
+                )
+            })
+        } else {
+            None
+        };
+        let target_bitrate = feedback.as_ref().map(|control| control.target());
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
+        let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
         {
+            let feedback_bg = Arc::clone(&bg_flag);
+            let feedback_hidden = Arc::clone(&viewer_hidden);
             let encoder_ref = Arc::clone(&encoder);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let keyframe_ref = Arc::clone(&keyframe_needed);
@@ -275,7 +601,18 @@ impl MediaHost {
                         Ok((packets, _)) => {
                             let mut needs_idr = false;
                             for pkt in packets {
-                                if pkt.as_any().downcast_ref::<PictureLossIndication>().is_some()
+                                if let Some(control) = &mut feedback {
+                                    control.observe(
+                                        pkt.as_ref(),
+                                        std::time::Instant::now(),
+                                        feedback_bg.load(Ordering::Relaxed)
+                                            || feedback_hidden.load(Ordering::Relaxed),
+                                    );
+                                }
+                                if pkt
+                                    .as_any()
+                                    .downcast_ref::<PictureLossIndication>()
+                                    .is_some()
                                     || pkt.as_any().downcast_ref::<FullIntraRequest>().is_some()
                                 {
                                     needs_idr = true;
@@ -283,7 +620,7 @@ impl MediaHost {
                             }
                             if needs_idr {
                                 request_video_keyframe(&encoder_ref, &keyframe_ref).await;
-                                send_h264_child_cmd(&h264_stdin_ref, b'k').await;
+                                send_h264_child_cmd(&h264_stdin_ref, b"k").await;
                                 let _ = events_tx.send(HostEvent::KeyframeNeeded {
                                     lease: lease_ref.clone(),
                                 });
@@ -385,7 +722,7 @@ impl MediaHost {
                             handle.abort();
                         }
                         request_video_keyframe(&encoder_ref, &keyframe_ref).await;
-                        send_h264_child_cmd(&h264_stdin_ref, b'k').await;
+                        send_h264_child_cmd(&h264_stdin_ref, b"k").await;
                         let _ = events_tx.send(HostEvent::KeyframeNeeded {
                             lease: lease_ref.clone(),
                         });
@@ -434,6 +771,7 @@ impl MediaHost {
             let keyframe_ref = Arc::clone(&keyframe_needed);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let tasks_dc = Arc::clone(&tasks);
+            let order = Arc::clone(&input_order);
             pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
                 let events_tx = events_tx.clone();
                 let lease_ref = lease_ref.clone();
@@ -445,7 +783,22 @@ impl MediaHost {
                 let keyframe_ref = Arc::clone(&keyframe_ref);
                 let h264_stdin_ref = Arc::clone(&h264_stdin_ref);
                 let tasks_dc = Arc::clone(&tasks_dc);
+                let order = Arc::clone(&order);
                 Box::pin(async move {
+                    if pointer_channel
+                        && dc.label() == "input-move-v1"
+                        && !stopped_ref.load(Ordering::SeqCst)
+                    {
+                        crate::input_order::InputOrder::attach(
+                            order,
+                            dc,
+                            stopped_ref,
+                            lease_ref,
+                            events_tx,
+                        )
+                        .await;
+                        return;
+                    }
                     if dc.label() != "input-v1" || stopped_ref.load(Ordering::SeqCst) {
                         let _ = dc.close().await;
                         return;
@@ -476,7 +829,7 @@ impl MediaHost {
                             let tasks_open = Arc::clone(&tasks_open);
                             Box::pin(async move {
                                 request_video_keyframe(&encoder_open, &keyframe_open).await;
-                                send_h264_child_cmd(&h264_stdin_open, b'k').await;
+                                send_h264_child_cmd(&h264_stdin_open, b"k").await;
                                 let _ = events_open.send(HostEvent::KeyframeNeeded {
                                     lease: lease_open,
                                 });
@@ -516,30 +869,46 @@ impl MediaHost {
                                     let dc_cursor = Arc::clone(&dc_open);
                                     let stopped_cursor = Arc::clone(&stopped_open);
                                     let cursor_handle = tokio::spawn(async move {
-                                        let mut last_sent = String::new();
+                                        let mut last_sent = None;
                                         let mut ticker = tokio::time::interval(
-                                            Duration::from_millis(CURSOR_PUSH_INTERVAL_MS),
+                                            Duration::from_millis(if native_capture {
+                                                16
+                                            } else {
+                                                CURSOR_PUSH_INTERVAL_MS
+                                            }),
+                                        );
+                                        ticker.set_missed_tick_behavior(
+                                            tokio::time::MissedTickBehavior::Skip,
                                         );
                                         while !stopped_cursor.load(Ordering::SeqCst) {
                                             ticker.tick().await;
                                             if stopped_cursor.load(Ordering::SeqCst) {
                                                 break;
                                             }
-                                            let snapshot = cursor_open.lock().await.clone();
-                                            let Some(cursor_val) = snapshot else {
-                                                continue;
+                                            let cursor_val = {
+                                                let current = cursor_open.lock().await;
+                                                if *current == last_sent {
+                                                    continue;
+                                                }
+                                                let Some(cursor) = current.as_ref() else {
+                                                    continue;
+                                                };
+                                                cursor.clone()
                                             };
+                                            if native_capture
+                                                && dc_cursor.buffered_amount().await >= 16_384
+                                            {
+                                                continue;
+                                            }
                                             let serialized = json!({
                                                 "type": "cursor",
                                                 "cursor": cursor_val,
                                             })
                                             .to_string();
-                                            if serialized != last_sent {
-                                                if dc_cursor.send_text(serialized.clone()).await.is_err() {
-                                                    break;
-                                                }
-                                                last_sent = serialized;
+                                            if dc_cursor.send_text(serialized).await.is_err() {
+                                                break;
                                             }
+                                            last_sent = Some(cursor_val);
                                         }
                                     });
                                     tasks_open.lock().await.push(cursor_handle);
@@ -562,6 +931,7 @@ impl MediaHost {
                             let events_msg = events_msg.clone();
                             let lease_msg = lease_msg.clone();
                             let pending_msg = Arc::clone(&pending_msg);
+                            let order = Arc::clone(&order);
                             Box::pin(async move {
                                 if stopped_msg.load(Ordering::SeqCst) || !msg.is_string {
                                     return;
@@ -636,11 +1006,17 @@ impl MediaHost {
                                     let _ = dc_msg.close().await;
                                     return;
                                 }
+                                let mut order = order.lock().await;
                                 let _ = events_msg.send(HostEvent::Input {
                                     lease: lease_msg,
                                     sequence,
                                     events: events_arr.clone(),
                                 });
+                                if let Some(event) =
+                                    order.reliable(sequence, events_arr, std::time::Instant::now())
+                                {
+                                    let _ = events_msg.send(event);
+                                }
                             })
                         }));
                     }
@@ -649,7 +1025,6 @@ impl MediaHost {
         }
 
         let answer_result: Result<String> = async {
-            let offer = RTCSessionDescription::offer(sdp).context("parse remote offer SDP")?;
             pc.set_remote_description(offer)
                 .await
                 .context("set remote description")?;
@@ -700,7 +1075,9 @@ impl MediaHost {
             }
         };
 
+        let writes = Arc::new(VideoWrites::default());
         if let Some(source) = video_source {
+            let written = Arc::clone(&writes);
             match source {
                 VideoSourceConfig::External => {}
                 VideoSourceConfig::Synthetic { width, height, fps } => {
@@ -738,17 +1115,7 @@ impl MediaHost {
                             .await
                             .ok()
                             .and_then(|r| r.ok());
-                            if let Some(nal) = encoded {
-                                if !nal.is_empty() {
-                                    let _ = track_ref
-                                        .write_sample(&Sample {
-                                            data: Bytes::from(nal),
-                                            duration: frame_dur,
-                                            ..Default::default()
-                                        })
-                                        .await;
-                                }
-                            }
+                            let _ = write_captured_frame(&track_ref, encoded, frame_dur).await;
                         }
                     }));
                 }
@@ -759,6 +1126,8 @@ impl MediaHost {
                     let cursor_ref = Arc::clone(&latest_cursor);
                     let stdin_slot = Arc::clone(&h264_stdin);
                     let failure_tx = self.failure_tx.clone();
+                    let background = Arc::clone(&bg_flag);
+                    let mut control = crate::mac_capture::CaptureControl::new(settings.clone(), target_bitrate);
                     tasks.lock().await.push(tokio::spawn(async move {
                         let Ok(mut child) = Command::new(&executable)
                             .args(&args)
@@ -779,10 +1148,33 @@ impl MediaHost {
                             fail_session(&failure_tx, &stopped_ref, "capture-helper-no-stdout");
                             return;
                         };
+                        if hidden_ref.load(Ordering::SeqCst) {
+                            send_h264_child_cmd(&stdin_slot, b"p").await;
+                        }
                         let mut framer = H264StreamFramer::new();
+                        let mut clock = crate::mac_capture::CaptureClock::default();
                         let mut buf = vec![0u8; 64 * 1024];
+                        let mut tick = tokio::time::interval(Duration::from_millis(16));
+                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                         while !stopped_ref.load(Ordering::SeqCst) {
-                            match stdout.read(&mut buf).await {
+                            let read = tokio::select! {
+                                _ = tick.tick() => {
+                                    if !hidden_ref.load(Ordering::Relaxed) {
+                                        let now = std::time::Instant::now();
+                                        let interacting = input_order.lock().await.interacting(now);
+                                        if let Some(cmd) = control.update(
+                                            background.load(Ordering::Relaxed),
+                                            interacting,
+                                            flight.draining(now),
+                                        ) {
+                                            send_h264_child_cmd(&stdin_slot, cmd.as_bytes()).await;
+                                        }
+                                    }
+                                    continue;
+                                }
+                                read = stdout.read(&mut buf) => read,
+                            };
+                            match read {
                                 Ok(0) | Err(_) => break,
                                 Ok(n) => {
                                     let Ok(packets) = framer.push(&buf[..n]) else {
@@ -800,15 +1192,24 @@ impl MediaHost {
                                         if hidden_ref.load(Ordering::SeqCst) {
                                             continue;
                                         }
-                                        let _ = track_ref
-                                            .write_sample(&Sample {
-                                                data: Bytes::from(pkt.payload),
-                                                duration: Duration::from_millis(u64::from(
-                                                    pkt.duration_ms,
-                                                )),
-                                                ..Default::default()
-                                            })
-                                            .await;
+                                        let duration = Duration::from_millis(u64::from(pkt.duration_ms));
+                                        if let Some(gap) = clock.advance(std::time::Instant::now(), duration) {
+                                            let advance = Sample { duration: gap, ..Default::default() };
+                                            if track_ref.write_sample(&advance).await.is_err() {
+                                                send_h264_child_cmd(&stdin_slot, b"k").await;
+                                                continue;
+                                            }
+                                        }
+                                        let outcome = write_captured_frame(
+                                            &track_ref,
+                                            Some(pkt.payload),
+                                            duration,
+                                        )
+                                        .await;
+                                        written.record(&outcome, pkt.hardware_uhd);
+                                        if matches!(outcome, FrameOutcome::WriteFailed) {
+                                            send_h264_child_cmd(&stdin_slot, b"k").await;
+                                        }
                                     }
                                 }
                             }
@@ -840,87 +1241,158 @@ impl MediaHost {
                         let failure_tx = self.failure_tx.clone();
                         let effective_cursor_overlay = source_cursor_overlay || cursor_overlay;
                         let target_fps = fps.clamp(5, 60);
-                        tasks.lock().await.push(tokio::spawn(async move {
-                            let capturer = match crate::windows_capture::WindowsScreenCapturer::new(
-                                x,
-                                y,
-                                width,
-                                height,
-                                scale_factor,
-                                max_edge as i32,
-                                effective_cursor_overlay,
-                            ) {
-                                Ok(c) => Arc::new(Mutex::new(c)),
-                                Err(_) => {
-                                    fail_session(&failure_tx, &stopped_ref, "windows-capture-init-failed");
-                                    return;
-                                }
-                            };
-                            let mut last_hash: Option<u64> = None;
-                            let mut consecutive_errors: u32 = 0;
-                            while !stopped_ref.load(Ordering::SeqCst) {
-                                let is_bg = bg_ref.load(Ordering::SeqCst);
-                                let step_fps = if is_bg { target_fps.min(15) } else { target_fps };
-                                let frame_dur = Duration::from_millis((1000 / u64::from(step_fps)).max(16));
-                                if hidden_ref.load(Ordering::SeqCst) {
-                                    tokio::time::sleep(Duration::from_millis(100)).await;
-                                    continue;
-                                }
-                                let cap_clone = Arc::clone(&capturer);
-                                let capture_res = tokio::task::spawn_blocking(move || {
-                                    cap_clone.blocking_lock().capture()
-                                })
-                                .await;
-                                match capture_res {
-                                    Ok(Ok(frame)) => {
-                                        consecutive_errors = 0;
-                                        if let Some(c) = frame.cursor {
-                                            *cursor_ref.lock().await = Some(c);
+                        let capture_settings = settings.clone();
+                        tasks
+                            .lock()
+                            .await
+                            .push(tokio::task::spawn_blocking(move || {
+                                let runtime = tokio::runtime::Handle::current();
+                                let mut hardware =
+                                    crate::windows_encoder::HardwareEncoder::default();
+                                let mut capturer =
+                                    match crate::windows_capture::WindowsScreenCapturer::new(
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                        scale_factor,
+                                        max_edge as i32,
+                                        effective_cursor_overlay,
+                                    ) {
+                                        Ok(c) => c,
+                                        Err(_) => {
+                                            fail_session(
+                                                &failure_tx,
+                                                &stopped_ref,
+                                                "windows-capture-init-failed",
+                                            );
+                                            return;
                                         }
-                                        let force_kf = kf_ref.swap(false, Ordering::SeqCst);
-                                        let (rgb, hash) =
-                                            crate::windows_capture::bgra_to_rgb24_and_hash(&frame.bgra);
-                                        if !force_kf && last_hash == Some(hash) {
-                                            tokio::time::sleep(frame_dur).await;
-                                            continue;
+                                    };
+                                let mut deadline = std::time::Instant::now();
+                                let mut delivery = WindowsFrameDelivery::default();
+                                let mut consecutive_errors: u32 = 0;
+                                while !stopped_ref.load(Ordering::SeqCst) {
+                                    if hidden_ref.load(Ordering::SeqCst) {
+                                        std::thread::sleep(Duration::from_millis(100));
+                                        deadline = std::time::Instant::now();
+                                        continue;
+                                    }
+                                    let is_bg = bg_ref.load(Ordering::SeqCst);
+                                    if !is_bg && flight.draining(std::time::Instant::now()) {
+                                        std::thread::sleep(Duration::from_millis(5));
+                                        deadline = std::time::Instant::now();
+                                        continue;
+                                    }
+                                    let auto = capture_settings.quality == "auto";
+                                    let interacting = auto
+                                        && !is_bg
+                                        && target_fps == 30
+                                        && input_order
+                                            .blocking_lock()
+                                            .interacting(std::time::Instant::now());
+                                    let (rate, encoder_rate) = windows_capture_rates(
+                                        target_fps,
+                                        auto,
+                                        is_bg,
+                                        hardware.available(),
+                                        interacting,
+                                    );
+                                    let frame_dur = windows_frame_interval(rate, is_bg);
+                                    let force_kf = kf_ref.swap(false, Ordering::SeqCst);
+                                    let skip_id = delivery.skip_id(force_kf);
+                                    use crate::windows_capture::VideoImage;
+                                    use crate::windows_encoder::Input;
+                                    let bitrate = target_bitrate.as_ref()
+                                        .map(|target| target.load(Ordering::Relaxed))
+                                        .unwrap_or_else(|| capture_settings.target_bitrate_bps(false));
+                                    let bitrate = if is_bg {
+                                        bitrate.min(capture_settings.target_bitrate_bps(true))
+                                    } else {
+                                        bitrate
+                                    };
+                                    let mut uhd_surface = false;
+                                    match capturer.video_frame(skip_id, |surface| {
+                                        uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
+                                        hardware.encode(
+                                            Input::Surface(surface),
+                                            bitrate,
+                                            encoder_rate,
+                                            force_kf,
+                                        )
+                                    }) {
+                                        Ok(frame) => {
+                                            consecutive_errors = 0;
+                                            if let Some(cursor) = frame.cursor {
+                                                *cursor_ref.blocking_lock() = Some(cursor);
+                                            }
+                                            if let Some((id, image)) = frame.image {
+                                                let direct_uhd = uhd_surface && matches!(&image, VideoImage::Encoded(_));
+                                                let encoded = match image {
+                                                    VideoImage::Encoded(bytes) => Some(bytes),
+                                                    VideoImage::Pixels(image) => hardware
+                                                        .encode(
+                                                            Input::Pixels(&image),
+                                                            bitrate,
+                                                            encoder_rate,
+                                                            force_kf,
+                                                        )
+                                                        .or_else(|| {
+                                                            if capturer.reduce_unsupported_4k() {
+                                                                hardware = crate::windows_encoder::HardwareEncoder::default();
+                                                                kf_ref.store(true, Ordering::SeqCst);
+                                                                return Some(Vec::new());
+                                                            }
+                                                            let mut enc = enc_ref.blocking_lock();
+                                                            enc.reconfigure(bitrate.min(capture_settings.target_bitrate_bps(is_bg)), encoder_rate);
+                                                            if force_kf {
+                                                                enc.request_keyframe();
+                                                            }
+                                                            enc.encode_yuv(&image).ok()
+                                                        }),
+                                                };
+                                                if stopped_ref.load(Ordering::SeqCst) {
+                                                    break;
+                                                }
+                                                let outcome =
+                                                    runtime.block_on(write_captured_frame(
+                                                        &track_ref, encoded, frame_dur,
+                                                    ));
+                                                written.record(&outcome, direct_uhd);
+                                                if let Some(reason) =
+                                                    delivery.record(id, outcome, force_kf, &kf_ref)
+                                                {
+                                                    fail_session(&failure_tx, &stopped_ref, reason);
+                                                    break;
+                                                }
+                                            }
                                         }
-                                        last_hash = Some(hash);
-                                        let enc_clone = Arc::clone(&enc_ref);
-                                        let w = frame.width as usize;
-                                        let h = frame.height as usize;
-                                        let encoded = tokio::task::spawn_blocking(move || {
-                                            let mut enc = enc_clone.blocking_lock();
+                                        Err(_) => {
                                             if force_kf {
-                                                enc.request_keyframe();
+                                                kf_ref.store(true, Ordering::SeqCst);
                                             }
-                                            enc.encode_rgb(&rgb, w, h)
-                                        })
-                                        .await
-                                        .ok()
-                                        .and_then(|r| r.ok());
-                                        if let Some(nal) = encoded {
-                                            if !nal.is_empty() {
-                                                let _ = track_ref
-                                                    .write_sample(&Sample {
-                                                        data: Bytes::from(nal),
-                                                        duration: frame_dur,
-                                                        ..Default::default()
-                                                    })
-                                                    .await;
+                                            consecutive_errors =
+                                                consecutive_errors.saturating_add(1);
+                                            if consecutive_errors >= 10 {
+                                                fail_session(
+                                                    &failure_tx,
+                                                    &stopped_ref,
+                                                    "windows-capture-failed",
+                                                );
+                                                break;
                                             }
                                         }
                                     }
-                                    _ => {
-                                        consecutive_errors = consecutive_errors.saturating_add(1);
-                                        if consecutive_errors >= 10 {
-                                            fail_session(&failure_tx, &stopped_ref, "windows-capture-failed");
-                                            break;
-                                        }
+                                    let remaining = windows_frame_wait(
+                                        &mut deadline,
+                                        frame_dur,
+                                        std::time::Instant::now(),
+                                    );
+                                    if !remaining.is_zero() {
+                                        std::thread::sleep(remaining);
                                     }
                                 }
-                                tokio::time::sleep(frame_dur).await;
-                            }
-                        }));
+                            }));
                     }
                     #[cfg(not(target_os = "windows"))]
                     {
@@ -932,6 +1404,8 @@ impl MediaHost {
         }
 
         self.active = Some(ActiveSession {
+            stream_id: Uuid::new_v4(),
+            writes,
             lease,
             attempt_id,
             pc,
@@ -971,6 +1445,7 @@ impl MediaHost {
             return Err(anyhow!("DESKTOP_VIDEO_STOPPED"));
         }
 
+        self.ice_mode.validate_trickle(&candidates)?;
         {
             let mut seen = session.seen_remote_candidates.lock().await;
             for cand in candidates {
@@ -1107,9 +1582,9 @@ impl MediaHost {
         }
         session.viewer_hidden.store(hidden, Ordering::SeqCst);
         if hidden {
-            send_h264_child_cmd(&session.h264_stdin, b'p').await;
+            send_h264_child_cmd(&session.h264_stdin, b"p").await;
         } else {
-            send_h264_child_cmd(&session.h264_stdin, b'r').await;
+            send_h264_child_cmd(&session.h264_stdin, b"r").await;
             request_video_keyframe(&session.encoder, &session.keyframe_needed).await;
             let _ = self.events_tx.send(HostEvent::KeyframeNeeded {
                 lease: lease.to_string(),
@@ -1172,6 +1647,249 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
 
+    const HOST: &str = "1 1 udp 2130706431 127.0.0.1 51000 typ host";
+
+    fn wire(candidate: &str) -> IceCandidateWire {
+        IceCandidateWire {
+            candidate: candidate.into(),
+            sdp_mid: None,
+            sdp_m_line_index: None,
+            username_fragment: None,
+        }
+    }
+
+    fn description(session: &str, media: &str) -> String {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n{session}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n{media}"
+        )
+    }
+
+    #[test]
+    fn loopback_accepts_host_sdp_and_trickle_end_without_candidates() {
+        let mode = IceMode::current();
+        assert!(mode == IceMode::LoopbackOnly);
+        let media = format!(
+            "c=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=candidate:{HOST}\r\na=end-of-candidates\r\n"
+        );
+        mode.offer(description("", &media), &[], false).unwrap();
+        mode.offer(description("", ""), &[], false).unwrap();
+        mode.validate_trickle(&[
+            wire(HOST),
+            wire("candidate:2 2 UDP 123 127.0.0.1 51111 typ host generation 0 ufrag abc"),
+            wire(""),
+        ])
+        .unwrap();
+    }
+
+    #[test]
+    fn loopback_rejects_unsafe_targets_in_session_media_and_trickle_batches() {
+        let mode = IceMode::current();
+        for bad in [
+            "1 1 udp 1 127.0.0.2 9 typ host",
+            "1 1 udp 1 ::1 9 typ host",
+            "1 1 udp 1 0.0.0.0 9 typ host",
+            "1 1 udp 1 192.0.2.1 9 typ host",
+            "1 1 udp 1 host.local 9 typ host",
+            "1 1 tcp 1 127.0.0.1 9 typ host",
+            "1 1 udp 1 127.0.0.1 9 typ relay",
+            "1 1 udp 1 127.0.0.1 9 typ srflx",
+            "1 1 udp 1 127.0.0.1 9 typ host raddr 192.0.2.1 rport 9",
+            "1 1 udp 1 127.0.0.1 0 typ host",
+            "malformed",
+        ] {
+            let line = format!("a=candidate:{bad}\r\n");
+            for sdp in [description(&line, ""), description("", &line)] {
+                assert!(mode.offer(sdp, &[], false).is_err());
+            }
+            assert!(mode.validate_trickle(&[wire(bad)]).is_err());
+            assert!(mode
+                .validate_trickle(&[wire(HOST), wire(&format!("candidate:{bad}"))])
+                .is_err());
+        }
+        for line in [
+            "c=IN IP4 192.0.2.1\r\n",
+            "a=rtcp:9 IN IP4 192.0.2.1\r\n",
+            "a=remote-candidates:1 192.0.2.1 9\r\n",
+            "a=inactive\r\na=candidate:1 1 udp 1 192.0.2.1 9 typ host\r\n",
+        ] {
+            assert!(mode.offer(description("", line), &[], false).is_err());
+        }
+    }
+
+    #[test]
+    fn loopback_rejects_relay_and_servers_without_restricting_normal_signaling() {
+        let mode = IceMode::current();
+        let remote = "1 1 udp 1 192.0.2.1 9 typ relay";
+        let sdp = description("", &format!("a=candidate:{remote}\r\n"));
+        assert!(mode.offer(description("", ""), &[], true).is_err());
+        for url in ["stun:example.invalid", "turn:example.invalid"] {
+            let servers = [IceServerConfig {
+                urls: crate::protocol::IceUrls::Single(url.into()),
+                username: None,
+                credential: None,
+            }];
+            assert!(mode.offer(description("", ""), &servers, false).is_err());
+            IceMode::Normal.offer(sdp.clone(), &servers, true).unwrap();
+        }
+        IceMode::Normal.validate_trickle(&[wire(remote)]).unwrap();
+    }
+
+    async fn assert_loopback_gathering(pc: &RTCPeerConnection) {
+        use webrtc::ice::candidate::CandidateType;
+        use webrtc::ice_transport::ice_gathering_state::RTCIceGatheringState;
+        use webrtc::stats::StatsReportType;
+
+        assert_eq!(pc.ice_gathering_state(), RTCIceGatheringState::Complete);
+        let mut count = 0;
+        for report in pc.get_stats().await.reports.values() {
+            if let StatsReportType::LocalCandidate(candidate) = report {
+                assert!(candidate.ip == "127.0.0.1");
+                assert_eq!(candidate.network_type, NetworkType::Udp4);
+                assert_eq!(candidate.candidate_type, CandidateType::Host);
+                assert_ne!(candidate.port, 0);
+                count += 1;
+            }
+        }
+        assert!(count > 0, "ICE gathered no local candidates");
+    }
+
+    #[test]
+    fn only_successful_uhd_hardware_writes_count_towards_acceptance() {
+        let writes = VideoWrites::default();
+        for outcome in [
+            FrameOutcome::Skipped,
+            FrameOutcome::WriteFailed,
+            FrameOutcome::EncodeFailed,
+        ] {
+            writes.record(&outcome, true);
+            writes.record(&outcome, false);
+        }
+        writes.record(&FrameOutcome::Sent, true);
+        writes.record(&FrameOutcome::Sent, true);
+        writes.record(&FrameOutcome::Sent, false);
+        assert_eq!(writes.direct_uhd.load(Ordering::Relaxed), 2);
+        assert_eq!(writes.other.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn windows_capture_charges_work_against_each_frame_without_accumulating_debt() {
+        let period = windows_frame_interval(30, false);
+        let start = std::time::Instant::now();
+        let mut deadline = start;
+        assert_eq!(period, Duration::from_nanos(33_333_333));
+        assert_eq!(
+            windows_frame_wait(&mut deadline, period, start + Duration::from_millis(27)),
+            Duration::from_nanos(6_333_333)
+        );
+        assert_eq!(
+            windows_frame_wait(
+                &mut deadline,
+                period,
+                start + period + Duration::from_millis(1)
+            ),
+            period - Duration::from_millis(1)
+        );
+        let late = start + Duration::from_millis(110);
+        assert_eq!(
+            windows_frame_wait(&mut deadline, period, late),
+            Duration::ZERO
+        );
+        assert_eq!(windows_frame_wait(&mut deadline, period, late), period);
+        assert_eq!(
+            windows_frame_interval(60, false),
+            Duration::from_nanos(16_666_667)
+        );
+        assert_eq!(
+            windows_frame_interval(60, true),
+            Duration::from_nanos(66_666_667)
+        );
+    }
+
+    #[test]
+    fn windows_auto_boost_keeps_one_encoder_and_respects_background_and_software_limits() {
+        assert_eq!(
+            windows_capture_rates(30, true, false, true, false),
+            (30, 60)
+        );
+        assert_eq!(windows_capture_rates(30, true, false, true, true), (60, 60));
+        assert_eq!(windows_capture_rates(30, true, true, true, true), (15, 15));
+        assert_eq!(
+            windows_capture_rates(30, true, false, false, true),
+            (30, 30)
+        );
+        assert_eq!(
+            windows_capture_rates(30, false, false, true, true),
+            (30, 30)
+        );
+        assert_eq!(
+            windows_capture_rates(60, true, false, true, false),
+            (60, 60)
+        );
+    }
+
+    #[test]
+    fn windows_static_frame_retries_a_lost_keyframe_until_written() {
+        use FrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(7, Sent, true, &keyframe), None);
+        assert_eq!(delivery.skip_id(false), Some(7));
+        assert_ne!(delivery.skip_id(true), Some(7));
+        assert_eq!(delivery.record(7, Skipped, true, &keyframe), None);
+        assert_ne!(
+            delivery.skip_id(keyframe.swap(false, Ordering::SeqCst)),
+            Some(7)
+        );
+        assert_eq!(delivery.record(8, WriteFailed, false, &keyframe), None);
+        assert!(keyframe.swap(false, Ordering::SeqCst));
+        assert_ne!(delivery.skip_id(false), Some(8));
+        keyframe.store(true, Ordering::SeqCst);
+        assert_eq!(delivery.record(8, Skipped, false, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert_eq!(delivery.record(8, Sent, true, &keyframe), None);
+        assert!(keyframe.load(Ordering::SeqCst));
+        assert_eq!(delivery.skip_id(false), Some(8));
+    }
+
+    #[tokio::test]
+    async fn windows_rate_control_skips_retry_changed_static_content_without_forcing_idr() {
+        let track = TrackLocalStaticSample::new(
+            RTCRtpCodecCapability::default(),
+            "video".into(),
+            "test".into(),
+        );
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        assert_eq!(delivery.record(1, FrameOutcome::Sent, true, &keyframe), None);
+        for _ in 0..60 {
+            assert_ne!(delivery.skip_id(false), Some(2));
+            let outcome = write_captured_frame(&track, Some(Vec::new()), Duration::ZERO).await;
+            assert_eq!(delivery.record(2, outcome, false, &keyframe), None);
+            assert!(!keyframe.load(Ordering::SeqCst));
+            assert_eq!(delivery.skip_id(false), Some(1));
+        }
+    }
+
+    #[test]
+    fn windows_delivery_stops_after_ten_failures_without_a_successful_write() {
+        use FrameOutcome::*;
+        let mut delivery = WindowsFrameDelivery::default();
+        let keyframe = AtomicBool::new(false);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(1, EncodeFailed, false, &keyframe), None);
+            assert!(keyframe.swap(false, Ordering::SeqCst));
+        }
+        assert_eq!(delivery.record(1, Sent, true, &keyframe), None);
+        for _ in 0..9 {
+            assert_eq!(delivery.record(2, WriteFailed, false, &keyframe), None);
+            assert_eq!(delivery.record(2, Skipped, true, &keyframe), None);
+        }
+        assert_eq!(
+            delivery.record(2, WriteFailed, true, &keyframe),
+            Some("windows-write-failed")
+        );
+    }
+
     #[tokio::test]
     async fn loopback_webrtc_h264_video_and_input_datachannel_end_to_end() {
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
@@ -1180,14 +1898,13 @@ mod tests {
 
         let mut viewer_me = MediaEngine::default();
         viewer_me.register_default_codecs().unwrap();
+        register_video_playout(&mut viewer_me).unwrap();
         let mut viewer_reg = Registry::new();
         viewer_reg = register_default_interceptors(viewer_reg, &mut viewer_me).unwrap();
-        let mut viewer_se = SettingEngine::default();
-        viewer_se.set_include_loopback_candidate(true);
         let viewer_api = APIBuilder::new()
             .with_media_engine(viewer_me)
             .with_interceptor_registry(viewer_reg)
-            .with_setting_engine(viewer_se)
+            .with_setting_engine(IceMode::current().settings())
             .build();
         let viewer_pc = Arc::new(
             viewer_api
@@ -1199,7 +1916,23 @@ mod tests {
                 .unwrap(),
         );
 
-        let viewer_dc = viewer_pc.create_data_channel("input-v1", None).await.unwrap();
+        let viewer_dc = viewer_pc
+            .create_data_channel("input-v1", None)
+            .await
+            .unwrap();
+        let move_dc = viewer_pc
+            .create_data_channel(
+                "input-move-v1",
+                Some(
+                    webrtc::data_channel::data_channel_init::RTCDataChannelInit {
+                        ordered: Some(false),
+                        max_retransmits: Some(0),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await
+            .unwrap();
         viewer_pc
             .add_transceiver_from_kind(
                 RTPCodecType::Video,
@@ -1221,14 +1954,15 @@ mod tests {
             .await
             .unwrap();
 
-        let (rtp_tx, mut rtp_rx) = mpsc::unbounded_channel::<usize>();
+        let (rtp_tx, mut rtp_rx) =
+            mpsc::unbounded_channel::<(usize, webrtc::rtp::header::Header)>();
         viewer_pc.on_track(Box::new(move |track, _, _| {
             let rtp_tx = rtp_tx.clone();
             Box::pin(async move {
                 let mut buf = vec![0u8; 4096];
                 for _ in 0..5 {
                     if let Ok((pkt, _)) = track.read(&mut buf).await {
-                        let _ = rtp_tx.send(pkt.payload.len());
+                        let _ = rtp_tx.send((pkt.payload.len(), pkt.header));
                     }
                 }
             })
@@ -1268,7 +2002,10 @@ mod tests {
         let offer = viewer_pc.create_offer(None).await.unwrap();
         let mut gather = viewer_pc.gathering_complete_promise().await;
         viewer_pc.set_local_description(offer).await.unwrap();
-        let _ = tokio::time::timeout(Duration::from_secs(3), gather.recv()).await;
+        tokio::time::timeout(Duration::from_secs(3), gather.recv())
+            .await
+            .expect("viewer ICE gathering timed out");
+        assert_loopback_gathering(&viewer_pc).await;
         let offer_sdp = viewer_pc.local_description().await.unwrap().sdp;
 
         let answer_sdp = host
@@ -1277,6 +2014,7 @@ mod tests {
                 None,
                 offer_sdp,
                 vec![],
+                false,
                 VideoSettings {
                     fps: 15,
                     quality: "saver".to_string(),
@@ -1293,6 +2031,13 @@ mod tests {
             .await
             .expect("host creates answer");
 
+        let delay_id = answer_sdp
+            .lines()
+            .find_map(|line| {
+                let (id, uri) = line.strip_prefix("a=extmap:")?.split_once(' ')?;
+                (uri == zero_playout_delay().uri()).then(|| id.parse::<u8>().unwrap())
+            })
+            .expect("viewer and host agree on the playout extension");
         let audio_section = answer_sdp
             .split("m=audio")
             .nth(1)
@@ -1300,15 +2045,15 @@ mod tests {
             .expect("answer contains m=audio section");
         assert!(
             audio_section.contains("a=inactive"),
-            "requested but unsupported audio must be answered as a=inactive, got: {audio_section}"
+            "requested but unsupported audio must be answered as a=inactive"
         );
 
         let capture_keyframe = Arc::clone(&host.active.as_ref().unwrap().keyframe_needed);
         capture_keyframe.store(false, Ordering::SeqCst);
-        viewer_pc
-            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
-            .await
-            .unwrap();
+        assert_loopback_gathering(&host.active.as_ref().unwrap().pc).await;
+        let answer = RTCSessionDescription::answer(answer_sdp).unwrap();
+        validate_loopback_sdp(&answer).unwrap();
+        viewer_pc.set_remote_description(answer).await.unwrap();
 
         tokio::time::timeout(Duration::from_secs(8), async {
             while let Some(event) = events_rx.recv().await {
@@ -1330,9 +2075,13 @@ mod tests {
         let mut received_packets = 0usize;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while received_packets < 3 && tokio::time::Instant::now() < deadline {
-            if let Ok(Some(len)) =
+            if let Ok(Some((len, header))) =
                 tokio::time::timeout(Duration::from_millis(500), rtp_rx.recv()).await
             {
+                assert_eq!(
+                    header.get_extension(delay_id).as_deref(),
+                    Some([0u8; 3].as_slice())
+                );
                 assert!(len > 0);
                 received_packets += 1;
             }
@@ -1410,10 +2159,47 @@ mod tests {
         assert_eq!(reply.get("id").and_then(Value::as_str), Some("hb-1"));
         assert_eq!(reply.get("ok").and_then(Value::as_bool), Some(true));
 
+        move_dc
+            .send_text(
+                json!({
+                    "sequence": 1, "after": 7, "events": [{"kind":"move","x":0.25,"y":0.5}]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let moved = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(event) = events_rx.recv().await {
+                if let HostEvent::PointerMove {
+                    lease,
+                    sequence,
+                    events,
+                } = event
+                {
+                    return (lease, sequence, events);
+                }
+            }
+            panic!("missing pointer movement");
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            moved,
+            (
+                "lease-test".into(),
+                1,
+                vec![json!({"kind":"move","x":0.25,"y":0.5})]
+            )
+        );
         let stale = Arc::new(AtomicBool::new(false));
         fail_session(&failure_tx, &stale, "stale-session");
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(host.active.is_some());
+        assert!(host.video_stats("different-lease").await.is_null());
+        let stats = host.video_stats("lease-test").await;
+        assert_eq!(stats["directUhdFrames"], 0);
+        assert_eq!(stats["hd60"], false);
+        assert_eq!(stats["pid"], std::process::id());
         let session = Arc::clone(&host.active.as_ref().unwrap().stopped);
         let (task_started_tx, task_started_rx) = tokio::sync::oneshot::channel();
         let (task_ended_tx, task_ended_rx) = tokio::sync::oneshot::channel::<()>();
@@ -1428,6 +2214,7 @@ mod tests {
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(failures.try_recv().is_err());
         assert!(host.active.is_none());
+        assert!(host.video_stats("lease-test").await.is_null());
         assert!(task_ended_rx.await.is_err());
         assert!(matches!(
             std::iter::from_fn(|| events_rx.try_recv().ok()).last(),

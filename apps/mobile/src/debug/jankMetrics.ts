@@ -4,6 +4,7 @@ export interface JsHeapSnapshot {
   usedMb: number;
   heapMb: number;
   gcCount?: number;
+  externalMb?: number;
 }
 
 export interface RuntimeHealthMetrics {

@@ -5,13 +5,17 @@ import {
   cancelImport,
   importJob,
   latestImportJob,
-  recoverInterruptedImports,
+  beginImportRecovery, recoverInterruptedImports,
   relocateImportedSession,
   startImport,
 } from './executor.js';
 import { registerSessionImportRemoteResource } from './remoteResource.js';
 import { invalidateImportScan, scanImportSources } from './scan.js';
+import * as desktopRuntime from './sessionImportRuntime.desktop.js';
+import { captureImportRequest, installImportRuntime } from './sessionImportOwnership.js';
 import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportScanResult } from './types.js';
+
+installImportRuntime(desktopRuntime);
 
 const MAX_KEYS = 5000;
 
@@ -29,7 +33,7 @@ export function registerSessionImportIpc(): void {
   registerSessionImportRemoteResource();
 
   ipcMain.handle('local-db:session-import:scan', async (_e, request?: { force?: unknown }): Promise<ImportScanResult> => {
-    void recoverInterruptedImports();
+    beginImportRecovery();
     return scanImportSources(request?.force === true);
   });
 
@@ -38,7 +42,9 @@ export function registerSessionImportIpc(): void {
   });
 
   ipcMain.handle('local-db:session-import:status', async (_e, request?: { requestId?: unknown }): Promise<ImportJobView | null> => {
+    const captured = captureImportRequest();
     await recoverInterruptedImports();
+    captured.preSend();
     const id = typeof request?.requestId === 'string' ? request.requestId : null;
     return id ? importJob(id) : latestImportJob();
   });

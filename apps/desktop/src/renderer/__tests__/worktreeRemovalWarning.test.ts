@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  archivesWithoutWorktreeNotice,
   countDirtyWorktreesForRemoval,
   deleteWorktreeWarningKey,
   fetchDirtyWorktreeForRemoval,
@@ -102,6 +103,7 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     expect(timedOut).toBe('timed-out');
     expect(isDirtyWorktree(timedOut)).toBe(false);
     expect(isUnverifiedWorktree(timedOut)).toBe(true);
+    expect(archivesWithoutWorktreeNotice(timedOut)).toBe(true);
     expect(deleteWorktreeWarningKey(timedOut)).toBe('ccAgent.sidebar.confirmDelete.unknownWorktreeWarning');
 
     localPreview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'check-failed' });
@@ -109,15 +111,22 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     expect(failed).toBe('unknown');
     expect(isDirtyWorktree(failed)).toBe(false);
     expect(isUnverifiedWorktree(failed)).toBe(true);
+    expect(archivesWithoutWorktreeNotice(failed)).toBe(false);
 
-    localPreview
-      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'dirty' })
-      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'git-operation' })
-      .mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' })
-      .mockResolvedValueOnce({ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true });
-    await expect(
-      summarizeWorktreesForRemoval([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }]),
-    ).resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 1 });
+    const mixedPreviews = [
+      { hasWorktree: true, dirty: true, state: 'dirty' },
+      { hasWorktree: true, dirty: true, state: 'git-operation' },
+      { hasWorktree: true, dirty: true, state: 'timed-out' },
+      { hasWorktree: true, dirty: true, state: 'check-failed' },
+      { hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true },
+    ];
+    const targets = mixedPreviews.map((_, index) => ({ id: `t${index}` }));
+    for (const preview of mixedPreviews) localPreview.mockResolvedValueOnce(preview);
+    await expect(summarizeWorktreesForRemoval(targets, 'delete'))
+      .resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 2 });
+    for (const preview of mixedPreviews) localPreview.mockResolvedValueOnce(preview);
+    await expect(summarizeWorktreesForRemoval(targets, 'archive'))
+      .resolves.toEqual({ dirtyCount: 1, gitOperationCount: 1, unverifiedCount: 1 });
   });
 
   it.each([

@@ -52,7 +52,7 @@ const EXEMPTIONS: Exemption[] = [
     signatures: [{ match: 'font-bold', expected: 1 }],
   },
   {
-    file: 'src/main/windowsBadgeIcon.ts',
+    file: 'src/main/windowsBadgeRenderProcess.ts',
     rule: 'inline-size',
     reason: 'DESIGN.md §2 Windows taskbar attention badge: 16px 系统图标内的 8–12px 拟合数字',
     signatures: [
@@ -110,6 +110,12 @@ const EXEMPTIONS: Exemption[] = [
         expected: 1,
       },
     ],
+  },
+  {
+    file: 'src/renderer/features/first-run-guide/cindy-3d/Cindy3DOnboarding.css',
+    rule: 'css-weight',
+    reason: '3D onboarding 原型标题的视觉字重（保留同事交付的视觉层）',
+    signatures: [{ match: 'font-weight: 730', expected: 1 }],
   },
   {
     file: 'src/renderer/components/chat/chatChrome.ts',
@@ -281,7 +287,7 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/BackgroundTasksBody.tsx', { 'leading-4': 1, 'leading-5': 3 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip.tsx', { 'leading-4': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/background-tasks/WorkflowProgressTree.tsx', { 'leading-4': 5, 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/retired-feature/index.tsx', { 'leading-5': 1 }),
+  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/retired-feature/RetiredFeatureTabBody.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff.tsx', { 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/side-chat/SideChatTabBody.tsx', { 'leading-5': 3 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/DetailView.tsx', { 'leading-4': 4, 'leading-5': 6 }),

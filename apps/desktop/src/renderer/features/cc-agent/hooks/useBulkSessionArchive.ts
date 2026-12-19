@@ -67,7 +67,7 @@ export function useBulkSessionArchive({
     const onlineCandidates = candidates.filter((session) => !canQueueOfflineSessionArchive(session));
     const scheduleWarning = await archiveScheduleWarningMany(t, onlineCandidates);
     const { dirtyCount, gitOperationCount, unverifiedCount } =
-      await summarizeWorktreesForRemoval(onlineCandidates);
+      await summarizeWorktreesForRemoval(onlineCandidates, 'archive');
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
@@ -153,7 +153,11 @@ export function useBulkSessionArchive({
       const succeededIds = new Set(
         candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
       );
-      await refreshSessions();
+      try {
+        await refreshSessions();
+      } catch (err) {
+        log.error('[bulk session archive] refresh sessions failed', err);
+      }
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         navigate('/cc-agent');

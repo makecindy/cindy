@@ -19,7 +19,7 @@ import {
 } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
-import { mergeChatReplyAttachments, stripReplyImageLinks, trimGroupReplyText } from './chatServerReplyAttachments.js';
+import { finalizeInlineAttachmentLinks, mergeChatReplyAttachments, stripReplyImageLinks, trimGroupReplyText } from './chatServerReplyAttachments.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 
 type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
@@ -31,7 +31,7 @@ interface SettlementState {
   textProgress: Map<string, ChatExecutionTextProgress>;
   laneContext: (sessionId: string) => { key: string; contextTokens: number } | null;
   failureCodes: Map<string, BotGroupRuntimeFailureCode>;
-  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic) => void;
+  recordLocalFailureDiagnostic: (key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']) => void;
   updateExecution: (run: Running, action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   validateExecutionAuthority: (run: Running) => Promise<void>;
   forgetRun: (run: Running) => void;
@@ -46,7 +46,8 @@ function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
+    ?? row.outputMessageId ?? row.output_message_id ?? nestedExecution?.output_message_id ?? nestedExecution?.result_message_id
+    ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
@@ -354,7 +355,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                   allowFileUploads, allowFileUploads ? run.workingDir : null);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
-                pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
+                pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.inlineLinkedText ?? pending.fileReply.text, run.sessionId, assertCurrent,
                   pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls,
                   allowFileUploads, pending.fileReply.allowLocalImageImport !== false) };
                 contentText = pending.reply.text;
@@ -368,9 +369,15 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               }
               if (ordinaryReply) await validateUpload();
               let omittedDuringUpload = false;
+              const uploadedMediaIds = new Map<string, string>();
               files = await media.upload(run.execution.conversation_id, `step:${run.execution.id}:${run.execution.epoch}`,
                 produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
-                ordinaryReply ? () => { omittedDuringUpload = true; } : undefined);
+                ordinaryReply ? () => { omittedDuringUpload = true; } : undefined,
+                (attachment, block) => {
+                  if (block.type !== 'media' || !block.mediaId || !attachment.inlineRefKeys?.length) return;
+                  for (const refKey of attachment.inlineRefKeys) uploadedMediaIds.set(refKey, block.mediaId);
+                });
+              contentText = finalizeInlineAttachmentLinks(contentText, uploadedMediaIds);
               if (omittedDuringUpload) await validateUpload();
               if (allowFileUploads && (omittedDuringUpload || pending.fileReply?.unavailableFiles || unavailableMedia)) {
                 contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
@@ -386,7 +393,10 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               executionId: run.execution.id,
               ...chatErrorDiagnostic(error),
             });
-            contentText = pending.reply?.text ?? stripReplyImageLinks(unlinkLocalFileLinks(pending.fileReply?.text ?? text));
+            contentText = finalizeInlineAttachmentLinks(
+              pending.reply?.text ?? stripReplyImageLinks(unlinkLocalFileLinks(pending.fileReply?.text ?? text)),
+              new Map(),
+            );
             if (pending.fileReply?.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
             if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
             if (allowFileUploads) contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
@@ -400,7 +410,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               recordLocalFailureDiagnostic(failureKey, {
                 ...terminal.failureDiagnostic,
                 ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
-              });
+              }, run.unsupportedStartEffort);
             }
           }
           const startedTasks = run.startedTasks ?? [];

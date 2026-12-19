@@ -1,3 +1,4 @@
+import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { z } from 'zod';
 
 import { AGENT_KIND } from './_enums.js';
@@ -7,8 +8,7 @@ import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
 export const LOCAL_SCHEDULE_AGENT_DEVICE = 'local';
 
-const CUSTOM_ROUTE_SCHEDULE_GUIDANCE =
-  '用户已配置自定义路由（customRoutes）。当用户提及路由名或用途角色，或未指定具体模型由你挑选时，优先按 customRoutes[].name 与 note 匹配并传 modelGroup: id；只有用户指定具体模型或无匹配自定义路由时，再从具体模型列表中挑选。';
+const CUSTOM_ROUTE_SCHEDULE_GUIDANCE = routeSelectionGuidance('customRoutes', 'modelGroup');
 
 export function registerScheduleListModelsTool(
   registry: SchedulerToolRegistry,

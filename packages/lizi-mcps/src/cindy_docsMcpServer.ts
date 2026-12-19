@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -11,7 +12,7 @@ import {
   registerRenderPdfTool,
 } from './cindy-docs/index.js';
 import type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';
-import { resolveLiziMcpSessionContext } from './session-context.js';
+import { createScopedSessionContextProxy, resolveLiziMcpSessionContext } from './session-context.js';
 import { logToolResultErrorCode } from './tool-error-telemetry.js';
 import type { LiziMcpLogger } from './types.js';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
@@ -36,10 +37,12 @@ const D_DESIGN_VIA_HTML =
   '哪里该留白,都在设计稿里定完再动手。' +
   '**这是你自己的工序,用户看不到也不该看到** —— 不要把设计稿发给他、不要问他' +
   '「要不要先看草稿」、不要把 `tmp/` 路径念给他听,他只收 `documents/` 里的成品。' +
-  '设计稿只用来定版式,不要试图把 HTML 整份转成目标格式。';
+  '设计稿只用来定版式,不要试图把 HTML 整份转成目标格式。' +
+  '视觉验收 HTML 设计稿时用 cindy_browser 的 action:"render"(传 htmlPath)离屏截图,不要在 shell 里用 Google Chrome --headless 截图。';
 
 const D_DESIGN_PDF =
-  D_DESIGN_CORE + 'PDF 的 HTML 就是版式本身,按目标纸张(A4 / Letter)一次写到位再渲染。';
+  D_DESIGN_CORE +
+  'PDF 的 HTML 就是版式本身,按目标纸张(A4 / Letter)一次写到位再渲染;需要先看视觉效果时用 cindy_browser 的 action:"render"(传 htmlPath)离屏截图,不要在 shell 里用 Google Chrome --headless。';
 
 const D_DESIGN_DOCX =
   D_DESIGN_CORE +
@@ -73,27 +76,71 @@ const TOP_LEVEL_DESCRIPTIONS: Record<string, string> = {
     '只看文件大小判断不出来,blankPages / verdict 才是确定性证据。',
 };
 
-function registerTopLevelTools(
-  server: McpServer,
-  registry: DocsToolRegistry,
-  telemetry: { logger?: LiziMcpLogger; getSessionId: () => string | undefined },
-): void {
+interface SharedDocsToolEntry {
+  name: string;
+  description: string;
+  schema: z.ZodObject<z.ZodRawShape>;
+}
+
+interface SharedDocsBundle {
+  registry: DocsToolRegistry;
+  entries: SharedDocsToolEntry[];
+}
+
+const docsSessionCtxStorage = new AsyncLocalStorage<DocsMcpSessionCtx>();
+
+const DOCS_ALS_SESSION_CTX: DocsMcpSessionCtx = createScopedSessionContextProxy(
+  docsSessionCtxStorage,
+  {
+    agentKind: 'claude-code',
+    workingDir: '',
+  },
+);
+
+function runWithDocsSessionContext<T>(sessionCtx: DocsMcpSessionCtx, fn: () => T): T {
+  return docsSessionCtxStorage.run(sessionCtx, fn);
+}
+
+const sharedDocsBundles = new WeakMap<DocsMcpDeps, SharedDocsBundle>();
+
+function getSharedDocsBundle(deps: DocsMcpDeps): SharedDocsBundle {
+  const existing = sharedDocsBundles.get(deps);
+  if (existing) return existing;
+  const registry = createCindyDocsRegistry(deps, DOCS_ALS_SESSION_CTX);
+  const entries: SharedDocsToolEntry[] = [];
   for (const summary of registry.list()) {
     const def = registry.get(summary.name);
     if (!def) continue;
-    const description = `${TOP_LEVEL_DESCRIPTIONS[def.name] ?? def.description}${D_COMMON_TAIL}`;
+    entries.push({
+      name: def.name,
+      description: `${TOP_LEVEL_DESCRIPTIONS[def.name] ?? def.description}${D_COMMON_TAIL}`,
+      schema: z.object(def.inputShape).strict(),
+    });
+  }
+  const bundle: SharedDocsBundle = { registry, entries };
+  sharedDocsBundles.set(deps, bundle);
+  return bundle;
+}
+
+function registerTopLevelTools(
+  server: McpServer,
+  shared: SharedDocsBundle,
+  sessionCtx: DocsMcpSessionCtx,
+  telemetry: { logger?: LiziMcpLogger; getSessionId: () => string | undefined },
+): void {
+  for (const entry of shared.entries) {
     server.registerTool(
-      def.name,
+      entry.name,
       {
-        description,
-        inputSchema: z.object(def.inputShape).strict(),
+        description: entry.description,
+        inputSchema: entry.schema,
       },
       async (args: Record<string, unknown>) => {
-        const result = await registry.call(def.name, args);
+        const result = await runWithDocsSessionContext(sessionCtx, () => shared.registry.call(entry.name, args));
         logToolResultErrorCode({
           logger: telemetry.logger,
           server: 'cindy_docs',
-          tool: def.name,
+          tool: entry.name,
           result,
           sessionId: telemetry.getSessionId(),
         });
@@ -131,6 +178,7 @@ function createCindyDocsRegistry(
 
 function buildCindyDocsHostTools(
   registry: DocsToolRegistry,
+  sessionCtx: DocsMcpSessionCtx,
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
@@ -139,7 +187,8 @@ function buildCindyDocsHostTools(
       const tool = registry.get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    call: (name: string, args?: Record<string, unknown>) =>
+      runWithDocsSessionContext(sessionCtx, () => registry.call(name, args)),
     close,
   };
 }
@@ -148,7 +197,8 @@ export function createCindyDocsHostTools(
   deps: DocsMcpDeps,
   sessionCtx: DocsMcpSessionCtx,
 ): HostToolRuntime {
-  return buildCindyDocsHostTools(createCindyDocsRegistry(deps, sessionCtx), async () => {});
+  const shared = getSharedDocsBundle(deps);
+  return buildCindyDocsHostTools(shared.registry, sessionCtx, async () => {});
 }
 
 export function createCindyDocsMcpServer(
@@ -156,14 +206,14 @@ export function createCindyDocsMcpServer(
   sessionCtx: DocsMcpSessionCtx,
 ): HostToolMcpServer {
   const server = new McpServer({ name: 'cindy_docs', version: '1.0.0' });
-  const registry = createCindyDocsRegistry(deps, sessionCtx);
+  const shared = getSharedDocsBundle(deps);
 
-  registerTopLevelTools(server, registry, {
+  registerTopLevelTools(server, shared, sessionCtx, {
     ...(deps.logger ? { logger: deps.logger } : {}),
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
   });
 
-  return Object.assign(server, { hostTools: buildCindyDocsHostTools(registry, () => server.close()) });
+  return Object.assign(server, { hostTools: buildCindyDocsHostTools(shared.registry, sessionCtx, () => server.close()) });
 }
 
 export type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';

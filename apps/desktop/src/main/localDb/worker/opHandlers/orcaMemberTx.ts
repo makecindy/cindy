@@ -49,3 +49,19 @@ export function markOrcaMemberRole(db: Database.Database, input: { sessionId: st
     return { changed, lead: row.lead };
   })();
 }
+
+export function promoteOrcaSideChatLead(db: Database.Database,
+  input: { sessionId: string; teamId: string; workerId: string }, assertCommit?: () => void,
+): { parentSessionId: string | null } | undefined {
+  const promote = () => {
+    const changed = db.prepare(`UPDATE sessions SET side_chat_promoted = 1
+      WHERE id = ? AND source = 'side-chat' AND side_chat_promoted = 0 AND status <> 'deleted'
+      AND EXISTS (SELECT 1 FROM orca_teams team JOIN orca_workers worker ON worker.team_id = team.id
+        WHERE team.id = ? AND team.lead_session_id = sessions.id AND worker.id = ?)
+      RETURNING parent_session_id AS parentSessionId`).get(input.sessionId, input.teamId, input.workerId) as
+        { parentSessionId: string | null } | undefined;
+    assertCommit?.();
+    return changed;
+  };
+  return assertCommit ? db.transaction(promote).immediate() : promote();
+}

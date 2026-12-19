@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next';
 import { Eraser, RefreshCw, Sparkles } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
+import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -68,7 +69,7 @@ export function MemorySection() {
 function MemorySectionForOwner() {
   const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [, setSearchParams] = useSearchParams();
   const openEntries = useCallback(() => {
     setSearchParams(
@@ -194,7 +195,17 @@ function MemorySectionForOwner() {
       } else if (result.outcome === 'skipped') {
         toast.success(t('settings.memory.tidy.toast.skipped'));
       } else {
-        toast.error(result.summary || t('settings.memory.tidy.toast.failed'));
+        const { summary } = result;
+        const guidance = parseAgentErrorCode(summary)?.code === 'SUBSCRIPTION_POOL_MODEL_LIMITED'
+          ? localizeSubscriptionAccountError(
+              summary,
+              (key, options) => key === 'chat.subscriptionAccountError.poolModelLimited'
+                ? t('subscriptionAccounts.quotaExhausted')
+                : t(key, options),
+              i18n.resolvedLanguage ?? i18n.language,
+            )
+          : null;
+        toast.error(guidance || summary || t('settings.memory.tidy.toast.failed'));
       }
     } catch (err) {
       log.warn('memoryTidyRun failed', err);
@@ -202,7 +213,7 @@ function MemorySectionForOwner() {
     } finally {
       setTidyRunning(false);
     }
-  }, [t]);
+  }, [t, i18n]);
 
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);

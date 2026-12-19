@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { WebSocketServer } from 'ws';
+import { RemoteDaemonEdgeManager } from '../src/edge/edgeManager.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -20,32 +24,73 @@ process.env.CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE = '1';
 async function findChromiumExecutable() {
   if (process.argv[2]) return process.argv[2];
   if (process.env.CINDY_CHROME_BIN) return process.env.CINDY_CHROME_BIN;
-  const candidates = [
+
+  const candidates = [];
+  try {
+    const pwInstalled = chromium.executablePath();
+    if (pwInstalled) candidates.push(pwInstalled);
+  } catch {
+  }
+
+  if (process.platform === 'darwin') {
+    const configured = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+    const cacheDirs = [...new Set([
+      configured && configured !== '0' ? configured : null,
+      path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    ].filter(Boolean))];
+    const shellArchDirs = process.arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+    const chromeArchDirs = process.arch === 'arm64'
+      ? ['chrome-mac-arm64', 'chrome-mac-x64', 'chrome-mac']
+      : ['chrome-mac-x64', 'chrome-mac-arm64', 'chrome-mac'];
+
+    const headlessShellCandidates = [];
+    const chromiumCacheCandidates = [];
+    for (const pwDir of cacheDirs) {
+      const pwEntries = await fs.readdir(pwDir).catch(() => []);
+      const sortedByRev = (prefix) =>
+        pwEntries
+          .map((entry) => {
+            const m = new RegExp(`^${prefix}(\\d+)$`).exec(entry);
+            return m ? { entry, rev: Number.parseInt(m[1], 10) } : null;
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.rev - a.rev);
+
+      for (const { entry } of sortedByRev('chromium_headless_shell-')) {
+        for (const archDir of shellArchDirs) {
+          headlessShellCandidates.push(path.join(pwDir, entry, archDir, 'chrome-headless-shell'));
+        }
+      }
+      for (const { entry } of sortedByRev('chromium-')) {
+        for (const archDir of chromeArchDirs) {
+          chromiumCacheCandidates.push(
+            path.join(
+              pwDir,
+              entry,
+              archDir,
+              'Google Chrome for Testing.app',
+              'Contents',
+              'MacOS',
+              'Google Chrome for Testing',
+            ),
+            path.join(pwDir, entry, archDir, 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+          );
+        }
+      }
+    }
+    candidates.push(...headlessShellCandidates, ...chromiumCacheCandidates);
+  }
+
+  candidates.push(
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
-  ];
-  const pwDir = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright');
-  const pwEntries = await fs.readdir(pwDir).catch(() => []);
-  for (const entry of pwEntries) {
-    if (entry.startsWith('chromium-')) {
-      candidates.unshift(
-        path.join(
-          pwDir,
-          entry,
-          'chrome-mac-arm64',
-          'Google Chrome for Testing.app',
-          'Contents',
-          'MacOS',
-          'Google Chrome for Testing',
-        ),
-        path.join(pwDir, entry, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-      );
-    }
-  }
+  );
   for (const c of candidates) {
     try {
       await fs.access(c);
@@ -62,17 +107,22 @@ const receivedInputs = [];
 const daemonRestarts = [];
 let clock = Date.now();
 
+const forceTurn = process.env.CINDY_TEST_LOCAL_TURN === '1';
+let turn;
+let turnServer;
+let iceRequests = 0;
+let relay;
 const daemon = new RemoteDaemonServer({
   rootDir: daemonRoot,
   version: '0.1.0',
   initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
   disconnectGraceMs: 250,
   now: () => clock,
-  adapter: createDefaultPlatformAdapter({
+  adapter: { ...createDefaultPlatformAdapter({
     synthetic: true,
     iceServers: [],
     onInput: (events) => receivedInputs.push(...events),
-  }),
+  }), ...(forceTurn ? { loadIceServers: undefined } : {}) },
   onRequestRestart: (targetVersion) => {
     daemonRestarts.push(targetVersion);
   },
@@ -83,7 +133,14 @@ const html = remoteDesktopViewerHtml('#181818', '#ffffff', {
   iceServers: [],
   keyCodes: DESKTOP_KEY_CODES,
 });
-const httpServer = createServer((_req, res) => {
+const httpServer = createServer((req, res) => {
+  if (req.url === '/api/device-link/ice-servers?peerDeviceId=chromium-viewer' &&
+      req.headers.authorization === 'Bearer test-token' && turnServer) {
+    iceRequests++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ iceServers: [turnServer], expiresAt: new Date(Date.now() + 600000).toISOString(), iceTransportPolicy: 'relay' }));
+    return;
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(html);
 });
@@ -98,9 +155,27 @@ try {
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const viewerUrl = `http://127.0.0.1:${httpServer.address().port}/viewer`;
 
+  if (forceTurn) {
+    const executable = path.resolve('native-media/target/release/examples/local_turn' + (process.platform === 'win32' ? '.exe' : ''));
+    await fs.access(executable);
+    turn = spawn(executable, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = createInterface({ input: turn.stdout });
+    turnServer = JSON.parse((await lines[Symbol.asyncIterator]().next()).value);
+    relay = new WebSocketServer({ server: httpServer, path: '/api/device-link/ws' });
+    relay.on('connection', socket => socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') socket.send(JSON.stringify({ v: frame.v, kind: 'hello-ack', payload: {
+        serverProtocolVersion: frame.v, deviceId: 'local-host', userId: 'test', serverTime: Date.now(),
+      } }));
+    }));
+    const edge = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edge);
+    await edge.applyConfig({ mode: 'delegated-relay', deviceName: 'local', accessToken: 'test-token',
+      wsUrl: 'ws://127.0.0.1:' + httpServer.address().port + '/api/device-link/ws' });
+  }
   desktopV1 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
-    kind: 'desktop',
+    kind: 'desktop', desktopStandby: true,
     appVersion: '1.0.0',
     onInvoke: async (_src, channel) => ({ handledBy: 'desktop-1.0.0', channel }),
   });
@@ -124,11 +199,16 @@ try {
       msg,
     );
 
-  const started = await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
+  const request = (args) => {
+    const desktop = desktopV2?.isConnected ? desktopV2 : desktopV1;
+    if (desktop.isConnected) return desktop.requestDesktop('chromium-viewer', args[0]);
+    return daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, args);
+  };
+  const started = await request([
     { op: 'start', displayId: 'synthetic-1', control: true },
   ]);
   assert.ok(started?.lease, 'daemon must allocate remote desktop lease');
-  const lease = started.lease;
+  let lease = started.lease;
 
   let streamingEvents = 0;
   let iceExchanges = 0;
@@ -157,7 +237,7 @@ try {
       return;
     }
     if (msg.type === 'offer') {
-      const reply = await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
+      const reply = await request([
         {
           op: 'offer',
           lease,
@@ -176,7 +256,7 @@ try {
     }
     if (msg.type === 'ice') {
       iceExchanges += 1;
-      const reply = await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
+      const reply = await request([
         {
           op: 'ice',
           lease,
@@ -199,30 +279,31 @@ try {
       return;
     }
     if (msg.type === 'input') {
-      await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
+      await request([
         { op: 'input', lease, sequence: msg.sequence, events: msg.events },
       ]);
       await postToViewer({ type: 'ack', epoch: lease, sequence: msg.sequence });
     }
   });
 
-  await page.addInitScript(() => {
+  await page.addInitScript((turnConfig) => {
     window.ReactNativeWebView = {
       postMessage: (data) => void window.bridgeToDaemon(data),
     };
     const NativePeer = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativePeer {
       constructor(cfg) {
-        super({ ...cfg, iceServers: [] });
+        super(turnConfig ? { ...cfg, iceServers: [turnConfig], iceTransportPolicy: 'relay' } : { ...cfg, iceServers: [] });
         window.__cindyPc = this;
       }
       createDataChannel(...args) {
         const dc = super.createDataChannel(...args);
         if (args[0] === 'input-v1') window.__cindyDc = dc;
+        if (args[0] === 'input-move-v1') window.__cindyMove = dc;
         return dc;
       }
     };
-  });
+  }, turnServer);
 
   await page.goto(viewerUrl);
 
@@ -251,6 +332,7 @@ try {
         }
       }
       return {
+        localCandidate: [...stats.values()].find(s => s.type === 'local-candidate')?.candidateType,
         connectionState: pc.connectionState,
         dcState: dc?.readyState ?? 'missing',
         videoWidth: video?.videoWidth ?? 0,
@@ -291,6 +373,8 @@ try {
   assert.equal(beforeUpgrade.videoHeight, 360);
   assert.ok(beforeUpgrade.framesDecoded >= 8, `expected >= 8 decoded H.264 frames, got ${beforeUpgrade.framesDecoded}`);
   assert.ok(iceExchanges >= 1, 'expected Trickle ICE exchange');
+  daemon.remoteDesktop.signalingLost('chromium-viewer');
+  assert.equal(daemon.remoteDesktop.getActiveSummary()?.lease, lease, 'keep connected media before the first heartbeat');
 
   await page.evaluate(() => {
     window.__cindyDc.send(
@@ -328,6 +412,13 @@ try {
   );
   assert.equal(mediaHbReply.ok, true);
   assert.equal(mediaHbReply.result.controlling, true);
+
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 700, after: 10, events: [{ kind: 'move', x: 0.35, y: 0.65 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.kind === 'move' && e.x === 0.35), 'fast pointer movement');
 
   desktopV1.prepareForAppUpgrade('1.1.0');
   await new Promise((r) => setTimeout(r, 30));
@@ -367,9 +458,38 @@ try {
     'input sent during Cindy upgrade must arrive at daemon',
   );
 
+  await page.evaluate(() => {
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 701, after: 10, events: [{ kind: 'move', x: 0.45, y: 0.55 }],
+    }));
+    window.__cindyMove.send(JSON.stringify({
+      sequence: 702, after: 11, events: [{ kind: 'move', x: 0.55, y: 0.45 }],
+    }));
+  });
+  await waitUntil(() => receivedInputs.some(e => e.x === 0.55), 'movement after reliable input');
+  assert.ok(!receivedInputs.some(e => e.x === 0.45), 'stale pointer movement must be ignored');
+
+  await request([{ op: 'stop', lease }]);
+  await page.goto('about:blank');
+  const fresh = await request([
+    { op: 'start', displayId: 'synthetic-1', control: true },
+  ]);
+  assert.ok(fresh.lease && fresh.lease !== lease);
+  lease = fresh.lease;
+  await page.goto(viewerUrl);
+  const resumed = await waitUntil(s => s.framesDecoded >= 8 && s.dcState === 'open', 'fresh connection without desktop');
+  if (forceTurn) {
+    assert.equal(resumed.localCandidate, 'relay');
+    assert.ok(iceRequests >= 2);
+  }
+  await page.evaluate(() => window.__cindyDc.send(JSON.stringify({
+    sequence: 20, events: [{ kind: 'move', x: 0.7, y: 0.6 },
+      { kind: 'key', code: 'KeyB', down: true }, { kind: 'key', code: 'KeyB', down: false }],
+  })));
+  await waitUntil(() => receivedInputs.some(e => e.x === 0.7) && receivedInputs.some(e => e.code === 'KeyB' && !e.down), 'input on fresh connection');
   desktopV2 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
-    kind: 'desktop',
+    kind: 'desktop', desktopStandby: true,
     appVersion: '1.1.0',
     onInvoke: async (_src, channel) => ({ handledBy: 'desktop-1.1.0', channel }),
   });
@@ -393,7 +513,7 @@ try {
   assert.deepEqual(staged.blockReasons, ['remote-desktop-active']);
   assert.equal(daemonRestarts.length, 0, 'daemon must NOT restart while Chromium viewer is connected');
 
-  await daemon.routeInboundInvoke('chromium-viewer', REMOTE_DESKTOP_CHANNEL, [
+  await request([
     { op: 'stop', lease },
   ]);
   clock += 500;
@@ -405,6 +525,7 @@ try {
   console.log(
     JSON.stringify({
       ok: true,
+      framesAfterReconnect: resumed.framesDecoded, iceRequests, candidate: resumed.localCandidate,
       framesBeforeUpgrade: beforeUpgrade.framesDecoded,
       framesDuringUpgrade: duringUpgrade.framesDecoded,
       bytesReceived: duringUpgrade.bytesReceived,
@@ -419,6 +540,8 @@ try {
   desktopV1?.disconnect();
   desktopV2?.disconnect();
   await browser?.close().catch(() => {});
+  turn?.stdin.end();
+  relay?.close();
   httpServer.close();
   await daemon.close();
   await fs.rm(tmpRoot, { recursive: true, force: true });

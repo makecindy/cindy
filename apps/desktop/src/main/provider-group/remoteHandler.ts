@@ -23,6 +23,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 export const PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS = 8 * 24 * 60 * 60_000;
 
 export interface ProviderGroupRemoteHandlerDeps {
+  readBoundReserve?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'bound-reserve' }>): Promise<boolean | undefined>;
   prepareContinuity?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'pick' }>,
     member: import('../../shared/providerGroup.js').ProviderGroupMember): Promise<Extract<ProviderGroupRemotePick, { kind: 'member' }>['continuity']>;
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; controllerDeviceId?: string }): Promise<void>;
@@ -94,6 +95,7 @@ export async function handleProviderGroupRemote(
   | ProviderGroupRemoteSessionGroup
   | ProviderGroupRebalanceSuggestion
   | { ok: boolean }
+  | { belowReserve: boolean }
   | Record<string, never>
 > {
   const request = parseProviderGroupRemoteRequest(raw);
@@ -113,6 +115,12 @@ export async function handleProviderGroupRemote(
   }
   const scope = deps.scope();
   switch (request.action) {
+    case 'bound-reserve': {
+      if (!deps.isRemoteAllowed(request.providerId)) return {};
+      const belowReserve = await deps.readBoundReserve?.(controller, request);
+      return scope.isCurrent() && deps.isRemoteAllowed(request.providerId) && belowReserve !== undefined
+        ? { belowReserve } : {};
+    }
     case 'pick': {
       const { providerId } = request;
       if (!deps.isRemoteAllowed(providerId) || !deps.readGroup(providerId)) return { kind: 'none' };
@@ -126,6 +134,7 @@ export async function handleProviderGroupRemote(
           exclude: excluded,
           ownComputer: true,
           ...(request.quotaRebalance ? { quotaRebalance: request.quotaRebalance } : {}),
+          ...(request.reservePercent ? { reservePercent: request.reservePercent } : {}),
           ...(excluded.size > 0 ? { fresh: true } : {}),
           onPicked: (memberKey) =>
             scope.externalLoad.recordPick(controller, request.sessionId, providerId, memberKey),
@@ -135,6 +144,7 @@ export async function handleProviderGroupRemote(
           return {
             kind: 'unavailable',
             ...(pick.full ? { full: true as const } : pick.usageLimit ? { usageLimit: pick.usageLimit } : {}),
+            ...(request.reservePercent ? { reserveApplied: true as const } : {}),
           };
         const { key, kind, agentDeviceId, providerId: memberProviderId } = pick.member;
         try {
@@ -165,6 +175,7 @@ export async function handleProviderGroupRemote(
           label: pick.label,
           ...(continuity ? { continuity } : {}),
           ...(request.quotaRebalance ? { quotaRebalance: true as const } : {}),
+          ...(request.reservePercent ? { reserveApplied: true as const } : {}),
         };
       }
     }
@@ -191,6 +202,8 @@ export async function handleProviderGroupRemote(
       if (!deps.isRemoteAllowed(request.providerId)) return { providerId: request.providerId, config: null, members: [] };
       const options = request.display !== undefined
         ? { display: request.display, includeGuestSupport: request.includeGuestSupport === true }
+        : request.reservePercent !== undefined
+        ? { model: request.model, agentKind: request.agentKind, reservePercent: request.reservePercent }
         : request.agentKind !== undefined
         ? { model: request.model, agentKind: request.agentKind, includeGuestSupport: request.includeGuestSupport === true }
         : request.model !== undefined

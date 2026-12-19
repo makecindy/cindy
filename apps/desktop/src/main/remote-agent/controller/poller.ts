@@ -10,12 +10,13 @@ import {
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
 const RETRY_BASE_MS = 500;
 const RETRY_MAX_MS = 5_000;
+const WAKE_RECONNECT_GRACE_MS = 15_000;
 const MAX_INFLIGHT_POLLS = 2;
 const FRESH_RUN_EXTRA_POLLS = 1;
 const FRESH_RUN_WAIT_MS = 1_000;
@@ -44,14 +45,14 @@ export interface PolledRun {
 
 interface RemoteReadSleepGate {
   now(): number;
+  shareRefusalNow?(): number;
   hold(): boolean;
   subscribeAwake(listener: () => void): () => void;
 }
 
-interface RemoteReadSleepGate {
-  now(): number;
-  hold(): boolean;
-  subscribeAwake(listener: () => void): () => void;
+interface OutageTime {
+  transport: number;
+  shareRefusal: number;
 }
 
 interface Entry {
@@ -119,8 +120,8 @@ export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
   private inflight = 0;
   private needFresh = false;
-  private unreachableSince: number | null = null;
-  private congestedSince: number | null = null;
+  private unreachableSince: OutageTime | null = null;
+  private congestedSince: OutageTime | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
@@ -130,6 +131,7 @@ export class RemoteAgentPoller {
   private pollBytes = REMOTE_AGENT_POLL_MAX_BYTES;
   private readonly inflightCoverage = new Set<ReadonlySet<string>>();
   private unsubscribeRecovery: (() => void) | null = null;
+  private wakeReconnectUntil = 0;
   private unsubscribeAwake: (() => void) | null = null;
 
   constructor(
@@ -152,7 +154,10 @@ export class RemoteAgentPoller {
       this.unsubscribeRecovery = this.onPeerRecovered(() => this.wake());
     }
     if (wasEmpty && this.sleepGate) {
-      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => this.wake());
+      this.unsubscribeAwake = this.sleepGate.subscribeAwake(() => {
+        this.wakeReconnectUntil = this.now() + WAKE_RECONNECT_GRACE_MS;
+        this.wake();
+      });
     }
     this.needFresh = true;
     this.ensure();
@@ -174,6 +179,7 @@ export class RemoteAgentPoller {
     this.unsubscribeRecovery = null;
     this.unsubscribeAwake?.();
     this.unsubscribeAwake = null;
+    this.wakeReconnectUntil = 0;
   }
 
   wake(): void {
@@ -399,20 +405,22 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    const now = this.sleepGate?.now() ?? this.now();
+    const wallNow = this.now();
+    const transport = this.sleepGate?.now() ?? wallNow;
+    const now: OutageTime = { transport, shareRefusal: this.sleepGate?.shareRefusalNow?.() ?? transport };
     this.congestedSince ??= now;
     if (!shareRefused && this.isPeerDelivering?.() === true) {
       this.unreachableSince = now;
     } else {
       this.unreachableSince ??= now;
     }
+    const clock = shareRefused ? 'shareRefusal' : 'transport';
+    const unreachableMs = now[clock] - this.unreachableSince[clock];
+    const congestedMs = now[clock] - this.congestedSince[clock];
     if (
-      (now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
-        || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
-      && (shareRefused || !this.sleepGate?.hold())
+      (unreachableMs > REMOTE_AGENT_READ_GIVE_UP_MS || congestedMs > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
+      && (shareRefused || (!this.sleepGate?.hold() && wallNow >= this.wakeReconnectUntil))
     ) {
-      const unreachableMs = now - this.unreachableSince;
-      const congestedMs = now - this.congestedSince;
       this.unreachableSince = null;
       this.congestedSince = null;
       this.attempt = 0;

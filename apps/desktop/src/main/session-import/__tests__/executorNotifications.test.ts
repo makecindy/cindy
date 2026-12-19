@@ -1,6 +1,10 @@
 import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 import type { ImportJobView, NormalizedMessage, SourceSession } from '../types';
 import { cancelImport, onImportProgress, pickPluginEngineRoute, startImport } from '../executor';
@@ -20,11 +24,15 @@ const h = vi.hoisted(() => ({
   settled: () => {},
 }));
 
-vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
+vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
 vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
-vi.mock('node:fs', () => ({ default: { mkdirSync: vi.fn() }, promises: { stat: async () => null } }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, default: { ...fs, mkdirSync: vi.fn() }, promises: { ...fs.promises, stat: async () => null } };
+});
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
-vi.mock('../../appSessionState.js', () => ({
+vi.mock('../../appSessionState.js', async original => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
   activeOwnerScopeKey: () => h.owner,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: h.owner, ownerGeneration: h.epoch }),
   ownerScopedUserDataPath: () => 'unused-memory-receipts',
@@ -39,7 +47,7 @@ vi.mock('../../git-context/prRefsStore.js', () => ({ recordPrRefsForImportedMess
 vi.mock('../../logger.js', () => ({ createLogger: () => ({
   warn: vi.fn(),
   info: (message: string) => {
-    if (message === 'session import job finished' || message === 'session import paused by account change') h.settled();
+    if (message === 'session import job finished' || message === 'session import paused by admission change') h.settled();
   },
 }) }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({

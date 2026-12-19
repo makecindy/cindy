@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-10T21:42:41.000Z",
+  "updatedAt": "2026-12-18T04:16:47.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -477,7 +477,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           },
           "referencePriceGroup": "global"
         }
@@ -523,7 +523,7 @@
               "xhigh",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           }
         }
       ],
@@ -814,6 +814,51 @@
       }
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "openai",
+          "modelId": "gpt-6.3-astra",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global",
+          "defaults": {
+            "supportsFastMode": true
+          }
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "openai/gpt-6.3-astra",
+      "perAgent": {
+        "codex": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ]
+        },
+        "claude-code": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      },
+      "sortOrder": 10
+    },
+    {
       "id": "openai/gpt-6.2-astra",
       "name": "GPT-6.2 Astra",
       "status": "active",
@@ -855,7 +900,8 @@
             "max"
           ]
         }
-      }
+      },
+      "sortOrder": 11
     },
     {
       "id": "openai/gpt-6-astra",
@@ -892,7 +938,8 @@
         }
       ],
       "nativeApi": "openai-responses",
-      "modelRef": "openai/gpt-6-astra"
+      "modelRef": "openai/gpt-6-astra",
+      "sortOrder": 12
     },
     {
       "id": "anthropic/claude-fable-5-2",
@@ -2260,7 +2307,7 @@
               "high",
               "max"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "high"
           },
           "referencePriceGroup": "global"
         }
@@ -2271,7 +2318,7 @@
     {
       "id": "deepseek/deepseek-v4-pro",
       "name": "DeepSeek V4 Pro",
-      "sortOrder": 45,
+      "sortOrder": 43,
       "routes": [
         {
           "providerId": "deepseek",
@@ -2903,7 +2950,35 @@
         }
       ],
       "nativeApi": "anthropic-messages",
-      "modelRef": "minimax/minimax-m4"
+      "modelRef": "minimax/minimax-m4",
+      "sortOrder": 108
+    },
+    {
+      "id": "minimax/minimax-m4-highspeed",
+      "name": "MiniMax M4 Highspeed",
+      "sortOrder": 109,
+      "routes": [
+        {
+          "providerId": "minimax-cn",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "cn"
+        },
+        {
+          "providerId": "minimax-global",
+          "modelId": "MiniMax-M4-Highspeed",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "minimax/minimax-m4-highspeed"
     },
     {
       "id": "minimax/minimax-m3.1-flash",
@@ -3891,7 +3966,8 @@
           ],
           "referencePriceGroup": "cn"
         }
-      ]
+      ],
+      "sortOrder": 43
     },
     {
       "id": "zhipu-glm-cn/glm-5.1",
@@ -3976,7 +4052,8 @@
           ],
           "referencePriceGroup": "cn"
         }
-      ]
+      ],
+      "sortOrder": 108
     },
     {
       "id": "zhipu-glm-global/glm-5.3",
@@ -3993,7 +4070,8 @@
           ],
           "referencePriceGroup": "global"
         }
-      ]
+      ],
+      "sortOrder": 43
     },
     {
       "id": "zhipu-glm-global/glm-5.2",
@@ -4325,7 +4403,8 @@
         }
       ],
       "nativeApi": "google-generative-ai",
-      "modelRef": "google/gemini-4-neon"
+      "modelRef": "google/gemini-4-neon",
+      "sortOrder": 40
     },
     {
       "id": "google-gemini-api/gemini-4-carbon",
@@ -10413,7 +10492,8 @@
             }
           ]
         }
-      ]
+      ],
+      "sortOrder": 108
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-max-0902",
@@ -15747,7 +15827,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1050000,
         "maxOutputTokens": 128000,
@@ -15876,7 +15956,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1050000,
         "maxOutputTokens": 128000,
@@ -16007,7 +16087,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "description": "OpenAI GPT-6.1 Terra for visual reasoning, computer use and natural writing",
         "mode": "chat",
@@ -16122,7 +16202,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16210,7 +16290,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16298,7 +16378,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16371,7 +16451,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16415,7 +16495,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -16495,7 +16575,7 @@
       ],
       "defaults": {
         "maxOutputTokens": 128000,
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "name": "GPT-5.6-Sol",
         "efforts": [
           "low",
@@ -16624,7 +16704,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16743,7 +16823,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16862,7 +16942,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16917,7 +16997,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -16972,7 +17052,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17011,7 +17091,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17063,7 +17143,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17172,6 +17252,135 @@
       ]
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "aliases": [
+        "gpt-6.3-astra"
+      ],
+      "defaults": {
+        "name": "GPT-6.3 Astra",
+        "group": "gpt",
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 40,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 16,
+              "outputPerMtok": 60,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 16,
+              "outputPerMtok": 80,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 32,
+              "outputPerMtok": 120,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 1.6,
+              "cacheWritePerMtok": 40,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 4,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 5,
+              "maxInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 8,
+              "outputPerMtok": 30,
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "minInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "openai/gpt-6.2-astra",
       "aliases": [
         "gpt-6.2-astra"
@@ -17188,7 +17397,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -17318,7 +17527,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17438,7 +17647,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true
       },
       "referencePriceGroups": [
@@ -17509,7 +17718,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17567,7 +17776,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17624,7 +17833,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17770,7 +17979,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17843,7 +18052,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17916,7 +18125,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -17973,7 +18182,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18029,7 +18238,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18088,7 +18297,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18145,7 +18354,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18433,7 +18642,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18484,7 +18693,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18535,7 +18744,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18633,7 +18842,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18777,7 +18986,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -18877,7 +19086,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -18996,7 +19205,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19271,7 +19480,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19336,7 +19545,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19456,7 +19665,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19506,7 +19715,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19629,7 +19838,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19707,7 +19916,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19785,7 +19994,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -19861,7 +20070,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "description": "Google Gemini 2.5 Pro — thinking model for complex reasoning (deprecated; migrates to Gemini 3.8 Flash)",
         "supportsImageInput": true,
         "mode": "chat",
@@ -19990,7 +20199,7 @@
           "high"
         ],
         "maxOutputTokens": 65536,
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "officialDocs": "https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash",
         "mode": "chat",
@@ -20068,7 +20277,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "description": "Google Gemini 2.5 Flash-Lite — high-throughput lightweight multimodal model",
         "maxOutputTokens": 65536,
         "supportsImageInput": true,
@@ -20145,7 +20354,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -20162,7 +20371,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -20835,7 +21044,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -21759,7 +21968,7 @@
           "high",
           "xhigh"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -21774,7 +21983,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       }
     },
     {
@@ -21820,7 +22029,7 @@
           "high",
           "max"
         ],
-        "defaultEffort": "medium"
+        "defaultEffort": "high"
       },
       "referencePriceGroups": [
         {
@@ -22184,6 +22393,65 @@
       ]
     },
     {
+      "id": "minimax/minimax-m4-highspeed",
+      "aliases": [
+        "MiniMax-M4-Highspeed"
+      ],
+      "defaults": {
+        "name": "MiniMax M4 Highspeed",
+        "group": "china",
+        "contextWindow": 1000000,
+        "supportsImageInput": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "max",
+        "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "cn",
+          "prices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 40,
+              "cacheReadPerMtok": 0.6,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimaxi.com/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
+              }
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 6.2,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-16",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimax.io/docs/pricing/overview",
+                "verifiedAt": "2026-12-16"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "minimax/minimax-m3.1-flash",
       "aliases": [
         "MiniMax-M3.1-Flash"
@@ -22200,7 +22468,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
       },
       "referencePriceGroups": [
@@ -22884,7 +23152,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "mode": "chat",
@@ -22946,7 +23214,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "maxOutputTokens": 524288
@@ -22988,7 +23256,7 @@
           "xhigh",
           "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "contextWindow": 1048576,
         "maxOutputTokens": 524288,
@@ -23041,7 +23309,7 @@
           "medium",
           "high"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "supportsImageInput": true,
         "mode": "chat",
         "modalities": {
@@ -26228,7 +26496,8 @@
       ],
       "modelIds": [
         "amazon-ergo-1.0",
-        "deepseek-v4.1-flash-ultra-fast"
+        "deepseek-v4.1-flash-ultra-fast",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {
@@ -26248,7 +26517,8 @@
       ],
       "modelIds": [
         "tinsel-alpha-free",
-        "subq-savant-1.4-free"
+        "subq-savant-1.4-free",
+        "gpt-6.3-astra"
       ]
     },
     {
@@ -26269,7 +26539,8 @@
       "modelIds": [
         "glm-5.4",
         "minimax-m4",
-        "beam-contributor"
+        "beam-contributor",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {

@@ -81,9 +81,13 @@ describe('desktop auth account-deletion lifecycle', () => {
       'export async function getAccountDeletionStatus()',
       '\n}\n\nexport function clearAccountDeletionReceipt',
     );
-    expect(statusBody).toContain('await loadClientEndpointsForRealm(receipt.realm);');
-    expect(statusBody).toContain(
-      'createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken)',
+    const query = statusBody.indexOf('createAuthClient(receipt.realm, endpoints.authApiBaseUrl).getAccountDeletionStatus(receipt.receiptToken)');
+    const discover = statusBody.indexOf("await loadClientEndpointsForRealm(receipt.realm, 'read-only')");
+    expect(discover).toBeGreaterThan(-1);
+    expect(query).toBeGreaterThan(discover);
+    expect(statusBody.indexOf('requireLifecycleSession(isCurrent)', discover)).toBeGreaterThan(discover);
+    expect(query).toBeGreaterThan(
+      statusBody.indexOf('requireLifecycleSession(isCurrent)', discover),
     );
   });
 
@@ -106,7 +110,7 @@ describe('desktop auth account-deletion lifecycle', () => {
       'export async function logout(): Promise<void> {',
       '\n}\n\nexport function handleResume()',
     );
-    expect(logoutBody).toContain('clearAccountDeletionReceipt();');
+    expect(logoutBody).toContain('commitWithClearedAccountDeletionReceipt(persist)');
   });
 
   it('keeps the previous receipt while account selection is still cancellable', () => {
@@ -176,7 +180,7 @@ describe('desktop auth account-deletion lifecycle', () => {
     );
 
     expect(helperBody).toContain("error.code === 'ACCOUNT_UNAVAILABLE'");
-    expect(helperBody).toContain("void invalidateSession('account-unavailable')");
+    expect(helperBody).toContain("void withoutLifecycleWriteCheck(() => invalidateSession('account-unavailable'))");
     const availabilityBody = sliceBetween(
       'export function getAccountDeletionAvailability()',
       '\n}\n\nexport async function requestAccountDeletionChallenge()',

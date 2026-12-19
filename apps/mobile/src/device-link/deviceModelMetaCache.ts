@@ -1,22 +1,46 @@
-import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  coldStartRelayKey,
+  getColdStartScope,
+  getColdStartValue,
+  putColdStartValue,
+} from '@/session/mobileColdStartCache';
 
-import type { MobileModelPricingMap } from './mobileMakerTransport';
-import { subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
-
-export type DeviceApiKeyStatus = 'present' | 'absent' | 'unknown';
+import type { DeviceApiKeyStatus, MobileModelPricingMap } from '@/session/coldStartProjectionTypes';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from './selfHostedRelayRouting';
+export type { DeviceApiKeyStatus } from '@/session/coldStartProjectionTypes';
 export type DeviceModelMetaChangeReason = 'update' | 'evict' | 'clear';
 
+function canUseColdStartModelMeta(): boolean {
+  const scope = getColdStartScope();
+  if (!scope) return false;
+  const owner = getMobileAuthOwner();
+  if (owner.switching) return false;
+  if (!owner.accountKey || scope.accountKey !== owner.accountKey) return false;
+  return scope.relayKey === coldStartRelayKey(getActiveSelfHostedRelay());
+}
+
 interface DeviceCache<T> {
+  hasLive(deviceId: string): boolean;
   get(deviceId: string): T | undefined;
   getGen(deviceId: string): number;
   subscribe(deviceId: string, listener: (reason: DeviceModelMetaChangeReason) => void): () => void;
   fetch(deviceId: string, fetcher: () => Promise<T>): Promise<T | undefined>;
-  evict(deviceId: string): void;
+  evict(deviceId: string, retainDisplay?: boolean): void;
   clearAll(): void;
 }
 
-function createDeviceCache<T>(): DeviceCache<T> {
+function createDeviceCache<T>(onWrite: (deviceId: string, value: T) => void): DeviceCache<T> {
   const cache = new Map<string, T>();
+  const stale = new Set<string>();
   const inflight = new Map<string, Promise<T | undefined>>();
   const deviceGen = new Map<string, number>();
   const listeners = new Map<string, Set<(reason: DeviceModelMetaChangeReason) => void>>();
@@ -26,6 +50,7 @@ function createDeviceCache<T>(): DeviceCache<T> {
   };
 
   return {
+    hasLive: (deviceId) => cache.has(deviceId) && !stale.has(deviceId),
     get: (deviceId) => cache.get(deviceId),
     getGen: (deviceId) => deviceGen.get(deviceId) ?? 0,
     subscribe(deviceId, listener) {
@@ -39,18 +64,25 @@ function createDeviceCache<T>(): DeviceCache<T> {
     },
     fetch(deviceId, fetcher) {
       const cached = cache.get(deviceId);
-      if (cached !== undefined) return Promise.resolve(cached);
+      if (cached !== undefined && !stale.has(deviceId)) return Promise.resolve(cached);
       const ip = inflight.get(deviceId);
       if (ip) return ip;
 
       const startGen = deviceGen.get(deviceId) ?? 0;
-      const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
+      const owner = getMobileAuthOwner();
+      const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
+      const isCurrent = (): boolean =>
+        (deviceGen.get(deviceId) ?? 0) === startGen
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration;
 
       const p = fetcher()
         .then((res) => {
           if (!isCurrent()) return undefined;
+          stale.delete(deviceId);
           cache.set(deviceId, res);
           inflight.delete(deviceId);
+          onWrite(deviceId, res);
           notify(deviceId, 'update');
           return res;
         })
@@ -61,8 +93,13 @@ function createDeviceCache<T>(): DeviceCache<T> {
       inflight.set(deviceId, p);
       return p;
     },
-    evict(deviceId) {
-      cache.delete(deviceId);
+    evict(deviceId, retainDisplay = false) {
+      if (retainDisplay && cache.has(deviceId)) {
+        stale.add(deviceId);
+      } else {
+        stale.delete(deviceId);
+        cache.delete(deviceId);
+      }
       inflight.delete(deviceId);
       deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
       notify(deviceId, 'evict');
@@ -70,6 +107,7 @@ function createDeviceCache<T>(): DeviceCache<T> {
     clearAll() {
       const ids = new Set<string>([...cache.keys(), ...inflight.keys(), ...deviceGen.keys(), ...listeners.keys()]);
       cache.clear();
+      stale.clear();
       inflight.clear();
       for (const id of ids) {
         deviceGen.set(id, (deviceGen.get(id) ?? 0) + 1);
@@ -81,13 +119,37 @@ function createDeviceCache<T>(): DeviceCache<T> {
   };
 }
 
-const pricingCache = createDeviceCache<MobileModelPricingMap | null>();
-const keyStatusCache = createDeviceCache<DeviceApiKeyStatus>();
+function persistDeviceModelMeta(deviceId: string): void {
+  if (!canUseColdStartModelMeta()) return;
+  const existing = getColdStartValue('modelMeta', deviceId);
+  const pricing = pricingCache.hasLive(deviceId) ? pricingCache.get(deviceId) : existing?.pricing;
+  const apiKeyStatus = keyStatusCache.hasLive(deviceId) ? keyStatusCache.get(deviceId) : existing?.apiKeyStatus;
+  if (pricing === undefined && apiKeyStatus === undefined) return;
+  putColdStartValue('modelMeta', deviceId, {
+    ...(pricing !== undefined ? { pricing } : {}),
+    ...(apiKeyStatus !== undefined ? { apiKeyStatus } : {}),
+  });
+}
+
+const pricingCache = createDeviceCache<MobileModelPricingMap | null>((deviceId) => {
+  persistDeviceModelMeta(deviceId);
+});
+const keyStatusCache = createDeviceCache<DeviceApiKeyStatus>((deviceId) => {
+  persistDeviceModelMeta(deviceId);
+});
+
+export function hasLiveDeviceModelPricing(deviceId: string): boolean {
+  return pricingCache.hasLive(deviceId);
+}
 
 export function getCachedDeviceModelPricing(
   deviceId: string,
 ): MobileModelPricingMap | null | undefined {
-  return pricingCache.get(deviceId);
+  const cached = pricingCache.get(deviceId);
+  if (cached !== undefined) return cached;
+  if (!canUseColdStartModelMeta()) return undefined;
+  const disk = getColdStartValue('modelMeta', deviceId);
+  return disk && 'pricing' in disk ? disk.pricing : undefined;
 }
 
 export function getDeviceModelPricingGen(deviceId: string): number {
@@ -114,8 +176,14 @@ export function fetchDeviceModelPricing(
   });
 }
 
+export function hasLiveDeviceApiKeyStatus(deviceId: string): boolean {
+  return keyStatusCache.hasLive(deviceId);
+}
+
 export function getCachedDeviceApiKeyStatus(deviceId: string): DeviceApiKeyStatus | undefined {
-  return keyStatusCache.get(deviceId);
+  if (keyStatusCache.hasLive(deviceId)) return keyStatusCache.get(deviceId);
+  if (!canUseColdStartModelMeta()) return undefined;
+  return getColdStartValue('modelMeta', deviceId)?.apiKeyStatus;
 }
 
 export function getDeviceApiKeyStatusGen(deviceId: string): number {
@@ -139,8 +207,12 @@ export function fetchDeviceApiKeyStatus(
   });
 }
 
-export function evictDeviceModelMeta(deviceId: string): void {
-  pricingCache.evict(deviceId);
+export function evictDeviceModelMeta(deviceId: string, options?: { retainPricing?: boolean }): void {
+  if (canUseColdStartModelMeta()) {
+    const pricing = options?.retainPricing ? getCachedDeviceModelPricing(deviceId) : undefined;
+    putColdStartValue('modelMeta', deviceId, pricing ? { pricing } : null);
+  }
+  pricingCache.evict(deviceId, options?.retainPricing);
   keyStatusCache.evict(deviceId);
 }
 

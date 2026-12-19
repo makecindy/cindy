@@ -16,6 +16,36 @@ export interface SnapshotAttempt {
 
 const MAX_ATTEMPTS = 10_000;
 const MAX_RECORD_BYTES = 4_096;
+const MAX_CACHED_DIRS = 512;
+const ensuredAttemptDirs = new Set<string>();
+
+export type SnapshotAttemptWriteStage = 'attempt-mkdir' | 'attempt-write';
+
+function rememberEnsuredDir(dir: string): void {
+  if (ensuredAttemptDirs.has(dir)) return;
+  if (ensuredAttemptDirs.size >= MAX_CACHED_DIRS) {
+    const oldest = ensuredAttemptDirs.values().next().value;
+    if (oldest !== undefined) ensuredAttemptDirs.delete(oldest);
+  }
+  ensuredAttemptDirs.add(dir);
+}
+
+function isErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+function scheduleOrphanAttemptCleanup(
+  writePromise: Promise<unknown>,
+  filePath: string,
+): void {
+  void writePromise.then(
+    () => fs.unlink(filePath).catch(() => {}),
+    (err) => {
+      if (isErrorCode(err, 'EEXIST') || isErrorCode(err, 'ENOENT')) return;
+      return fs.unlink(filePath).catch(() => {});
+    },
+  );
+}
 
 export class SnapshotAttemptStore {
   constructor(private readonly ownerRoot: string) {}
@@ -28,7 +58,11 @@ export class SnapshotAttemptStore {
     );
   }
 
-  async record(sessionId: string, anchor?: string): Promise<SnapshotAttempt> {
+  async record(
+    sessionId: string,
+    anchor?: string,
+    onStage?: (stage: SnapshotAttemptWriteStage) => void,
+  ): Promise<SnapshotAttempt> {
     if (anchor !== undefined && (!anchor || anchor.length > 1024))
       throw new Error('Invalid snapshot anchor');
     const attempt = { id: randomUUID(), ...(anchor ? { anchor } : {}) };
@@ -36,17 +70,44 @@ export class SnapshotAttemptStore {
     if (Buffer.byteLength(content) > MAX_RECORD_BYTES)
       throw new Error('Snapshot attempt record too large');
     const dir = this.directory(sessionId);
-    operationCheckpoint();
-    await operationWait(fs.mkdir(dir, { recursive: true }));
-    operationCheckpoint();
-    await operationWait(
-      fs.writeFile(path.join(dir, `${attempt.id}.json`), content, {
+    const filePath = path.join(dir, `${attempt.id}.json`);
+    const ensureDir = async (): Promise<void> => {
+      onStage?.('attempt-mkdir');
+      operationCheckpoint();
+      await operationWait(fs.mkdir(dir, { recursive: true }));
+      rememberEnsuredDir(dir);
+    };
+    const writeAttempt = async (): Promise<void> => {
+      onStage?.('attempt-write');
+      operationCheckpoint();
+      const writePromise = fs.writeFile(filePath, content, {
         flag: 'wx',
         mode: 0o600,
         flush: true,
         signal: currentOperationBudget()?.signal,
-      }),
-    );
+      });
+      try {
+        await operationWait(writePromise);
+      } catch (error) {
+        if (!isErrorCode(error, 'ENOENT') && !isErrorCode(error, 'EEXIST')) {
+          scheduleOrphanAttemptCleanup(writePromise, filePath);
+        }
+        throw error;
+      }
+    };
+    if (!ensuredAttemptDirs.has(dir)) {
+      await ensureDir();
+      await writeAttempt();
+      return attempt;
+    }
+    try {
+      await writeAttempt();
+    } catch (error) {
+      if (!isErrorCode(error, 'ENOENT')) throw error;
+      ensuredAttemptDirs.delete(dir);
+      await ensureDir();
+      await writeAttempt();
+    }
     return attempt;
   }
 

@@ -11,7 +11,7 @@ import { DEFAULT_VIEWER_PREFERENCES } from '../../../shared/remoteDesktopViewer'
 function fixture() {
   let owner = 'account-a:1';
   const request = vi.fn(
-    async (_target: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown> => {
+    async (_target: string, request: RemoteDesktopRequest, check: () => void, _cancelWait?: AbortSignal): Promise<unknown> => {
       check();
       return request.op === 'start'
         ? { lease: 'lease-a', controlling: false, display: { id: 'screen' } }
@@ -78,6 +78,21 @@ describe('standalone remote viewer authority', () => {
     };
     return { connection, request, enables, control, stop, clipboard };
   }
+  it('blocks renderer-supplied file protocol requests even when the peer advertises transfers', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    request.mockResolvedValueOnce({ desktopFiles: true });
+    await connection.request(generation, { op: 'capabilities' });
+    await connection.request(generation, { op: 'start', displayId: '1' });
+    const begin = { op: 'desktopFiles', action: 'begin', lease: 'lease-a',
+      entries: [{ path: 'file', size: 1 }] } as const;
+    expect(await connection.request(generation, { ...begin, entries: [...begin.entries] }))
+      .toEqual({ ok: false, code: 'DESKTOP_UNAVAILABLE' });
+    expect(request.mock.calls.some(([, req]) => req.op === 'desktopFiles')).toBe(false);
+    await expect(connection.files(generation, 'paste')).rejects.toThrow();
+    expect(await connection.files(generation, 'cancel')).toBe(false);
+  });
+
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;
@@ -402,6 +417,52 @@ describe('standalone remote viewer authority', () => {
       op: 'offer',
       settings: { fps: 60, quality: 'hd', audio: false, bitrate: 20_000_000 },
     });
+  });
+  it('retires only the old offer on a media restart, then all outstanding reads on close', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    await connection.request(generation, { op: 'start', displayId: 'screen' });
+    const lease = 'lease-a';
+    const pending: AbortSignal[] = [];
+    request.mockImplementation(async (_device, message, check, signal) => {
+      check();
+      if (message.op === 'stop') {
+        expect(signal).toBeUndefined();
+        return {};
+      }
+      if (!signal) throw new Error('NO_SIGNAL');
+      pending.push(signal);
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    connection.beginMedia(generation, '1');
+    const offer = connection.request(generation, { op: 'offer', lease, sdp: 'offer' }, '1');
+    const frame = connection.request(generation, { op: 'frame', lease });
+    const heartbeat = connection.request(generation, { op: 'heartbeat', lease });
+    connection.beginMedia(generation, '2');
+    expect(pending.map((s) => s.aborted)).toEqual([true, false, false]);
+    expect(await offer).toEqual({ ok: false, code: 'DESKTOP_VIDEO_STOPPED' });
+    const next = connection.request(generation, { op: 'offer', lease, sdp: 'new' }, '2');
+    connection.deactivate();
+    expect(pending.map((s) => s.aborted)).toEqual([true, true, true, true]);
+    expect(await Promise.all([frame, heartbeat, next])).toEqual(
+      Array(3).fill({ ok: false, code: 'DESKTOP_STOPPED' }),
+    );
+    expect(request.mock.calls.at(-1)?.[1]).toEqual({ op: 'stop', lease });
+  });
+  it('ignores a late reply even when the underlying transport cannot cancel the old wait', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    await connection.request(generation, { op: 'start', displayId: 'screen' });
+    connection.beginMedia(generation, '1');
+    let finish!: (result: unknown) => void;
+    request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const offer = connection.request(generation, { op: 'offer', lease: 'lease-a', sdp: 'offer' }, '1');
+    connection.beginMedia(generation, '2');
+    finish({ sdp: 'late' });
+    expect(await offer).toEqual({ ok: false, code: 'DESKTOP_VIDEO_STOPPED' });
+    expect(connection.peer(generation)).toBe('computer-a');
   });
   it('invalidates queued signaling after a newer media attempt without closing the lease', async () => {
     const f = fixture();
@@ -784,12 +845,16 @@ describe('remembered viewer resolution', () => {
     await expect(connection.resolution(generation, 'other', fit)).rejects.toThrow(
       'INVALID_REQUEST',
     );
+    const fixed = { kind: 'fixed', width: 1920, height: 1080 };
+    await connection.resolution(generation, 'screen', fixed);
+    await expect(connection.resolution(generation, 'screen')).resolves.toEqual(fixed);
     await connection.resolution(generation, 'screen', null);
     await expect(connection.resolution(generation, 'screen')).resolves.toBeNull();
   });
 
   it.each([
     { kind: 'fit', width: 4000, height: 2000 },
+    { kind: 'fixed', width: 1200, height: 2561 },
     { kind: 'mode', modeId: '', width: 1920, height: 1080 },
     { kind: 'mode', modeId: 'hd', width: 1.5, height: 1080 },
     { kind: 'other', width: 1920, height: 1080 },

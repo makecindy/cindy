@@ -2,7 +2,7 @@ import { aboutSettings } from './AboutSection.settings-search';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, ExternalLink, Users } from 'lucide-react';
+import { Check, ChevronRight, ExternalLink, RefreshCw, Users } from 'lucide-react';
 import {
   officialCommunityGroupAddress,
   officialCommunityGroupShareUrl,
@@ -10,9 +10,11 @@ import {
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
   deserializeAutoUpdateWindow,
@@ -30,10 +32,12 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
 import { useAutoUpdateSettings } from '@/hooks/useAutoUpdateSettings';
+import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { useStructuredDiagnosticsStatus } from '@/hooks/useStructuredDiagnosticsStatus';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
+import type { AutoUpdateWindow } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -117,18 +121,22 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       .then(
         (latest) => {
           if (!mounted.current) return;
-          const failed = latest.latestCheckFailed;
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            version: latest.version,
-            error: latest.error,
-            latestVersion: failed ? prev.latestVersion : latest.latestVersion,
-            updateAvailable: failed ? false : latest.updateAvailable,
-            checkFailed: failed,
-            checkedAt: failed ? prev.checkedAt : Date.now(),
-            checking: false,
-          }));
+          const probeFailed = !latest.version && latest.error !== 'binary_not_ready';
+          const failed = latest.latestCheckFailed || probeFailed;
+          setState((prev) => {
+            const keepPreviousVersion = probeFailed && Boolean(prev.version);
+            return {
+              ...prev,
+              loading: false,
+              version: keepPreviousVersion ? prev.version : latest.version,
+              error: keepPreviousVersion ? prev.error : latest.error,
+              latestVersion: failed ? prev.latestVersion : latest.latestVersion,
+              updateAvailable: failed ? false : latest.updateAvailable,
+              checkFailed: failed,
+              checkedAt: failed ? prev.checkedAt : Date.now(),
+              checking: false,
+            };
+          });
         },
         () => {
           if (mounted.current) {
@@ -194,11 +202,9 @@ export function AgentVersionsRows() {
   return (
     <>
       {hostClient && (
-        <InfoRow
+        <AppVersionRow
           id={aboutSettings.desktopClientVersionLabel.targetId}
           label={t(aboutSettings.desktopClientVersionLabel.titleKey)}
-          value={window.electronAPI.appDisplayVersion}
-          title={window.electronAPI.appDisplayVersionDetail}
         />
       )}
       <HarnessVersionBlock kind="claude-code" name="Claude Code"
@@ -284,14 +290,20 @@ function AgentVersionRow({
     if (!targetVersion) return;
     preparingRef.current = true;
     setPreparing(true);
+    let appliedWithoutRelaunch = false;
     try {
-      await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      const prepared = await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+      appliedWithoutRelaunch = prepared?.applied === true;
     } catch {
       toast.error(t('settings.about.harnessUpdateFailed'));
       return;
     } finally {
       preparingRef.current = false;
       if (active.current) setPreparing(false);
+    }
+    if (appliedWithoutRelaunch) {
+      if (active.current) onCheck();
+      return;
     }
     if (!canUpdate() || stateRef.current.latestVersion !== targetVersion) return;
     const confirmed = await confirm({
@@ -369,12 +381,8 @@ export function AboutSection() {
     <AboutSectionView
       card={
         <>
-        {CURRENT_CINDY_REGION === 'cn' && !window.electronAPI.hostClientMode && (
-          <InfoRow
-            label={t(aboutSettings.appVersionLabel.titleKey)}
-            value={window.electronAPI.appDisplayVersion}
-            title={window.electronAPI.appDisplayVersionDetail}
-          />
+        {!window.electronAPI.hostClientMode && (
+          <AppVersionRow label={t(aboutSettings.appVersionLabel.titleKey)} />
         )}
         <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
@@ -830,30 +838,65 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
   };
 
   const disabled = state.loading || saving;
-  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
+  return (
+    <>
+      <AutoUpdatePolicyRowsView
+        enabled={state.autoRelaunchOnIdle}
+        autoUpdateWindow={state.autoUpdateWindow}
+        timeZone={state.timeZone}
+        disabled={disabled}
+        onToggle={(next) => void handleToggle(next)}
+        onWindowChange={(value) => void handleWindowChange(value)}
+        reset={{ customized: state.isCustomized, disabled, onReset: () => void handleReset() }}
+      />
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
+        />
+      )}
+    </>
+  );
+}
+
+export function AutoUpdatePolicyRowsView({
+  enabled,
+  autoUpdateWindow,
+  timeZone,
+  disabled,
+  onToggle,
+  onWindowChange,
+  reset,
+}: {
+  enabled: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string | null;
+  disabled: boolean;
+  onToggle(next: boolean): void;
+  onWindowChange(value: string): void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
+  const windowOptions = buildAutoUpdateWindowOptions(t, autoUpdateWindow);
   return (
     <>
       <SettingsRow
         title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
         hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
-        trailing={
-          <div className="flex shrink-0 items-center gap-2">
-            <DefaultOverrideControls
-              isCustomized={state.isCustomized}
-              disabled={disabled}
-              onReset={handleReset}
-            />
-            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
-              checked={state.autoRelaunchOnIdle}
-              disabled={disabled}
-              onCheckedChange={handleToggle}
-              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
-            />
-          </div>
-        }
+        trailing={withDefaultOverride(
+          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={onToggle}
+            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+          />,
+          reset,
+        )}
       />
-      {state.autoRelaunchOnIdle && (
+      {enabled && (
         <SettingsRow
           title={
             <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
@@ -861,30 +904,22 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
             </span>
           }
           hint={
-            state.timeZone
-              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+            timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone })
               : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
           }
           trailing={
             <Select
               data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
               label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
-              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              value={serializeAutoUpdateWindow(autoUpdateWindow)}
               options={windowOptions}
-              onValueChange={handleWindowChange}
+              onValueChange={onWindowChange}
               disabled={disabled}
               size="compact"
               width="sm"
             />
           }
-        />
-      )}
-      {showScheduledRelaunch && (
-        <ScheduledRelaunchRows
-          setting={state.scheduledRelaunch ?? null}
-          timeZone={state.timeZone}
-          disabled={disabled}
-          onSave={saveScheduledRelaunch}
         />
       )}
     </>
@@ -1205,6 +1240,120 @@ function StructuredDiagnosticsStatusBar({ refreshKey }: { refreshKey: unknown })
         {sending ? t('settings.about.logUpload.status.uploading') : t('settings.about.logUpload.status.snapshotButton')}
       </Button>
     </div>
+  );
+}
+
+function AppVersionRow({
+  id,
+  label,
+}: {
+  id?: string;
+  label: string;
+}) {
+  const { t } = useTranslation();
+  const { status, version, progress } = useUpdateStatus();
+  const [checking, setChecking] = useState(false);
+  const checkingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const versionDisplay = window.electronAPI?.appDisplayVersion ?? '';
+  const versionDetail = window.electronAPI?.appDisplayVersionDetail ?? versionDisplay;
+  const canCheckForUpdates = typeof window.electronAPI?.checkForUpdate === 'function';
+  const isDownloading = status === 'downloading' || status === 'superseding';
+  const isReady = status === 'ready';
+  const isChecking = !isDownloading && (checking || status === 'checking');
+  const downloadingVersion = status === 'downloading' ? version : undefined;
+  const toastTargetVersion = status === 'superseding' ? undefined : version;
+  const progressPercent =
+    typeof progress === 'number' && Number.isFinite(progress) && progress > 0 && progress < 100
+      ? Math.round(progress)
+      : null;
+
+  const buttonLabel = isChecking
+    ? t('settings.about.checkForUpdates.checking')
+    : isDownloading
+      ? progressPercent !== null
+        ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
+        : t('settings.about.checkForUpdates.downloading')
+      : isReady
+        ? t('settings.about.checkForUpdates.ready')
+        : t('settings.about.checkForUpdates.button');
+
+  const buttonTooltip = isDownloading
+    ? downloadingVersion
+      ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
+      : t('settings.about.checkForUpdates.downloadingTooltip')
+    : isReady
+      ? version
+        ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+        : t('settings.about.checkForUpdates.readyTooltip')
+      : t('settings.about.checkForUpdates.tooltip');
+
+  const handleCheck = async () => {
+    if (!canCheckForUpdates || checkingRef.current) return;
+    if (!isDownloading && !isReady) {
+      checkingRef.current = true;
+      setChecking(true);
+    }
+    try {
+      await checkForUpdateWithToast(t, {
+        version: toastTargetVersion,
+        onDownloading: () => {
+          checkingRef.current = false;
+          if (mountedRef.current) setChecking(false);
+        },
+      });
+    } finally {
+      checkingRef.current = false;
+      if (mountedRef.current) setChecking(false);
+    }
+  };
+
+  return (
+    <SettingsRow
+      id={id}
+      title={<span title={versionDetail}>{label}</span>}
+      trailing={
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            title={versionDetail}
+            className="truncate text-13 font-medium tabular-nums text-[var(--settings-section-title)]"
+          >
+            {versionDisplay}
+          </span>
+          {canCheckForUpdates && (
+            <Button
+              type="button"
+              data-settings-search-action="Check for app updates immediately"
+              variant="secondary"
+              size="sm"
+              compact
+              className="-mr-1 tabular-nums"
+              disabled={isChecking}
+              aria-busy={isChecking || undefined}
+              title={buttonTooltip}
+              onClick={() => void handleCheck()}
+            >
+              {isChecking || isDownloading ? (
+                <Spinner size={12} />
+              ) : isReady ? (
+                <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
+              ) : (
+                <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
+              )}
+              <span>{buttonLabel}</span>
+            </Button>
+          )}
+        </div>
+      }
+    />
   );
 }
 

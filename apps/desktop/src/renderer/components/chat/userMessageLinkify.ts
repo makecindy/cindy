@@ -1,6 +1,7 @@
 import {
   BARE_HTTP_URL_RE_SOURCE,
   clipBareHttpAutolink,
+  markdownWrapMarkerFromPrefix,
 } from '@cindy/maker-shared/url-text-boundary';
 import {
   SESSION_DEEP_LINK_RE_SOURCE,
@@ -10,11 +11,12 @@ import {
   findMarkdownLabelStart,
   unescapeMarkdownLabelBrackets,
 } from '@/lib/deepLink';
+import { classifyMarkdownHref } from '@/lib/localPathResolver';
 import { stripDeepLinkPathPrefix } from '../../../shared/deepLinkSchemes';
 
 const URL_RE = new RegExp(`(${BARE_HTTP_URL_RE_SOURCE})`, 'g');
 const IMG_PATH_RE =
-  /([A-Za-z]:[\\/][^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico)|\/[^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico))/gi;
+  /(?:[A-Za-z]:[\\/]|\/)[^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico)\w*(?:[.-]\w+)*/gi;
 const SESSION_URL_RE = new RegExp(SESSION_DEEP_LINK_RE_SOURCE, 'g');
 const SESSION_MD_CLOSE_RE = new RegExp(
   `\\]\\((${SESSION_DEEP_LINK_RE_SOURCE})\\)`,
@@ -70,11 +72,15 @@ export function findLinkifyMatches(text: string): LinkifyMatch[] {
   }
   IMG_PATH_RE.lastIndex = 0;
   while ((m = IMG_PATH_RE.exec(text)) !== null) {
+    const raw = m[0];
+    const marker = raw.endsWith('_') ? markdownWrapMarkerFromPrefix(text.slice(0, m.index)) : null;
+    const path = marker && raw.endsWith(marker) ? raw.slice(0, -marker.length) : raw;
+    if (classifyMarkdownHref(path) !== 'image-local') continue;
     matches.push({
       kind: 'img',
       index: m.index,
-      length: m[0].length,
-      text: m[0],
+      length: path.length,
+      text: path,
     });
   }
   SESSION_MD_CLOSE_RE.lastIndex = 0;

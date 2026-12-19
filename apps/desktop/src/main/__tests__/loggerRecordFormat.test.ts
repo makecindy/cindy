@@ -18,6 +18,7 @@ import {
 import { createLogger, initLogger, setLogLevel } from '../logger';
 import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
 import { collectLogs } from '../log-upload/collect';
+import { RELAY_SWITCH_LOG_EVENT, RELAY_SWITCH_LOG_SCOPE, RelaySwitchTrace, relaySwitchReason } from '../remote-agent/relaySwitchLogging';
 import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
 
 import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicitStopDiagnostics';
@@ -125,6 +126,44 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(rows.map(row => row.operation)).toEqual(['caps', 'open', 'other-remote-agent', 'call:send']);
       expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
     } finally { diagnostics.flush(); setLogLevel('trace'); }
+  });
+
+  it('keeps sanitized account switch records on disk and out of manual and crash uploads', async () => {
+    const originalRun = '12345678-0123-4567-89ab-0123456789ab';
+    const nextRun = 'abcdefab-0123-4567-89ab-0123456789ab';
+    const sensitive = ['PRIVATE_CREDENTIAL', 'PRIVATE_TASK_ID', 'PRIVATE_ACCOUNT_ID', 'PRIVATE_DEVICE_ID',
+      'PRIVATE_MESSAGE', 'PRIVATE_HANDOFF', '/Users/PRIVATE_USER/PRIVATE_PATH', 'PRIVATE_ERROR'];
+    const trace = new RelaySwitchTrace('host', originalRun, relaySwitchReason({
+      code: sensitive[0],
+      message: sensitive.join(' '),
+    }, 'run')).forOpen(nextRun)!;
+    trace.downstream(sensitive[0]);
+    trace.record('handoff', 'attempted');
+    trace.record('handoff', 'failed');
+
+    const disk = await readMainLogContaining(RELAY_SWITCH_LOG_EVENT);
+    const rows = disk.split('\n').filter(line => line.includes(RELAY_SWITCH_LOG_EVENT));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(RELAY_SWITCH_LOG_SCOPE);
+    expect(rows[0]).toContain('"runRef":"abcdefab-0123"');
+    expect(rows[0]).toContain('"previousRunRef":"12345678-0123"');
+    expect(rows[0]).not.toContain('downstreamRunRef');
+    for (const value of [...sensitive, originalRun, nextRun]) expect(rows[0]).not.toContain(value);
+
+    const inputs = {
+      logDir, listDir: (dir: string) => fs.promises.readdir(dir),
+      openFile: async (file: string) => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        return data && { size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+      },
+      now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+    };
+    for (const reason of ['manual', 'crash-immediate', 'crash-backfill'] as const) {
+      const { records, stats } = await collectLogs(inputs, { reason, anchors: [Date.now()] });
+      expect(stats.droppedBySource).toBeGreaterThan(0);
+      expect(records.some(record => record.scope === RELAY_SWITCH_LOG_SCOPE || record.msg.includes(RELAY_SWITCH_LOG_EVENT))).toBe(false);
+    }
   });
 
   it('uploads task start timing with fixed stage names only', async () => {

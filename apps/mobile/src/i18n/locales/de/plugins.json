@@ -293,6 +293,7 @@
       "networkSecretGhCliDetail": "Der Host liest das lokale gh-Anmeldetoken nur bei Bedarf und fügt es nur in GitHub-API-Anfragen ein. Der Plugin-Code kann das Token weder lesen noch speichern. Falls gh nicht verfügbar ist, kannst du in den Plugin-Einstellungen ein Personal Access Token als Ersatz konfigurieren.",
       "networkSecretOrganizationIdentity": "Verwendet deine Cindy-Organisationsidentität als Zugangsdaten „{{name}}“",
       "networkSecretOrganizationIdentityDetail": "Cindy stellt bei Bedarf einen kurzlebigen Identitätsnachweis aus, und der Host sendet ihn nur an die ausdrücklich aufgeführten Diensthosts. Der Plugin-Code kann das Token weder lesen noch speichern.",
+      "networkSecretPublicIdentity": "Verwendet deine Cindy-Identität: übermittelt dem Plugin-Backend eine feste, nur für dieses Plugin geltende ID (ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer)",
       "networkSecretOauth": "Führt dich durch die OAuth-Autorisierung bei {{host}} ({{name}})",
       "networkSecretOauthDetail": "Der Autorisierungsablauf und alle Tokens werden vom Host verwaltet und können vom Plugin-Code niemals gelesen werden. Die Client-Zugangsdaten gibst du auf der Plugin-Detailseite ein. Die angeforderten Berechtigungsbereiche sind unten unverändert aufgeführt – prüfe sie vor deiner Zustimmung.",
       "networkConnections": "Kann Verbindungen zu {{label}}-Adressen herstellen, die du hinzufügst",

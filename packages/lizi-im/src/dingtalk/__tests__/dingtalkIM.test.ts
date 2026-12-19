@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
-import type { DWClientDownStream } from "dingtalk-stream";
+import { TOPIC_CARD, TOPIC_ROBOT, type DWClientDownStream } from "dingtalk-stream";
 
-import type { IMHost, IMMessageEvent } from "../../types.js";
+import type { IMCardActionEvent, IMHost, IMMessageEvent, InteractiveCardSpec } from "../../types.js";
 import { DingTalkIM, type DingTalkStreamClient } from "../index.js";
 import * as cardSplit from "../../feishu/cardSplit.js";
 
@@ -13,14 +13,14 @@ class FakeClient implements DingTalkStreamClient {
   connected = false;
   registered = false;
   config = { autoReconnect: true };
-  callback: ((message: DWClientDownStream) => void) | null = null;
+  callbacks = new Map<string, (message: DWClientDownStream) => void>();
   acknowledgements: Array<{ messageId: string; result: unknown }> = [];
 
   registerCallbackListener(
-    _topic: string,
+    topic: string,
     callback: (message: DWClientDownStream) => void,
   ): DingTalkStreamClient {
-    this.callback = callback;
+    this.callbacks.set(topic, callback);
     return this;
   }
 
@@ -39,7 +39,14 @@ class FakeClient implements DingTalkStreamClient {
   }
 
   emit(payload: Record<string, unknown>, callbackId = "callback-1"): void {
-    this.callback?.({
+    this.callbacks.get(TOPIC_ROBOT)?.({
+      headers: { messageId: callbackId },
+      data: JSON.stringify(payload),
+    } as DWClientDownStream);
+  }
+
+  emitCard(payload: Record<string, unknown>, callbackId = "card-callback-1"): void {
+    this.callbacks.get(TOPIC_CARD)?.({
       headers: { messageId: callbackId },
       data: JSON.stringify(payload),
     } as DWClientDownStream);
@@ -85,6 +92,84 @@ function validCredentialFetcher() {
       ),
   );
 }
+
+it.each(["opening", "saving", "both leases revoked", "replaced"])(
+  "rolls back a DingTalk replacement interrupted while %s",
+  async (phase) => {
+    const { host, secrets } = makeHost();
+    const previous = new AbortController();
+    const candidate = new AbortController();
+    const revoked = new Error("candidate revoked");
+    const clients: FakeClient[] = [];
+    let startCandidate!: () => void;
+    let finishCandidate!: () => void;
+    let closeLateCandidate!: () => void;
+    const candidateStarted = new Promise<void>(resolve => { startCandidate = resolve; });
+    const candidateFinished = new Promise<void>(resolve => { finishCandidate = resolve; });
+    const lateCandidateClosed = new Promise<void>(resolve => { closeLateCandidate = resolve; });
+    const write = host.secrets.write;
+    host.secrets.write = (name, value) => {
+      if (value !== "new-secret") return write(name, value);
+      if (phase === "both leases revoked") previous.abort();
+      candidate.abort(revoked);
+      return false;
+    };
+    const im = new DingTalkIM(host, {
+      fetcher: validCredentialFetcher(),
+      clientFactory: ({ appKey }) => {
+        const client = new FakeClient();
+        if (appKey === "new-key" && (phase === "opening" || phase === "replaced")) {
+          let openedAfterRevocation = false;
+          const connect = client.connect.bind(client);
+          const disconnect = client.disconnect.bind(client);
+          client.connect = async () => {
+            startCandidate();
+            await candidateFinished;
+            await connect();
+            openedAfterRevocation = true;
+          };
+          client.disconnect = () => {
+            disconnect();
+            if (openedAfterRevocation) closeLateCandidate();
+          };
+        }
+        clients.push(client);
+        return client;
+      },
+      captureOwnership(appKey) {
+        const { signal } = appKey === "new-key" ? candidate : previous;
+        return { signal, assertCurrent: () => signal.throwIfAborted() };
+      },
+    });
+    try {
+      await im.init();
+      const saving = im.saveCredentials({ appKey: "new-key", appSecret: "new-secret" });
+      const rejected = expect(saving).rejects.toThrow(revoked.message);
+      if (phase === "opening" || phase === "replaced") {
+        await candidateStarted;
+        candidate.abort(revoked);
+        if (phase === "replaced") {
+          await im.saveCredentials({ appKey: "replacement-key", appSecret: "replacement-secret" });
+        }
+      }
+      await rejected;
+      const expectedKey = phase === "replaced" ? "replacement-key" : "app-key";
+      const expectedStatus = phase === "both leases revoked" ? { kind: "idle" } : { kind: "connected", appId: expectedKey };
+      expect(im.getStatus()).toEqual(expectedStatus);
+      if (phase === "opening" || phase === "replaced") {
+        finishCandidate();
+        await lateCandidateClosed;
+      }
+      expect(clients.map(client => client.connected)).toEqual(phase === "both leases revoked" ? [false, false] : [false, false, true]);
+      expect(im.getStatus()).toEqual(expectedStatus);
+      expect(secrets.get("dingtalk-bot-app-key")).toBe(expectedKey);
+      expect(secrets.get("dingtalk-bot-app-secret")).toBe(phase === "replaced" ? "replacement-secret" : "app-secret");
+    } finally {
+      finishCandidate();
+      await im.dispose();
+    }
+  },
+);
 
 it.each(["first request", "second request", "revocation"] as const)(
   "reports DingTalk text delivery accurately after %s", async (failure) => {
@@ -585,6 +670,7 @@ describe("DingTalkIM", () => {
     expect(received[0]).toMatchObject({
       channelName: "dingtalk",
       senderId: "owner-1",
+      verifiedOwnerRespondentId: "owner-1",
       text: "hello",
     });
 
@@ -1082,5 +1168,577 @@ describe("DingTalkIM", () => {
     await im.clearCredentials();
     expect([...secrets.keys()]).toEqual([]);
     expect(im.getStatus()).toEqual({ kind: "idle" });
+  });
+});
+
+it("reserves on save and reconnect, releasing the previous identity only after the close receipt", async () => {
+  const { host, handlers, secrets } = makeHost();
+  const closing = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const im = new DingTalkIM(host, {
+    fetcher: validCredentialFetcher(),
+    clientFactory: () => Object.assign(new FakeClient(), {
+      async disconnectAndWait() {
+        stopped.resolve();
+        await closing.promise;
+      },
+    }),
+    captureOwnership: () => ({
+      signal: new AbortController().signal, assertCurrent() {},
+      reserveCredential(id) {
+        if (id === "taken") throw new Error("occupied");
+        calls.push("reserve:" + id);
+        return () => calls.push("closed:" + id);
+      },
+    }),
+  });
+  im.registerIpc();
+  try {
+    await im.init(true);
+    await expect(im.saveCredentials({ appKey: "taken", appSecret: "test" })).rejects.toThrow("occupied");
+    expect(secrets.get("dingtalk-bot-app-key")).toBe("app-key");
+    const saving = im.saveCredentials({ appKey: "next", appSecret: "test" });
+    await stopped.promise;
+    expect(calls).toEqual(["reserve:app-key", "closed:app-key", "reserve:next"]);
+    closing.resolve();
+    await saving;
+    await handlers.get("dingtalkBot:reconnect")!();
+    await im.clearCredentials();
+    expect(calls.slice(3)).toEqual(["closed:next", "reserve:next", "closed:next", "reserve:null", "closed:null"]);
+  } finally {
+    closing.resolve();
+    await im.dispose(true);
+  }
+});
+
+const CARD_URL = "https://api.dingtalk.com/v1.0/card/";
+const QUESTION_SPEC: InteractiveCardSpec = {
+  title: "Run command?",
+  body: "Cindy wants to run `ls`.",
+  buttons: [
+    { id: "allow", label: "Allow", payload: { decision: "allow" } },
+    { id: "deny", label: "Deny" },
+  ],
+};
+
+type JsonBody = Record<string, unknown>;
+
+interface RecordedCall {
+  url: string;
+  method: string;
+  body: JsonBody;
+}
+
+interface SentMessage extends JsonBody {
+  msgKey?: unknown;
+  msgParam: Record<string, unknown>;
+}
+
+function paramMap(body: JsonBody | undefined): Record<string, string> {
+  return (body?.cardData as { cardParamMap: Record<string, string> } | undefined)?.cardParamMap ?? {};
+}
+
+function richApi(overrides: {
+  card?: (path: string, body: JsonBody) => Response | null;
+  send?: (body: JsonBody) => Response | null;
+  upload?: (type: string | null) => Response | null;
+} = {}) {
+  const calls: RecordedCall[] = [];
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as JsonBody : {};
+    calls.push({ url, method: init?.method ?? "GET", body });
+    if (url === "https://api.dingtalk.com/v1.0/oauth2/accessToken") return json({ accessToken: "api-token", expireIn: 7200 });
+    if (url.startsWith("https://oapi.dingtalk.com/gettoken")) return json({ errcode: 0, access_token: "oapi-token", expires_in: 7200 });
+    if (url.startsWith("https://oapi.dingtalk.com/media/upload")) {
+      return overrides.upload?.(new URL(url).searchParams.get("type")) ?? json({ errcode: 0, media_id: "@media-1" });
+    }
+    if (url.startsWith(CARD_URL)) {
+      return overrides.card?.(url.slice(CARD_URL.length), body)
+        ?? json({ success: true, result: { deliverResults: [{ success: true }] } });
+    }
+    if (url.endsWith("/oToMessages/batchSend") || url.endsWith("/groupMessages/send")) {
+      return overrides.send?.(body) ?? json({});
+    }
+    if (url === "https://api.dingtalk.com/v1.0/robot/messageFiles/download") {
+      return json({ downloadUrl: "https://files.example-cdn.net/signed" });
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  });
+  return {
+    fetcher,
+    calls,
+    cards: (path: string) => calls.filter((call) => call.url === `${CARD_URL}${path}`).map((call) => call.body),
+    uploads: () => calls.filter((call) => call.url.startsWith("https://oapi.dingtalk.com/media/upload"))
+      .map((call) => new URL(call.url).searchParams.get("type")),
+    sent: () => calls
+      .filter((call) => call.url.endsWith("/oToMessages/batchSend") || call.url.endsWith("/groupMessages/send"))
+      .map((call): SentMessage => ({ ...call.body, msgParam: JSON.parse(String(call.body.msgParam)) as Record<string, unknown> })),
+  };
+}
+
+function ownerHost() {
+  const made = makeHost();
+  made.secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+  return made;
+}
+
+function submitCard(client: FakeClient, outTrackId: string, userId: string, choice: string, actionId: string) {
+  client.emitCard({
+    outTrackId,
+    userId,
+    content: JSON.stringify({
+      cardPrivateData: { actionIds: [actionId], params: { form: JSON.stringify({ choice: [choice] }) } },
+    }),
+  });
+}
+
+const settle = async () => {
+  for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+};
+
+describe("DingTalkIM rich output", () => {
+  it("delivers a question card and turns the owner's submission into a card action", async () => {
+    const { host } = ownerHost();
+    const client = new FakeClient();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    const actions: IMCardActionEvent[] = [];
+    im.onCardAction((event) => actions.push(event));
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      const [create] = api.cards("instances/createAndDeliver");
+      expect(create).toMatchObject({
+        cardTemplateId: "c2a6355b-9724-4f7e-9653-d33fcb3311bb.schema",
+        outTrackId: messageId,
+        callbackType: "STREAM",
+        openSpaceId: "dtv1.card//IM_ROBOT.owner-1",
+      });
+      const params = paramMap(create);
+      expect(params).toMatchObject({ question_title: "Run command?", question_desc: QUESTION_SPEC.body, card_status: "pending" });
+      expect(JSON.parse(params.form!).fields[0].options).toEqual([
+        { value: "0", text: "Allow" },
+        { value: "1", text: "Deny" },
+      ]);
+
+      submitCard(client, messageId, "stranger", "0", params.question_id!);
+      submitCard(client, messageId, "owner-1", "1", "another-question");
+      await settle();
+      expect(client.acknowledgements.map((ack) => ack.result)).toEqual([{ success: true }, { success: true }]);
+      expect(actions).toEqual([]);
+
+      submitCard(client, messageId, "owner-1", "1", params.question_id!);
+      await vi.waitFor(() => expect(actions).toHaveLength(1));
+      expect(actions[0]).toEqual({
+        actorId: "owner-1",
+        actorIsOwner: true,
+        channelName: "dingtalk",
+        senderId: "owner-1",
+        chatId: "owner-1",
+        messageId,
+        buttonId: "deny",
+        payload: {},
+      });
+
+      await im.updateInteractiveCard(messageId, { body: "Denied", buttons: [] });
+      expect(api.cards("instances").at(-1)).toEqual({
+        outTrackId: messageId,
+        cardData: {
+          cardParamMap: { card_status: "submitted", question_title: "Denied", question_desc: "Denied", form_btn_text: "已处理" },
+        },
+        cardUpdateOptions: { updateCardDataByKey: true },
+      });
+      submitCard(client, messageId, "owner-1", "0", params.question_id!);
+      await settle();
+      expect(actions).toHaveLength(1);
+      expect(api.sent()).toEqual([]);
+    } finally { await im.dispose(); }
+  });
+
+  it("expires a question card when the question closes without an answer", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      await im.updateInteractiveCard(messageId, QUESTION_SPEC, { questionClosed: true });
+      expect(paramMap(api.cards("instances").at(-1))).toMatchObject({
+        card_status: "expired",
+        form_btn_text: "卡片已过期",
+      });
+    } finally { await im.dispose(); }
+  });
+
+  it("routes group approvals to the owner's direct chat and keeps the group lane in the action", async () => {
+    const { host } = ownerHost();
+    const client = new FakeClient();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    const actions: IMCardActionEvent[] = [];
+    im.onCardAction((event) => actions.push(event));
+    try {
+      await im.init();
+      expect(im.routesOwnerDmCard("g/cid-1")).toBe(true);
+      expect(im.routesOwnerDmCard("owner-1")).toBe(false);
+      const approval = await im.sendInteractiveCard("g/cid-1", QUESTION_SPEC, {
+        deliverToOwnerDm: true,
+        ownerDmNote: "From group A",
+        questionRespondentId: "guest-1",
+      });
+      const question = await im.sendInteractiveCard("g/cid-1", QUESTION_SPEC, { questionRespondentId: "guest-1" });
+      const [ownerCard, groupCard] = api.cards("instances/createAndDeliver");
+      expect(ownerCard).toMatchObject({ openSpaceId: "dtv1.card//IM_ROBOT.owner-1" });
+      expect(paramMap(ownerCard).question_desc).toBe(`From group A\n\n${QUESTION_SPEC.body}`);
+      expect(groupCard).toMatchObject({ openSpaceId: "dtv1.card//IM_GROUP.cid-1" });
+      const ownerQuestionId = paramMap(ownerCard).question_id!;
+      const groupQuestionId = paramMap(groupCard).question_id!;
+
+      submitCard(client, approval.messageId, "guest-1", "0", ownerQuestionId);
+      await settle();
+      expect(actions).toEqual([]);
+      submitCard(client, approval.messageId, "owner-1", "0", ownerQuestionId);
+      submitCard(client, question.messageId, "guest-1", "1", groupQuestionId);
+      await vi.waitFor(() => expect(actions).toHaveLength(2));
+      expect(actions[0]).toMatchObject({
+        actorId: "owner-1", actorIsOwner: true, senderId: "g/cid-1", chatId: "cid-1",
+        messageId: approval.messageId, buttonId: "allow", payload: { decision: "allow" },
+      });
+      expect(actions[1]).toMatchObject({
+        actorId: "guest-1", actorIsOwner: false, senderId: "g/cid-1", chatId: "cid-1",
+        messageId: question.messageId, buttonId: "deny",
+      });
+    } finally { await im.dispose(); }
+  });
+
+  it("falls back to a numbered Markdown prompt answered by text when cards are rejected", async () => {
+    const { host } = ownerHost();
+    const client = new FakeClient();
+    const api = richApi({ card: () => new Response(JSON.stringify({ code: "templateNotFound" }), { status: 400 }) });
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    const actions: IMCardActionEvent[] = [];
+    const received: IMMessageEvent[] = [];
+    im.onCardAction((event) => actions.push(event));
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+      expect(api.sent()).toEqual([expect.objectContaining({
+        msgKey: "sampleMarkdown",
+        userIds: ["owner-1"],
+        msgParam: expect.objectContaining({
+          text: "**Run command?**\n\nCindy wants to run `ls`.\n\n1. Allow\n2. Deny\n\n回复序号或选项文字来选择。",
+        }),
+      })]);
+
+      client.emit(directMessage({ msgId: "answer-1", text: { content: "2" } }));
+      await vi.waitFor(() => expect(actions).toHaveLength(1));
+      expect(actions[0]).toMatchObject({ actorId: "owner-1", messageId, buttonId: "deny", senderId: "owner-1" });
+      client.emit(directMessage({ msgId: "answer-2", text: { content: "2" } }), "callback-2");
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      expect(received[0]?.text).toBe("2");
+      expect(actions).toHaveLength(1);
+
+      await im.updateInteractiveCard(messageId, { ...QUESTION_SPEC, body: `${QUESTION_SPEC.body}\n\nDenied.`, buttons: [] });
+      expect(api.sent().at(-1)?.msgParam).toEqual({ content: "Denied." });
+      await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+    } finally { await im.dispose(); }
+  });
+
+  it("moves a question to text answers when its card cannot be updated", async () => {
+    const { host } = ownerHost();
+    const client = new FakeClient();
+    const api = richApi({ card: (cardPath) => cardPath === "instances" ? new Response("{}", { status: 500 }) : null });
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    const actions: IMCardActionEvent[] = [];
+    im.onCardAction((event) => actions.push(event));
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      const questionId = paramMap(api.cards("instances/createAndDeliver")[0]).question_id!;
+      const next = { ...QUESTION_SPEC, buttons: [...QUESTION_SPEC.buttons, { id: "always", label: "Always allow" }] };
+      await im.updateInteractiveCard(messageId, next);
+      expect(api.sent().map((body) => body.msgParam.text)).toEqual([
+        "**Run command?**\n\nCindy wants to run `ls`.\n\n1. Allow\n2. Deny\n3. Always allow\n\n回复序号或选项文字来选择。",
+      ]);
+      await im.updateInteractiveCard(messageId, next);
+      expect(api.sent()).toHaveLength(1);
+      submitCard(client, messageId, "owner-1", "0", questionId);
+      await settle();
+      expect(actions).toEqual([]);
+      client.emit(directMessage({ msgId: "answer-1", text: { content: "always allow" } }));
+      await vi.waitFor(() => expect(actions).toHaveLength(1));
+      expect(actions[0]).toMatchObject({ messageId, buttonId: "always" });
+    } finally { await im.dispose(); }
+  });
+
+  it("uses the text prompt without trying a card when the question template is disabled", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, {
+      clientFactory: () => new FakeClient(),
+      fetcher: api.fetcher,
+      cardTemplates: { question: null },
+    });
+    try {
+      await im.init();
+      await im.sendInteractiveCard("owner-1", QUESTION_SPEC);
+      expect(api.cards("instances/createAndDeliver")).toEqual([]);
+      expect(api.sent()).toHaveLength(1);
+    } finally { await im.dispose(); }
+  });
+
+  it("shows button-less cards as finished AI cards and updates them in place", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", { title: "Plan", body: "step 1\nstep 2", buttons: [] });
+      expect(api.cards("instances/createAndDeliver")[0]).toMatchObject({
+        cardTemplateId: "02fcf2f4-5e02-4a85-b672-46d1f715543e.schema",
+        outTrackId: messageId,
+        cardData: { cardParamMap: { flowStatus: "3", msgContent: "**Plan**\n\nstep 1\n\nstep 2" } },
+      });
+      expect(api.cards("instances/createAndDeliver")[0]).not.toHaveProperty("callbackType");
+      await im.patchMarkdownCard(messageId, "done");
+      expect(paramMap(api.cards("instances").at(-1))).toMatchObject({ flowStatus: "3", msgContent: "done" });
+      expect(api.sent()).toEqual([]);
+    } finally { await im.dispose(); }
+  });
+
+  it("expires a stale question card clicked by the owner after a restart", async () => {
+    const { host } = ownerHost();
+    const client = new FakeClient();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    try {
+      await im.init();
+      submitCard(client, "cindy_q_old", "stranger", "0", "q_old");
+      submitCard(client, "cindy_q_old", "owner-1", "0", "q_old");
+      submitCard(client, "foreign-card", "owner-1", "0", "q_old");
+      await vi.waitFor(() => expect(api.cards("instances")).toHaveLength(1));
+      await settle();
+      expect(api.cards("instances")).toEqual([{
+        outTrackId: "cindy_q_old",
+        cardData: { cardParamMap: { card_status: "expired", form_btn_text: "卡片已过期" } },
+        cardUpdateOptions: { updateCardDataByKey: true },
+      }]);
+    } finally { await im.dispose(); }
+  });
+
+  it("streams into an AI card and lets commitFinal claim it", async () => {
+    vi.useFakeTimers();
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const handle = await im.startStreamingText("owner-1");
+      const [create] = api.cards("instances/createAndDeliver");
+      expect(create).toMatchObject({
+        cardTemplateId: "02fcf2f4-5e02-4a85-b672-46d1f715543e.schema",
+        outTrackId: handle.messageId,
+        openSpaceId: "dtv1.card//IM_ROBOT.owner-1",
+        cardData: { cardParamMap: { flowStatus: "1", msgContent: "思考中…" } },
+      });
+      handle.append("Hello");
+      handle.append(" world");
+      await vi.advanceTimersByTimeAsync(999);
+      expect(api.cards("streaming")).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(api.cards("instances").map(paramMap)).toEqual([
+        expect.objectContaining({ flowStatus: "2", msgContent: "Hello world" }),
+      ]);
+      expect(api.cards("streaming")).toEqual([
+        expect.objectContaining({ outTrackId: handle.messageId, key: "msgContent", content: "Hello world", isFull: true, isFinalize: false }),
+      ]);
+
+      handle.close();
+      await im.commitFinal({ userId: "owner-1", text: "Hello world, done.", terminal: "done", progressMessageId: handle.messageId });
+      expect(api.cards("streaming").at(-1)).toMatchObject({ content: "Hello world, done.", isFinalize: true });
+      expect(paramMap(api.cards("instances").at(-1))).toMatchObject({ flowStatus: "3", msgContent: "Hello world, done." });
+      expect(api.sent()).toEqual([]);
+      const before = api.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.calls).toHaveLength(before);
+    } finally { await im.dispose(); vi.useRealTimers(); }
+  });
+
+  it("marks the streaming card as failed when the turn ends in an error", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const handle = await im.startStreamingText("owner-1", "Working");
+      await im.commitFinal({ userId: "g/other", text: "wrong lane", terminal: "done", progressMessageId: handle.messageId });
+      expect(api.cards("instances")).toEqual([]);
+      await im.commitFinal({ userId: "owner-1", text: "Run failed", terminal: "error", progressMessageId: handle.messageId });
+      expect(paramMap(api.cards("instances").at(-1))).toMatchObject({ flowStatus: "5", msgContent: "Run failed" });
+      expect(api.sent()).toEqual([expect.objectContaining({ msgKey: "sampleText", openConversationId: "other" })]);
+    } finally { await im.dispose(); }
+  });
+
+  it("finishes an unclaimed stream after the close grace period", async () => {
+    vi.useFakeTimers();
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const handle = await im.startStreamingText("owner-1", "Partial");
+      handle.close();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(api.cards("streaming")).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(api.cards("streaming")).toEqual([expect.objectContaining({ content: "Partial", isFinalize: true })]);
+      expect(paramMap(api.cards("instances").at(-1))).toMatchObject({ flowStatus: "3", msgContent: "Partial" });
+      await im.commitFinal({ userId: "owner-1", text: "Late", terminal: "done", progressMessageId: handle.messageId });
+      expect(api.sent()).toEqual([expect.objectContaining({ msgKey: "sampleText", msgParam: { content: "Late" } })]);
+    } finally { await im.dispose(); vi.useRealTimers(); }
+  });
+
+  it("keeps overlong finals in the card and sends the rest as Markdown", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const handle = await im.startStreamingText("owner-1");
+      const text = `# Report\n\n${"a".repeat(3_000)}\n\n**${"b".repeat(3_000)}**`;
+      await handle.finalize(text);
+      const content = paramMap(api.cards("instances").at(-1)).msgContent!;
+      expect(content.length).toBeLessThanOrEqual(4_000);
+      expect(content.startsWith("# Report")).toBe(true);
+      expect(api.sent().every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const rest = api.sent().map((body) => body.msgParam.text as string).join("");
+      expect(`${content}${rest}`.match(/[ab]/g)).toHaveLength(6_000);
+    } finally { await im.dispose(); }
+  });
+
+  it("falls back to plain final delivery when the streaming card cannot be created", async () => {
+    const { host } = ownerHost();
+    const api = richApi({ card: () => new Response("{}", { status: 403 }) });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const handle = await im.startStreamingText("owner-1");
+      expect(handle.messageId).toMatch(/^stream:/);
+      handle.append("partial");
+      await handle.finalize("**Done**");
+      expect(api.sent()).toEqual([expect.objectContaining({ msgKey: "sampleMarkdown", msgParam: expect.objectContaining({ text: "**Done**" }) })]);
+      await im.startStreamingText("owner-1");
+      expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+    } finally { await im.dispose(); }
+  });
+
+  it("sends files, images and videos as native DingTalk messages", async () => {
+    const { host } = ownerHost();
+    let failVideo = true;
+    const api = richApi({
+      send: (body) => body.msgKey === "sampleVideo" && failVideo ? new Response("{}", { status: 500 }) : null,
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "dingtalk-send-file-"));
+    try {
+      await im.init();
+      const pdf = path.join(dir, "report.pdf");
+      await fs.promises.writeFile(pdf, Buffer.from("%PDF-1.4"));
+      const png = path.join(dir, "chart.png");
+      await fs.promises.writeFile(png, Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const mp4 = path.join(dir, "clip.mp4");
+      const mvhd = Buffer.alloc(32);
+      mvhd.write("mvhd", 4, "ascii");
+      mvhd.writeUInt32BE(1_000, 20);
+      mvhd.writeUInt32BE(3_000, 24);
+      await fs.promises.writeFile(mp4, mvhd);
+
+      await expect(im.sendFile("owner-1", pdf, "Q4 report.pdf")).resolves.toMatchObject({ ok: true });
+      await expect(im.sendFile("g/cid-1", png)).resolves.toMatchObject({ ok: true });
+      await expect(im.sendFile("owner-1", mp4)).resolves.toMatchObject({ ok: true });
+      failVideo = false;
+      await expect(im.sendFile("owner-1", mp4)).resolves.toMatchObject({ ok: true });
+      expect(api.uploads()).toEqual(["file", "image", "video", "file", "video"]);
+      expect(api.sent()).toEqual([
+        expect.objectContaining({ msgKey: "sampleFile", userIds: ["owner-1"], msgParam: { mediaId: "@media-1", fileName: "Q4 report.pdf", fileType: "pdf" } }),
+        expect.objectContaining({ msgKey: "sampleImageMsg", openConversationId: "cid-1", msgParam: { photoURL: "@media-1" } }),
+        expect.objectContaining({ msgKey: "sampleVideo" }),
+        expect.objectContaining({ msgKey: "sampleFile", msgParam: { mediaId: "@media-1", fileName: "clip.mp4", fileType: "mp4" } }),
+        expect.objectContaining({
+          msgKey: "sampleVideo",
+          msgParam: { duration: "3000", videoMediaId: "@media-1", videoType: "mp4", picMediaId: "" },
+        }),
+      ]);
+      await expect(im.sendFile("owner-1", path.join(dir, "missing.txt"))).resolves.toEqual({ ok: false, reason: "NOT_FOUND" });
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports upload failures separately from send failures", async () => {
+    const { host } = ownerHost();
+    let uploadFails = true;
+    const api = richApi({
+      upload: () => uploadFails ? new Response(JSON.stringify({ errcode: 40004 })) : null,
+      send: () => new Response("{}", { status: 500 }),
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "dingtalk-send-fail-"));
+    try {
+      await im.init();
+      const file = path.join(dir, "notes.txt");
+      await fs.promises.writeFile(file, "notes");
+      await expect(im.sendFile("owner-1", file)).resolves.toEqual({ ok: false, reason: "UPLOAD_FAIL" });
+      uploadFails = false;
+      await expect(im.sendFile("owner-1", file)).resolves.toEqual({ ok: false, reason: "SEND_FAIL" });
+    } finally {
+      await im.dispose();
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stages direct-chat files through the host SSRF guard", async () => {
+    const { host } = ownerHost();
+    const fetchRemoteImage = vi.fn(async () => ({ buffer: Uint8Array.from([1, 2, 3]), mimeType: "application/octet-stream" }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => { throw new Error("unexpected image cache"); }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const stage = vi.fn(async () => ({ absPath: "/staged/report.pdf", discard: vi.fn(async () => undefined) }));
+    host.files = { stage };
+    const client = new FakeClient();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: api.fetcher });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      client.emit(directMessage({ msgId: "file-1", msgtype: "file", content: { downloadCode: "file-code", fileName: "report.pdf" } }));
+      client.emit(directMessage({ msgId: "video-1", msgtype: "video", content: { downloadCode: "video-code" } }), "callback-2");
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(fetchRemoteImage).toHaveBeenCalledWith("https://files.example-cdn.net/signed", 20 * 1024 * 1024);
+      expect(stage).toHaveBeenCalledWith({ integration: "dingtalk", buffer: Uint8Array.from([1, 2, 3]), fileName: "report.pdf" });
+      expect(received[0]?.attachments).toEqual([
+        { kind: "file", absPath: "/staged/report.pdf", originalName: "report.pdf", mimeType: "application/octet-stream" },
+      ]);
+      expect(received[1]?.attachments).toEqual([
+        { kind: "file", absPath: "/staged/report.pdf", originalName: "dingtalk-video.mp4", mimeType: "video/mp4" },
+      ]);
+
+      fetchRemoteImage.mockRejectedValueOnce(new Error("blocked"));
+      client.emit(directMessage({ msgId: "file-2", msgtype: "file", content: { downloadCode: "file-code", fileName: "x.zip" } }), "callback-3");
+      await vi.waitFor(() => expect(received).toHaveLength(3));
+      expect(received[2]?.attachments).toEqual([]);
+      expect(received[2]?.unsupported).toEqual([{ type: "file", label: "文件（下载失败）：x.zip" }]);
+    } finally { await im.dispose(); }
   });
 });

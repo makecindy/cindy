@@ -7,9 +7,9 @@ import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessio
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
-import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { getPersistedInputClientIds, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
+import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock, resolveSessionQueueCounts } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -20,7 +20,7 @@ import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/s
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
-import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { bindTaskActionInput, type TaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -61,7 +61,7 @@ export function createHostSessionControl(ports: {
   const getLive = (id: string) => ports.getMaker()?.getSession(id) ?? null;
   const queueReorder = createQueueReorderAdapter({
     getLiveSession: getLive,
-    hasSendToSessionLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
     getCoordinator: coordinator,
   });
   function captureScope(write: boolean) {
@@ -92,11 +92,12 @@ export function createHostSessionControl(ports: {
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
-    releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
+    releaseQueueHold: (sessionId, gate, clientId) =>
+      ports.input.setHold(sessionId, null, clientId === undefined ? gate : { ...gate, releaseClientId: clientId }),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,
-          params.beforeMutation, params.beforeDelivery ?? params.beforeMutation);
+          params.beforeMutation, params.beforeDelivery ?? params.beforeMutation, params.assertCompactAuthority);
         const native = result as { error?: unknown; tokensBefore?: unknown; estimatedTokensAfter?: unknown; noop?: unknown } | null;
         if (typeof native?.error === 'string' && native.error)
           return { ok: false, errorCode: 'COMPACT_FAILED', message: native.error };
@@ -122,7 +123,11 @@ export function createHostSessionControl(ports: {
     ),
     getSessionRuntimeDetails: async id => {
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
-      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(
+        id,
+        taskId => getLive(taskId) ?? undefined,
+        ports.runtime.pendingSwitches.get(id),
+      );
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),
@@ -294,15 +299,17 @@ export function createHostSessionControl(ports: {
     check();
     return result;
   };
-  const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false): Promise<T> => {
+  const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false,
+    replyAfterHold = false): Promise<T> => {
     const check = captureScope(true);
+    const checkReply = replyAfterHold ? captureScope(false) : check;
     await assertExecutionTarget(id, check);
     const operation = () => {
       check();
       return work(check);
     };
     const result = serialized ? await ports.input.sessionControlCommand(id, operation) : await operation();
-    check();
+    checkReply();
     return result;
   };
   const before = (check: () => void, original?: () => Promise<void>) => async () => {
@@ -324,7 +331,7 @@ export function createHostSessionControl(ports: {
         ...params,
         beforeMutation: before(check, params.beforeMutation),
         preserveLocalTaskActionBaseline: !params.beforeMutation,
-      })),
+      }), false, params.action === 'compact'),
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
@@ -362,5 +369,10 @@ export function createHostSessionControl(ports: {
     isSelfDeviceId: ports.isSelfDeviceId,
     supportsModelGroupDetach: true as const,
   };
-  return { ...controlled, readLocalActivity: activity };
+  const listQueuedCounts = (sessionIds: string[]): Promise<Record<string, number>> =>
+    resolveSessionQueueCounts(sessionIds, {
+      getLiveQueue: (id) => (ports.input.profileHoldReason() ? null : coordinator().getQueueInspectionIfRestored(id)),
+      loadPersistedCounts: loadAgentInputQueueSnapshotCounts,
+    });
+  return { ...controlled, readLocalActivity: activity, getLiveActivity: ports.getLiveActivity, listQueuedCounts };
 }

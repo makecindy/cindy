@@ -1,6 +1,7 @@
 import type { AgentEvent } from '@cindy/maker-core';
 import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
 import { drizzleForWrite } from './client/drizzleProxy.js';
@@ -44,9 +45,17 @@ export function isEndedWriteSuppressed(): boolean {
 const turnTimingFields = {
   activeTurnStartedAt: sessions.activeTurnStartedAt,
   lastTurnEndedAt: sessions.lastTurnEndedAt,
+  lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
 };
-type PersistedTurnTiming = { activeTurnStartedAt: number | null; lastTurnEndedAt: number | null };
-type TurnEndedListener = (sessionId: string, patch: PersistedTurnTiming & { lastTurnEndedAt: number }, context: unknown) => void;
+type PersistedTurnTiming = {
+  activeTurnStartedAt: number | null;
+  lastTurnEndedAt: number | null;
+  lastTurnInboxPolicy?: TurnInboxPolicy | null;
+};
+type TurnPersistedPatch =
+  | (PersistedTurnTiming & { lastTurnEndedAt: number })
+  | { lastTurnInboxPolicy: TurnInboxPolicy | null };
+type TurnEndedListener = (sessionId: string, patch: TurnPersistedPatch, context: unknown) => void;
 
 let _onTurnEndedPersisted: TurnEndedListener | null = null;
 let _captureTurnEndedPersistedContext: (() => unknown) | null = null;
@@ -76,6 +85,7 @@ function notifyTurnEndedPersisted(sessionId: string, row: PersistedTurnTiming | 
     _onTurnEndedPersisted(sessionId, {
       activeTurnStartedAt: row.activeTurnStartedAt,
       lastTurnEndedAt: row.lastTurnEndedAt,
+      ...(row.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy) } : {}),
     }, context);
   } catch (notifyErr) {
     log.warn('onTurnEndedPersisted notify failed', {
@@ -207,6 +217,32 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
       if (durable) throw err;
     }
   }, durable);
+}
+
+export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
+  if (_quitFrozen) return Promise.resolve();
+  const db = captureMarkerDb();
+  const notifyContext = captureTurnEndedPersistedContext();
+  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext));
+}
+
+async function writeTurnInboxPolicy(
+  sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
+): Promise<void> {
+  if (!db) return;
+  try {
+    const result = await db.update(sessions)
+      .set({ lastTurnInboxPolicy: policy })
+      .where(and(eq(sessions.id, sessionId), sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}`))
+      .run();
+    if (result.changes === 0 || !_onTurnEndedPersisted) return;
+    _onTurnEndedPersisted(sessionId, { lastTurnInboxPolicy: policy }, notifyContext);
+  } catch (err) {
+    log.warn('record turn inbox policy failed', {
+      sessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 export async function markSessionSilentContinuationStarted(
@@ -380,6 +416,23 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+export function markSessionTurnEndedIfStarted(sessionId: string, event?: MarkerTerminal): void {
+  if (isEndedWriteSuppressed()) return;
+  const notifyContext = captureTurnEndedPersistedContext();
+  const observedAt = Date.now();
+  const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  if (event && endSilentContinuation(sessionId, event, observedAt, Promise.resolve(), notifyContext)) return;
+  enqueueEndedWrite(
+    sessionId,
+    endedAt,
+    notifyContext,
+    undefined,
+    true,
+    undefined,
+    true,
+  );
+}
+
 export async function markSessionTurnEndedDurable(sessionId: string, endedAt: number, assertUndispatchedCurrent?: () => void): Promise<boolean> {
   const suppressed = () => _quitFrozen || (!assertUndispatchedCurrent && _endedWriteSuppressions > 0);
   if (suppressed()) return false;
@@ -473,7 +526,7 @@ export async function ackSessionTurnEndedIfUnchanged(
 
 function enqueueEndedWrite(
   sessionId: string, endedAt: number, notifyContext: unknown, db = captureMarkerDb(),
-  preserveCompleted = false, assertAdmission?: () => void,
+  preserveCompleted = false, assertAdmission?: () => void, onlyIfStarted = false,
 ): Promise<void> {
   return chainWrite(sessionId, async () => {
     try {
@@ -489,10 +542,14 @@ function enqueueEndedWrite(
             THEN ${sessions.lastTurnEndedAt}
             ELSE MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt}) END`
           : sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
-        .where(eq(sessions.id, sessionId));
+        .where(onlyIfStarted
+          ? and(eq(sessions.id, sessionId), isNotNull(sessions.activeTurnStartedAt))
+          : eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        if (update.run().changes !== 1) throw new Error('Turn marker is missing');
+        if ((await update.run()).changes !== 1) throw new Error('Turn marker is missing');
+      } else if (onlyIfStarted) {
+        if ((await update.run()).changes === 0) return;
       } else {
         await update;
       }

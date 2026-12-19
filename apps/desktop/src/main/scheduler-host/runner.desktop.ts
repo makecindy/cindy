@@ -14,6 +14,7 @@ import { WorktreePool } from '../worktree';
 import { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { MakerScheduleRunner as SharedScheduleRunner, type MakerScheduleRunnerDeps } from './runner.js';
+import { didSystemSuspendSince } from '../sleepAware.js';
 export * from './runner.js';
 
 export class MakerScheduleRunner extends SharedScheduleRunner {
@@ -37,6 +38,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
           advancePersistentBinding: delivery.advancePersistentBinding,
         };
       },
+      didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),

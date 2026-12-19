@@ -73,6 +73,7 @@ const VALID_EFFORTS: ReadonlySet<string> = new Set([
   'xhigh',
   'max',
   'ultra',
+  'persistent',
 ]);
 type Effort = CatalogModel['efforts'][number];
 

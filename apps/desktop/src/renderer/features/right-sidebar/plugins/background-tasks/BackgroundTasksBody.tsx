@@ -542,8 +542,8 @@ export function BackgroundTasksBody({
   const inputs = useSessionTaskInputs(sessionId, !visible);
 
   useEffect(() => {
-    if (!sessionId) return;
-    const dispose = visible ? makerChatStore.enterView(sessionId) : undefined;
+    if (!sessionId || !visible) return;
+    const dispose = makerChatStore.enterView(sessionId);
     makerChatStore.ensureInitialMessages(sessionId);
     return dispose;
   }, [sessionId, visible]);
@@ -562,7 +562,7 @@ export function BackgroundTasksBody({
       }`
     : 'local';
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     let disposed = false;
     const staleRunningCandidates = isRemoteSessionSticky(sessionId)
       ? undefined
@@ -588,7 +588,7 @@ export function BackgroundTasksBody({
     return () => {
       disposed = true;
     };
-  }, [sessionId, taskUpdatesEmpty, deviceConnectivity]);
+  }, [sessionId, taskUpdatesEmpty, deviceConnectivity, visible]);
 
   const { running, completed } = useMemo(
     () =>
@@ -610,7 +610,7 @@ export function BackgroundTasksBody({
     setFileStatusByTaskId(new Map());
   }, [sessionId, deviceConnectivity]);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     const pending: string[] = [];
     const consider = (it: SessionTaskItem) => {
       if (it.kind !== 'workflow' || !it.taskId) return;
@@ -624,16 +624,25 @@ export function BackgroundTasksBody({
     if (pending.length === 0) return;
     let disposed = false;
     let inFlightIndex = -1;
+    let inFlightCompleted = false;
     void (async () => {
       for (let i = 0; i < pending.length; i++) {
         if (disposed) return;
         inFlightIndex = i;
+        inFlightCompleted = false;
         const taskId = pending[i];
         let mapped: ReturnType<typeof fileStatusToTaskStatus> = null;
         try {
           const progress = await getWorkflowProgressFor(sessionId, taskId);
           mapped = fileStatusToTaskStatus(progress?.status);
+          inFlightCompleted = true;
         } catch {
+          fileStatusRequestedRef.current.delete(taskId);
+          continue;
+        }
+        if (disposed) {
+          fileStatusRequestedRef.current.delete(taskId);
+          return;
         }
         if (mapped) {
           const status = mapped;
@@ -648,11 +657,12 @@ export function BackgroundTasksBody({
     })();
     return () => {
       disposed = true;
-      for (let i = inFlightIndex + 1; i < pending.length; i++) {
+      const startIndex = inFlightIndex >= 0 && !inFlightCompleted ? inFlightIndex : inFlightIndex + 1;
+      for (let i = startIndex; i < pending.length; i++) {
         fileStatusRequestedRef.current.delete(pending[i]);
       }
     };
-  }, [sessionId, completed, running, deviceConnectivity]);
+  }, [sessionId, completed, running, deviceConnectivity, visible]);
   const { runningResolved, completedResolved } = useMemo(() => {
     if (fileStatusByTaskId.size === 0) {
       return { runningResolved: running, completedResolved: completed };

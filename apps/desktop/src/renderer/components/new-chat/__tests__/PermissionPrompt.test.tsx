@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import {
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
@@ -264,5 +265,51 @@ describe('PermissionPrompt 的插件安装确认', () => {
     expect(screen.queryByRole('button', { name: /alwaysAllow/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /confirmInstall/ }));
     expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow' });
+  });
+
+  it('本地开发插件确认卡在允许持久授权时展示始终允许按钮并回传精确 suggestion', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'req-forge-update',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.1.0', operation: 'update', origin: 'forge' },
+          title: '更新插件「Dev」？',
+          description: '从 1.0.0 更新到 1.1.0\n本次更新将新增：\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={onRespond}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /viewDetails/ }));
+    const alwaysButton = screen.getByRole('button', { name: /alwaysAllowForgePlugin/ });
+    expect(screen.getByTestId('tip-text').textContent).toBe('newChat.permissionPrompt.alwaysAllowForgePluginHint');
+    fireEvent.click(alwaysButton);
+    expect(onRespond).toHaveBeenCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+      decisionClassification: 'user_permanent',
+    });
+
+    cleanup();
+    const guestRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        allowPersistentGrant={false}
+        permission={{
+          requestId: 'req-forge-install',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.0.0', operation: 'install', origin: 'forge' },
+          title: '安装插件「Dev」？',
+          description: '版本 1.0.0\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={guestRespond}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
   });
 });

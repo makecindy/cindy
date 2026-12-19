@@ -59,7 +59,8 @@ vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   }),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string, values?: { total?: string }) =>
@@ -131,6 +132,7 @@ vi.mock('@/hooks/useCodexAuth', () => ({
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 
@@ -347,6 +349,93 @@ it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as sta
   expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
   expect(screen.getByTestId('quota-window').textContent).toContain('63%');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
+});
+
+it('updates only the personal connection named by the Bailian change event', async () => {
+  const listeners = new Set<(event: { providerId: string }) => void>();
+  const ready = new Set(['personal-a', 'personal-b']);
+  const fetchProviderAccountUsage = vi.fn(async ({ providerId }: ProviderAccountUsageRequest) => ready.has(providerId)
+    ? { status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota',
+        usedPercent: providerId === 'personal-a' ? 20 : 65, resetsAt: null, fetchedAt: Date.now() } }
+    : { status: 'unavailable', error: 'no-credentials' });
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage,
+      onBailianQuotaChanged: (listener: (event: { providerId: string }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+  const provider = (id: string) => ({
+    id, source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header' } },
+  }) as ProviderView;
+  render(<><section data-testid="connection-a"><ProviderAccountUsageModule provider={provider('personal-a')} /></section>
+    <section data-testid="connection-b"><ProviderAccountUsageModule provider={provider('personal-b')} /></section></>);
+  const a = within(screen.getByTestId('connection-a'));
+  const b = within(screen.getByTestId('connection-b'));
+  expect((await a.findByTestId('quota-window')).textContent).toContain('80%');
+  expect((await b.findByTestId('quota-window')).textContent).toContain('35%');
+  fetchProviderAccountUsage.mockClear();
+  ready.delete('personal-a');
+  act(() => { for (const listener of listeners) listener({ providerId: 'personal-a' }); });
+  await a.findByText('providerAccountUsage.bailian.error.no-credentials');
+  expect(a.queryByTestId('quota-window')).toBeNull();
+  expect(b.getByTestId('quota-window').textContent).toContain('35%');
+  expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.providerId)).toEqual(['personal-a']);
+});
+
+it('keeps Disconnect available after a locked Bailian profile loses its quota snapshot', async () => {
+  type CleanupResult = { status: 'unavailable'; error: 'unknown' | 'no-credentials' };
+  const listeners = new Set<(event: { providerId: string }) => void>();
+  let finishCleanup!: (result: CleanupResult) => void;
+  let pendingCleanup: Promise<CleanupResult> | undefined;
+  const setBailianQuotaConnection = vi.fn(() => {
+    pendingCleanup = new Promise<CleanupResult>(resolve => { finishCleanup = resolve; });
+    for (const listener of listeners) listener({ providerId: 'personal-bailian' });
+    return pendingCleanup;
+  });
+  const fetchProviderAccountUsage = vi.fn(async () => pendingCleanup ?? {
+    status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota',
+      usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+  });
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage,
+      setBailianQuotaConnection,
+      onBailianQuotaChanged: (listener: (event: { providerId: string }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+  const disconnect = () => screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' });
+  await screen.findByTestId('quota-window');
+
+  fireEvent.click(disconnect());
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId('quota-window')).toBeNull();
+  await act(async () => { finishCleanup({ status: 'unavailable', error: 'unknown' }); });
+  await screen.findByText('providerAccountUsage.bailian.error.unknown');
+  fireEvent.click(disconnect());
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(3));
+  await act(async () => { finishCleanup({ status: 'unavailable', error: 'no-credentials' }); });
+
+  await screen.findByText('providerAccountUsage.bailian.error.no-credentials');
+  expect(screen.queryByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeNull();
+  expect(setBailianQuotaConnection.mock.calls).toEqual([
+    [{ providerId: 'personal-bailian', action: 'disconnect' }],
+    [{ providerId: 'personal-bailian', action: 'disconnect' }],
+  ]);
 });
 
 it('explains that Bailian must be connected without blaming the model API key', async () => {
@@ -873,4 +962,42 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.getByText('sk-••••••ef2a')).toBeTruthy();
     expect(screen.getByText('settings.providers.menu.disableProvider')).toBeTruthy();
   });
+});
+
+it('shows MiniMax quota in local provider details with no invented current window', async () => {
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(), windows: [
+      { id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null },
+    ] },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: {
+    fetchProviderAccountUsage, onProvidersChanged: vi.fn(() => () => undefined),
+  } };
+  const provider = {
+    id: 'mini-test', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.minimaxi.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('46%')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.kimi.limit_7d')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.kimi.limit_5h')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+});
+
+it.each([false, true])('offers MiniMax retry only after a failed read (cached: %s)', async (cached) => {
+  const ready = { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: 1,
+    windows: [{ id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null }] } };
+  const fetchProviderAccountUsage = vi.fn().mockResolvedValueOnce(cached
+    ? { ...ready, stale: true, error: 'unknown' }
+    : { status: 'unavailable', error: 'unknown' }).mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const provider = { id: 'mini-test', auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.minimaxi.com/v1' } } } as ProviderView;
+  render(<ProviderAccountUsageModule provider={provider} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await waitFor(() => expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2));
+  expect(fetchProviderAccountUsage).toHaveBeenLastCalledWith({ providerId: 'mini-test', forceRefresh: true });
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull());
+  expect(screen.getByText('46%')).toBeTruthy();
 });

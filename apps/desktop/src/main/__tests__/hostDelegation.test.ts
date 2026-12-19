@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -5,6 +6,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
+import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 import {
@@ -179,6 +181,37 @@ describe('host proxies', () => {
 });
 
 describe('host proxy round trip', () => {
+  it('keeps the Host response window open for repository imports only and refuses redirects', async () => {
+    const timeouts: Array<number | undefined> = [];
+    const trace = channel('undici:request:create');
+    const observe = (event: unknown) => {
+      const { request } = event as { request: { path: string; headersTimeout?: number } };
+      if (request.path === '/api/project-info/desktop-set') timeouts.push(request.headersTimeout);
+    };
+    const server = http.createServer((req, res) => {
+      req.resume();
+      if (req.url === '/api/project-info/desktop-set') res.writeHead(307, { location: '/unexpected' });
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    trace.subscribe(observe);
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing Host port');
+      const client = createHostClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: 'fixture' });
+      for (const input of [{ create: true }, { create: true, repositoryUrl: 'https://example.com/repo.git' }]) {
+        await expect(client.request('/api/project-info/desktop-set', { requestId: 'test', input })).rejects.toThrow();
+      }
+      expect(timeouts).toHaveLength(2);
+      expect(timeouts[0] ?? 300_000).toBe(300_000);
+      expect(timeouts[1]).toBe(61 * 60_000);
+    } finally {
+      trace.unsubscribe(observe);
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it('reaches a real loopback server with the bearer and maps the reply', async () => {
     const seen: Array<{ url?: string; auth?: string; body?: string }> = [];
     const server = http.createServer((request, response) => {
@@ -646,6 +679,8 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
           res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+          res.write('data: {"seq":15,"type":"plugin_push","channel":"companion-wallpapers:changed","payload":{"buddy":{"wallpaperId":"cindy-studio"}},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":16,"type":"plugin_push","channel":"session-import:progress","payload":{"requestId":"job","status":"done","startedAt":1,"finishedAt":2,"items":[]},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -685,7 +720,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 4 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -702,6 +737,16 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
         channel: 'maker:bot-group:changed',
         payload: { groupId: 'group-fixture', change: 'updated' },
         ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+      {
+        channel: 'companion-wallpapers:changed',
+        payload: { buddy: { wallpaperId: 'cindy-studio' } },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+      },
+      {
+        channel: 'session-import:progress',
+        payload: { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] },
+        ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
       },
     ]);
     expect(scheduleEvents).toEqual([{
@@ -1104,4 +1149,173 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
     activeTaskCount: 2,
     hasNonResumableBackgroundWork: true,
   });
+});
+
+it('uses long-running node:http transport instead of undici fetch for synchronous repository clones', async () => {
+  const received: Array<{ path: string; body: unknown }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push({ path: req.url ?? '', body: parsed });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, createdProjectKey: 'local:/Projects/Demo' }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-clone' });
+    const desktopSyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(desktopSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    const directSyncReply = await client.request('/api/project-info/set', {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    });
+    expect(directSyncReply).toEqual({ ok: true, createdProjectKey: 'local:/Projects/Demo' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, importJob: { id: 'imp-1' } }), { status: 200 }),
+    );
+    const asyncReply = await client.request('/api/project-info/desktop-set', {
+      input: {
+        create: true,
+        asyncImport: true,
+        repositoryUrl: 'https://github.com/makecindy/cindy',
+        projectKey: 'local:',
+        field: 'profile',
+        value: { name: 'Cindy' },
+      },
+    });
+    expect(asyncReply).toEqual({ ok: true, importJob: { id: 'imp-1' } });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(received).toHaveLength(2);
+  } finally {
+    fetchSpy.mockRestore();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rejects cleanly without unhandled errors when a long-running sync clone request signal is already aborted or aborts in flight', async () => {
+  let requestsSeen = 0;
+  const openResponses: http.ServerResponse[] = [];
+  const server = http.createServer((_req, res) => {
+    requestsSeen += 1;
+    openResponses.push(res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'tok', instanceId: 'inst-abort' });
+  const body = {
+    input: {
+      create: true,
+      repositoryUrl: 'https://github.com/makecindy/cindy',
+      projectKey: 'local:',
+      field: 'profile',
+      value: { name: 'Cindy' },
+    },
+  };
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already cancelled'));
+    await expect(client.request('/api/project-info/desktop-set', body, preAborted.signal)).rejects.toThrow('already cancelled');
+    expect(requestsSeen).toBe(0);
+
+    const preAbortedDefault = new AbortController();
+    preAbortedDefault.abort();
+    await expect(client.request('/api/project-info/desktop-set', body, preAbortedDefault.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestsSeen).toBe(0);
+
+    const midFlight = new AbortController();
+    const pending = client.request('/api/project-info/desktop-set', body, midFlight.signal);
+    await vi.waitFor(() => expect(requestsSeen).toBe(1));
+    midFlight.abort(new Error('aborted mid flight'));
+    await expect(pending).rejects.toThrow('aborted mid flight');
+  } finally {
+    for (const res of openResponses) {
+      if (!res.writableEnded) res.destroy();
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('routes negotiated wallpaper progress only to the original stream, document, owner and download', async () => {
+  const owner = { dataOwnerId: 'account', ownerGeneration: 2 };
+  const ownerStamp = { ...owner };
+  const a = '019c1234-5678-7abc-8def-000000000001';
+  const b = '019c1234-5678-7abc-8def-000000000002';
+  const first = new AbortController(), second = new AbortController();
+  const left = vi.fn(), right = vi.fn(), broadcast = vi.fn(), onPluginPush = vi.fn();
+  const ready = Promise.withResolvers<HostWallpaperStream>();
+  let output!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
+  let streamId = '';
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    streamId = new Headers(init.headers).get('x-cindy-model-connection')!;
+    return new Response(body, { headers: {
+      'x-cindy-event-protocol': '2', ...hostWallpaperProgressHeaders(new URL(url).searchParams, true),
+    } });
+  });
+  const encode = new TextEncoder();
+  const send = (...frames: object[]) => output.enqueue(encode.encode(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('')));
+  const control = { type: 'host_stream', runtime: 'host', seq: 0, reason: 'initial' };
+  const stop = startHostEventBridge({
+    baseUrl: 'http://127.0.0.1', instanceId: 'host', token: 'fixture', owner: () => owner,
+    broadcast, onPluginPush, onModelConnection: vi.fn(), onWallpaperProgressReady: ready.resolve, onError: ready.reject,
+  });
+  try {
+    send({ ...control, phase: 'start' }, { ...control, phase: 'ready' });
+    const stream = await ready.promise;
+    expect(stream.streamId).toBe(streamId);
+    const remove = stream.subscribe(a, 'job', first.signal, left);
+    stream.subscribe(b, 'job', second.signal, right);
+    expect(() => stream.subscribe(a, 'job', second.signal, right)).toThrow();
+    const progress = { wallpaperId: 'cindy-neon', kind: 'image' as const, loaded: 0, total: 100 };
+    const frame = createHostWallpaperProgressFrame({ documentId: a, streamId, downloadId: 'job', ownerStamp, progress });
+    const barrier = async (seq: number, ...frames: object[]) => {
+      const sent = Promise.withResolvers<void>();
+      broadcast.mockImplementationOnce(() => sent.resolve());
+      send(...frames, { type: 'sentinel', seq });
+      await sent.promise;
+      expect(broadcast.mock.calls).toEqual([[{ type: 'sentinel', seq }]]);
+      broadcast.mockClear();
+    };
+    await barrier(1, { ...frame, streamId: 'ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee' },
+      { ...frame, downloadId: 'other' }, { ...frame, ownerStamp: { ...ownerStamp, ownerGeneration: 3 } }, frame);
+    expect(left.mock.calls).toEqual([[progress]]);
+    expect(right).not.toHaveBeenCalled();
+    first.abort();
+    const unsubscribe = stream.subscribe(b, 'other', second.signal, left);
+    unsubscribe();
+    await barrier(2, frame, { ...frame, documentId: b, downloadId: 'other' }, { ...frame, documentId: b });
+    remove();
+    expect(left).toHaveBeenCalledOnce();
+    expect(right).toHaveBeenCalledOnce();
+    owner.ownerGeneration++;
+    await barrier(3, { ...frame, documentId: b });
+    owner.dataOwnerId = 'other';
+    owner.ownerGeneration--;
+    await barrier(4, { ...frame, documentId: b });
+    expect(right).toHaveBeenCalledOnce();
+    expect(onPluginPush).not.toHaveBeenCalled();
+    stop();
+    expect(stream.signal.aborted).toBe(true);
+    expect(() => stream.subscribe(b, 'another', second.signal, right)).toThrow();
+  } finally { stop(); }
 });

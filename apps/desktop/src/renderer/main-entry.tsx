@@ -7,6 +7,7 @@ import './styles/cjk-webfont.css';
 import '@/i18n';
 import './themes/colors';
 
+import { captureRouteError } from './components/error/routeCrashDiagnostics';
 import { TopLevelErrorBoundary } from './components/error/TopLevelErrorBoundary';
 import { initTapdb } from './analytics/tapdbClient';
 import { createAuthService } from './lib/authService';
@@ -116,7 +117,10 @@ const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error('Missing #root element');
 }
-const root = createRoot(rootElement);
+const appMount = document.createElement('div');
+appMount.style.cssText = 'width:100%;height:100%;';
+rootElement.replaceChildren(appMount);
+const root = createRoot(appMount, { onCaughtError: captureRouteError });
 
 void (async () => {
   const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,

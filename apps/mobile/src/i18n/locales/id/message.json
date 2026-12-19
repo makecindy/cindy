@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "Komputer jarak jauh tidak merespons saat ini, jadi tugas latar belakang tidak dihentikan. Coba lagi nanti"
   },
   "renderer": {
+    "sourcePeer": "Dari Cindy milik {{name}}",
+    "sourcePeerUnnamed": "Pesan Cindy",
     "sourceLocalApp": "Dikirim oleh aplikasi lokal “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "Balasan ini belum selesai. Isinya hanya untuk referensi.",
@@ -259,6 +261,9 @@
     "handoffCoverageComplete": "Riwayat percakapan dibawa lengkap",
     "handoffCoverageCondensed": "Percakapan lama telah dikompres; catatan asli tetap ada",
     "handoffContentTitle": "Isi serah terima",
+    "resumedComplete": "Tugas dilanjutkan dengan riwayat terbaru",
+    "resumedCondensed": "Tugas dilanjutkan dengan ringkasan terbaru",
+    "workLogSize": "Catatan kerja · {{total}}",
     "sessionResumedPill": "Tugas asal dilanjutkan",
     "handoffContentDesc": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "handoffContentDescEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
@@ -373,6 +378,8 @@
     "loadingOriginal": "Memuat gambar asli…",
     "sourceMissing": "Gambar sumber sudah tidak ada di komputer ini. Impor ulang berkas aslinya.",
     "deviceOffline": "Komputer belum tersambung. Sambungkan lagi lalu coba ulang.",
+    "agentNetUnavailable": "Pastikan Agent-Net aktif di ponsel dan komputer. Sambungkan ulang keduanya, lalu coba lagi.",
+    "checkAgentNet": "Periksa Agent-Net",
     "cancelAnnotation": "Batalkan anotasi",
     "cancel": "Batal",
     "undoLastStroke": "Urungkan goresan terakhir",
@@ -395,6 +402,7 @@
     "annotateImageUnavailable": "Anotasi gambar (belum tersedia)"
   },
   "queue": {
+    "savingLocally": "Menyimpan…",
     "continueSystemInstruction": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
     "systemInstruction": "Instruksi sistem",
     "withSource": "{{source}}: {{message}}",
@@ -407,6 +415,7 @@
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
     "piRestoreTimeoutQueued": "Waktu tunggu untuk melanjutkan tugas di Pi habis. Pesan Anda belum terkirim dan masih dalam antrean.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
+    "modelImageInputUnsupported": "Input gambar tidak aktif untuk model saat ini. Beralih ke model yang mendukung gambar, atau aktifkan “Mendukung input gambar” di pengaturan model lalu coba lagi.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
@@ -426,6 +435,10 @@
     "moveUp": "Maju satu posisi",
     "moveDown": "Mundur satu posisi",
     "cancelSend": "Batalkan kirim",
+    "hold": "Jeda pengiriman",
+    "releaseHold": "Lanjutkan pengiriman",
+    "held": "Dijeda",
+    "heldCount": "{{n}} dijeda · ketuk “Dijeda” di bawah pesan untuk melanjutkan",
     "collapseQueued": "Ciutkan pesan antrean",
     "expandRemainingQueued": "Bentangkan {{n}} pesan antrean lainnya",
     "collapse": "Ciutkan",
@@ -496,6 +509,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan di {{to}}",
         "auth": "Sesi login {{from}} berakhir; dilanjutkan dengan {{to}}",
+        "source-unavailable": "{{from}} tidak tersedia; dilanjutkan dengan {{to}}",
         "unavailable": "{{from}} tidak dapat dihubungi; dilanjutkan dengan {{to}}",
         "overload": "Layanan {{from}} sibuk; dilanjutkan dengan {{to}}",
         "failed": "{{from}} mengalami masalah; dilanjutkan dengan {{to}}"
@@ -560,7 +574,8 @@
       "syntheticHint": "Instruksi ini dibuat otomatis oleh sistem. Bisa dibatalkan, tetapi tidak bisa diubah atau dikirim sebagai sisipan.",
       "steeringHint": "Sisipan sedang dikirim ke giliran ini, jadi belum bisa diubah atau dipindahkan.",
       "editHint": "Pesan ini sedang diubah; pengiriman otomatis dari desktop dijeda.",
-      "interactionHint": "Antrean sedang diurutkan atau dipakai operasi lain, jadi pesan ini belum bisa diubah."
+      "interactionHint": "Antrean sedang diurutkan atau dipakai operasi lain, jadi pesan ini belum bisa diubah.",
+      "heldSteerDisabled": "Pesan ini dijeda. Lanjutkan dulu sebelum menyela."
     }
   },
   "payloadPresentation": {
@@ -642,6 +657,7 @@
     "sendTextUnavailable": "Pesan tidak dapat disiapkan untuk dikirim.",
     "sendFailed": "Pesan belum terkirim. Isianmu tetap tersimpan.",
     "playVideo": "Putar video",
+    "switchToOriginalVideo": "Pratinjau · Putar video asli",
     "downloadVideo": "Unduh video",
     "openVideoSource": "Buka video asli",
     "calculationUnavailable": "Nilai ini sementara tidak bisa dihitung.",
@@ -755,8 +771,8 @@
       "summaryWithProvider": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan {{provider}} memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
       "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
       "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
-      "action1": "Mencoba ulang prompt yang sama biasanya kena blokir yang sama; ubah atau hapus bagian pemicunya sebelum mengirim lagi.",
-      "action2": "Jika konteks sebelumnya penyebabnya, mulai tugas baru atau beralih ke model lain."
+      "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
+      "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
     },
     "overload": {
       "title": "Mengapa penyedia sibuk",

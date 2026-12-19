@@ -22,6 +22,7 @@ import { ghostInstallErrorKey } from './installErrorKey';
 interface InstallFlowDeps {
   t: TFunction;
   openPluginPanel?: (ghostId: string) => void;
+  alwaysConfirm?: boolean;
 }
 
 function showInstallError(error: unknown, deps: InstallFlowDeps, owner: DataOwnerGeneration): void {
@@ -62,6 +63,7 @@ async function runUpdate(
       expectedPackageSha256: packageSha256,
       expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
       expectedInstalledInstanceId: installedGhostStoragePart(installed),
+      ...(deps.alwaysConfirm ? { alwaysConfirm: true } : {}),
     });
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     toast.success(
@@ -81,12 +83,18 @@ export async function installGhostFromFile(
   lizFilePath: string,
   deps: InstallFlowDeps,
   owner = getDataOwnerGeneration(),
+  selectedDigest?: string,
 ): Promise<void> {
   if (!isDataOwnerGenerationCurrent(owner)) return;
   let manifest: GhostManifest;
   let packageSha256: string;
   try {
     const inspected = await window.electronAPI.ghosts.inspect(lizFilePath);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (selectedDigest !== undefined && selectedDigest !== inspected.packageSha256) {
+      toast.error(deps.t('cindyFiles.invalid'));
+      return;
+    }
     manifest = inspected.manifest;
     packageSha256 = inspected.packageSha256;
   } catch (err) {

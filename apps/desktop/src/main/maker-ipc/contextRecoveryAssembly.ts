@@ -169,6 +169,52 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
       }
 }
 
+export interface ClearNativeSessionRecoveryPorts {
+  captureDataOwnerBroadcastScope: typeof import('../device-link/broadcast-tap.js').captureDataOwnerBroadcastScope;
+  getCurrentDbClientSnapshot: typeof import('../localDb/client/current.js').getCurrentDbClientSnapshot;
+  isDataOwnerBroadcastScopeCurrent: typeof import('../device-link/broadcast-tap.js').isDataOwnerBroadcastScopeCurrent;
+  clearUnusedNativeSessionInDb: (
+    sessionId: string,
+    expectedClearedAt: number | null,
+    expectedSdkSessionId: string,
+  ) => Promise<{ updatedAt: number }>;
+  broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+}
+
+export async function clearNativeSessionRecoveryWithPorts(
+  ports: ClearNativeSessionRecoveryPorts,
+  sessionId: string,
+  expectedClearedAt: number | null,
+  expectedSdkSessionId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const ownerScope = ports.captureDataOwnerBroadcastScope();
+  const dbSnapshot = ports.getCurrentDbClientSnapshot();
+  if (!dbSnapshot) throw new Error('context rebuild requires an active Profile database');
+  signal?.throwIfAborted();
+  const { updatedAt } = await ports.clearUnusedNativeSessionInDb(
+    sessionId,
+    expectedClearedAt,
+    expectedSdkSessionId,
+  );
+  if (
+    !ports.isDataOwnerBroadcastScopeCurrent(ownerScope) ||
+    ports.getCurrentDbClientSnapshot()?.clientEpoch !== dbSnapshot.clientEpoch
+  ) {
+    throw new Error('context rebuild owner changed after commit');
+  }
+  signal?.throwIfAborted();
+  ports.broadcastSessionPatched(
+    sessionId,
+    {
+      sdkSessionId: null,
+      contextTokens: 0,
+      updatedAt: new Date(updatedAt).toISOString(),
+    },
+    ownerScope,
+  );
+}
+
 export interface ReplayContextRecoveryPorts {
   getDbClient: typeof import('../localDb/client/current.js').getDbClient;
   sessions: typeof import('../localDb/schema.js').sessions;
@@ -276,18 +322,19 @@ export interface RecoveryCallbackPorts {
     getInputAbortSignal(sessionId: string): AbortSignal;
     skippedOversizedInputClientId?(sessionId: string, claim: ClaimedOversizedInput): string | undefined;
   } | null;
-  resetWireNotes(sessionId: string): void;
+  resetWireNotes(sessionId: string, replayedDeviceNote?: string): void;
   persistSkippedOversizedInput?(sessionId: string, clientId: string): void;
 }
 
 export function contextRecoveryRebuilt(
-  ports: RecoveryCallbackPorts, sessionId: string,
+  ports: RecoveryCallbackPorts, ...[sessionId, source]: Parameters<NonNullable<ContextOverflowRolloverDeps['onRebuilt']>>
 ): void {
   const coordinator = ports.getCoordinator();
-  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+  if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
-  ports.resetWireNotes(sessionId);
+  if (typeof source === 'object') ports.resetWireNotes(sessionId, source.replayedDeviceNote);
+  else ports.resetWireNotes(sessionId);
 }
 
 export function contextRecoveryAbortSignal(

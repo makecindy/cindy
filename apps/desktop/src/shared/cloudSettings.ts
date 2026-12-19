@@ -8,11 +8,13 @@ export const CLOUD_SETTINGS_GROUPS = {
     'collaboration',
     'agentResource',
     'gitSafety',
+    'gitSafetyMode',
     'lsp',
   ],
   personalization: [
     'personalization',
     'memory',
+    'codexCompaction',
     'subagentModel',
     'auxiliaryModel',
     'chatEmbedding',
@@ -34,7 +36,7 @@ export const CLOUD_SETTINGS_GROUPS = {
   ],
   ghosts: [],
   'builtin-tools': ['builtinTools', 'browserTools'],
-  'computer-use': ['browserTools', 'browserBackend', 'computerTools'],
+  'computer-use': ['browserTools', 'browserBackend', 'computerTools', 'androidTools'],
   storage: ['databaseWarning'],
   about: ['privacy', 'desktopNotifications', 'diagnostics'],
 } as const;
@@ -84,8 +86,8 @@ export const cloudSettingsStateSchema = z
                 value: settingsEditableValueSchema,
                 label: z.string().max(512),
                 efforts: z
-                  .array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']))
-                  .max(7)
+                  .array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']))
+                  .max(8)
                   .optional(),
                 supportsFast: z.boolean().optional(),
               }),

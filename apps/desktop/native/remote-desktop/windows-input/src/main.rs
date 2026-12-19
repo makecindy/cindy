@@ -7,12 +7,25 @@ use std::{
 };
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+mod clipboard;
 mod desktop;
+mod mute;
+mod editable;
+mod scroll;
 mod selection;
 mod privacy;
+mod standby;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn write_line_to(out: &mut impl Write, line: &str) -> bool {
+    writeln!(out, "{line}").is_ok() && out.flush().is_ok()
+}
+
+fn write_line(line: &str) -> bool {
+    write_line_to(&mut io::stdout().lock(), line)
+}
 
 fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<Vec<Value>> {
     let events: Vec<Value> = serde_json::from_slice(line).ok()?;
@@ -27,8 +40,7 @@ fn send(input: INPUT) -> bool {
     if !ok {
         let status = unsafe { GetLastError() };
         if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            println!("error send_input {status}");
-            io::stdout().flush().ok();
+            let _ = write_line(&format!("error send_input {status}"));
         }
     }
     ok
@@ -176,19 +188,39 @@ fn counter_session() {
         if parts.len() != 2 || parts[0].len() > 16 || parts[0].parse::<u64>().is_err()
             || !["0", "1"].contains(&parts[1]) { break; }
         let value = clipboard_counter().map(|v| v.to_string()).unwrap_or_else(|_| "unavailable".into());
-        println!("{} {}", parts[0], value);
-        if io::stdout().flush().is_err() { break; }
+        if !write_line(&format!("{} {}", parts[0], value)) { break; }
     }
 }
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("--host-mute") => {
+            if !mute::run() {
+                std::process::exit(2);
+            }
+            return;
+        }
+        Some(flag @ ("--editable-check" | "--editable-at")) => {
+            let check = flag == "--editable-check";
+            let answer = match (check, editable::run(check)) {
+                (true, Ok(true)) => "editable-v1",
+                (false, Ok(true)) => "editable",
+                (false, Err(())) => std::process::exit(2),
+                _ => "other",
+            };
+            let _ = write_line(answer);
+            return;
+        }
+        Some("--privacy-screen-check") => return standby::run(true),
+        Some("--privacy-screen") => return standby::run(false),
+        Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
+        Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
-            println!("locked");
+            let _ = write_line("locked");
             return;
         }
         Some("--lock-state") => {
-            println!("{}", match desktop::locked() {
+            let _ = write_line(match desktop::locked() {
                 Some(true) => "locked", Some(false) => "unlocked", None => "unavailable",
             });
             return;
@@ -197,7 +229,7 @@ fn main() {
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
-            println!("{}", match window.map(|window| verify::verify(window, &reason)) {
+            let _ = write_line(match window.map(|window| verify::verify(window, &reason)) {
                 Some(Some(true)) => "verified",
                 Some(Some(false)) => "denied",
                 _ => "unavailable",
@@ -217,14 +249,20 @@ fn main() {
     }
     if matches!(std::env::args().nth(1).as_deref(), Some("--clipboard-selection" | "--clipboard-content-selection")) {
         match selection::read(std::env::args().nth(1).as_deref() == Some("--clipboard-content-selection")) {
-            Ok(text) => println!("{}", serde_json::json!({"text":text})),
-            Err(_) => std::process::exit(2),
+            Ok(text) => {
+                let _ = write_line(&serde_json::json!({"text":text}).to_string());
+            }
+            Err(selection::SelectionError::Protected) => std::process::exit(3),
+            Err(selection::SelectionError::TooLong) => std::process::exit(4),
+            Err(selection::SelectionError::Unavailable) => std::process::exit(2),
         }
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--clipboard-version") {
         match clipboard_counter() {
-            Ok(value) => println!("{value}"),
+            Ok(value) => {
+                let _ = write_line(&value.to_string());
+            }
             Err(_) => std::process::exit(2),
         }
         return;
@@ -251,13 +289,16 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let mut scroll = scroll::ScrollAccumulator::new();
+    let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
-        println!("error input_desktop {status}");
+        let _ = write_line(&format!("error input_desktop {status}"));
         return;
     }
-    println!("ready");
-    io::stdout().flush().ok();
+    if !write_line("ready") {
+        return;
+    }
     'input: loop {
         let line = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => line,
@@ -267,8 +308,7 @@ fn main() {
         let desktop_changed = match desktop.bind() {
             Ok(changed) => changed,
             Err(status) => {
-                println!("error input_desktop {status}");
-                io::stdout().flush().ok();
+                let _ = write_line(&format!("error input_desktop {status}"));
                 break;
             }
         };
@@ -276,17 +316,27 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
-        for e in events {
-            if desktop.bind() != Ok(false) {
+        if desktop_changed {
+            scroll.reset();
+        }
+        let probe_button = report_desktop
+            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
+        let normal_before = probe_button && selection::require_normal_desktop().is_ok();
+        for (index, e) in events.into_iter().enumerate() {
+            if (index > 0 || probe_button) && desktop.bind() != Ok(false) {
                 break 'input;
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
                 release(&mut keys, &mut buttons);
+                scroll.reset();
                 break;
             }
             let kind = e["kind"].as_str().unwrap_or("");
             match kind {
-                "release" => release(&mut keys, &mut buttons),
+                "release" => {
+                    release(&mut keys, &mut buttons);
+                    scroll.reset();
+                }
                 "move" | "button" => {
                     if let (Some(x), Some(y)) = (e["x"].as_f64(), e["y"].as_f64()) {
                         unsafe {
@@ -339,8 +389,10 @@ fn main() {
                     }
                 }
                 "scroll" => {
-                    let dy = e["dy"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
-                    let dx = e["dx"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
+                    let (dx, dy) = scroll.step(
+                        e["dx"].as_f64().unwrap_or(0.0),
+                        e["dy"].as_f64().unwrap_or(0.0),
+                    );
                     if dy != 0 {
                         mouse(MOUSEEVENTF_WHEEL, 0, 0, (-dy) as u32);
                     }
@@ -354,15 +406,32 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        println!("ok");
-        io::stdout().flush().ok();
+        let reply = if normal_before && selection::require_normal_desktop().is_ok() {
+            "ok normal-desktop"
+        } else {
+            "ok"
+        };
+        if !write_line(reply) {
+            break;
+        }
     }
     release(&mut keys, &mut buttons);
 }
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::input_batch;
+    use super::{input_batch, write_line_to};
+    use std::io::{self, Write};
+
+    struct BrokenPipeWriter;
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
 
     #[test]
     fn only_an_idle_heartbeat_can_cross_an_input_desktop_change() {
@@ -372,5 +441,14 @@ mod input_batch_tests {
         let key = br#"[{"kind":"key","code":"KeyA","down":true}]"#;
         assert_eq!(input_batch(key, true, false), None);
         assert_eq!(input_batch(key, false, false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn write_line_returns_false_instead_of_panicking_on_broken_pipe() {
+        let mut writer = BrokenPipeWriter;
+        assert!(!write_line_to(&mut writer, "ok"));
+        let mut out = Vec::new();
+        assert!(write_line_to(&mut out, "ok"));
+        assert_eq!(out, b"ok\n");
     }
 }

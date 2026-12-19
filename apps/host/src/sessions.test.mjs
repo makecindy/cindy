@@ -412,6 +412,19 @@ test('Host event history updates and retracts the original rows without duplicat
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 4);
 });
 
+test('session storage persists creation source and keeps it through later updates', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const storage = new OwnerSessionStorage({ db: () => ({ drizzle: db }) });
+  await storage.create(row('automatic', { creationSource: 'scheduler' }));
+  await storage.create(row('ordinary'));
+  await storage.create(row('private', { reviewMode: true, creationSource: 'scheduler' }));
+  for (const [id, source] of [['automatic', 'scheduler'], ['ordinary', 'desktop'], ['private', 'review']]) {
+    await storage.update(id, { title: 'Renamed' });
+    assert.equal(sqlite.prepare('SELECT source FROM sessions WHERE id = ?').get(id).source, source);
+    assert.equal((await storage.get(id)).creationSource, source === 'scheduler' ? source : undefined);
+  }
+});
+
 test('session storage readback stays with the owner that accepted the write', async t => {
   const old = sessionListDb(t), next = sessionListDb(t);
   for (const [database, title] of [[old, 'old'], [next, 'new']]) {

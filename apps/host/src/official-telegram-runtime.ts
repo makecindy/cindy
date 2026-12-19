@@ -8,6 +8,7 @@ import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-c
 import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
+import type { HookConnectionConfig, SlackHookConfigState } from '../../desktop/src/main/hook-control/store.js';
 import { buildOfficialBotCommandMenus } from '../../desktop/src/main/im/shared/botCommands.js';
 import { imAttachmentsRoot } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { buildGroupContextPrefix } from '../../desktop/src/main/hook-control/groupWindow.js';
@@ -39,6 +40,7 @@ import type { createInputQueue } from './agent/input-queue.mjs';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
+import { HOST_OFFICIAL_COMPANION_PROVIDERS } from './feishu-companion-routes.js';
 
 interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHostOfficialTelegramConnection>[0],
   'assemble' | 'listAgentModels'> {
@@ -48,12 +50,43 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   createDraft: HookSessionRunnerPorts['createDraft'];
   createMessage: ReturnType<typeof createHostMessageStore>;
   worktree?(): HostWorktreeLifecycle;
+  ensureImWorktreeReady?: HookSessionRunnerPorts['ensureImWorktreeReady'];
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
   isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
   subscribeProjectsChanged?(notify: () => void): () => void;
+}
+
+export function hostOfficialHookConnection(
+  id: string, config: SlackHookConfigState,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
+): HookConnectionConfig | null {
+  let channel: { name: string; url: string; enabled: boolean };
+  if (id.endsWith(':discord')) {
+    channel = { name: 'Discord', url: urls.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
+  } else if (id.endsWith(':wecom')) {
+    channel = { name: 'WeCom', url: urls.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
+  } else if (id.endsWith(':dingtalk')) {
+    channel = { name: 'DingTalk', url: urls.getDingtalkUrl?.() ?? '', enabled: config.dingtalkEnabled };
+  } else if (id.endsWith(':feishu')) {
+    channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
+  } else if (id.endsWith(':telegram')) {
+    channel = { name: 'Telegram', url: urls.getTelegramUrl(), enabled: config.telegramEnabled };
+  } else {
+    return null;
+  }
+  const companion = HOST_OFFICIAL_COMPANION_PROVIDERS.find(provider => id.endsWith(`:${provider}`));
+  return {
+    id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
+    ...(companion ? { companionBotId: config.companionBotIds?.[companion] ?? null } : {}),
+    workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
+    retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
+      name => !Object.hasOwn(config.workspaces, name),
+    ),
+    createdAt: 0,
+  };
 }
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
@@ -76,11 +109,21 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   };
   let projectSync: ProjectWorkspaceSync | undefined;
   let initialProjectsSynced = false;
+  let runtimeClosed = false;
+  let projectSyncPaused = false;
+  let closing: Promise<void> | null = null;
+  const activeProjectSyncs = new Set<Promise<void>>();
+  const trackProjectSync = <T>(op: Promise<T>): Promise<T> => {
+    const settled = op.then(() => undefined, () => undefined);
+    activeProjectSyncs.add(settled);
+    void settled.finally(() => activeProjectSyncs.delete(settled));
+    return op;
+  };
   const connection: ReturnType<typeof createHostOfficialTelegramConnection> = createHostOfficialTelegramConnection({
     ...ports,
     async getAuthToken() {
-      if (!initialProjectsSynced) {
-        await projectSync?.run();
+      if (!initialProjectsSynced && !runtimeClosed && !projectSyncPaused) {
+        if (projectSync) await trackProjectSync(projectSync.run());
         initialProjectsSynced = ports.isCurrent();
       }
       return ports.getAuthToken();
@@ -88,51 +131,34 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
     listAgentModels: listHookAgentModels,
     assemble: store => {
       const currentStore = () => {
+        if (runtimeClosed || projectSyncPaused) return null;
         try {
           assertCurrent();
           const config = store.get();
-          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled ? store : null;
+          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+            config.dingtalkEnabled ? store : null;
         } catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
-        loadCatalog: () => readImProjectCatalog(ports.readHiddenProjects),
+        loadCatalog: () => trackProjectSync(readImProjectCatalog(ports.readHiddenProjects)),
         async registerDirectory() {},
         onSynced: result => connection.projectsChanged(result),
         log,
       });
       projectSync = workspaceSync;
       return {
-        syncProjectWorkspaces: workspaceSync.run,
+        syncProjectWorkspaces: () => trackProjectSync(workspaceSync.run()),
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
           resolveCompanionTarget: ports.resolveCompanionTarget,
-          getConnection: id => {
-            if (!ports.isCurrent()) return null;
-            const config = store.get();
-            let channel: { name: string; url: string; enabled: boolean };
-            if (id.endsWith(':discord')) {
-              channel = { name: 'Discord', url: ports.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
-            } else if (id.endsWith(':feishu')) {
-              channel = { name: 'Feishu', url: ports.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
-            } else if (id.endsWith(':telegram')) {
-              channel = { name: 'Telegram', url: ports.getTelegramUrl(), enabled: config.telegramEnabled };
-            } else {
-              return null;
-            }
-            return {
-              id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
-              ...(id.endsWith(':feishu') ? { companionBotId: config.companionBotIds?.feishu ?? null } : {}),
-              workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
-              retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
-                name => !Object.hasOwn(config.workspaces, name),
-              ),
-              createdAt: 0,
-            };
-          },
+          getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
           terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
+          onDemandWorktree: true,
           runner: createMakerHookSessionRunner({
+            ensureImWorktreeReady: ports.ensureImWorktreeReady,
+            updateQueuedWorkingDir: (id, directory) => ports.input.updateQueuedWorkingDir(id, directory),
             log, assertCurrent,
             attachmentRoot: () => attachmentRoot,
             async prepareNewSession(options) {
@@ -145,7 +171,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               if (!row) await ports.createDraft({
                 id, agentKind: options.agentKind, workDir: options.workingDir,
                 title: options.title ?? 'New task', model: options.model,
-                workspaceKind: options.workspaceKind,
+                workspaceKind: options.workspaceKind, projectDir: options.projectDir,
                 effort: options.effort, fastMode: options.fastMode,
                 permissionMode: options.permissionMode, providerId: options.providerId,
               });
@@ -203,7 +229,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
               createId: () => options?.sessionId ?? randomUUID(),
               createWorktree: (request, createOptions) =>
-                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
+                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed }),
             }, undefined, workingDir, prepOptions);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
@@ -252,13 +278,35 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       };
     },
   });
-  const unsubscribeProjects = ports.subscribeProjectsChanged?.(() => projectSync?.schedule());
+  const unsubscribeProjects = ports.subscribeProjectsChanged?.(() => {
+    if (!runtimeClosed && !projectSyncPaused) projectSync?.schedule();
+  });
   return {
     ...connection,
+    start() {
+      if (runtimeClosed) return;
+      projectSyncPaused = false;
+      connection.start();
+    },
+    async pause() {
+      if (closing) return closing;
+      projectSyncPaused = true;
+      const pendingSyncs = [...activeProjectSyncs];
+      try {
+        await connection.pause();
+      } finally {
+        await Promise.allSettled(pendingSyncs);
+      }
+    },
     close() {
+      if (closing) return closing;
+      runtimeClosed = true;
+      projectSyncPaused = true;
       unsubscribeProjects?.();
       projectSync?.dispose();
-      connection.close();
+      const pendingSyncs = [...activeProjectSyncs];
+      closing = Promise.allSettled([connection.close(), ...pendingSyncs]).then(() => undefined);
+      return closing;
     },
   };
 }

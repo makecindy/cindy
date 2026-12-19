@@ -1,3 +1,6 @@
+import { checkedTransferStatus } from '../../../desktop/src/shared/pluginTransferStatusCore.js';
+import type { ContributionTransferView } from '../../../desktop/src/shared/pluginContributions.js';
+import type { PluginPublisherProgress } from '../../../desktop/src/main/plugin-publisher/types.js';
 import { PluginProtocolError } from '@cindy/plugin-protocol';
 import { z } from 'zod';
 
@@ -20,6 +23,8 @@ export interface PluginAuthorIpcDeps {
     pluginBaseUrl(): string;
     authBaseUrl(): string;
     clientVersion(): string;
+    readTransfer?(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
+      request: HostIpcHandlerContext): Promise<{ result: unknown; isAvailable: () => boolean }> | undefined;
     ownerKey(): string | null;
     isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
     isOwnerBoundaryPending(): boolean;
@@ -85,7 +90,38 @@ const pluginDetailFields = {
 
 const colleagueListFields = { 'result[]': colleagueFields, 'result[].department': memberDepartmentFields };
 
+type Prepared = ContributionTransferView['prepared'];
+type Preflight = NonNullable<Prepared['preflight']>;
+type Operation = NonNullable<ContributionTransferView['operation']>;
+type Receipt = NonNullable<Operation['receipt']>;
+type Submission = NonNullable<Operation['submission']>;
+
 export const PLUGIN_AUTHOR_RESULT_FIELDS: HostIpcResultFields = {
+  'plugin-publisher:status': {
+    'result': { progress: 'required' } satisfies ResultFields<NonNullable<{ progress: PluginPublisherProgress | null }>>,
+    'result.progress': { transferId: 'required', uploadId: 'required', stage: 'required', bytesHashed: 'optional', bytesSent: 'optional', totalBytes: 'optional', status: 'optional', reviewStatus: 'optional', ghostId: 'optional', version: 'optional', pluginName: 'optional', orgSlug: 'optional', failure: 'optional', errorCode: 'optional', message: 'optional' } satisfies ResultFields<NonNullable<PluginPublisherProgress>>,
+    'result.progress.failure': { code: 'required', knownCode: 'required', message: 'required' } satisfies ResultFields<NonNullable<PluginPublisherProgress['failure']>>,
+  },
+  'plugin-contributions:status': {
+    'result': { localId: 'required', stage: 'required', errorCode: 'required', prepared: 'required', operation: 'required' } satisfies ResultFields<NonNullable<ContributionTransferView>>,
+    'result.prepared': { preparedId: 'required', instanceId: 'required', pluginId: 'required', ghostId: 'required', name: 'required', description: 'required', version: 'required', sha256: 'required', sizeBytes: 'required', releaseNotes: 'optional', permissionLabels: 'optional', preflight: 'optional', expiresAt: 'required' } satisfies ResultFields<NonNullable<Prepared>>,
+    'result.prepared.preflight': { subject: 'required', queriedAt: 'required', policyVersion: 'required', target: 'required', pendingRelease: 'required', blockers: 'required', actions: 'required' } satisfies ResultFields<NonNullable<Preflight>>,
+    'result.prepared.preflight.subject': { authority: 'required', membershipId: 'required' } satisfies ResultFields<NonNullable<Preflight['subject']>>,
+    'result.prepared.preflight.target': { pluginId: 'required', ghostId: 'required', version: 'required', expectedRelease: 'required' } satisfies ResultFields<NonNullable<Preflight['target']>>,
+    'result.prepared.preflight.target.expectedRelease': { releaseId: 'required', sha256: 'required', displayUpdatedAt: 'required' } satisfies ResultFields<NonNullable<Preflight['target']['expectedRelease']>>,
+    'result.prepared.preflight.pendingRelease': { releaseId: 'required', version: 'required' } satisfies ResultFields<NonNullable<Preflight['pendingRelease']>>,
+    'result.prepared.preflight.blockers[]': { code: 'required', message: 'required' } satisfies ResultFields<NonNullable<Preflight['blockers'][number]>>,
+    'result.prepared.preflight.actions': { canSubmit: 'required' } satisfies ResultFields<NonNullable<Preflight['actions']>>,
+    'result.operation': { subject: 'required', operationId: 'required', status: 'required', createdAt: 'required', updatedAt: 'required', expiresAt: 'required', receipt: 'required', submission: 'required', failure: 'required' } satisfies ResultFields<NonNullable<Operation>>,
+    'result.operation.subject': { authority: 'required', membershipId: 'required' } satisfies ResultFields<NonNullable<Operation['subject']>>,
+    'result.operation.receipt': { submissionId: 'required', operationId: 'required', pluginId: 'required', releaseId: 'required', ghostId: 'required', version: 'required', source: 'required', submittedAt: 'required', uploadedPackage: 'required', releaseRevision: 'required', outcome: 'required' } satisfies ResultFields<NonNullable<Receipt>>,
+    'result.operation.receipt.uploadedPackage': { sha256: 'required', sizeBytes: 'required' } satisfies ResultFields<NonNullable<Receipt['uploadedPackage']>>,
+    'result.operation.receipt.releaseRevision': { releaseId: 'required', sha256: 'required', displayUpdatedAt: 'required' } satisfies ResultFields<NonNullable<Receipt['releaseRevision']>>,
+    'result.operation.submission': { submissionId: 'required', releaseId: 'required', version: 'required', submittedAt: 'required', approvedAt: 'optional', cancelledAt: 'optional', actions: 'optional', publishSource: 'required', source: 'required', revision: 'required', revisionState: 'required', reviewStatus: 'required', decidedAt: 'required', reason: 'required' } satisfies ResultFields<NonNullable<Submission>>,
+    'result.operation.submission.actions': { canCancelReview: 'required' } satisfies ResultFields<NonNullable<Submission['actions']>>,
+    'result.operation.submission.revision': { releaseId: 'required', sha256: 'required', displayUpdatedAt: 'required' } satisfies ResultFields<NonNullable<Submission['revision']>>,
+    'result.operation.failure': { code: 'required', message: 'required' } satisfies ResultFields<NonNullable<Operation['failure']>>,
+  },
   'plugin-author:add-maintainer': { result: maintainerFields, 'result.department': memberDepartmentFields },
   'plugin-author:department-members': {
     result: { members: 'required', total: 'required' } satisfies ResultFields<Awaited<ReturnType<Handlers['departmentMembers']>>>,
@@ -127,6 +163,22 @@ export function pluginAuthorIpcBindings(
     }
   };
 
+  const transfer = (method: 'plugin.publisherStatus' | 'plugin.contributionStatus'): HostIpcBinding => async ([id], ctx) => {
+    assertCurrent(ctx);
+    ctx.signal.throwIfAborted();
+    const reply = await deps.readTransfer?.(method, id as string, ctx)?.catch(() => undefined);
+    ctx.signal.throwIfAborted();
+    assertCurrent(ctx);
+    const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'The plugin transfer executor is unavailable');
+    if (!reply?.result) return unavailable();
+    const checkExecutor = () => { if (!reply.isAvailable()) unavailable(); };
+    checkExecutor();
+    let result;
+    try { result = checkedTransferStatus(method, id as string, reply.result); }
+    catch { throwIpcError('PRECONDITION_FAILED', 'Invalid status from the plugin transfer executor'); }
+    ctx.checkBeforeReply?.(async () => checkExecutor);
+    return result;
+  };
   const handlersFor = (ctx: HostIpcHandlerContext): Handlers => {
     const holdGeneration = profileHoldGeneration();
     const admitRead = () => {
@@ -181,6 +233,8 @@ export function pluginAuthorIpcBindings(
   };
 
   return {
+    'plugin-publisher:status': transfer('plugin.publisherStatus'),
+    'plugin-contributions:status': transfer('plugin.contributionStatus'),
     'plugin-author:add-maintainer': handler((h, raw) => h.addMaintainer(raw)),
     'plugin-author:cancel-review': handler((h, raw) => h.cancelReview(raw)),
     'plugin-author:department-members': handler((h, raw) => h.departmentMembers(raw)),

@@ -131,7 +131,7 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
     }
     expect(registryEntryForRoute("openai", "gpt-5.6-luna")).toMatchObject({
       efforts: ["low", "medium", "high", "xhigh", "max"],
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
     expect(registryEntryForRoute("openai", "gpt-5.4-nano")).toMatchObject({
       efforts: ["low", "medium", "high", "xhigh"],
@@ -405,7 +405,7 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
       deepseek?.runtimes.pi?.models
         .filter((m) => m.defaultEnabled !== false)
         .map((m) => m.id),
-    ).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+    ).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
   });
 
   it("Kimi Code(编程计划)各 harness 共用官方核实的 contextWindow", () => {
@@ -451,7 +451,7 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
       registryEntryForRoute("xd", "bytedance-seed/seed-2.1-pro"),
     ).toMatchObject({
       efforts: ["minimal", "low", "medium", "high"],
-      defaultEffort: "medium",
+      defaultEffort: "high",
       supportsFastMode: false,
       perAgent: {
         "claude-code": {
@@ -461,7 +461,7 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
     });
     expect(registryEntryForRoute("xd", "moonshot/kimi-k3")).toMatchObject({
       efforts: ["low", "medium", "high", "max"],
-      defaultEffort: "medium",
+      defaultEffort: "high",
       supportsFastMode: false,
     });
     expect(

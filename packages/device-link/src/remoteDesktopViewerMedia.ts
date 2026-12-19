@@ -53,6 +53,8 @@ type RegionPlan = {
 
 export class RemoteDesktopViewerMedia {
   private attempt: MediaAttempt | null = null;
+  private revision = 0;
+  private awaitingFrame = false;
   private plan: RegionPlan | null = null;
   private lastConfig: { id: string; lease: string } | null = null;
   constructor(
@@ -78,6 +80,8 @@ export class RemoteDesktopViewerMedia {
   ) {}
   reset(): void {
     this.retireAttempt();
+    this.revision = 0;
+    this.awaitingFrame = false;
     this.plan = null;
     this.lastConfig = null;
   }
@@ -93,10 +97,27 @@ export class RemoteDesktopViewerMedia {
   get attemptId(): string | undefined {
     return this.attempt?.id;
   }
+  get displayRevision(): number {
+    return this.revision;
+  }
+  get waitingForDisplay(): boolean {
+    return this.awaitingFrame;
+  }
+  displayChanged(videoKept?: boolean): void {
+    this.revision++;
+    this.awaitingFrame = !videoKept;
+    if (!videoKept) this.retireAttempt();
+  }
+  screenshotPresented(revision: unknown): boolean {
+    if ((revision ?? 0) !== this.revision) return false;
+    this.awaitingFrame = false;
+    return true;
+  }
   streaming(attemptId: unknown): boolean {
     const attempt = this.attempt;
-    if (attemptId === undefined) return true;
+    if (attemptId === undefined) return this.revision === 0;
     if (!attempt || attempt.id !== attemptId) return false;
+    this.awaitingFrame = false;
     attempt.streaming = true;
     return true;
   }
