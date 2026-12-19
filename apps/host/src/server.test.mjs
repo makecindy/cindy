@@ -615,9 +615,11 @@ test('effort, Fast mode, thinking, permission and Plan routes pass the desktop I
   const permission = await post('/api/sessions/set-permission-mode', { sessionId: 's1', mode: 'auto' });
   assert.equal(permission.status, 200);
   assert.equal(permission.body, true);
+  const guarded = { mode: 'auto', expected: { model: 'demo', permissionMode: 'ask', ownerGeneration: 2 } };
+  assert.equal((await post('/api/sessions/set-permission-mode', { sessionId: 's1', mode: guarded })).status, 200);
   assert.equal((await post('/api/sessions/set-plan-mode', { sessionId: 's1', enabled: true })).status, 200);
   assert.deepEqual(calls, [['effort', 's1', 'low'], ['fast', 's1', 'ultrafast'], ['thinking', 's1', false],
-    ['permission', 's1', 'auto'], ['plan', 's1', true]]);
+    ['permission', 's1', 'auto'], ['permission', 's1', guarded], ['plan', 's1', true]]);
 });
 
 test('cross-engine switch returns a deferred intent and exposes it for the renderer', async (t) => {

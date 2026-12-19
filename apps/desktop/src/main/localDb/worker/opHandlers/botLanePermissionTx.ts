@@ -1,4 +1,6 @@
 import type Database from 'better-sqlite3';
+import { batchPermissionCheck } from '../../batchPermissionCore.js';
+import type { BatchPermissionExpectation } from '../../../../shared/batchPermission.js';
 import type { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import type { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 
@@ -25,6 +27,12 @@ export function createBotLanePermissionTransactions({
     }
     const profilePermission = mode === 'bypassPermissions' ? 'trusted' : mode === 'auto' ? 'auto' : mode === 'ask' ? 'ask' : null;
     return db.transaction(() => {
+      if (p.expected !== undefined) {
+        const check = batchPermissionCheck(sessionId, p.expected as BatchPermissionExpectation);
+        if (!db.prepare(check.sql).get(...check.params)) {
+          throw Object.assign(new Error('Task changed before permission update'), { code: 'PRECONDITION_FAILED' });
+        }
+      }
       const columns = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
       const hasBaselineCol = columns.some((col) => col.name === 'scheduled_model_baseline');
       const hasAgentKindCol = columns.some((col) => col.name === 'agent_kind');

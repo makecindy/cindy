@@ -7733,7 +7733,7 @@ interface ElectronAPI {
     /** 新建页的未发送任务：清空输入时删除 / 第一次发送前转为普通任务（仅本机）。 */
     discardProvisionalSession?: (sessionId: string) => Promise<{ discarded: boolean; remaining?: boolean }>;
     commitProvisionalSession?: (sessionId: string) => Promise<{ committed: boolean }>;
-    setPermissionMode: (sessionId: string, mode: string) => Promise<void>;
+    setPermissionMode: (sessionId: string, mode: string, expected?: import('../shared/batchPermission').BatchPermissionExpectation) => Promise<void>;
     getPluginWriteAccessRecovery: (sessionId: string) => Promise<{available: boolean}>;
     retryPluginWriteAccess: (sessionId: string) => Promise<{granted: boolean; mode?: 'acceptEdits' | 'auto'}>;
     setFastMode: (sessionId: string, enabled: boolean | 'ultrafast') => Promise<void>;

@@ -4,6 +4,9 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/BulkSettingsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkSessionSettings.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -114,6 +117,14 @@ verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
+
+## 批量修改任务配置
+
+1. 在桌面端侧栏按住 Shift 点击一条任务。再点击其他任务调整选择，或点 **全选当前列表中的可见任务**。
+2. 点 **批量修改配置**，勾选 **修改权限模式**、**修改 Agent 和模型**，或同时勾选两项。只勾选权限模式时，各任务保留原来的 Agent 和模型。
+3. 点 **预览变更**，核对哪些任务将提高权限，再点 **应用变更**。开启完全访问需要再次确认。
+
+逐条查看修改结果。运行中的任务会跳过，等运行结束后再选中修改。如果切换 Agent 显示 **待生效**，请在下一条消息发出、切换生效后单独修改权限。本次不会提前写入权限。如果模型已切换但权限未确认，先打开该任务核对当前权限再重试。
 
 ## 恢复已归档任务的 worktree
 

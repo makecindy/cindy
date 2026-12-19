@@ -1042,6 +1042,8 @@ import {
 import { restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
 import { persistPermissionModeWithoutRuntime } from './sessionPermissionPersistence.js';
+import { batchPermissionGuard, parseBatchPermissionRequest, type BatchPermissionGuard } from './sessionBatchPermissionCore.js';
+import type { DbTxResultByName } from '../localDb/client/tx/types.js';
 import {
   commitSessionPermissionModeWith,
   createSetSessionPermissionMode,
@@ -19511,8 +19513,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 assertRequestCurrent();
                 if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
                 const args = {sessionId: task.taskId, mode};
-                const saved = await pluginWriteAccessGate.writer.persistPermission(assertRequestCurrent, preSend =>
-                  snapshot!.client.tx('bots.persistSessionPermission', args, undefined, preSend));
+                const saved = await pluginWriteAccessGate.writer.persistPermission<DbTxResultByName['bots.persistSessionPermission']>(
+                  assertRequestCurrent, preSend => snapshot!.client.tx('bots.persistSessionPermission', args, undefined, preSend),
+                );
                 persisted = saved.updated;
                 if (!saved.updated) throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
                 if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
@@ -28708,11 +28711,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   );
 
-  async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
+  async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, batch?: BatchPermissionGuard) {
     return commitSessionPermissionModeWith({
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
-    }, sessionId, mode, remote, beforeMutation);
+    }, sessionId, mode, remote, beforeMutation, batch);
   }
 
   const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });
@@ -28721,6 +28724,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (event, sessionId: unknown, mode: unknown) => {
       if (!isDeviceLinkInvoke()) {
         assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+      }
+      if (!isDeviceLinkInvoke() && typeof mode === 'object') {
+        const request = parseBatchPermissionRequest(sessionId, mode);
+        const guard = batchPermissionGuard(request.id, request.expected, {
+          owner: getActiveDataOwnerPushStamp,
+          leased: id => sessionTurnLeaseTracker.isTurnActive(id),
+          busy: id => isAppSessionBoundaryPending() || isSessionInTurn(id) || isSessionTurnPendingCompletion(id)
+            || !!maker.getSession(id)?.isTurnRunning() || !!maker.getSession(id)?.listBackgroundTasks().length
+            || hasPendingAgentInteractionForSession(id) || inputCoordinator.hasPendingQueuedWork(id)
+            || !!agentSwitchPending.get(id),
+        });
+        return commitSessionPermissionMode(request.id, request.mode, false, undefined, guard);
       }
       return handleSetSessionPermissionMode(sessionId, mode);
     },

@@ -71,6 +71,7 @@ import {
   createSetSessionPlanMode,
   persistAgentPlanModeChangeWith,
 } from '../../../desktop/src/main/maker-ipc/sessionPermissionSettings.ts';
+import { batchPermissionGuard, parseBatchPermissionRequest, type BatchPermissionGuard } from '../../../desktop/src/main/maker-ipc/sessionBatchPermissionCore.ts';
 import { projectDeferredCredentialSwitchIntent } from '../../../desktop/src/main/maker-ipc/pendingCredentialSwitch.ts';
 import { createDeferredRestartQueueGate } from '../../../desktop/src/main/maker-ipc/deferredRestartQueueWiring.ts';
 import {
@@ -119,7 +120,7 @@ import { createSharedTaskSettingGuard } from '../../../desktop/src/main/maker-ip
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { clearSessionProvider, getSessionProvider, hasSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
-import { getActiveAppSession, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { applyWithVerifiedModelWindow } from '../../../desktop/src/shared/runtimeModelSwitchGate.js';
 import type { ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
@@ -936,14 +937,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getMakerIfReady: () => deps.getMakerIfReady(),
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
-  const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) =>
+  const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, batch?: BatchPermissionGuard) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
       syncBotLinkedLanePermissions: botPermissionSync.syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
-    }), sessionId, mode, remote, beforeMutation);
+    }), sessionId, mode, remote, beforeMutation, batch);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
     maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
@@ -1372,7 +1373,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     setFastMode: (sessionId: unknown, requestedSpeed: unknown) => setSessionFastMode(sessionId, requestedSpeed),
     setThinkingEnabled: (sessionId: unknown, enabled: unknown) => setSessionThinkingEnabled(sessionId, enabled),
-    setPermissionMode: (sessionId: unknown, mode: unknown) => setSessionPermissionMode(sessionId, mode),
+    setPermissionMode: async (sessionId: unknown, mode: unknown, localBusy?: (id: string) => boolean) => {
+      if (!localBusy || typeof mode !== 'object') return setSessionPermissionMode(sessionId, mode);
+      const request = parseBatchPermissionRequest(sessionId, mode);
+      const guard = batchPermissionGuard(request.id, request.expected, {
+        owner: getActiveDataOwnerPushStamp,
+        busy: id => isAppSessionBoundaryPending() || localBusy(id) || !!pendingSwitches.get(id),
+      });
+      return commitSessionPermissionMode(request.id, request.mode, false, undefined, guard);
+    },
     setPlanMode: (sessionId: unknown, enabled: unknown) => setSessionPlanMode(sessionId, enabled),
     persistAgentPlanModeChange: (
       ports: Pick<Parameters<typeof persistAgentPlanModeChangeWith>[0], 'ownerDb' | 'sessionBindings'>,

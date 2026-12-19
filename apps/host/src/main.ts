@@ -4625,7 +4625,8 @@ const serverDeps = {
   setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
-  setSessionPermissionMode: (sessionId: unknown, mode: unknown) => runtimeSelection.setPermissionMode(sessionId, mode),
+  setSessionPermissionMode: (sessionId: unknown, mode: unknown) =>
+    runtimeSelection.setPermissionMode(sessionId, mode, hostSessionStop.busy.forIdleClose),
   setSessionPlanMode: (sessionId: unknown, enabled: unknown) => runtimeSelection.setPlanMode(sessionId, enabled),
   switchSessionAgent: async (
     sessionId: string,

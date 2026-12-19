@@ -14,6 +14,8 @@ import { Button } from '@/components/ui/button';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 
 import {
+  lazy,
+  Suspense,
   useContext,
   useCallback,
   useEffect,
@@ -28,6 +30,8 @@ import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import { createPortal } from 'react-dom';
 import {
   Archive,
+  ListChecks,
+  SlidersHorizontal,
   Bot,
   ChevronRight,
   CircleAlert,
@@ -393,6 +397,7 @@ import {
 } from './lib/newTaskSecondaryWindow';
 import { useNewTaskWindowContextMenu } from '@/components/sidebar/useNewTaskWindowContextMenu';
 
+const BulkSettingsDialog = lazy(() => import('./sidebar/BulkSettingsDialog'));
 const log = createLogger('CCAgentSidebarUpper');
 const perfLog = createLogger('perf/session-switch');
 
@@ -2218,6 +2223,7 @@ function ExpandedView({
   const hasVisibleSidebarContent = visiblePinnedEntries.length > 0
     || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
+  const [settingsSessions, setSettingsSessions] = useState<Session[] | null>(null);
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
   const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef(activeSessionId);
@@ -3587,7 +3593,7 @@ function ExpandedView({
       ? `${bulkClearActionLabel} — ${bulkActionInProgressLabel}`
       : bulkClearActionLabel;
   const bulkArchiveDisabled = bulkActionPending !== null || selectedActiveSessionCount === 0;
-  const bulkActionDisabled = bulkActionPending !== null;
+  const bulkActionDisabled = bulkActionPending !== null || settingsSessions !== null;
 
   return (
     <DeviceLampsContext.Provider value={deviceLamps}>
@@ -3644,6 +3650,19 @@ function ExpandedView({
         />
       )}
 
+      {settingsSessions && (
+        <Suspense fallback={null}>
+          <BulkSettingsDialog
+            sessions={settingsSessions}
+            running={runningSessionIds}
+            refresh={refreshSessions}
+            onClose={(done) => {
+              setSettingsSessions(null);
+              if (done) handleClearSelection();
+            }}
+          />
+        </Suspense>
+      )}
       {selectedSessionIds.size > 0 && (
         <div className="px-3 pb-2">
           <div
@@ -3656,6 +3675,32 @@ function ExpandedView({
             <span className="min-w-0 flex-1 truncate text-xs font-medium">
               {t('ccAgent.sidebar.bulkSelection.selected', { count: selectedSessionIds.size })}
             </span>
+            <Tip text={t('ccAgent.sidebar.bulkSettings.selectAll')} side="bottom">
+              <button
+                type="button"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-[var(--cmd-palette-item-hover)] disabled:opacity-40"
+                aria-label={t('ccAgent.sidebar.bulkSettings.selectAll')}
+                disabled={bulkActionDisabled}
+                onClick={() => {
+                  const visible = getVisibleSidebarSessionIds(sidebarScrollRef.current).filter(id => sessionsById.has(id));
+                  setSelectedSessionIds(new Set(visible));
+                  setSelectionAnchorSessionId(visible[0] ?? null);
+                }}
+              >
+                <ListChecks size={14} />
+              </button>
+            </Tip>
+            <Tip text={t('ccAgent.sidebar.bulkSettings.edit')} side="bottom">
+              <button
+                type="button"
+                className="flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-[var(--cmd-palette-item-hover)] disabled:opacity-40"
+                aria-label={t('ccAgent.sidebar.bulkSettings.edit')}
+                disabled={bulkActionDisabled || selectedSessions.length !== selectedSessionIds.size}
+                onClick={() => setSettingsSessions(selectedSessions)}
+              >
+                <SlidersHorizontal size={13} />
+              </button>
+            </Tip>
             <Tip text={bulkArchiveLabel} side="bottom">
               <span
                 role={bulkArchiveDisabled ? 'button' : undefined}
