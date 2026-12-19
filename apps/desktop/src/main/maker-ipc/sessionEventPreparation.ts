@@ -5,7 +5,6 @@ import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQ
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
-import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
 import {
@@ -183,8 +182,8 @@ export function prepareSessionEvent(
     ? deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration)
     : undefined;
   const pluginTargetInputIds = terminalInputIds?.filter(id => id.startsWith('plugin-target:')) ?? [];
-  const botTaskResultInputIds = event.type === 'done'
-    ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
+  const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
+    ? terminalInputIds ?? [] : undefined;
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);

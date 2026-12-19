@@ -52,6 +52,7 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   'remote-desktop:display-backend',
   'session-start-timing',
   'explicit-stop',
+  'bot-completion-wake',
 ];
 
 const DENIED_SUB_SCOPES: readonly string[] = [

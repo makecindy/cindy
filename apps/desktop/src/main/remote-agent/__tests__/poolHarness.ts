@@ -11,6 +11,8 @@ import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCal
 import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../../maker-ipc/queuedInputOrigin.js';
 import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../../botCompletionWakeDiagnostics';
+import { isUndispatchedPermissionRejection } from '../../maker-ipc/botPermissionDispatch.js';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -177,6 +179,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const dbClient = { drizzle: { select: () => query } };
   const owner = { client: dbClient, userId: 'fixture', clientEpoch: 1 };
   const bindings = {
+    isBotCompletionWakeClientId, recordBotCompletionWakeDelivery, isUndispatchedPermissionRejection,
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => owner,
     assertBotDmThreadInputAllowed: none,

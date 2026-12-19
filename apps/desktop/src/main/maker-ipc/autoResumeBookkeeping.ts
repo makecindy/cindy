@@ -13,6 +13,7 @@ export interface SuppressedTurnError extends TurnStallDiagnostics {
   providerId?: string;
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  turnScope?: 'turn' | 'background';
 }
 
 export interface SuppressedTurnErrorOwner {
@@ -125,6 +126,7 @@ export class AutoResumeBookkeeping {
         ...(typeof d.message === 'string' ? { message: d.message } : {}),
         ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
         ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),
+        ...(d.turnScope === 'background' ? { turnScope: 'background' as const } : {}),
       },
       orcaTerminal: null,
       groupTerminal: null,

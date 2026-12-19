@@ -1049,7 +1049,7 @@ import {
   persistAgentPlanModeChangeWith,
 } from './sessionPermissionSettings.js';
 import { watchSessionPermissionChanges, withSessionPermissionChange } from './sessionPermissionChange.js';
-import { awaitBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChange } from './botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, isUndispatchedPermissionRejection, retryBotWelcomePermissionDispatch, withBotPermissionChange } from './botPermissionDispatch.js';
 import { getPluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import {
   BotCapabilityRefreshDeferredError,
@@ -1201,6 +1201,7 @@ import {
   getSessionDbAgentKind,
   getSessionTextSnapshot,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   noteSessionAgentKind,
   noteSessionClearBoundary,
   onInteractionMessage,
@@ -2191,6 +2192,7 @@ import {
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
 import { installSessionTurnObserver } from './sessionTurnObserver.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 
 const log = createLogger('maker-ipc');
 setForwardedRequestLocaleReader(getResolvedMainLocale);
@@ -4330,7 +4332,7 @@ const {
   },
   bookkeeping: {
     persistSuppressedError: (sessionId, detail) => {
-      const persistId = onTurnErrorEvent(sessionId, detail, null);
+      const persistId = onTurnErrorEvent(sessionId, detail, null, undefined, detail.turnScope ?? 'turn');
       if (persistId && typeof detail.message === 'string' && detail.message) {
         agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
       }
@@ -15637,12 +15639,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
 
     let dispatchRejectedForDemotion = false;
+    let providerDispatched = false;
     const onInternalDispatching = () => {
       if (isShadowedCompanionSession(dispatchCompanionLink, isCompanionShadowed)) {
         dispatchRejectedForDemotion = true;
         throw new TurnDispatchRejectedError(SHADOWED_COMPANION_INPUT_MESSAGE);
       }
       dispatchAgentIslandUserPrompt(targetSessionId!);
+      providerDispatched = true;
     };
 
     let deferredBeforeSendUntilIdle = false;
@@ -16764,7 +16768,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           content: persistedContent ?? message,
           ...(inputAgentMeta ? { agentMeta: inputAgentMeta } : {}),
         });
+        if (isBotCompletionWakeClientId(clientId)) {
+          recordBotCompletionWakeDelivery({
+            sessionId: targetSessionId,
+            clientId,
+            delivery: 'direct',
+          });
+          await patchMessageAgentMeta(targetSessionId, clientId, { botCompletionNotDispatched: false });
+        }
         await runAcceptedCallback(onAccepted, targetSessionId, clientId);
+      };
+      const markCompletionWakeNotDispatched = async (): Promise<void> => {
+        if (!isBotCompletionWakeClientId(clientId)) return;
+        await patchMessageAgentMeta(targetSessionId, clientId, { botCompletionNotDispatched: true });
       };
 
       lockStage = 'prepare-unhealthy-session';
@@ -16866,6 +16882,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (live) {
         lockStage = 'live-send';
+        let notDispatched = false;
         try {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(live, message, clientId, {
             ...(params.autoReviewUserText !== undefined ? {
@@ -16879,6 +16896,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             onAccepted: persistUserMessage,
             onDispatching: onInternalDispatching,
           }, directSource);
+          notDispatched = !sendResult.accepted;
           if (userPromptPreviewStarted) {
             if (sendResult.accepted) {
               commitAgentIslandUserPrompt(targetSessionId, clientId);
@@ -16943,6 +16961,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
             };
           }
+          if (notDispatched || !providerDispatched || isUndispatchedPermissionRejection(err)) await markCompletionWakeNotDispatched();
           if (userPromptPreviewStarted) {
             rollbackAgentIslandUserPrompt(
               targetSessionId,
@@ -16961,6 +16980,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       lockStage = 'lazy-resume-bootstrap';
       const storedEffort = dbRow.effort ?? meta.effort;
       const storedFastMode = dbRow.fastMode ?? meta.fastMode;
+      let notDispatched = false;
       try {
         const createOpts = buildCreateOptsWithStderr({
           id: targetSessionId,
@@ -17013,6 +17033,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onAccepted: persistUserMessage,
           onDispatching: onInternalDispatching,
         }, directSource);
+        notDispatched = !sendResult.accepted;
         if (userPromptPreviewStarted) {
           if (sendResult.accepted) {
             commitAgentIslandUserPrompt(targetSessionId, clientId);
@@ -17072,6 +17093,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
           };
         }
+        if (notDispatched || !providerDispatched || isUndispatchedPermissionRejection(err)) await markCompletionWakeNotDispatched();
         if (userPromptPreviewStarted) {
           rollbackAgentIslandUserPrompt(
             targetSessionId,
@@ -25431,8 +25453,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (abortedAssistantPersistId) {
       pendingFailedTurnAssistantPersistId.set(sessionId, abortedAssistantPersistId);
     }
+    const abortedInputClientIds = agentInputCoordinatorHolder?.getActiveInputClientIds?.(sessionId);
     if (abortedBoundaryAssistantPersistId) {
-      void markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId);
+      void markAssistantTurnFailed(sessionId, abortedBoundaryAssistantPersistId, abortedInputClientIds);
+    } else {
+      void markCompletionWakeRoundEnded(sessionId, abortedInputClientIds);
     }
     clearCodexPlanRowsForSession(sessionId);
     resetTurnPersistState(sessionId);

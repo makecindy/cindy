@@ -20,6 +20,7 @@ import {
   isSuccessfulCodexDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   clearCodexPlanRowsForSession,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
@@ -241,16 +242,18 @@ export function finishSessionTerminalEvent(
         isSuccessfulAssistantReplyDoneData(event.data) &&
         (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
       if (!isSuccessfulDone) {
-        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId);
+        void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId, prepared.botTaskResultInputIds);
       } else if (!isPairedFailedTurnDone) {
         const nativeForkAnchor = eventAgentMeta?.nativeForkAnchor;
         void markAssistantTurnCompleted(
           session.id,
           turnBoundaryAssistantPersistId,
           nativeForkAnchor ? { nativeForkAnchor } : undefined,
-          ...(prepared.botTaskResultInputIds?.length ? [prepared.botTaskResultInputIds] : []),
+          prepared.botTaskResultInputIds,
         );
       }
+    } else if (!isContinuationBoundary) {
+      void markCompletionWakeRoundEnded(session.id, prepared.botTaskResultInputIds);
     }
     if (!isContinuationBoundary) {
       botLearningTracker.seal(session.id, learningTurnIdentity(session, event.sessionTurnGeneration), turnBoundaryAssistantPersistId);
@@ -366,6 +369,7 @@ export function finishSessionTerminalEvent(
           } | null,
           eventAgentMeta,
           persistId,
+          event.turnScope === 'background' ? 'background' : 'turn',
         );
       }
     } else if (persistId) {
@@ -374,7 +378,9 @@ export function finishSessionTerminalEvent(
     if (autoResumeSuppressesPersist) {
       deps.autoResumeBookkeeping.stashSuppressedError(
         session.id,
-        attributedEvent.data,
+        event.turnScope === 'background'
+          ? { ...(attributedEvent.data as Record<string, unknown> | null | undefined), turnScope: 'background' }
+          : attributedEvent.data,
         deps.agentInputCoordinatorHolder?.getAutoResumeAttemptToken(session.id) ?? null,
         deps.agentInputCoordinatorHolder?.getAutoResumeDeferredOwner(session.id) ?? null,
       );

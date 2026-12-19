@@ -7,7 +7,9 @@ import {
   type ProcessMediaRef,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { findLatestCompletionWakeInCurrentRound, findLateCompletionWakes, readTaskResultsForReply } from './botTaskReplyResults.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
+import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 import { readAcpUsageLimitAttribution } from '../shared/usageLimitRecovery.js';
 
 import {
@@ -605,7 +607,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
         const botTaskResults =
-          completed && taskResultInputIds?.length
+          completed && taskResultInputIds !== undefined
             ? await readTaskResultsForReply(sessionId, clientId, taskResultInputIds).catch(() => {
                 log.warn('Could not attach teammate results; standalone receipts remain available');
                 return [];
@@ -617,6 +619,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           turnCompleted: completed,
         });
         if (!patched) return false;
+        if (taskResultInputIds !== undefined) {
+          const lateWakes = await findLateCompletionWakes(sessionId, clientId, taskResultInputIds).catch(() => []);
+          for (const wakeId of lateWakes) {
+            const closed = await patchMessageAgentMetaWithResult(sessionId, wakeId, {
+              botCompletionRoundEnded: true,
+            });
+            if (closed) await broadcastMessageAgentMetaUpdate(sessionId, wakeId, ownerScope);
+          }
+        }
         return broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
       },
     );
@@ -634,8 +645,38 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function markAssistantTurnFailed(
     sessionId: string,
     clientId: string | undefined,
+    taskResultInputIds?: readonly string[],
   ): Promise<boolean> {
-    return markAssistantTurnBoundary(sessionId, clientId, false);
+    return markAssistantTurnBoundary(sessionId, clientId, false, undefined, taskResultInputIds);
+  }
+
+  function markCompletionWakeRoundEnded(
+    sessionId: string,
+    inputClientIds: readonly string[] | undefined,
+  ): Promise<void> {
+    if (!sessionId || inputClientIds === undefined) return Promise.resolve();
+    const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
+    const snapshotEmpty = inputClientIds.length === 0;
+    return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
+      const targets = consumed.length
+        ? consumed
+        : snapshotEmpty
+          ? await findLatestCompletionWakeInCurrentRound(sessionId, getDbClient())
+          : [];
+      if (targets.length) {
+        recordBotCompletionWakeSnapshot({
+          sessionId,
+          clientIds: targets,
+          snapshotSize: inputClientIds.length,
+        });
+      }
+      for (const clientId of targets) {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
+          botCompletionRoundEnded: true,
+        });
+        if (patched) await broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
+      }
+    });
   }
 
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
@@ -2953,13 +2994,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     message: string,
     agentMeta: AgentMeta | null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): { dedupKey: string; hasTurnIdentity: boolean } {
     const turnDedupId =
       _turnDedupIdBySession.get(sessionId) ?? _savedTurnDedupIdForDeferred.get(sessionId) ?? null;
     const turnId = agentMeta?.requestId ?? agentMeta?.uuid ?? null;
     const messageKey = message.slice(0, 100);
+    const scopeKey = turnScope === 'background' ? ':background' : '';
     return {
-      dedupKey: `${sessionId}:${turnId ?? (turnDedupId ? `turn:${turnDedupId}:${messageKey}` : `message:${messageKey}`)}`,
+      dedupKey: `${sessionId}:${turnId ?? (turnDedupId ? `turn:${turnDedupId}:${messageKey}` : `message:${messageKey}`)}${scopeKey}`,
       hasTurnIdentity: turnId !== null || turnDedupId !== null,
     };
   }
@@ -2969,8 +3012,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     message: string,
     agentMeta: AgentMeta | null,
     capturedAt: number,
+    turnScope: 'turn' | 'background' = 'turn',
   ): boolean {
-    const { dedupKey, hasTurnIdentity } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey, hasTurnIdentity } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     const last = _recentErrorPersistKeys.get(dedupKey);
     if (
       last !== undefined &&
@@ -2987,8 +3031,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     message: string,
     agentMeta: AgentMeta | null,
     persistId: string,
+    turnScope: 'turn' | 'background' = 'turn',
   ): void {
-    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     const last = _recentErrorPersistKeys.get(dedupKey);
     if (last) {
       last.persistId = persistId;
@@ -3001,8 +3046,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     message: string,
     agentMeta: AgentMeta | null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
-    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     return _recentErrorPersistKeys.get(dedupKey)?.persistId;
   }
 
@@ -3020,12 +3066,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       | null
       | undefined,
     agentMeta: AgentMeta | null = null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
-    if (!claimTurnErrorDedup(sessionId, message, agentMeta, Date.now())) return undefined;
+    if (!claimTurnErrorDedup(sessionId, message, agentMeta, Date.now(), turnScope)) return undefined;
     const persistId = createId();
-    rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId);
+    rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId, turnScope);
     _reservedTurnErrorPersistIds.add(turnErrorPersistKey(sessionId, persistId));
     createTurnErrorWaiter(sessionId, persistId);
     return persistId;
@@ -3055,8 +3102,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
-    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId });
+    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId, turnScope });
   }
 
   function recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void {
@@ -3067,7 +3115,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null,
-    { reservedPersistId, standalone = false, category }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string } },
+    { reservedPersistId, standalone = false, category, turnScope = 'turn' }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string }; turnScope?: 'turn' | 'background' },
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
@@ -3086,11 +3134,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       _consumedTurnErrorPersistIds.add(key);
       persistId = reservedPersistId;
     } else {
-      if (!claimTurnErrorDedup(sessionId, message, agentMeta, capturedAt)) {
-        return lookupTurnErrorPersistId(sessionId, message, agentMeta);
+      if (!claimTurnErrorDedup(sessionId, message, agentMeta, capturedAt, turnScope)) {
+        return lookupTurnErrorPersistId(sessionId, message, agentMeta, turnScope);
       }
       persistId = createId();
-      rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId);
+      rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId, turnScope);
       _consumedTurnErrorPersistIds.add(turnErrorPersistKey(sessionId, persistId));
       createTurnErrorWaiter(sessionId, persistId);
     }
@@ -3098,7 +3146,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
-      content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
+      content: { ...buildTurnErrorContent(sessionId, data, message, turnScope), ...category },
       errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
@@ -3115,8 +3163,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     data: TurnErrorData | null | undefined,
     message: string,
+    turnScope: 'turn' | 'background',
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
+    if (turnScope === 'background') content.turnScope = 'background';
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
     if (data?.reason === ACP_ACTION_REQUIRED_REASON) {
       content.actionRequired = readAcpActionRequiredDetails(data.actionRequired);
@@ -3202,7 +3252,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!message) return null;
     const occurredAt = Date.now();
     return {
-      content: buildTurnErrorContent(sessionId, data, message),
+      content: buildTurnErrorContent(sessionId, data, message, 'turn'),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       turnStartedAt:
@@ -3292,6 +3342,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markCompletionWakeRoundEnded,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,
