@@ -3,7 +3,7 @@ import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useMemo, type ReactNode } from 'react';
-import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { Settings2 } from 'lucide-react-native';
@@ -47,11 +47,13 @@ export function ChatIdentityHeader({
   const systemRail = useSystemNavigationBack();
   const rail = systemRail && showBack;
   const settings = !!onOpenSettings;
+  const wrapActions = !!additionalAccessory && !!accessory && settings && showBack && !rail && !nativeHeader && Platform.OS === 'android';
   const open = () => { if (controlsReady && onOpenSettings) { Keyboard.dismiss(); onOpenSettings(); } };
   const identityAction = onOpenIdentity ?? onOpenSettings;
   const openIdentity = () => { if (controlsReady && identityAction) { Keyboard.dismiss(); identityAction(); } };
   const back = showBack ? <NativeChromeBackButton testID={`${testIDPrefix}.back`} label={t('shared.back')} onPress={() => { Keyboard.dismiss(); onBack(); }} /> : null;
-  const identity = <Pressable style={({ pressed }) => [styles.identity, pressed && styles.pressed]} accessibilityRole={identityAction ? 'button' : 'header'}
+  const identity = <Pressable style={({ pressed }) => [styles.identity,
+      wrapActions && { minWidth: navigationChrome.target * (titleBadge ? 3 : 2) }, pressed && styles.pressed]} accessibilityRole={identityAction ? 'button' : 'header'}
       accessibilityLabel={identityLabel} accessibilityHint={identityAction ? identityHint : undefined}
       accessibilityState={identityAction ? { disabled: !controlsReady } : undefined}
       disabled={!controlsReady || !identityAction} onPress={openIdentity} testID={`${testIDPrefix}.identity`}>
@@ -76,8 +78,8 @@ export function ChatIdentityHeader({
     <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{additionalAccessory}{accessory}</View>
   </>;
   if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory) + Number(!!additionalAccessory)} />;
-  return <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>
-    {back}{identity}{actions}
+  return <View style={[styles.header, readingSurface, wrapActions && styles.wrappingHeader]} testID={`${testIDPrefix}.header`}>
+    {back}{identity}{wrapActions ? <View style={styles.actions}>{actions}</View> : actions}
   </View>;
 }
 
@@ -115,6 +117,8 @@ export function ChatIdentitySubtitle({ children }: { children: string }) {
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', minHeight: CHAT_HEADER_MIN_HEIGHT, gap: spacing.md, paddingHorizontal: spacing.lg },
+  wrappingHeader: { flexWrap: 'wrap', rowGap: 0, justifyContent: 'flex-end', alignContent: 'center' },
+  actions: { flexDirection: 'row', gap: spacing.md },
   identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: spacing.sm + 2 },
   pressed: { opacity: 0.72 },
   mark: { width: CHAT_HEADER_MARK_SIZE, height: CHAT_HEADER_MARK_SIZE },
