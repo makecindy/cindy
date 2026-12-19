@@ -93,7 +93,12 @@ export function RemoteDesktopSetting() {
           )}
         </div>
         {isWindows && checkFailed && !enabled ? (
-          <Button onClick={() => refreshStatus.current?.()}>{t('remoteDesktop.retry')}</Button>
+          <Button
+            data-settings-search-action="Retry reading the Windows remote desktop setting"
+            onClick={() => refreshStatus.current?.()}
+          >
+            {t('remoteDesktop.retry')}
+          </Button>
         ) : (
           <Switch
             data-setting-id={remoteControlSettings.devices.id}
@@ -185,7 +190,7 @@ export function RemoteDesktopSetting() {
             )}
           </div>
           <Button
-            data-settings-search-action="Install or remove the Windows lock-screen service on this device"
+            data-settings-search-action="Check, install or remove the Windows lock-screen service on this device"
             disabled={busy}
             onClick={() => {
               if (changing.current) return;
