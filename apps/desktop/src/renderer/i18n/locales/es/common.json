@@ -8872,6 +8872,7 @@
           "reasonExpired": "El periodo pagado del equipo en la nube ha terminado. Renuévalo para actualizarlo.",
           "reasonReleaseUnavailable": "La nueva versión no está disponible ahora. Inténtalo más tarde.",
           "reasonUnsupported": "Este equipo en la nube aún no se puede actualizar desde aquí.",
+          "reasonHostOutdated": "El servicio en segundo plano de Cindy de este equipo en la nube es demasiado antiguo para actualizarse en línea. Reinstálalo una vez desde la consola web para habilitar las actualizaciones en línea. Reinstalar borra el disco del sistema.",
           "outcomeUpdated": "Actualizado a {{version}}.",
           "outcomeAlreadyCurrent": "Ya está actualizado.",
           "outcomeBusy": "Había una tarea en curso, así que no se actualizó.",
@@ -20791,6 +20792,10 @@
       "providerGroupMemberPaused": "El ordenador asignado a esta tarea está pausado en su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
       "providerGroupMemberRemoved": "El ordenador asignado a esta tarea se eliminó de su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
       "providerGroupMemberUnavailable": "El ordenador asignado a esta tarea está pausado o ya no está disponible en su grupo de equipos. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+      "providerGroupModelCoolingUntil": "El modelo {{model}} está en período de espera en el grupo de equipos hasta {{resetAt}}. Cambia de modelo o vuelve a intentarlo cuando termine.",
+      "providerGroupModelCooling": "El modelo {{model}} está en período de espera en el grupo de equipos. Cambia de modelo o vuelve a intentarlo cuando termine.",
+      "providerGroupCoolingUntil": "Los equipos del grupo de equipos están en período de espera hasta {{resetAt}}. Cambia de modelo o vuelve a intentarlo cuando termine.",
+      "providerGroupCooling": "Los equipos del grupo de equipos están en período de espera. Cambia de modelo o vuelve a intentarlo cuando termine.",
       "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
     },
     "forkRecovery": {

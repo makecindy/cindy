@@ -54,6 +54,7 @@ const REMOTE_CONNECTION_UNAVAILABLE_CODES = new Set([
 const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_MODEL_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_COOLING',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
   'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
@@ -225,9 +226,16 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
   );
 }
 
+function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): InterruptedTurnErrorSignals {
+  const message = signals.message;
+  if (!message?.includes('\nmodel=') || parseAgentErrorCode(message)?.code !== 'REMOTE_AGENT_GROUP_COOLING') return signals;
+  return { ...signals, message: message.slice(0, message.indexOf('\nmodel=')) };
+}
+
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
+  input = withoutCoolingDetails(input);
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -303,7 +311,8 @@ export interface ModelGroupRecovery {
 
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
-export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+  const signals = withoutCoolingDetails(raw);
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
