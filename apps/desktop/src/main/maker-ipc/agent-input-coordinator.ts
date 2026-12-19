@@ -5713,7 +5713,9 @@ export class AgentInputCoordinator {
     },
   ): void {
     const state = this.getState(sessionId);
-    this.releaseRemoteAutoBridgeWait(sessionId);
+    if (!opts?.preserveInputBoundary && !opts?.preserveAutoResumeIntent && !opts?.wakeQueuedInput) {
+      this.releaseRemoteAutoBridgeWait(sessionId);
+    }
     state.providerContinuationCandidate = undefined;
     state.suppressedTerminalError = null;
     if (!opts?.preserveAutoResumeIntent) {
@@ -5918,7 +5920,8 @@ export class AgentInputCoordinator {
 
   private emit(sessionId: string): void {
     const state = this.states.get(sessionId);
-    if (this.remoteAutoBridgeWaits.has(sessionId) && !state?.pendingQueue.some(item => item.held !== true && this.isAutoBridgeDeferred(sessionId, item))) {
+    if (this.remoteAutoBridgeWaits.has(sessionId)
+      && !state?.pendingQueue.some(item => item.held !== true && item.origin?.kind === 'orca' && item.origin.autoBridge === true)) {
       this.releaseRemoteAutoBridgeWait(sessionId);
     }
     if (state?.pendingEdits.size) {
@@ -6516,6 +6519,7 @@ export class AgentInputCoordinator {
     )
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
     if (head.held === true) return 'queue-head-held';
+    if (this.isAutoBridgeDeferred(sessionId, head)) return 'remote-auto-bridge-sleep-deferred';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
     if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
@@ -6698,11 +6702,18 @@ export class AgentInputCoordinator {
     return true;
   }
 
+  private drainQueueHead(
+    sessionId: string,
+    state: SessionInputState,
+  ): AgentInputQueuedMessage | undefined {
+    return state.pendingQueue.find(item => item.held !== true && !this.isAutoBridgeDeferred(sessionId, item));
+  }
+
   private getDrainableHead(
     sessionId: string,
     state: SessionInputState,
   ): AgentInputQueuedMessage | null {
-    const head = state.pendingQueue.find(item => item.held !== true && !this.isAutoBridgeDeferred(sessionId, item));
+    const head = this.drainQueueHead(sessionId, state);
     return head && this.explainDrainBlockGate(sessionId, state, undefined, head) === null ? head : null;
   }
 
@@ -6808,7 +6819,7 @@ export class AgentInputCoordinator {
     const drainHead = this.getDrainableHead(sessionId, state);
     if (!drainHead) {
       const hasRunnableWork =
-        this.queueDispatchHead(state) !== undefined ||
+        this.drainQueueHead(sessionId, state) !== undefined ||
         state.pendingCompacts.some((item) => this.isCompactRunnable(state, item));
       if (
         hasRunnableWork &&
@@ -8798,7 +8809,7 @@ export class AgentInputCoordinator {
     reason: string,
   ): void {
     const compact = state.pendingCompacts[0];
-    const head = this.queueDispatchHead(state);
+    const head = this.drainQueueHead(sessionId, state);
     const hasRunnableCompact = Boolean(compact && this.isCompactRunnable(state, compact));
     const hasRunnableQueueHead = Boolean(head && !this.isQueueItemEditLocked(state, head.clientId));
     if (!hasRunnableCompact && !hasRunnableQueueHead) return;

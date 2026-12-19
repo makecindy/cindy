@@ -3306,6 +3306,43 @@ describe('remote automatic reports during sleep', () => {
     await Promise.resolve();
     expect(h.sendToAgent).not.toHaveBeenCalled();
   });
+
+  it('keeps the wake listener across boundary-preserving session close and earlier wake emits', async () => {
+    const h = setup();
+    const sid = 'wake-race';
+    const dispatched = trackDispatches(h);
+    h.listeners.add(() => {
+      h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true });
+    });
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    expect(h.listeners.size).toBe(2);
+    h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true });
+    expect(h.listeners.size).toBe(2);
+    h.wake();
+    await dispatched.next('remote');
+    expect(h.listeners.size).toBe(1);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['remote']);
+  });
+
+  it('does not schedule external turn retry polling while only a deferred remote report is queued', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup();
+      const sid = 'busy-sleep';
+      const dispatched = trackDispatches(h);
+      h.setRunning(true);
+      await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+      expect(vi.getTimerCount()).toBe(0);
+      h.setRunning(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.wake();
+      await dispatched.next('remote');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['remote']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function createHarness(opts?: {

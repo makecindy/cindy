@@ -671,7 +671,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
-          ...(userMessage ? { userMessage } : {}),
+          ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
