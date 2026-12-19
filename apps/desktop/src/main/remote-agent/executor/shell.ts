@@ -85,13 +85,6 @@ export function resolveExecutorShell(): ExecutorShell {
   return { file, dialect: 'bash', scriptName: 'script.sh', args: ['script.sh'] };
 }
 
-function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-  }
-}
-
 function isProcessGroupAlive(pid: number): boolean {
   try {
     process.kill(-pid, 0);
@@ -121,15 +114,14 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+const terminating = new WeakSet<ChildProcess>();
+
 function terminate(child: ChildProcess): void {
+  if (terminating.has(child)) return;
+  terminating.add(child);
   const pid = child.pid;
   killTree(child, 'SIGTERM');
-  const timer = setTimeout(() => {
-    if (process.platform !== 'win32' && pid !== undefined) {
-      killProcessGroup(pid, 'SIGKILL');
-    }
-    killTree(child, 'SIGKILL');
-  }, KILL_GRACE_MS);
+  const timer = setTimeout(() => killTree(child, 'SIGKILL'), KILL_GRACE_MS);
   timer.unref?.();
   child.once('exit', () => {
     if (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid)) {
@@ -353,6 +345,7 @@ export function normalizeShellCwd(cwd: string): string {
 export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
+  private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
   private reportedWork = 0;
@@ -370,6 +363,13 @@ export class ShellSession {
     return this.tempDir;
   }
 
+  runForeground(script: string, options: RunOptions): Promise<RunResult> {
+    const signal = options.signal
+      ? AbortSignal.any([this.foregroundAbort.signal, options.signal])
+      : this.foregroundAbort.signal;
+    return runOnce(script, { ...options, signal });
+  }
+
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
@@ -382,7 +382,7 @@ export class ShellSession {
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
+      result = await this.runForeground(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -755,6 +755,7 @@ export class ShellSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.foregroundAbort.abort();
     this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
       if (job.timeoutTimer) {

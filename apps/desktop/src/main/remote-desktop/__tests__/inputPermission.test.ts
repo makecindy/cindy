@@ -114,6 +114,40 @@ describe('desktop input permission detection', () => {
     expect(await readDesktopInputPermission('postEvents')).toBe(expected.status);
   });
 
+  it('shares only concurrent passive checks for the same macOS input permission', async () => {
+    mocks.exec.mockImplementation(async (_file, args: string[]) => ({
+      stdout: args.includes('--post-events') ? 'chosen-apps' : 'ready',
+    }));
+    expect(await Promise.all([
+      readDesktopInputAccess('postEvents'), readDesktopInputPermission('postEvents'),
+      readDesktopInputPermission(), readDesktopInputPermission(),
+    ])).toEqual([{ status: 'missing', chosenAppsOnly: true }, 'missing', 'granted', 'granted']);
+    expect(mocks.exec).toHaveBeenCalledTimes(2);
+    mocks.exec.mockResolvedValue({ stdout: 'permission' });
+    expect(await readDesktopInputPermission()).toBe('missing');
+    expect(mocks.exec).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reuse a pre-prompt result or let it evict a newer permission check', async () => {
+    const first = Promise.withResolvers<{ stdout: string }>();
+    const started = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<{ stdout: string }>();
+    mocks.exec.mockImplementationOnce(() => {
+      started.resolve();
+      return first.promise;
+    }).mockResolvedValueOnce({ stdout: 'ready' }).mockReturnValueOnce(second.promise);
+    const pending = readDesktopInputPermission();
+    await started.promise;
+    expect(await requestDesktopInputPermission(() => true, new AbortController().signal)).toBe(true);
+    const fresh = readDesktopInputPermission();
+    first.resolve({ stdout: 'permission' });
+    expect(await pending).toBe('missing');
+    const concurrent = readDesktopInputPermission();
+    second.resolve({ stdout: 'ready' });
+    expect(await Promise.all([fresh, concurrent])).toEqual(['granted', 'granted']);
+    expect(mocks.exec).toHaveBeenCalledTimes(3);
+  });
+
   it('checks event posting passively for remote control and requests it only on explicit action', async () => {
     mocks.exec.mockResolvedValue({ stdout: 'permission\n' });
     expect(await readDesktopInputPermission('postEvents')).toBe('missing');
