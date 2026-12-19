@@ -423,7 +423,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (document.hidden) resumeKeyboard = false;
     resetStats();
   });
-  const post = (message) => postMessage({ ...message, epoch });
+  const post = (message, session = epoch) => postMessage({ ...message, epoch: session });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
   let fitToInsets = false;
@@ -2387,7 +2387,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     statsRevision++;
   }
 
-  let trickleIce = false,
+  let protectedSession = false,
+    trickleIce = false,
     attemptId = null,
     retries = 0,
     exchangeId = 0;
@@ -2495,6 +2496,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   function closeRtc(preserveFrame = true) {
+    preserveFrame = preserveFrame && !protectedSession;
     configPending = false;
     if (preserveFrame) retainFrame();
     generation++;
@@ -2527,9 +2529,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     image.style.display = "block";
     if (typeof stopBackgroundLoop === "function") stopBackgroundLoop();
     if (!preserveFrame) {
+      image.onload = null;
       image.removeAttribute("src");
+      if (typeof fastVideo !== "undefined" && fastVideo) fastVideo.width = 0;
       if (typeof clearBackground === "function") clearBackground();
     }
+  }
+  function endProtectedChannel() {
+    const closedAttempt = attemptId;
+    const closedEpoch = epoch;
+    stopViewer(false);
+    post({ type: "channelClosed", attemptId: closedAttempt }, closedEpoch);
   }
   function failRtc(reason, canRetry = true) {
     const failedAttempt = attemptId;
@@ -2778,10 +2788,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         )
       ) hostFirst = { local: [], remote: [], timer: null };
       dc = rtc.createDataChannel("input-v1", { protocol: "portrait-crop-v1" });
-      if (typeof config !== "undefined" && config.desktop) {
+      let wasConnected = false;
+      if (protectedSession || (typeof config !== "undefined" && config.desktop)) {
         dc.onclose = () => {
-          if (g === generation && pc === rtc)
-            post({ type: "channelClosed", attemptId });
+          if (g !== generation || pc !== rtc) return;
+          if (protectedSession) endProtectedChannel();
+          else post({ type: "channelClosed", attemptId });
         };
       }
       const fastChannel = rtc.createDataChannel("input-move-v1", {
@@ -2927,6 +2939,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       video.onplaying = watchFirstFrame;
       rtc.onconnectionstatechange = () => {
         if (g !== generation) return;
+        if (rtc.connectionState === "connected") wasConnected = true;
+        if (
+          protectedSession && (wasConnected || videoPresented) &&
+          ["disconnected", "failed", "closed"].includes(rtc.connectionState)
+        ) {
+          endProtectedChannel();
+          return;
+        }
         if (["failed", "closed"].includes(rtc.connectionState)) {
           failRtc("transport");
           return;
@@ -3012,6 +3032,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     followRest = null;
     dw = message.width;
     dh = message.height;
+    render();
+  }
+  function stopViewer(preserveFrame) {
+    resetKeyboardView();
+    image.onload = null;
+    nativeVideoActive = false;
+    image.style.visibility = "";
+    showKeyboard(false);
+    control = false;
+    release();
+    pending = [];
+    sending = false;
+    epoch = null;
+    hostPaste = null;
+    clearCursor();
+    closeRtc(preserveFrame);
+    protectedSession = false;
+    updateMouseButtons();
     render();
   }
   function receive(event) {
@@ -3345,6 +3383,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        if (protectedSession) stopViewer(false);
         resetKeyboardView();
         resumeKeyboard = false;
         image.onload = null;
@@ -3368,6 +3407,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         seq = 0;
         epoch = message.epoch;
+        protectedSession = message.privacyActive === true;
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
@@ -3423,7 +3463,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           );
         break;
       case "frame": {
-        if (!epoch || (message.epoch !== undefined && message.epoch !== epoch)) break;
+        if (!epoch || ((protectedSession || message.epoch !== undefined) && message.epoch !== epoch)) break;
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
@@ -3577,21 +3617,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         }
         break;
       case "stop":
-        resetKeyboardView();
-        image.onload = null;
-        nativeVideoActive = false;
-        image.style.visibility = "";
-        showKeyboard(false);
-        control = false;
-        release();
-        pending = [];
-        sending = false;
-        epoch = null;
-        hostPaste = null;
-        clearCursor();
-        closeRtc(message.preserveFrame === true);
-        updateMouseButtons();
-        render();
+        if (protectedSession && message.epoch !== undefined && message.epoch !== epoch) break;
+        stopViewer(message.preserveFrame === true);
         break;
     }
   }

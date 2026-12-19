@@ -150,11 +150,50 @@ struct ReceiverTests {
     func message(_ receiver: RemoteDesktopReceiver, _ type: String, _ data: [String: Any] = [:]) -> [String: Any] {
       data.merging(["type": type, "epoch": receiver.epoch, "attemptId": receiver.attempt]) { _, value in value }
     }
-    func start() -> (RemoteDesktopReceiver, RTCPeerConnection) {
-      let receiver = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: ["disconnectedMs": 30.0])
+    func start(privacyActive: Bool = false) -> (RemoteDesktopReceiver, RTCPeerConnection) {
+      let receiver = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true,
+                                           net: ["disconnectedMs": 30.0], privacyActive: privacyActive)
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
+    for round in 0..<60 {
+      let (receiver, peer) = start(privacyActive: true)
+      var events: [[String: Any]] = []
+      receiver.emit = { [weak receiver] event in
+        events.append(event)
+        if event["type"] as? String == "channelClosed" { receiver?.stop() }
+      }
+      receiver.peerConnection(peer, didChange: RTCPeerConnectionState.connected)
+      peer.moveChannel.readyState = .closed
+      receiver.dataChannelDidChangeState(peer.moveChannel)
+      receiver.dataChannelDidChangeState(peer.channel)
+      drain(0.002)
+      assert(events.isEmpty && peer.closes == 0)
+      let states: [RTCPeerConnectionState] = [.failed, .disconnected, .closed]
+      let state = states[round % states.count]
+      if round.isMultiple(of: 2) { receiver.peerConnection(peer, didChange: state) }
+      peer.channel.readyState = .closed
+      receiver.dataChannelDidChangeState(peer.channel)
+      receiver.dataChannelDidChangeState(peer.channel)
+      receiver.peerConnection(peer, didChange: state)
+      drain(0.005)
+      assert(events.count == 1 && events.first?["type"] as? String == "channelClosed")
+      assert(events.first?["attemptId"] as? String == receiver.attempt)
+      assert(events.first?["epoch"] as? String == receiver.epoch)
+      assert(peer.closes == 1 && peer.channel.closes == 1 && peer.moveChannel.closes == 1)
+    }
+    let (retired, retiredPeer) = start(privacyActive: true)
+    retired.emit = { _ in assertionFailure("retired receiver posted an event") }
+    retiredPeer.channel.readyState = .closed
+    retired.dataChannelDidChangeState(retiredPeer.channel)
+    retired.stop()
+    let (ordinary, ordinaryPeer) = start()
+    ordinary.emit = { _ in assertionFailure("ordinary receiver posted a protected event") }
+    ordinaryPeer.channel.readyState = .closed
+    ordinary.dataChannelDidChangeState(ordinaryPeer.channel)
+    drain()
+    assert(ordinaryPeer.closes == 0)
+    ordinary.stop()
     let bridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
     bridge.receive(message(bridge, "iceConfig", ["iceServers": [
       ["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"],

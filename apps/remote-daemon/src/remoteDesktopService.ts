@@ -557,6 +557,7 @@ export class RemoteDesktopService {
       peer: state.peer,
       displayId,
       controlling: state.controlling,
+      ...(this.controller.privacyActive ? { privacyActive: true as const } : {}),
       connectedAt: this.activeConnectedAt || this.now(),
     };
   }
