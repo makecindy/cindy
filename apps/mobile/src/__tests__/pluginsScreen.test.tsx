@@ -641,6 +641,52 @@ it("mounts original settings with Host approval and retains the old-Host fallbac
   await act(async () => root.render(createElement(PluginsScreen)));
   expect(fixture.props.get("detail").settingsContent).toBeUndefined();
 });
+it.each(["followDefault", "cancel", "onRequestClose", "onBackdropPress", "auto", "ios"])(
+  "keeps plugin task permission choices reachable: %s", async choice => {
+    managedScreen();
+    fixture.platform = choice === "ios" ? "ios" : "android";
+    fixture.width = 320;
+    fixture.blocks = [{ id: "capabilities", primitive: "plugin-capabilities", data: { tasks: true } }];
+    const preferences = { revision: "tasks-1", config: { permissionMode: "ask" },
+      permissionModes: ["ask", "auto", "bypassPermissions"], defaultPermissionMode: "ask" };
+    fixture.invoke.mockResolvedValue(preferences);
+    if (choice === "ios") await openDetail();
+    else {
+      await act(async () => root.render(createElement(PluginsScreen)));
+      await act(async () => fixture.props.get("pressable.plugins.detailsFor").onPress());
+    }
+    const trigger = [...element.querySelectorAll("button")].find(button => button.textContent?.includes("plugins.taskPermission"));
+    await act(async () => trigger!.click());
+    const labels = [...preferences.permissionModes, "plugins.followDefault", "plugins.cancel"];
+    if (choice === "ios") {
+      expect(fixture.alert.mock.calls.at(-1)?.[2].map((button: { text: string }) => button.text)).toEqual(labels);
+      return;
+    }
+    const actions = () => [...element.querySelectorAll<HTMLButtonElement>('[data-testid="plugins.taskPermission.option"]')];
+    expect(actions().map(button => button.textContent)).toEqual(labels);
+    expect(element.textContent).toContain("plugins.permissionHint");
+    const sheet = () => fixture.props.get("sheet:plugins.taskPermissions");
+    const latePress = fixture.props.get("pressable.ask").onPress;
+    await act(async () => {
+      if (choice.startsWith("on")) sheet()[choice]();
+      else actions().find(button => button.textContent === (choice === "auto" ? choice : "plugins." + choice))!.click();
+      latePress();
+    });
+    expect(sheet().visible).toBe(false);
+    await act(async () => sheet().onClosed());
+    const writes = () => fixture.invoke.mock.calls.filter(call => call[3] === "task-settings:set");
+    if (choice === "followDefault") {
+      expect(writes()).toEqual([[expect.any(Function), "mac", "demo", "task-settings:set", { expectedRevision: "tasks-1", permissionMode: null }]]);
+      return;
+    }
+    expect(writes()).toHaveLength(0);
+    if (choice === "auto") {
+      expect(fixture.alert).toHaveBeenCalledWith("plugins.taskPermission", "plugins.autoPermissionHint", expect.any(Array));
+      await act(async () => fixture.alert.mock.calls.at(-1)![2][1].onPress());
+      expect(writes().map(call => call[4])).toEqual([{ expectedRevision: "tasks-1", permissionMode: "auto" }]);
+    }
+  },
+);
 it.each([
   { tasks: true, remoteRoutes: true },
   { tasks: true, remoteRoutes: false },

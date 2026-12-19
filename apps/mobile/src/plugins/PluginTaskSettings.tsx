@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  type AlertButton,
   Platform,
   Pressable,
   StyleSheet,
@@ -20,6 +21,7 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
+import { ContextSheet, ContextSheetRow, useContextSheetDismissAction } from "@/session/ContextSheet";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
 import {
   resolveHostModelGroup,
@@ -52,6 +54,18 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { invokePlugin } from "./pluginClient";
+
+function PermissionOptions({ buttons, active }: { buttons: AlertButton[]; active(): boolean }) {
+  const dismiss = useContextSheetDismissAction();
+  return buttons.map((button, index) => (
+    <ContextSheetRow
+      key={index}
+      label={button.text ?? ""}
+      onPress={() => { if (active()) dismiss(() => button.onPress?.()); }}
+      testID="plugins.taskPermission.option"
+    />
+  ));
+}
 
 export function PluginTaskSettings({
   deviceId,
@@ -172,9 +186,16 @@ export function PluginTaskSettings({
       if (current()) setBusy(false);
     }
   };
+  const [permissionMenu, setPermissionMenu] = useState<AlertButton[] | null>(null);
+  const activeMenu = useRef<AlertButton[] | null>(null);
+  const showPermissionMenu = (buttons: AlertButton[] | null) => {
+    activeMenu.current = buttons;
+    setPermissionMenu(buttons);
+  };
+  const isCurrentMenu = () => permissionMenu !== null && activeMenu.current === permissionMenu;
   const choosePermission = () => {
     if (!preferences || busy) return;
-    Alert.alert(t("plugins.taskPermission"), t("plugins.permissionHint"), [
+    const buttons: AlertButton[] = [
       ...preferences.permissionModes.map((mode) => ({
         text: permissionPresentation(mode).label,
         onPress: () => {
@@ -202,7 +223,9 @@ export function PluginTaskSettings({
         },
       },
       { text: t("plugins.cancel"), style: "cancel" },
-    ]);
+    ];
+    if (Platform.OS === "android" && buttons.length > 3) showPermissionMenu(buttons);
+    else Alert.alert(t("plugins.taskPermission"), t("plugins.permissionHint"), buttons);
   };
   const agentDeviceId = config?.agentDeviceId ?? null;
   const activeModelGroup = config?.modelGroup ?? null;
@@ -366,6 +389,20 @@ export function PluginTaskSettings({
         >
           <Text style={styles.secondary}>{t("plugins.settingsReload")}</Text>
         </Pressable>
+      ) : null}
+      {Platform.OS === "android" ? (
+        <ContextSheet
+          visible={permissionMenu !== null}
+          onClose={() => { if (isCurrentMenu()) showPermissionMenu(null); }}
+          title={t("plugins.taskPermission")}
+          keyboardAvoidingBehavior="height"
+          testID="plugins.taskPermissions"
+        >
+          <Text style={styles.hint}>{t("plugins.permissionHint")}</Text>
+          {permissionMenu ? (
+            <PermissionOptions buttons={permissionMenu} active={() => isCurrentMenu() && current()} />
+          ) : null}
+        </ContextSheet>
       ) : null}
       <ModelPickerSheet
         visible={picker}
