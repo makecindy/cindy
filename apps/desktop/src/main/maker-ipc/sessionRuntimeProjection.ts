@@ -9,8 +9,9 @@ import {
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
+import { createLogger } from '../logger.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
+import { localAccountBindingSlot, retargetScheduledModelBaseline, updateScheduledModelBaselineIfUnchanged, type ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
@@ -20,6 +21,8 @@ import {
   sessionRuntimeControlOwnerEpochMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
+
+const log = createLogger('session-runtime-projection');
 
 export interface SessionRuntimeProjectionPorts {
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
@@ -361,6 +364,35 @@ export function createRetireScheduledBaseline(ports: {
       }
     }
     await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+    return true;
+  };
+}
+
+function safeErrorCode(error: unknown): string {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN';
+}
+
+export function createRetargetScheduledBaseline(ports: {
+  broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+}) {
+  return async (
+    sessionId: string,
+    expectedBaseline: string,
+    target: Parameters<typeof retargetScheduledModelBaseline>[1],
+    assertCurrent?: () => void,
+  ): Promise<boolean> => {
+    const saved = parseScheduledModelBaseline(expectedBaseline);
+    if (!saved) return false;
+    assertCurrent?.();
+    const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
+    const updated = await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, next, expectedBaseline);
+    if (!updated) return false;
+    assertCurrent?.();
+    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }).catch((error) => {
+      log.warn('scheduled baseline retarget projection failed', { sessionId, code: safeErrorCode(error) });
+    });
+    assertCurrent?.();
     return true;
   };
 }

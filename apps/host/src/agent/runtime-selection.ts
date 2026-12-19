@@ -87,6 +87,7 @@ import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/e
 import { setPendingCredentialSwitchReader } from '../../../desktop/src/main/maker-host/provider-route.ts';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.desktop.ts';
 import {
+  createRetargetScheduledBaseline,
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
@@ -148,6 +149,14 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import {
+  bindSessionSubscriptionAccount,
+  clearSessionSubscriptionAccount,
+  readSessionBoundSubscriptionAccount,
+  resetTaskSubscriptionBinding,
+} from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { clearNoopScheduledModelBaseline } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
@@ -168,7 +177,7 @@ import {
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
-import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding, targetMatchesPickedKey } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { explicitPorts } from './explicit-ports.ts';
 
 interface HostPendingSwitchOptions {
@@ -380,6 +389,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     closeSession: (sid) => maker().closeSession(sid, 'runtime-refresh'),
     onBaselineCleared: undefined,
   }));
+  const retargetScheduledBaseline = createRetargetScheduledBaseline({
+    broadcastSessionRuntimeProjection,
+  });
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
     readAgentDeviceProviders: undefined,
@@ -1227,6 +1239,21 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
         retireScheduledBaseline,
+        retargetScheduledBaseline,
+        readTaskAccount: (sessionId, providerId, nativeSessionId) => pluginEngineKeyFromProviderId(providerId)
+          ? (nativeSessionId
+            ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+            : readSessionBoundPluginEngineAccount(sessionId, providerId))
+          : (nativeSessionId
+            ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
+            : readSessionBoundSubscriptionAccount(sessionId, providerId)),
+        providerAccountSlot: (providerId) => {
+          const pluginKey = pluginEngineKeyFromProviderId(providerId);
+          if (pluginKey) return `acp:${pluginKey}`;
+          const subRef = resolveSubscriptionPoolProvider(providerId);
+          return subRef ? `sub:${subRef.kind}` : null;
+        },
+        usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProvider(providerId),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,
@@ -1246,9 +1273,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
+          const bound = accountId ? readSessionBoundSubscriptionAccount(sid, providerId) : undefined;
+          const moves = accountChanges === true || (!!accountId && !!bound && bound !== accountId);
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1263,6 +1292,28 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
             routeChangeAttribution,
+            ...(!agentDeviceId ? {
+              localSubscriptionAccount: {
+                changes: moves,
+                ...(moves ? { prepare: async () => {
+                  const ref = resolveSubscriptionPoolProvider(providerId);
+                  return resetTaskSubscriptionBinding(sid, accountId && ref ? {
+                    providerId: ref.kind,
+                    accountId,
+                    ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
+                  } : undefined, () => { assertRoute?.(); });
+                } } : {}),
+                commit: async () => {
+                  const ref = resolveSubscriptionPoolProvider(providerId);
+                  if (!moves && accountId && ref) {
+                    await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute }).catch(() => false);
+                  } else if (moves && !accountId && ref) {
+                    await clearSessionSubscriptionAccount(sid, providerId, assertRoute).catch(() => false);
+                  }
+                  commitLocalRoute?.();
+                },
+              },
+            } : {}),
           });
         },
         writeSwitchNote: async (sid, note, clientId) => {
@@ -1277,6 +1328,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         describeCause: (cause, detail) => modelGroups.describeTurnSwitchCause(cause, detail),
         commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
+        assertRouteCurrent: assertRoute,
       },
       sessionId,
       options,
@@ -1409,9 +1461,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertCurrent();
         const raw = row?.scheduledModelBaseline;
         const baseline = parseScheduledModelBaseline(raw);
-        if (row?.status === 'active' && raw && baseline && isNoopScheduledModelBaseline(baseline, {
-          ...row, agentKind: dbToMakerEngineKind(row.agentKind),
-        })) {
+        const binding = peekModelGroupSessionBinding(sessionId);
+        const bindingMatchesBaseline = !binding || targetMatchesPickedKey(binding.pickedKey, {
+          agentKind: dbToMakerEngineKind(row?.agentKind ?? ''),
+          providerId: baseline?.providerId ?? null,
+          model: baseline?.model ?? null,
+          agentDeviceId: baseline?.agentDeviceId ?? row?.agentDeviceId ?? null,
+          ...(baseline?.accountId ? { accountId: baseline.accountId } : {}),
+        });
+        if (row?.status === 'active' && raw && baseline && bindingMatchesBaseline
+          && isNoopScheduledModelBaseline(baseline, {
+            ...row, agentKind: dbToMakerEngineKind(row.agentKind),
+          })) {
           const cleared = await clearNoopScheduledModelBaseline(db, sessionId, raw, baseline);
           assertCurrent();
           if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });

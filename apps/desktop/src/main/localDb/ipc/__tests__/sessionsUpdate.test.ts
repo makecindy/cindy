@@ -50,7 +50,10 @@ type SessionRouteLockMock = SessionRouteLock &
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
-  client: null as { drizzle: ReturnType<typeof drizzle> } | null,
+  client: null as {
+    drizzle: ReturnType<typeof drizzle>;
+    exec?: (sql: string, params?: unknown[]) => Promise<{ changes: number; lastInsertRowid: number | bigint }>;
+  } | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   setBadgeCount: vi.fn(),
@@ -223,6 +226,7 @@ import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCreden
 import { createTurnNotificationRegistry } from '../../../maker-ipc/turnNotificationState.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../sessionRuntimeCleanup.js';
 import {
+  createRetargetScheduledBaseline,
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
@@ -3890,6 +3894,110 @@ describe('task snooze persistence', () => {
         runtimeBaselineRecoveryPending: false,
       }),
     });
+  });
+
+  it('retargets scheduledModelBaseline to the completed alignment target and broadcasts', async () => {
+    Object.assign(h.client!, {
+      exec: async (sql: string, params: unknown[] = []) => {
+        const result = h.sqlite!.prepare(sql).run(...params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+      },
+    });
+    const sessionId = 'retarget-sched-mg';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retarget',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic-sub-a',
+      accountId: 'acct-a',
+      effort: 'high',
+      fastMode: false,
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retarget Baseline', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retarget = createRetargetScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+    const target = {
+      agentKind: 'codex' as const, providerId: 'openai-sub-b', model: 'gpt-6.2-astra',
+      agentDeviceId: null, accountId: 'acct-b',
+    };
+
+    expect(await retarget(sessionId, '{"wrong":true}', target)).toBe(false);
+    expect(await retarget(sessionId, rawBaseline, target)).toBe(true);
+
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string };
+    expect(JSON.parse(stored.baseline)).toMatchObject({
+      scopeId: 's-retarget', agentKind: 'codex', providerId: 'openai-sub-b', model: 'gpt-6.2-astra',
+      agentDeviceId: null, accountId: 'acct-b',
+    });
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId,
+      patch: expect.objectContaining({ providerId: 'openai-sub-b', model: 'gpt-6.2-astra' }),
+    });
+  });
+
+  it('keeps scheduled baseline retarget successful when the projection broadcast fails', async () => {
+    Object.assign(h.client!, {
+      exec: async (sql: string, params: unknown[] = []) => {
+        const result = h.sqlite!.prepare(sql).run(...params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+      },
+    });
+    const sessionId = 'retarget-broadcast-fails';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retarget-fail', agentKind: 'codex', agentDeviceId: null,
+      model: 'gpt-6.2-astra', providerId: 'openai', effort: 'high', fastMode: false,
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retarget Broadcast Fails', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+    const retarget = createRetargetScheduledBaseline({
+      broadcastSessionRuntimeProjection: async () => { throw new Error('broadcast failed'); },
+    });
+    expect(await retarget(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai-sub-b', model: 'gpt-6.2-astra', agentDeviceId: null, accountId: 'acct-b',
+    })).toBe(true);
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string };
+    expect(JSON.parse(stored.baseline)).toMatchObject({ providerId: 'openai-sub-b', accountId: 'acct-b' });
+  });
+
+  it('keeps the retargeted baseline for guarded recovery when the guard turns stale during projection', async () => {
+    Object.assign(h.client!, {
+      exec: async (sql: string, params: unknown[] = []) => {
+        const result = h.sqlite!.prepare(sql).run(...params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+      },
+    });
+    const sessionId = 'retarget-guard-stale';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retarget-guard', agentKind: 'codex', agentDeviceId: null,
+      model: 'gpt-6.2-astra', providerId: 'openai', effort: 'high', fastMode: false,
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retarget Guard Stale', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+    let stale = false;
+    const retarget = createRetargetScheduledBaseline({
+      broadcastSessionRuntimeProjection: async () => { stale = true; },
+    });
+    await expect(retarget(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai-sub-b', model: 'gpt-6.2-astra', agentDeviceId: null, accountId: 'acct-b',
+    }, () => { if (stale) throw new Error('stale'); })).rejects.toThrow('stale');
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string };
+    expect(JSON.parse(stored.baseline)).toMatchObject({ providerId: 'openai-sub-b', accountId: 'acct-b' });
   });
 
   it('closes the live session when it rejects the restored permissionMode', async () => {

@@ -468,7 +468,9 @@ import {
   clearNoopScheduledModelBaseline,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
+  localAccountBindingSlot,
   reconcileScheduledModelRouteBeforeBaseline,
+  retargetScheduledModelBaseline,
   recordScheduledBoundByokModel,
   type ScheduledModelSelection,
   ScheduledModelSelectionApplyError,
@@ -7003,14 +7005,6 @@ async function pinRoutedLocalAccount(sessionId: string, providerId: string, acco
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
-}
-
-function localAccountBindingSlot(providerId: string | null | undefined): string | null {
-  if (!providerId) return null;
-  const pluginKey = pluginEngineKeyFromProviderId(providerId);
-  if (pluginKey) return `acp:${pluginKey}`;
-  const subRef = resolveSubscriptionPoolProviderRef(providerId);
-  return subRef ? `sub:${subRef.kind}` : null;
 }
 
 async function unpinRoutedLocalAccount(sessionId: string, providerId: string): Promise<void> {
@@ -22282,6 +22276,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         retireScheduledBaseline,
+        retargetScheduledBaseline: async (sid, expectedBaseline, target) => {
+          const saved = parseScheduledModelBaseline(expectedBaseline);
+          if (!saved) return false;
+          const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
+          const updated = await updateScheduledModelBaselineIfUnchanged(
+            getDbClient(), sid, next, expectedBaseline,
+          );
+          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch((error) => {
+            const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+              && /^[A-Z0-9_]{1,64}$/.test((error as { code: string }).code) ? (error as { code: string }).code : 'UNKNOWN';
+            log.warn('scheduled baseline retarget projection failed', { sessionId: sid, code });
+          });
+          return updated;
+        },
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.commit(sid, commit);
@@ -22293,6 +22301,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        providerAccountSlot: localAccountBindingSlot,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,

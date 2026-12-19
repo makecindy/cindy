@@ -11,6 +11,8 @@ import { isIpcError } from '../../shared/ipc-errors';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement';
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
@@ -295,6 +297,38 @@ export function createScheduledModelScope(deps: {
     },
   };
   return scope;
+}
+
+export function retargetScheduledModelBaseline(
+  baseline: ScheduledModelBaseline,
+  target: {
+    agentKind: ScheduledModelBaseline['agentKind'];
+    providerId: string;
+    model: string;
+    agentDeviceId: string | null;
+    accountId?: string;
+  },
+  slotOf: (providerId: string) => string | null,
+): ScheduledModelBaseline {
+  let priorTaskAccounts = baseline.priorTaskAccounts ? { ...baseline.priorTaskAccounts } : undefined;
+  const providerSlot = slotOf(target.providerId);
+  if (priorTaskAccounts && providerSlot && !target.agentDeviceId) {
+    for (const key of Object.keys(priorTaskAccounts)) {
+      if (slotOf(key) !== providerSlot) continue;
+      if (target.accountId) priorTaskAccounts[key] = target.accountId;
+      else delete priorTaskAccounts[key];
+    }
+  }
+  if (priorTaskAccounts && Object.keys(priorTaskAccounts).length === 0) priorTaskAccounts = undefined;
+  return {
+    ...baseline,
+    agentKind: target.agentKind,
+    providerId: target.providerId,
+    model: target.model,
+    ...(priorTaskAccounts ? { priorTaskAccounts } : { priorTaskAccounts: undefined }),
+    ...(target.agentDeviceId !== undefined ? { agentDeviceId: target.agentDeviceId } : {}),
+    ...(target.accountId !== undefined ? { accountId: target.accountId } : { accountId: null }),
+  };
 }
 
 export async function clearNoopScheduledModelBaseline(
@@ -590,4 +624,12 @@ export function reconcileResolvedSelectionRoute(
     providerId: nextProviderId,
     agentDeviceId: nextDeviceId,
   };
+}
+
+export function localAccountBindingSlot(providerId: string | null | undefined): string | null {
+  if (!providerId) return null;
+  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  if (pluginKey) return `acp:${pluginKey}`;
+  const subRef = resolveSubscriptionPoolProvider(providerId);
+  return subRef ? `sub:${subRef.kind}` : null;
 }
