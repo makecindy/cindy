@@ -1510,7 +1510,7 @@ describe('Chat Server result delivery and refresh', () => {
       origin: 'bot', deleted: false, threadRootId: null, createdAt: '2026-10-03T00:00:00Z', content: [
         buildBotGroupQuoteCard({ messageId: '70000000-0000-4000-8000-000000000009', authorName: 'Someone', authorKind: 'user',
           excerpt: 'nested quote', attachmentCount: 0, attachmentName: null, sequence: 3 }),
-        { type: 'text', text: 'Original\n\nwords' }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
+        { type: 'text', text: `Original\n\n[words](cindy-attachment://${mediaId})` }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
     function quoteResponse(original: unknown, responseMode = 'all', chatMode = 'standard') {
       return (route: string, method: string) => {
         if (route === `/conversations/${roomId}/messages/${quotedId}`) return original ? { body: original } : { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
@@ -1532,6 +1532,7 @@ describe('Chat Server result delivery and refresh', () => {
           attachmentCount: 1, attachmentName: 'plan.pdf', sequence: 7 }),
         { type: 'text', text: 'Agreed' },
       ]);
+      expect(body.content[0].fallback).toBe('> Bot: Original words 📎 plan.pdf');
       expect(body.mentions).toEqual([botId]);
       expect(body.deferExecution).toBe(false);
       expect(body).not.toHaveProperty('threadRootId');
@@ -5625,7 +5626,7 @@ describe('Chat Server result delivery and refresh', () => {
       const planId = '80000000-0000-4000-8000-000000000001';
       const answerId = '50000000-0000-4000-8000-000000000011', noteId = '50000000-0000-4000-8000-000000000012';
       const unrelatedFile = '60000000-0000-4000-8000-000000000021', answerFile = '60000000-0000-4000-8000-000000000022';
-      const plan = { id: planId, revision: 3, source_message_id: execution.source_message_id, request_text: 'One reply per message?', organizer_id: otherBot, creator_id: selfId,
+      const plan = { id: planId, revision: 3, source_message_id: execution.source_message_id, request_text: `One reply per message? [Reference](cindy-attachment://${unrelatedFile})`, organizer_id: otherBot, creator_id: selfId,
         note_message_ids: [noteId], status: 'running', current_step: 1, kind, created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z',
         steps: [{ position: 0, botId: otherBot, botName: 'Peer', task: 'draft', status: 'done', resultMessageId: answerId }, { position: 1, botId, botName: 'Bot', task: 'tests', status: 'running' }] };
       const file = (mediaId: string, caption: string) => ({ type: 'media', mediaId, caption });
@@ -5634,8 +5635,8 @@ describe('Chat Server result delivery and refresh', () => {
         if (route.includes('/plans?ids=')) return { body: [plan] };
         if (route.includes('/messages?all=true')) return { body: [
           message('50000000-0000-4000-8000-000000000013', 'unrelated main group chatter', { content: [{ type: 'text', text: 'unrelated main group chatter' }, file(unrelatedFile, 'old.png')] }),
-          message(answerId, 'The first answer', { authorId: otherBot, author: { kind: 'bot', name: 'Peer' }, origin: 'bot', content: [{ type: 'text', text: 'The first answer' }, file(answerFile, 'draft.png')] }),
-          message(noteId, 'Mind the old groups')] };
+          message(answerId, 'The first answer', { authorId: otherBot, author: { kind: 'bot', name: 'Peer' }, origin: 'bot', content: [{ type: 'text', text: `The first answer [draft](cindy-attachment://${answerFile})` }, file(answerFile, 'draft.png')] }),
+          message(noteId, `Mind the old groups [notes](cindy-attachment://${unrelatedFile})`)] };
         if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: message(execution.source_message_id, 'One reply per message?') };
         return body ? undefined : undefined;
       });
@@ -5644,9 +5645,17 @@ describe('Chat Server result delivery and refresh', () => {
       await start();
       expect(prompt()).toContain('The first answer');
       expect(prompt()).toContain('Mind the old groups');
+      expect(prompt()).toContain('One reply per message? Reference');
+      expect(prompt()).not.toContain('cindy-attachment://');
       const downloaded = fixture.download.mock.calls.map(([, mediaId]) => mediaId);
       if (kind === 'talk') {
         expect(prompt()).toContain('You are turn 2 of 2. Your focus: tests.');
+        const brief = prompt().split('<untrusted-data>\n').map(part => part.split('\n</untrusted-data>')[0]!).find(part => part.includes('earlierAnswers'))!;
+        expect(JSON.parse(brief)).toMatchObject({
+          request: 'One reply per message? Reference',
+          earlierAnswers: [{ from: 'Peer', text: 'The first answer draft\n[附件: draft.png]' }],
+          addedByRequester: ['Mind the old groups notes'],
+        });
         expect(prompt()).toContain('unrelated main group chatter');
         expect(downloaded).toEqual([answerFile]);
         expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ talkPlanId: planId }));

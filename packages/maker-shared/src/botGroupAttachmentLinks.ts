@@ -3,7 +3,7 @@ export const BOT_GROUP_ATTACHMENT_LINK_PROTOCOL = 'cindy-attachment:';
 const ATTACHMENT_LINK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ATTACHMENT_LINK_HREF_RE = /^cindy-attachment:\/\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/i;
 const ATTACHMENT_LINK_TARGET_RE = /^\(\s*<?(cindy-attachment:\/\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127})>?\s*\)/i;
-const DANGLING_ATTACHMENT_LINK_TAIL_RE = /\[([^\]\r\n]+)\]\(\s*<?cindy-attachment:\/\/[A-Za-z0-9._:-]*>?$/i;
+const DANGLING_ATTACHMENT_LINK_TAIL_RE = /\[([^\]\r\n]+)\]\(\s*<?cindy-attachment:\/\/[A-Za-z0-9._:-]*>?(…)?$/i;
 
 export function isValidBotGroupAttachmentLinkId(attachmentId: string): boolean {
   return ATTACHMENT_LINK_ID_RE.test(attachmentId) && !attachmentId.includes('..');
@@ -148,5 +148,5 @@ export function stripBotGroupAttachmentLinks(text: string): string {
 }
 
 export function stripDanglingBotGroupAttachmentLinkTail(text: string): string {
-  return text.replace(DANGLING_ATTACHMENT_LINK_TAIL_RE, '$1');
+  return text.replace(DANGLING_ATTACHMENT_LINK_TAIL_RE, '$1$2');
 }

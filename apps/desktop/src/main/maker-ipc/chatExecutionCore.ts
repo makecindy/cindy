@@ -244,7 +244,7 @@ function discussionTurnBrief(plan: ServerPlan, position: number, history: readon
   const notes = history.filter(m => plan.note_message_ids?.includes(m.id)).map(bodyText);
   return [
     `Buddies answer this request one at a time. You are turn ${position + 1} of ${plan.steps.length}.${step?.task ? ` Your focus: ${step.task}.` : ''} Give your own view and build on the earlier answers instead of repeating them.`,
-    untrustedJsonBlock({ request: plan.request_text, earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
+    untrustedJsonBlock({ request: plan.request_text && stripBotGroupAttachmentLinks(plan.request_text), earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
   ];
 }
 function isEarlierQuoteSource(original: Message, source: Message) {
@@ -1320,7 +1320,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const failureCode = readImportedBotGroupRuntimeFailureCode(m);
         const legacy = failureCode ? m.content.find(b => b.namespace === 'cindy.local-history')?.data : undefined;
         const topicTitle = normalizeBotGroupTopicTitle(m.title);
-        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, ...(topicTitle ? { title: topicTitle } : {}), text: stripBotGroupAttachmentLinks(bodyText(m)),
+        return { id: m.id, from: m.author.name, kind: m.origin === 'system' ? 'system' : m.author.kind, ...(topicTitle ? { title: topicTitle } : {}), text: bodyText(m),
           ...(failureCode ? { historicalExecutionFailure: { code: failureCode,
             botName: typeof legacy?.authorName === 'string' ? legacy.authorName : m.author.name } } : {}),
           ...(execution.mask_owner_id ? { sentAt: m.createdAt, ...(m.maskAttribution ? { aiReply: m.maskAttribution } : {}) } : {}),
@@ -1341,6 +1341,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s, execution.bot_id);
       const request = { currentRequest: source ? { ...focusMessage(source), replyToMention: replyMention(source, run), location: thread ? 'thread' : 'main' } : { id: execution.source_message_id, unavailable: true } };
       const talk = run.plan?.kind === 'talk' ? run.plan : undefined;
+      const workPlanRequest = stripBotGroupAttachmentLinks(run.plan?.request_text ?? '');
       const talkAnswerIds = new Set(talk?.steps.filter(step => step.position < execution.plan_step!)
         .flatMap(step => step.resultMessageId ? [step.resultMessageId] : []));
       const threadBackground = (messages: Message[]) => messages.filter(message => !talkAnswerIds.has(message.id));
@@ -1432,11 +1433,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
         ]),
-        ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: run.plan.request_text,
+        ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: workPlanRequest,
           attachments: attachments.map(a => a.name), attachmentsIncluded: true, steps: run.plan.steps, position: execution.plan_step!, workDir: run.workspace.workDir, branch: run.workspace.branch,
           recent: [], userNotes: run.plan.note_message_ids?.length ? { kind: 'more', texts: history.filter(m => run.plan!.note_message_ids!.includes(m.id)).map(bodyText) } : undefined, handoffs: run.plan.steps.filter(step => step.position < execution.plan_step!).flatMap(step => { const result = history.find(m => m.id === step.resultMessageId);
             return result ? [{ position: step.position, botName: step.botName, note: bodyText(result), files: [] }] : []; }) })
-          : untrustedJsonBlock({ request: run.plan.request_text, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
+          : untrustedJsonBlock({ request: workPlanRequest, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
         ...(run.plan && !talk ? ['Earlier step artifacts come as attachments; copy needed files into your working directory before editing.'] : []),
         ...(!run.plan || talk ? ['If you have nothing useful to add, reply with exactly NO_REPLY.'] : []),
         ...(run.mentionable?.length
