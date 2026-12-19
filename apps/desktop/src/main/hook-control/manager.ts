@@ -1,4 +1,4 @@
-import { createTelegramDownload } from './telegramDownloadCore.js';
+import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
 import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
 import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -168,6 +168,7 @@ export interface HookControlManagerDeps {
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
+  resolveTelegramDispatcher: TelegramDispatcherResolver;
   getXUrl: () => string;
   getFeishuUrl: () => string;
   explicitFeishuBinding?: boolean;
@@ -520,7 +521,10 @@ function connectionUpload(
   }), provider, maxBytes);
 }
 
-function uploadFor(lane: NeutralProviderLane, transport: HookTransport, auth?: HookControlManagerDeps['getAuthToken']) {
+function uploadFor(
+  lane: NeutralProviderLane, transport: HookTransport,
+  download?: Pick<HookControlManagerDeps, 'getAuthToken' | 'resolveTelegramDispatcher'>,
+) {
   const { provider } = lane.config;
   if (provider === 'x') return;
   const features = lane.serverFeatures;
@@ -530,8 +534,10 @@ function uploadFor(lane: NeutralProviderLane, transport: HookTransport, auth?: H
   const upload = connectionUpload(provider, transport, current, lane.pendingTools,
     provider === 'telegram' && features.includes(TELEGRAM_LOCAL_UPLOAD) ? TELEGRAM_LOCAL_LIMIT :
     provider === 'discord' && !features.includes(DISCORD_EXTENDED_UPLOAD_FEATURE) ? DISCORD_STANDARD_UPLOAD_LIMIT : undefined);
-  if (auth && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
-    upload.download = createTelegramDownload(lane.config.getUrl(), auth, current);
+  if (download && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
+    upload.download = createTelegramDownload(
+      lane.config.getUrl(), download.getAuthToken, current, download.resolveTelegramDispatcher,
+    );
   }
   return upload;
 }
@@ -3236,7 +3242,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           );
         } else if (lane.status === 'connected') {
           const t = created;
-          const upload = uploadFor(lane, t, getAuthToken);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
@@ -3259,7 +3265,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }
         if (s === 'connected' && laneCapabilityReady(lane)) {
           const t = created;
-          const upload = uploadFor(lane, t, getAuthToken);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }

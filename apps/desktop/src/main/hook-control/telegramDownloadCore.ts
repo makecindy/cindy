@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open, rename, statfs, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { request as requestHttp } from 'undici';
+import { request as requestHttp, type Dispatcher } from 'undici';
 import { TELEGRAM_LOCAL_LIMIT, type TaskAttachment } from '@cindy/slack-hook-protocol';
+
+export type TelegramDispatcherResolver = (url: string, options: { signal: AbortSignal }) => Promise<Dispatcher | undefined>;
 
 export type TelegramDownload = (
   requestId: string, ref: NonNullable<TaskAttachment['telegramDownload']>, target: string,
@@ -10,7 +12,7 @@ export type TelegramDownload = (
 ) => Promise<void>;
 
 export function createTelegramDownload(
-  hookUrl: string, auth: () => Promise<string | null>, current: () => boolean, request?: typeof fetch,
+  hookUrl: string, auth: () => Promise<string | null>, current: () => boolean, resolveDispatcher: TelegramDispatcherResolver,
 ): TelegramDownload {
   return async (requestId, ref, target, cancel, progress) => {
     const endpoint = new URL(hookUrl);
@@ -44,18 +46,16 @@ export function createTelegramDownload(
     watch.unref?.();
     try {
       check();
-      const options = {
-        method: 'POST' as const, signal,
+      const dispatcher = await resolveDispatcher(endpoint.href, { signal });
+      check();
+      const response = await requestHttp(endpoint, {
+        method: 'POST', signal, dispatcher, headersTimeout: 60 * 60_000, bodyTimeout: 120_000,
         headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId, id: ref.id }),
-      };
-      const response = request
-        ? await request(endpoint, { ...options, redirect: 'error' })
-        : await requestHttp(endpoint, { ...options, headersTimeout: 60 * 60_000, bodyTimeout: 120_000 });
-      const header = (key: string) => 'statusCode' in response ? response.headers[key] : response.headers.get(key);
-      const digest = header('x-cindy-sha256');
-      if (('statusCode' in response ? response.statusCode : response.status) !== 200 ||
-          !response.body || typeof digest !== 'string' || Number(header('content-length')) !== ref.size) {
+      });
+      const digest = response.headers['x-cindy-sha256'];
+      if (response.statusCode !== 200 || typeof digest !== 'string' || Number(response.headers['content-length']) !== ref.size) {
+        response.body.destroy();
         throw new Error('TELEGRAM_DOWNLOAD_REJECTED');
       }
       const hash = createHash('sha256');

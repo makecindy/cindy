@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { MockAgent } from 'undici';
 import { TELEGRAM_LOCAL_LIMIT, TELEGRAM_UPLOAD_CHUNK, makeTaskDispatch, parseHookMessage, serializeHookMessage } from '@cindy/slack-hook-protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAttachmentUpload } from '../attachmentUpload';
@@ -101,33 +102,49 @@ it('validates the task origin, size and exclusivity of a Telegram reference', ()
   expect(parse('slack', ref.size).ok).toBe(false);
 });
 
-it('writes a verified attachment once without exposing the download location to the task', async () => {
+it('streams through the injected dispatcher with the current Hook URL and task reference', async () => {
   const bytes = Buffer.from('example');
   const ref = { id: randomUUID(), size: bytes.length };
   const target = path.join(dir, 'file.bin');
-  const reader = createTelegramDownload('wss://hook.test/prefix/ws', async () => randomUUID(), () => true, async (url, init) => {
-    expect(String(url)).toBe('https://hook.test/prefix/telegram/task-file');
-    expect(init?.redirect).toBe('error');
-    expect(JSON.parse(String(init?.body))).toEqual({ id: ref.id, requestId: 'request' });
-    return new Response(bytes, { headers: {
+  const proxy = new MockAgent();
+  proxy.disableNetConnect();
+  try {
+    proxy.get('https://hook.test').intercept({
+      path: '/prefix/telegram/task-file', method: 'POST', body: JSON.stringify({ requestId: 'request', id: ref.id }),
+    }).reply(200, bytes, { headers: {
       'content-length': String(bytes.length), 'x-cindy-sha256': createHash('sha256').update(bytes).digest('hex'),
     } });
-  });
-  await reader('request', ref, target);
-  expect(await readFile(target)).toEqual(bytes);
-  expect(await readdir(dir)).toEqual(['file.bin']);
+    const resolve = vi.fn(async () => proxy);
+    const reader = createTelegramDownload('wss://hook.test/prefix/ws', async () => randomUUID(), () => true, resolve);
+    await reader('request', ref, target);
+    expect(resolve).toHaveBeenCalledWith('https://hook.test/prefix/telegram/task-file', { signal: expect.any(AbortSignal) });
+    expect(await readFile(target)).toEqual(bytes);
+    expect(await readdir(dir)).toEqual(['file.bin']);
+    proxy.assertNoPendingInterceptors();
+  } finally {
+    await proxy.close();
+  }
 });
 
-it('cleans incomplete data and refuses stale connections before opening a request', async () => {
+it('rejects redirects, cleans incomplete downloads and refuses stale connections', async () => {
   let current = true;
-  const request = vi.fn<typeof fetch>(async () => new Response('ab', {
-    headers: { 'content-length': '3', 'x-cindy-sha256': 'invalid' },
-  }));
-  const reader = createTelegramDownload('wss://hook.test/ws', async () => randomUUID(), () => current, request);
-  const ref = { id: randomUUID(), size: 3 };
-  await expect(reader('request', ref, path.join(dir, 'a'))).rejects.toThrow('INCOMPLETE');
-  current = false;
-  await expect(reader('request', ref, path.join(dir, 'a'))).rejects.toThrow('EXPIRED');
-  expect(request).toHaveBeenCalledOnce();
-  expect(await readdir(dir)).toEqual([]);
+  const proxy = new MockAgent();
+  proxy.disableNetConnect();
+  try {
+    const route = { path: '/telegram/task-file', method: 'POST' };
+    const hook = proxy.get('https://hook.test');
+    hook.intercept(route).reply(307, '', { headers: { location: 'https://other.test/file' } });
+    hook.intercept(route).reply(200, 'ab', { headers: { 'content-length': '3', 'x-cindy-sha256': 'invalid' } });
+    const resolve = vi.fn(async () => proxy);
+    const reader = createTelegramDownload('wss://hook.test/ws', async () => randomUUID(), () => current, resolve);
+    const ref = { id: randomUUID(), size: 3 };
+    await expect(reader('request', ref, path.join(dir, 'a'))).rejects.toThrow('REJECTED');
+    await expect(reader('request', ref, path.join(dir, 'a'))).rejects.toThrow('INCOMPLETE');
+    current = false;
+    await expect(reader('request', ref, path.join(dir, 'a'))).rejects.toThrow('EXPIRED');
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(await readdir(dir)).toEqual([]);
+  } finally {
+    await proxy.close();
+  }
 });
