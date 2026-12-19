@@ -25,6 +25,10 @@ import { i18n } from "@/i18n";
 import { setQuestionFilterPreference } from "@/session/questionFilterPreference";
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
+const animatedFinishes = vi.hoisted(() => ({
+  held: null as Array<(result: { finished: boolean }) => void> | null,
+}));
+
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const view = ({
@@ -51,7 +55,13 @@ vi.mock("react-native", async () => {
         setValue() {}
       },
       View: view,
-      timing: () => ({ start: (done?: () => void) => done?.() }),
+      timing: () => ({
+        start: (done?: (result: { finished: boolean }) => void) => {
+          if (!done) return;
+          if (animatedFinishes.held) animatedFinishes.held.push(done);
+          else done({ finished: true });
+        },
+      }),
     },
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
     Easing: { bezier: () => (t: number) => t },
@@ -122,9 +132,9 @@ vi.mock("@/components/MobilePrimitives", async () => {
 });
 const sheetLifecycle = vi.hoisted(() => ({ closed: undefined as (() => void) | undefined }));
 vi.mock("@/session/SheetModal", () => ({
-  SheetModal: ({ children, onClosed }: { children: ReactNode; onClosed?: () => void }) => {
+  SheetModal: ({ children, onClosed, onRequestClose }: { children: ReactNode; onClosed?: () => void; onRequestClose?: () => void }) => {
     sheetLifecycle.closed = onClosed;
-    return children;
+    return <>{onRequestClose && <button data-testid="fixture.androidBack" onClick={onRequestClose} />}{children}</>;
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({
@@ -168,6 +178,36 @@ async function renderSheet(props: SessionMenuSheetProps) {
   };
   return { host, root, click };
 }
+
+it("honors Android Back while task info is still animating in", async () => {
+  const props = baseProps({ initialView: "menu" });
+  const { host, root, click } = await renderSheet(props);
+  const held: Array<(result: { finished: boolean }) => void> = [];
+  animatedFinishes.held = held;
+  const info = () => host.querySelector('[data-testid="session.infoLayer"]');
+  try {
+    await click("session.menuUsageRow");
+    expect(info()).not.toBeNull();
+    expect(held).toHaveLength(1);
+    await click("fixture.androidBack");
+    expect(info()).toBeNull();
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    await click("session.menuUsageRow");
+    expect(held).toHaveLength(2);
+    await act(async () => { held[0]!({ finished: false }); });
+    await click("fixture.androidBack");
+    expect(info()).toBeNull();
+    expect(held).toHaveLength(2);
+    await act(async () => { held[1]!({ finished: false }); });
+
+    await click("fixture.androidBack");
+    expect(props.onClose).toHaveBeenCalledOnce();
+  } finally {
+    animatedFinishes.held = null;
+    await act(async () => root.unmount());
+  }
+});
 
 it("opening at rename goes straight to the editor and cancel closes the sheet", async () => {
   const props = baseProps();
