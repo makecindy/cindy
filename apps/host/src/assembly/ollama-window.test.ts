@@ -472,7 +472,7 @@ test('model, wallpaper and market subscriptions coexist and retire independently
     await new Promise<void>(resolve => setImmediate(resolve));
   };
   await batch({ ...ownerStamp, ownerGeneration: 2 });
-  assert.deepEqual(received, []);
+  assert.equal(received.length, 0);
   await batch();
   assert.deepEqual(received.splice(0), ['model', 'wall', 'market']);
   off();
@@ -481,7 +481,7 @@ test('model, wallpaper and market subscriptions coexist and retire independently
   port.models(documentId, operationId, 'install', document.signal, () => received.push('late'));
   document.abort();
   await batch();
-  assert.deepEqual(received, []);
+  assert.equal(received.length, 0);
   connection.abort();
   assert.ok(port.signal.aborted);
   assert.throws(() => port.models?.(documentId, operationId, 'install', new AbortController().signal, () => {}));
