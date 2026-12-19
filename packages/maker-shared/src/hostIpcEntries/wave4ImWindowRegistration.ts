@@ -18,7 +18,7 @@ const native = {
 
 const write = { ...native, access: 'write' } as const;
 
-const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom');
+const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk');
 const openableProvider = choice('telegram', 'x', 'feishu', 'discord');
 const openAction = choice('connect', 'provider', 'add-to-group');
 

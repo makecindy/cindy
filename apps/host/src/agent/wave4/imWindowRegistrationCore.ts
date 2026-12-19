@@ -146,7 +146,7 @@ function resolveOfficialActionUrl(
 ): { ok: true; provider: OfficialActionOpenProvider; action: ProviderOpenAction; url: string } {
   const provider = requireNeutralProvider(payload);
   if (!isOfficialActionOpenProvider(provider)) {
-    throwIpcError('INVALID_PARAMS', 'WeCom bindings carry no provider links');
+    throwIpcError('INVALID_PARAMS', 'This provider does not support action links');
   }
   const p = requireObject(payload);
   if (p.scopeId !== undefined && provider !== 'feishu') {

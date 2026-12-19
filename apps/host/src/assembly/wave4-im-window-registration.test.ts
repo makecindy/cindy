@@ -895,9 +895,11 @@ test('provider-open-action resolves strict allowlisted URLs and opens only via t
   assert.deepEqual(feishuOpen, { ok: true });
   assert.deepEqual(openedUrls, [TG_BOT_URL, TG_ADD_TO_GROUP_URL, FEISHU_BOT_URL]);
 
-  const wecomDenied = await docA.call(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider: 'wecom', action: 'connect' });
-  assert.equal(wecomDenied.ok, false);
-  assert.equal((wecomDenied.error as { code?: string })?.code, 'INVALID_PARAMS');
+  for (const provider of ['wecom', 'dingtalk']) {
+    const denied = await docA.call(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, { provider, action: 'connect' });
+    assert.equal(denied.ok, false);
+    assert.equal((denied.error as { code?: string })?.code, 'INVALID_PARAMS');
+  }
 
   const badScope = await docA.call(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, {
     provider: 'telegram',

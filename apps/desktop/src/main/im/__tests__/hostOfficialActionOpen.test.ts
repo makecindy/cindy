@@ -71,7 +71,7 @@ describe('hostOfficialActionOpen', () => {
     expect(opened).toEqual(['https://applink.feishu.cn/client/bot/open?appId=cli_a1b2c3d4e5f67890']);
   });
 
-  it('refuses untrusted windows, subframes, owner changes, aborts, wecom, and forged URLs without opening', async () => {
+  it('refuses untrusted windows, subframes, owner changes, aborts, providers without links, and forged URLs without opening', async () => {
     const opened: string[] = [];
     const openExternal = async (url: string) => { opened.push(url); };
 
@@ -115,13 +115,15 @@ describe('hostOfficialActionOpen', () => {
       openExternal,
     })).rejects.toThrow();
 
-    await expect(openHostOfficialProviderAction({
-      request: async () => ({ ok: true, provider: 'wecom', action: 'connect', url: 'https://evil.example/wecom' }),
-      readOwner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
-      admit: () => assertTrustedOfficialActionSender(makeEvent(), () => true),
-      signal: new AbortController().signal,
-      openExternal,
-    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    for (const provider of ['wecom', 'dingtalk']) {
+      await expect(openHostOfficialProviderAction({
+        request: async () => ({ ok: true, provider, action: 'connect', url: 'https://t.me/cindy_bot?start=1' }),
+        readOwner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+        admit: () => assertTrustedOfficialActionSender(makeEvent(), () => true),
+        signal: new AbortController().signal,
+        openExternal,
+      })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
 
     await expect(openHostOfficialProviderAction({
       request: async () => ({ ok: true, provider: 'telegram', action: 'connect', url: 'https://evil.example/open' }),
