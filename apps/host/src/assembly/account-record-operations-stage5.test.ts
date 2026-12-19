@@ -77,6 +77,8 @@ async function fixture(t: TestContext) {
 
 const boundOpen = !!fs.constants.O_NOFOLLOW || process.platform === 'win32';
 const needsNoFollow = { skip: boundOpen ? false : 'Runtime lacks a no-follow or pinned outbox open' };
+const needsOpenSyncHook = { skip: process.platform === 'win32' && !fs.constants.O_NOFOLLOW
+  ? 'Windows native outbox open bypasses the fs.openSync test hook' : false };
 function pinRefusal(error: unknown, codes: readonly string[]) {
   return process.platform === 'win32' && codes.includes((error as NodeJS.ErrnoException).code ?? '') ? error : undefined;
 }
@@ -194,7 +196,7 @@ test('an existing account queue opens through its bound file identity, with no-f
 });
 
 for (const swap of ['file', 'link'] as const) {
-  test('a queue replaced by a ' + swap + ' between its bound identity and the open is refused without publishing', needsNoFollow, async t => {
+  test('a queue replaced by a ' + swap + ' between its bound identity and the open is refused without publishing', needsOpenSyncHook, async t => {
     const f = await fixture(t), file = path.join(f.a.directory, queueFile), other = path.join(f.b.directory, queueFile);
     await f.actions['desktop:remote-outbox:upsert'](pending);
     const original = await readFile(file, 'utf8');
@@ -295,7 +297,7 @@ test('physical account directory and queue file must remain bound for reads and 
   assert.equal(publishes.mock.callCount(), 0);
 });
 
-test('revocation at the temporary descriptor or final replace leaves the old queue intact', needsNoFollow, async t => {
+test('revocation at the temporary descriptor or final replace leaves the old queue intact', needsOpenSyncHook, async t => {
   const f = await fixture(t), file = path.join(f.a.directory, queueFile);
   await f.actions['desktop:remote-outbox:upsert'](pending);
   const original = await readFile(file, 'utf8');
