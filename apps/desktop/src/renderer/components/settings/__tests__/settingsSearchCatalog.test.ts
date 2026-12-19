@@ -43,6 +43,14 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('finds the Google auxiliary compatibility explanation before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.auxiliaryModels.compatibilityHint', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.auxiliaryModels.title')?.entry)
+        .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
+    }
+  });
   it('finds route exceptions by time of day and off-peak pricing before opening a route', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
@@ -52,14 +60,6 @@ describe('settings discoverability regressions', () => {
     ]) {
       expect(searchSettings(documents, query)[0]?.entry, query)
         .toMatchObject({ id: 'modelGroups.routes', tab: 'model-groups', targetId: 'settings-model-groups-routes' });
-    }
-  });
-  it('finds the Google auxiliary compatibility explanation before opening settings', () => {
-    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
-    for (const lng of ['zh-CN', 'en']) {
-      const query = searchI18n.t('settings.auxiliaryModels.compatibilityHint', { lng });
-      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.auxiliaryModels.title')?.entry)
-        .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
     }
   });
   it('finds connection key replacement by its localized sync title before opening settings', () => {
