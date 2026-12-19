@@ -227,6 +227,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',

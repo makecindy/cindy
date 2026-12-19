@@ -886,6 +886,7 @@ function createAttachmentWriteReceipts() {
     imageUrls: new Map<number, string>(),
     mediaFileUrls: new Map<number, string>(),
     plainFilePaths: new Map<number, string>(),
+    downloadPaths: new Map<number, string>(),
   };
 }
 
@@ -907,10 +908,11 @@ async function prepareInboundAttachments(
   attachments: HookRunRequest['attachments'],
   log: { warn(msg: string): void },
   writes = createAttachmentWriteReceipts(),
+  transfer?: Pick<HookRunRequest, 'telegramDownload' | 'onProgress' | 'cancelSignal'>,
 ) {
   const decoded =
     attachments && attachments.length > 0
-      ? decodeAttachments(attachments, log)
+      ? decodeAttachments(attachments.filter(a => !a.telegramDownload), log)
       : { images: [], files: [], skipped: 0 };
   let inboundAttachmentFailures = decoded.skipped;
   const readOnlyAttachmentPaths: string[] = [];
@@ -970,16 +972,39 @@ async function prepareInboundAttachments(
       );
     }
   }
-  if (plainFiles.length > 0) {
+  const downloads = attachments?.filter(a => a.telegramDownload) ?? [];
+  if (plainFiles.length > 0 || downloads.length > 0) {
     const attachRoot = ports.attachmentRoot();
     const attachDir = path.join(attachRoot, sessionId);
     if (!attachDir.startsWith(attachRoot + path.sep)) {
-      inboundAttachmentFailures += plainFiles.length;
+      inboundAttachmentFailures += plainFiles.length + downloads.length;
       log.warn(
         `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
       );
     } else {
       let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, item] of downloads.entries()) {
+        const ref = item.telegramDownload;
+        const source = transfer?.telegramDownload;
+        const name = sanitizeAttachmentName(item.name);
+        try {
+          if (!source || !ref) throw new Error('TELEGRAM_DOWNLOAD_UNAVAILABLE');
+          const target = await recordAttachmentWrite(writes.downloadPaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+            const dest = path.join(attachDir, randomUUID() + '-' + name);
+            await source.read(source.requestId, ref, dest, transfer.cancelSignal, transfer.onProgress);
+            return dest;
+          });
+          fileBlocks.push({ type: 'file', path: target, mimeType: item.mimeType });
+          readOnlyAttachmentPaths.push(target);
+          fileRefs.push({ name, path: target, mimeType: item.mimeType });
+        } catch {
+          transfer?.cancelSignal?.throwIfAborted();
+          inboundAttachmentFailures++;
+          log.warn('Telegram attachment download failed');
+        }
+      }
       for (const [index, file] of plainFiles.entries()) {
         const safeName = sanitizeAttachmentName(file.name);
         try {
@@ -1887,7 +1912,7 @@ export function createMakerHookSessionRunner(
         attachmentWriteReceipts.set(attachmentKey, preparation);
       }
       const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
-        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes, req);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });

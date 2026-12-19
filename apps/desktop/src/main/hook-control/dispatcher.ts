@@ -139,6 +139,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  telegramDownload?: { requestId: string; read: NonNullable<AttachmentUpload['download']> };
   uploadAttachment?: AttachmentUpload;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
@@ -1897,8 +1898,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         task.durable?.assertCurrent?.();
         const projectAccess = await accessFor(task.run, task.accountGeneration, runningEntry.cancelAbort.signal, onProgress);
         task.durable?.assertCurrent?.();
+        const read = task.run.source?.im === 'telegram' ? uploads.get(task.connectionId)?.download : undefined;
         outcome = await runner.run({
           ...task.run,
+          ...(read ? { telegramDownload: { requestId: task.requestId, read } } : {}),
           ...(projectAccess ? { projectAccess } : {}),
           ...(task.durable?.assertCurrent ? { assertInputCurrent: task.durable.assertCurrent } : {}),
           ...(task.durable?.inputClientId ? { inputClientId: task.durable.inputClientId } : {}),
