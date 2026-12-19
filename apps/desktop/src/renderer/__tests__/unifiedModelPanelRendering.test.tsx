@@ -6466,65 +6466,6 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
   });
 });
 
-describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
-  function stubResizeObserver() {
-    const callbacks = new Map<Element, ResizeObserverCallback>();
-    const Original = globalThis.ResizeObserver;
-    class ControlledResizeObserver implements ResizeObserver {
-      private readonly cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) { this.cb = cb; }
-      observe(target: Element) { callbacks.set(target, this.cb); }
-      unobserve(target: Element) { callbacks.delete(target); }
-      disconnect() {
-        for (const [el, cb] of callbacks) {
-          if (cb === this.cb) callbacks.delete(el);
-        }
-      }
-    }
-    globalThis.ResizeObserver = ControlledResizeObserver;
-    onTestFinished(() => { globalThis.ResizeObserver = Original; });
-    return {
-      resize(width: number) {
-        for (const [target, cb] of callbacks) {
-          cb([{ target, contentRect: { width, height: 420 } as DOMRectReadOnly } as ResizeObserverEntry], {} as ResizeObserver);
-        }
-      },
-    };
-  }
-
-  it.each(['model-only', 'task-config', 'im-config', 'one-shot', 'route-source'] as const)(
-    '%s (!quickConfig) 在全部视图跨 400px 切换时持续保留单行 data-width-sizer',
-    async (purpose) => {
-      const ro = stubResizeObserver();
-      const { container } = render(
-        <ModelSelectorContent
-          purpose={purpose}
-          remoteAgent={undefined}
-          modelId=""
-          currentProviderId={null}
-          effort="medium"
-          onModelChange={vi.fn()}
-          onEffortChange={vi.fn()}
-          {...(purpose === 'model-only' ? { configurationEnabled: false } : {})}
-          {...(purpose === 'route-source' ? { configurationEnabled: 'harness' as const, unifiedSelectionPolicy: 'official' as const } : {})}
-        />,
-      );
-      const expectSingleSizer = () => {
-        const sizer = container.querySelector('[data-width-sizer]');
-        expect(sizer).toBeTruthy();
-        expect(sizer?.querySelectorAll('[data-unified-triple]').length).toBe(1);
-      };
-      expectSingleSizer();
-      await act(async () => { ro.resize(388); });
-      expectSingleSizer();
-      await act(async () => { ro.resize(442); });
-      expectSingleSizer();
-      await act(async () => { ro.resize(388); });
-      expectSingleSizer();
-    },
-  );
-});
-
 describe('revealSelectedConfig navigation from effort shortcut (#17636)', () => {
   it.each(['favorites', 'recent'] as const)(
     'switches away from %s tab to the canonical model view and opens its config flyout without altering selection',
@@ -6784,6 +6725,65 @@ describe('revealSelectedConfig navigation from effort shortcut (#17636)', () => 
       expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
       expect(document.querySelector(`[data-unified-anchor="model::openai::${selectedId}"]`)?.isConnected).toBe(true);
+    },
+  );
+});
+
+describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
+  function stubResizeObserver() {
+    const callbacks = new Map<Element, ResizeObserverCallback>();
+    const Original = globalThis.ResizeObserver;
+    class ControlledResizeObserver implements ResizeObserver {
+      private readonly cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+      observe(target: Element) { callbacks.set(target, this.cb); }
+      unobserve(target: Element) { callbacks.delete(target); }
+      disconnect() {
+        for (const [el, cb] of callbacks) {
+          if (cb === this.cb) callbacks.delete(el);
+        }
+      }
+    }
+    globalThis.ResizeObserver = ControlledResizeObserver;
+    onTestFinished(() => { globalThis.ResizeObserver = Original; });
+    return {
+      resize(width: number) {
+        for (const [target, cb] of callbacks) {
+          cb([{ target, contentRect: { width, height: 420 } as DOMRectReadOnly } as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      },
+    };
+  }
+
+  it.each(['model-only', 'task-config', 'im-config', 'one-shot', 'route-source'] as const)(
+    '%s (!quickConfig) 在全部视图跨 400px 切换时持续保留单行 data-width-sizer',
+    async (purpose) => {
+      const ro = stubResizeObserver();
+      const { container } = render(
+        <ModelSelectorContent
+          purpose={purpose}
+          remoteAgent={undefined}
+          modelId=""
+          currentProviderId={null}
+          effort="medium"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          {...(purpose === 'model-only' ? { configurationEnabled: false } : {})}
+          {...(purpose === 'route-source' ? { configurationEnabled: 'harness' as const, unifiedSelectionPolicy: 'official' as const } : {})}
+        />,
+      );
+      const expectSingleSizer = () => {
+        const sizer = container.querySelector('[data-width-sizer]');
+        expect(sizer).toBeTruthy();
+        expect(sizer?.querySelectorAll('[data-unified-triple]').length).toBe(1);
+      };
+      expectSingleSizer();
+      await act(async () => { ro.resize(388); });
+      expectSingleSizer();
+      await act(async () => { ro.resize(442); });
+      expectSingleSizer();
+      await act(async () => { ro.resize(388); });
+      expectSingleSizer();
     },
   );
 });
