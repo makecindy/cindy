@@ -3833,12 +3833,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       };
       const header = projectHeaderRefs.current.get(input.key);
       header?.measureInWindow((x, _y, width) => {
-        homeRootRef.current?.measureInWindow((_rootX, rootY) => {
+        homeRootRef.current?.measureInWindow((rootX, rootY) => {
           if (
             homeAccountGenerationRef.current !== expectedAccountGeneration
             || projectDragEpochRef.current !== epoch
           ) return;
-          session.x = x;
+          session.x = x - rootX;
           session.width = width;
           session.rootY = rootY;
           projectDragRef.current = session;
@@ -4136,12 +4136,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       };
       const row = pinnedRowRefs.current.get(input.key);
       row?.measureInWindow((x, _y, width) => {
-        homeRootRef.current?.measureInWindow((_rootX, rootY) => {
+        homeRootRef.current?.measureInWindow((rootX, rootY) => {
           if (
             homeAccountGenerationRef.current !== expectedAccountGeneration
             || pinnedDragEpochRef.current !== epoch
           ) return;
-          session.x = x;
+          session.x = x - rootX;
           session.width = width;
           session.rootY = rootY;
           pinnedDragRef.current = session;
