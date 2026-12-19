@@ -1,0 +1,924 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setImmediate as nextTick } from 'node:timers/promises';
+import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  FILE_PEER_CHANNEL, PROTOCOL_VERSION, buildAttachmentOssRef, buildPeerAttachmentRef,
+  parsePeerAttachmentRef, type Envelope, type InvokePayload,
+} from '@cindy/device-link';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createFilePeerCore } from '../../../desktop/src/main/device-link/filePeerCore.js';
+import { createPeerAttachmentStore } from '../../../desktop/src/main/device-link/peerAttachmentStoreCore.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import type { ProfileHold } from '../agent/profile-hold.js';
+import {
+  TaskCopyPeerDiscardError, TaskCopyPeerUploadError, createHostDeviceLink, type HostDeviceLinkPorts,
+} from '../device-link.ts';
+
+const sha256Hex = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+
+async function until(predicate: () => boolean | Promise<boolean>, timeoutMs = 8_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (Date.now() >= deadline) throw new Error('timed out waiting for loopback condition');
+    await nextTick();
+  }
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function listInboxFiles(profileDir: string, ownerId: string): Promise<string[]> {
+  const dir = ownerScopedPath(profileDir, ownerId, 'peer-attachment-inbox');
+  try {
+    return (await fs.readdir(dir)).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+interface ControlledRelay {
+  url: string;
+  sockets: Map<string, WebSocket>;
+  frames: Array<{ src: string; dst?: string; env: Envelope }>;
+  onInvoke?: (src: string, dst: string, payload: InvokePayload) => Promise<'forward' | 'drop'> | 'forward' | 'drop';
+  onInvokeResult?: (src: string, dst: string, reqPayload: InvokePayload | undefined, env: Envelope) => Promise<'forward' | 'drop'> | 'forward' | 'drop';
+  dropClient(deviceId: string): void;
+  close(): Promise<void>;
+}
+
+async function startControlledRelay(t: test.TestContext, ownerId: string): Promise<ControlledRelay> {
+  const sockets = new Map<string, WebSocket>();
+  const frames: Array<{ src: string; dst?: string; env: Envelope }> = [];
+  const reqById = new Map<string, InvokePayload>();
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = `ws://127.0.0.1:${address.port}`;
+
+  const relay: ControlledRelay = {
+    url,
+    sockets,
+    frames,
+    dropClient(deviceId: string) {
+      const ws = sockets.get(deviceId);
+      if (ws) {
+        sockets.delete(deviceId);
+        ws.terminate();
+      }
+    },
+    async close() {
+      for (const ws of sockets.values()) {
+        try { ws.terminate(); } catch { }
+      }
+      sockets.clear();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+
+  server.on('connection', (ws, req) => {
+    const auth = String(req.headers.authorization ?? '');
+    const deviceId = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : 'unknown';
+    sockets.set(deviceId, ws);
+    ws.on('message', async raw => {
+      const env = JSON.parse(String(raw)) as Envelope;
+      if (env.kind === 'hello') {
+        ws.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId, userId: ownerId },
+        }));
+        return;
+      }
+      frames.push({ src: deviceId, dst: env.dst, env });
+      if (env.kind === 'invoke' && env.id && env.dst) {
+        const payload = unwrapPayload(env.payload);
+        if (payload) reqById.set(env.id, payload);
+        if (payload && relay.onInvoke) {
+          const decision = await relay.onInvoke(deviceId, env.dst, payload);
+          if (decision === 'drop') return;
+        }
+      }
+      if (env.kind === 'invoke-result' && env.id && env.dst && relay.onInvokeResult) {
+        const decision = await relay.onInvokeResult(deviceId, env.dst, reqById.get(env.id), env);
+        if (decision === 'drop') return;
+      }
+      if (!env.dst) return;
+      const target = sockets.get(env.dst);
+      if (!target || target.readyState !== 1) return;
+      target.send(JSON.stringify({ ...env, src: deviceId }));
+    });
+    ws.on('close', () => {
+      if (sockets.get(deviceId) === ws) sockets.delete(deviceId);
+    });
+  });
+
+  t.after(() => relay.close());
+  return relay;
+}
+
+function unwrapPayload(payload: unknown): InvokePayload | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const rec = payload as Record<string, unknown>;
+  if ('__cindyDeviceLinkTransport' in rec && typeof rec.data === 'string') {
+    try {
+      return JSON.parse(rec.data) as InvokePayload;
+    } catch {
+      return undefined;
+    }
+  }
+  return payload as InvokePayload;
+}
+
+function extractAttachmentOp(payload: InvokePayload | undefined): string | null {
+  if (!payload || payload.channel !== FILE_PEER_CHANNEL || !Array.isArray(payload.args)) return null;
+  const req = payload.args[0] as { action?: unknown; payload?: unknown; request?: { op?: unknown } } | undefined;
+  if (!req || typeof req !== 'object') return null;
+  if (req.action === 'attachment' && typeof req.request?.op === 'string') return req.request.op;
+  if (req.action === 'stream-rpc' && typeof req.payload === 'string') {
+    try {
+      const inner = JSON.parse(req.payload) as { args?: Array<{ request?: { op?: unknown } }> };
+      const op = inner.args?.[0]?.request?.op;
+      return typeof op === 'string' ? op : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof req.action === 'string' ? req.action : null;
+}
+
+async function createPeerHost(
+  t: test.TestContext,
+  relayUrl: string,
+  deviceId: string,
+  profileDir: string,
+  extra: Partial<HostDeviceLinkPorts> = {},
+  options: { autoStop?: boolean; settings?: Record<string, unknown> } = {},
+) {
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.writeFile(
+    path.join(profileDir, 'device-link-settings.json'),
+    JSON.stringify({
+      remoteControlEnabled: true,
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      ...options.settings,
+    }),
+    'utf8',
+  );
+  const host = createHostDeviceLink({
+    profileDir,
+    version: '0.0.0-test',
+    getWsUrl: () => relayUrl,
+    getToken: async () => deviceId,
+    canRegister: () => true,
+    invoke: async () => ({ status: 200, body: {} }),
+    subscribe: () => () => {},
+    disableShareAvailability: async () => {},
+    piSubagent: { getLiveSession: () => null } as unknown as HostDeviceLinkPorts['piSubagent'],
+    worktree: {} as unknown as HostDeviceLinkPorts['worktree'],
+    isBusyForProjectArchive: () => false,
+    sessionInTurn: () => false,
+    hasPendingInteraction: () => false,
+    onProjectTaskStatus: () => {},
+    preparePiSkillRuntime: async () => {},
+    createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {},
+    atContext: () => ({ scan: async () => ({}), usage: async () => ({}) }) as unknown as ReturnType<HostDeviceLinkPorts['atContext']>,
+    abortRuntimeSession: async () => undefined,
+    send: async () => ({}),
+    assertRemoteInputControlBoundary: async () => ({ ownerId: 'owner-peer', sourceDeviceId: null }) as unknown as Awaited<ReturnType<HostDeviceLinkPorts['assertRemoteInputControlBoundary']>>,
+    setExtraDirs: async () => [],
+    isSessionClaimed: async () => false,
+    readMachineStatus: async () => ({} as never),
+    ...extra,
+  });
+  if (options.autoStop !== false) {
+    t.after(async () => { await host.stop(); });
+  }
+  await until(() => host.state().status === 'online' && host.getSelfDeviceId() === deviceId);
+  return host;
+}
+
+async function setupPair(
+  t: test.TestContext,
+  ownerId: string,
+  options: {
+    alphaExtra?: Partial<HostDeviceLinkPorts>;
+    betaExtra?: Partial<HostDeviceLinkPorts>;
+    alphaSettings?: Record<string, unknown>;
+    betaSettings?: Record<string, unknown>;
+  } = {},
+) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-peer-attach-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const profileAlpha = path.join(root, 'alpha');
+  const profileBeta = path.join(root, 'beta');
+  await fs.mkdir(profileAlpha, { recursive: true });
+  await fs.mkdir(profileBeta, { recursive: true });
+  configureUserDataDir(profileBeta);
+  configureHostOwner({ userDataDir: profileBeta, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: profileBeta, ownerId: null }));
+
+  const relay = await startControlledRelay(t, ownerId);
+  const hostAlpha = await createPeerHost(t, relay.url, 'device-alpha', profileAlpha, options.alphaExtra, { settings: options.alphaSettings });
+  let hostBeta = await createPeerHost(t, relay.url, 'device-beta', profileBeta, options.betaExtra, { autoStop: false, settings: options.betaSettings });
+  t.after(async () => { await hostBeta.stop(); });
+
+  const restartBeta = async () => {
+    await hostBeta.stop();
+    hostBeta = await createPeerHost(t, relay.url, 'device-beta', profileBeta, options.betaExtra, { autoStop: false, settings: options.betaSettings });
+    return hostBeta;
+  };
+
+  return { root, profileAlpha, profileBeta, ownerId, relay, hostAlpha, getHostBeta: () => hostBeta, restartBeta };
+}
+
+test('single-chunk and multi-MiB WS uploads land in peer-attachment-inbox, verify byte integrity, and discard cleanly to 0 files', async t => {
+  const env = await setupPair(t, 'owner-peer-roundtrip');
+  const smallPayload = randomBytes(42 * 1024 + 13);
+  const largePayload = randomBytes(2 * 1024 * 1024 + 317 * 1024);
+  const handoffId = randomUUID();
+  const progressMarks: number[] = [];
+
+  const smallRef = await env.hostAlpha.uploadTaskMigrationFile('device-beta', smallPayload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  const parsedSmall = parsePeerAttachmentRef(smallRef);
+  assert.ok(parsedSmall);
+  assert.equal(parsedSmall.size, smallPayload.length);
+  assert.equal(parsedSmall.sha256, sha256Hex(smallPayload));
+
+  const largeRef = await env.hostAlpha.uploadTaskMigrationFile('device-beta', largePayload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+    handoffId,
+    onProgress: bytes => progressMarks.push(bytes),
+  });
+  const parsedLarge = parsePeerAttachmentRef(largeRef);
+  assert.ok(parsedLarge);
+  assert.equal(parsedLarge.size, largePayload.length);
+  assert.equal(parsedLarge.sha256, sha256Hex(largePayload));
+  assert.deepEqual(progressMarks, [1024 * 1024, 2 * 1024 * 1024, largePayload.length]);
+
+  const inboxFiles = await listInboxFiles(env.profileBeta, env.ownerId);
+  assert.equal(inboxFiles.length, 4);
+  assert.ok(inboxFiles.includes(parsedSmall.ticket));
+  assert.ok(inboxFiles.includes(`${parsedSmall.ticket}.json`));
+  assert.ok(inboxFiles.includes(parsedLarge.ticket));
+  assert.ok(inboxFiles.includes(`${parsedLarge.ticket}.json`));
+
+  await assert.rejects(() => fs.access(ownerScopedPath(env.profileBeta, env.ownerId, 'plugin-package-inbox')));
+
+  const inboxRoot = ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox');
+  const store = createPeerAttachmentStore(() => ({ root: inboxRoot, current: () => true }));
+  const copiedDir = path.join(env.root, 'copied');
+  await fs.mkdir(copiedDir, { recursive: true });
+  await store.copyPeerAttachment(parsedSmall, path.join(copiedDir, 'small.bin'), 'device-alpha');
+  await store.copyPeerAttachment(parsedLarge, path.join(copiedDir, 'large.bin'), 'device-alpha');
+  assert.deepEqual(await fs.readFile(path.join(copiedDir, 'small.bin')), smallPayload);
+  assert.deepEqual(await fs.readFile(path.join(copiedDir, 'large.bin')), largePayload);
+
+  await env.hostAlpha.discardTaskMigrationFile('device-beta', smallRef, { preSend: () => {} });
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  const receipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', largeRef, {
+    preSend: () => {},
+    handoffId,
+  });
+  assert.equal(receipt.confirmed, true);
+  assert.equal(receipt.status, 'deleted');
+  assert.equal(receipt.ticket, parsedLarge.ticket);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('policy and protocol gates block private relay, encrypted-only, direct preference, OSS refs, and plugin-package spoofing', async t => {
+  const env = await setupPair(t, 'owner-peer-policy');
+  const sample = randomBytes(4096);
+
+  const framesBeforeBadRef = env.relay.frames.length;
+  for (const badRef of [
+    buildAttachmentOssRef({ ossKey: 'cindy/device-link/media/a.bin', size: 10, sha256: 'a'.repeat(64) }),
+    'agent-net-v3/slot/obj',
+    'cindy/device-link/shared-task/x.bin',
+    'not-a-valid-ref',
+  ]) {
+    await assert.rejects(
+      () => env.hostAlpha.discardTaskMigrationFile('device-beta', badRef, { preSend: () => {} }),
+      (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.retryable === false
+        && (err.code === 'MIGRATION_UNSUPPORTED' || err.code === 'MIGRATION_INVALID_REQUEST'),
+    );
+  }
+  assert.equal(env.relay.frames.length, framesBeforeBadRef);
+
+  const relayCfgPath = ownerScopedPath(env.profileAlpha, env.ownerId, 'device-link-relay', 'config.json');
+  await fs.mkdir(path.dirname(relayCfgPath), { recursive: true });
+  await fs.writeFile(relayCfgPath, JSON.stringify({ active: { relayId: 'r1', baseUrl: 'https://relay.example.invalid' } }), 'utf8');
+  assert.equal(env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason, 'private-relay-active');
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+  );
+  const syntheticRef = buildPeerAttachmentRef({ ticket: randomUUID(), size: 16, sha256: 'b'.repeat(64) });
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', syntheticRef, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+  );
+
+  await fs.writeFile(relayCfgPath, '{corrupt', 'utf8');
+  assert.equal(env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason, 'private-relay-unreadable');
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED',
+  );
+  await fs.rm(relayCfgPath, { force: true });
+
+  await fs.writeFile(
+    path.join(env.profileAlpha, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, revokedControllers: [], disabledControlDeviceIds: [], agentNetEnabled: true, agentNetOnlyEncrypted: true }),
+    'utf8',
+  );
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason === 'encrypted-only-required');
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED',
+  );
+
+  await fs.writeFile(
+    path.join(env.profileAlpha, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, revokedControllers: [], disabledControlDeviceIds: [], peerPathPreferences: { 'device-beta': 'direct' } }),
+    'utf8',
+  );
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason === 'direct-path-preferred');
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED',
+  );
+
+  await fs.writeFile(
+    path.join(env.profileAlpha, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, revokedControllers: [], disabledControlDeviceIds: [] }),
+    'utf8',
+  );
+  await until(() => env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').allowed);
+
+  const offerBlocked = await env.hostAlpha.invokeRemoteWorker('device-beta', FILE_PEER_CHANNEL, [{ action: 'offer', sdp: 'v=0', purpose: 'plugin-package' }]);
+  assert.equal(offerBlocked.ok, false);
+  const openBlocked = await env.hostAlpha.invokeRemoteWorker('device-beta', FILE_PEER_CHANNEL, [{ action: 'open', connection: randomUUID(), url: 'xdt-file://open?path=/etc/hosts' }]);
+  assert.equal(openBlocked.ok, false);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('cancellation, revocation mid-upload, pure hold, and owner-drain abort cleanly with zero leftover partial files', async t => {
+  let alphaHold: ProfileHold | null = null;
+  let alphaHoldGen = 0;
+  let betaHold: ProfileHold | null = null;
+  let betaHoldGen = 0;
+  const env = await setupPair(t, 'owner-peer-abort', {
+    alphaExtra: { businessWriteHold: () => alphaHold, profileHoldGeneration: () => alphaHoldGen },
+    betaExtra: { businessWriteHold: () => betaHold, profileHoldGeneration: () => betaHoldGen },
+  });
+  const bigBody = randomBytes(2 * 1024 * 1024 + 64 * 1024);
+
+  const abortCtrl = new AbortController();
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', bigBody, {
+      preSend: () => {},
+      signal: abortCtrl.signal,
+      onProgress: () => abortCtrl.abort(new Error('MIGRATION_CANCELLED: user aborted')),
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false,
+  );
+  await until(async () => (await listInboxFiles(env.profileBeta, env.ownerId)).length === 0 ? true : false).catch(() => {});
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  let preSendCalls = 0;
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', bigBody, {
+      preSend: () => {
+        preSendCalls += 1;
+        if (preSendCalls >= 6) throw new Error('MIGRATION_CHANGED: workspace mutated');
+      },
+      signal: new AbortController().signal,
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false,
+  );
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  const committedRef = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(8192), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  betaHold = { code: 'PRECONDITION_FAILED', reason: 'HOST_PROFILE_RELEASE_FAILED', message: 'Desktop holds profile' };
+  betaHoldGen += 1;
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', committedRef, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.retryable === true,
+  );
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+  betaHold = null;
+  betaHoldGen += 1;
+
+  alphaHold = { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' };
+  alphaHoldGen += 1;
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', committedRef, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_OWNER_CHANGED' && err.retryable === false,
+  );
+  alphaHold = null;
+  alphaHoldGen += 1;
+
+  let writeCount = 0;
+  const revokeReached = deferred<void>();
+  const revokeDone = deferred<void>();
+  env.relay.onInvoke = async (_src, dst, payload) => {
+    if (dst === 'device-beta' && extractAttachmentOp(payload) === 'write') {
+      writeCount += 1;
+      if (writeCount === 2) {
+        revokeReached.resolve();
+        await revokeDone.promise;
+      }
+    }
+    return 'forward' as const;
+  };
+  const uploadPromise = env.hostAlpha.uploadTaskMigrationFile('device-beta', bigBody, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  }).then(
+    ref => ({ ok: true as const, ref }),
+    error => ({ ok: false as const, error }),
+  );
+  await revokeReached.promise;
+  await env.getHostBeta().revoke('device-alpha');
+  revokeDone.resolve();
+  env.relay.onInvoke = undefined;
+  const uploadOutcome = await uploadPromise;
+  assert.equal(uploadOutcome.ok, false);
+  assert.ok(uploadOutcome.error instanceof TaskCopyPeerUploadError);
+  assert.equal(uploadOutcome.error.uncertainRemote, false);
+
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', committedRef, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_ACCESS_REVOKED' && err.retryable === false,
+  );
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+});
+
+test('mid-upload disconnect leaves 0 remnants while lost finish reply surfaces uncertainRemote ref for verified recovery discard', async t => {
+  const env = await setupPair(t, 'owner-peer-disconnect');
+  const bigBody = randomBytes(2 * 1024 * 1024 + 4096);
+
+  let writeSeen = 0;
+  env.relay.onInvoke = (_src, dst, payload) => {
+    if (dst === 'device-beta' && extractAttachmentOp(payload) === 'write') {
+      writeSeen += 1;
+      if (writeSeen === 2) {
+        env.relay.dropClient('device-alpha');
+        return 'drop';
+      }
+    }
+    return 'forward';
+  };
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', bigBody, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false,
+  );
+  env.relay.onInvoke = undefined;
+  await until(() => env.hostAlpha.state().status === 'online' && env.getHostBeta().state().status === 'online');
+  const restarted = await env.restartBeta();
+  assert.ok(restarted);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  const smallBody = randomBytes(16 * 1024);
+  env.relay.onInvokeResult = (src, _dst, reqPayload) => {
+    if (src === 'device-beta' && extractAttachmentOp(reqPayload) === 'finish') {
+      env.relay.dropClient('device-alpha');
+      return 'drop';
+    }
+    return 'forward';
+  };
+  let caughtUncertain: unknown = null;
+  try {
+    await env.hostAlpha.uploadTaskMigrationFile('device-beta', smallBody, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+    });
+  } catch (error) {
+    caughtUncertain = error;
+  }
+  env.relay.onInvokeResult = undefined;
+  assert.ok(caughtUncertain instanceof TaskCopyPeerUploadError, String(caughtUncertain));
+  const uncertainErr = caughtUncertain;
+  assert.equal(uncertainErr.uncertainRemote, true, `${uncertainErr.code}: ${uncertainErr.message}`);
+  assert.ok(uncertainErr.ref);
+  assert.ok(parsePeerAttachmentRef(uncertainErr.ref));
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  await until(() => env.hostAlpha.state().status === 'online' && env.getHostBeta().state().status === 'online');
+  const receipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', uncertainErr.ref, {
+    preSend: () => {},
+  });
+  assert.equal(receipt.confirmed, true);
+  assert.equal(receipt.status, 'deleted');
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('lost discard reply fails retryably, duplicate retry across restart confirms absent, orphan data fails unconfirmed, and legacy caps fail closed', async t => {
+  const env = await setupPair(t, 'owner-peer-discard');
+  const refA = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(8192), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  const refB = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(8192), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+  });
+  const parsedA = parsePeerAttachmentRef(refA)!;
+  const parsedB = parsePeerAttachmentRef(refB)!;
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 4);
+
+  env.relay.onInvokeResult = (src, _dst, reqPayload) => {
+    if (src === 'device-beta' && extractAttachmentOp(reqPayload) === 'discard') {
+      env.relay.dropClient('device-alpha');
+      return 'drop';
+    }
+    return 'forward';
+  };
+  let lostErr: TaskCopyPeerDiscardError | null = null;
+  try {
+    await env.hostAlpha.discardTaskMigrationFile('device-beta', refA, { preSend: () => {} });
+    assert.fail('expected lost discard reply to reject');
+  } catch (error) {
+    assert.ok(error instanceof TaskCopyPeerDiscardError);
+    lostErr = error;
+  }
+  env.relay.onInvokeResult = undefined;
+  assert.equal(lostErr.retryable, true);
+  assert.equal(lostErr.outcome, 'unknown');
+  assert.equal(lostErr.ref, refA);
+  assert.equal(lostErr.ticket, parsedA.ticket);
+
+  await env.restartBeta();
+  await until(() => env.hostAlpha.state().status === 'online' && env.getHostBeta().state().status === 'online');
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  const retryReceipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', refA, { preSend: () => {} });
+  assert.equal(retryReceipt.confirmed, true);
+  assert.equal(retryReceipt.status, 'absent');
+
+  const inboxRoot = ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox');
+  const manifestBPath = path.join(inboxRoot, `${parsedB.ticket}.json`);
+  const savedManifestB = await fs.readFile(manifestBPath, 'utf8');
+  await fs.unlink(manifestBPath);
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', refB, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError
+      && err.code === 'MIGRATION_CLEANUP_UNCONFIRMED'
+      && err.ticket === parsedB.ticket,
+  );
+  assert.ok((await listInboxFiles(env.profileBeta, env.ownerId)).includes(parsedB.ticket));
+
+  await fs.writeFile(manifestBPath, savedManifestB, 'utf8');
+  if (process.platform !== 'win32') {
+    await fs.chmod(inboxRoot, 0o500);
+    try {
+      await assert.rejects(
+        () => env.hostAlpha.discardTaskMigrationFile('device-beta', refB, { preSend: () => {} }),
+        (err: unknown) => err instanceof TaskCopyPeerDiscardError
+          && err.code === 'MIGRATION_CLEANUP_UNCONFIRMED'
+          && err.retryable === true
+          && err.ticket === parsedB.ticket,
+      );
+    } finally {
+      await fs.chmod(inboxRoot, 0o700);
+    }
+  }
+  const cleanB = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', refB, { preSend: () => {} });
+  assert.equal(cleanB.confirmed, true);
+  assert.equal(cleanB.status, 'deleted');
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  env.relay.onInvokeResult = (src, dst, reqPayload, replyEnv) => {
+    if (src === 'device-beta' && extractAttachmentOp(reqPayload) === 'caps') {
+      const target = env.relay.sockets.get(dst);
+      target?.send(JSON.stringify({
+        ...replyEnv,
+        src,
+        payload: { ok: true, result: { version: 1, streaming: true, attachments: true, streamTransport: true } },
+      }));
+      return 'drop';
+    }
+    return 'forward';
+  };
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', refB, { preSend: () => {} }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+  );
+  env.relay.onInvokeResult = undefined;
+});
+
+test('discard rejects foreign peer, forged integrity, and mismatched handoffId while preserving the original file', async t => {
+  const env = await setupPair(t, 'owner-peer-isolation');
+  const profileGamma = path.join(env.root, 'gamma');
+  const hostGamma = await createPeerHost(t, env.relay.url, 'device-gamma', profileGamma);
+  const handoff1 = randomUUID();
+  const handoff2 = randomUUID();
+
+  const ref = await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(12_345), {
+    preSend: () => {},
+    signal: new AbortController().signal,
+    handoffId: handoff1,
+  });
+  const parsed = parsePeerAttachmentRef(ref)!;
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  await assert.rejects(
+    () => hostGamma.discardTaskMigrationFile('device-beta', ref, { preSend: () => {}, handoffId: handoff1 }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'FILE_PEER_DENIED' && err.retryable === false,
+  );
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  const forgedHashRef = buildPeerAttachmentRef({ ticket: parsed.ticket, size: parsed.size, sha256: 'f'.repeat(64) });
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', forgedHashRef, { preSend: () => {}, handoffId: handoff1 }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'FILE_PEER_DENIED' && err.retryable === false,
+  );
+
+  await assert.rejects(
+    () => env.hostAlpha.discardTaskMigrationFile('device-beta', ref, { preSend: () => {}, handoffId: handoff2 }),
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'FILE_PEER_DENIED' && err.retryable === false,
+  );
+  assert.equal((await listInboxFiles(env.profileBeta, env.ownerId)).length, 2);
+
+  const okReceipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', ref, {
+    preSend: () => {},
+    handoffId: handoff1,
+  });
+  assert.equal(okReceipt.confirmed, true);
+  assert.equal(okReceipt.status, 'deleted');
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('beforeFinish persists before finish, blocks finish on throw or post-callback authority loss, and preserves ref on post-finish delivery loss', async t => {
+  const env = await setupPair(t, 'owner-peer-before-finish');
+  const payload = randomBytes(1024 * 1024 + 512 * 1024);
+  const handoffOk = randomUUID();
+
+  const timeline: string[] = [];
+  env.relay.onInvoke = (_src, dst, reqPayload) => {
+    if (dst === 'device-beta') {
+      const op = extractAttachmentOp(reqPayload);
+      if (op === 'begin' || op === 'write' || op === 'finish') timeline.push(`wire:${op}`);
+    }
+    return 'forward';
+  };
+  let recordedBeforeFinish = '';
+  const refOk = await env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+    preSend: () => {},
+    signal: new AbortController().signal,
+    handoffId: handoffOk,
+    beforeFinish: ref => {
+      recordedBeforeFinish = ref;
+      timeline.push('callback:beforeFinish');
+    },
+  });
+  env.relay.onInvoke = undefined;
+  assert.equal(recordedBeforeFinish, refOk);
+  assert.deepEqual(timeline, ['wire:begin', 'wire:write', 'wire:write', 'callback:beforeFinish', 'wire:finish']);
+  const parsedOk = parsePeerAttachmentRef(refOk)!;
+  const manifestPath = path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), `${parsedOk.ticket}.json`);
+  const manifestOk = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as { complete?: boolean; handoffId?: string };
+  assert.equal(manifestOk.complete, true);
+  assert.equal(manifestOk.handoffId, handoffOk);
+  await env.hostAlpha.discardTaskMigrationFile('device-beta', refOk, { preSend: () => {}, handoffId: handoffOk });
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  let finishSentOnThrow = 0;
+  env.relay.onInvoke = (_src, dst, reqPayload) => {
+    if (dst === 'device-beta' && extractAttachmentOp(reqPayload) === 'finish') finishSentOnThrow += 1;
+    return 'forward';
+  };
+  let callbackSeenRef = '';
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {},
+      signal: new AbortController().signal,
+      handoffId: randomUUID(),
+      beforeFinish: ref => {
+        callbackSeenRef = ref;
+        throw new Error('MIGRATION_JOURNAL_WRITE_FAILED');
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.uncertainRemote === false && err.ref === undefined,
+  );
+  env.relay.onInvoke = undefined;
+  assert.ok(parsePeerAttachmentRef(callbackSeenRef));
+  assert.equal(finishSentOnThrow, 0);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  let finishSentOnLostAuth = 0;
+  env.relay.onInvoke = (_src, dst, reqPayload) => {
+    if (dst === 'device-beta' && extractAttachmentOp(reqPayload) === 'finish') finishSentOnLostAuth += 1;
+    return 'forward';
+  };
+  let allowPreSend = true;
+  await assert.rejects(
+    () => env.hostAlpha.uploadTaskMigrationFile('device-beta', payload, {
+      preSend: () => {
+        if (!allowPreSend) throw new Error('MIGRATION_ACCESS_REVOKED: lost during beforeFinish');
+      },
+      signal: new AbortController().signal,
+      handoffId: randomUUID(),
+      beforeFinish: () => {
+        allowPreSend = false;
+      },
+    }),
+    (err: unknown) => err instanceof TaskCopyPeerUploadError
+      && err.code === 'MIGRATION_ACCESS_REVOKED'
+      && err.uncertainRemote === false
+      && err.ref === undefined,
+  );
+  env.relay.onInvoke = undefined;
+  assert.equal(finishSentOnLostAuth, 0);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  const handoffPostCommit = randomUUID();
+  const postCommitAbort = new AbortController();
+  let preFinishRef = '';
+  env.relay.onInvokeResult = (src, _dst, reqPayload) => {
+    if (src === 'device-beta' && extractAttachmentOp(reqPayload) === 'finish') {
+      postCommitAbort.abort(new Error('MIGRATION_CANCELLED: delivery lost after finish'));
+    }
+    return 'forward';
+  };
+  let caughtPostCommit: unknown = null;
+  try {
+    await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(8192), {
+      preSend: () => {},
+      signal: postCommitAbort.signal,
+      handoffId: handoffPostCommit,
+      beforeFinish: ref => { preFinishRef = ref; },
+    });
+  } catch (error) {
+    caughtPostCommit = error;
+  }
+  env.relay.onInvokeResult = undefined;
+  assert.ok(caughtPostCommit instanceof TaskCopyPeerUploadError, String(caughtPostCommit));
+  assert.equal(caughtPostCommit.uncertainRemote, true);
+  assert.equal(caughtPostCommit.ref, preFinishRef);
+  const parsedPost = parsePeerAttachmentRef(preFinishRef)!;
+  const postManifest = JSON.parse(
+    await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), `${parsedPost.ticket}.json`), 'utf8'),
+  ) as { complete?: boolean; handoffId?: string };
+  assert.equal(postManifest.complete, true);
+  assert.equal(postManifest.handoffId, handoffPostCommit);
+
+  const postReceipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', preFinishRef, {
+    preSend: () => {},
+    handoffId: handoffPostCommit,
+  });
+  assert.equal(postReceipt.confirmed, true);
+  assert.equal(postReceipt.status, 'deleted');
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+test('reclaims stale and completed unclosed leases after repeated lost-finish WS drops so recovery discard never hits FILE_PEER_BUSY', async t => {
+  const env = await setupPair(t, 'owner-peer-reclaim-leases');
+  const refs: Array<{ ref: string; handoffId: string }> = [];
+
+  for (let round = 0; round < 3; round += 1) {
+    await until(() => env.hostAlpha.state().status === 'online');
+    const handoffId = randomUUID();
+    let droppedOnce = false;
+    let persistedRef = '';
+    env.relay.onInvokeResult = (src, _dst, reqPayload) => {
+      if (!droppedOnce && src === 'device-beta' && extractAttachmentOp(reqPayload) === 'finish') {
+        droppedOnce = true;
+        env.relay.dropClient('device-alpha');
+        return 'drop';
+      }
+      return 'forward';
+    };
+    let caught: unknown = null;
+    try {
+      await env.hostAlpha.uploadTaskMigrationFile('device-beta', randomBytes(4096), {
+        preSend: () => {},
+        signal: new AbortController().signal,
+        handoffId,
+        beforeFinish: ref => { persistedRef = ref; },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    env.relay.onInvokeResult = undefined;
+    assert.ok(caught instanceof TaskCopyPeerUploadError, String(caught));
+    assert.equal(caught.uncertainRemote, true);
+    assert.equal(caught.ref, persistedRef);
+    refs.push({ ref: persistedRef, handoffId });
+  }
+
+  await until(() => env.hostAlpha.state().status === 'online');
+  for (const item of refs) {
+    const receipt = await env.hostAlpha.discardTaskMigrationFileVerified('device-beta', item.ref, {
+      preSend: () => {},
+      handoffId: item.handoffId,
+    });
+    assert.equal(receipt.confirmed, true);
+    assert.equal(receipt.status, 'deleted');
+  }
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+});
+
+function createDesktopSender(root: string, via: { invokeRemoteWorker(peer: string, channel: string, args: unknown[]): Promise<unknown> }) {
+  const unused = async (): Promise<never> => { throw new Error('receive path is not part of this sender'); };
+  const core = createFilePeerCore({
+    tempRoot: () => path.join(root, 'desktop-sender-tmp'),
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+    resolveAuthorizedMedia: unused,
+    handlePeerAttachment: unused,
+  });
+  core.setFilePeerStreamTransport(() => true);
+  const sent: Array<Record<string, unknown>> = [];
+  const invoke = async (peer: string, channel: string, args: unknown[]) => {
+    if (channel === FILE_PEER_CHANNEL) sent.push({ ...(args[0] as Record<string, unknown>) });
+    return await via.invokeRemoteWorker(peer, channel, args) as { ok: boolean; result?: unknown };
+  };
+  return { core, invoke, sent };
+}
+
+test('Desktop task-copy sender lands attachments on a Host without a plugin package channel while untagged and old-style uploads leave nothing', async t => {
+  const env = await setupPair(t, 'owner-desktop-sender');
+  const desktop = createDesktopSender(env.root, env.hostAlpha);
+  const body = randomBytes(1024 * 1024 + 4097);
+
+  const caps = await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'caps' }]);
+  assert.equal(caps.ok, false);
+  const open = await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'stream-open' }]);
+  assert.equal(open.ok, false);
+  const legacy = await desktop.core.tryUploadPeerAttachment('device-beta', body, 'application/octet-stream', desktop.invoke);
+  assert.equal(legacy, null);
+  assert.equal(await desktop.core.tryPeerFile('device-beta', 'xdt-file://local/?path=/tmp/a', desktop.invoke), null);
+  assert.deepEqual(await listInboxFiles(env.profileBeta, env.ownerId), []);
+
+  const limit = await desktop.core.taskCopyPeerPartLimit('device-beta', desktop.invoke);
+  assert.equal(limit, 72 * 1024 * 1024);
+  desktop.sent.length = 0;
+  const oversized = await desktop.core.tryUploadPeerAttachment(
+    'device-beta', Buffer.alloc(limit! + 1), 'application/octet-stream', desktop.invoke, undefined, undefined, 'task-copy');
+  assert.equal(oversized, null);
+  assert.deepEqual(desktop.sent.map(r => r.action), ['caps']);
+
+  desktop.sent.length = 0;
+  const atFinish = deferred();
+  const releaseFinish = deferred();
+  env.relay.onInvoke = async (_src, _dst, payload): Promise<'forward' | 'drop'> => {
+    if (extractAttachmentOp(payload) !== 'finish') return 'forward';
+    atFinish.resolve();
+    await releaseFinish.promise;
+    return 'forward';
+  };
+  const uploading = desktop.core.tryUploadPeerAttachment(
+    'device-beta', body, 'application/octet-stream', desktop.invoke, undefined, undefined, 'task-copy');
+  await atFinish.promise;
+  assert.equal(await desktop.core.taskCopyPeerPartLimit('device-beta', desktop.invoke), limit);
+  releaseFinish.resolve();
+  const ref = await uploading;
+  env.relay.onInvoke = undefined;
+  assert.equal(typeof ref, 'string');
+  const parsed = parsePeerAttachmentRef(ref!);
+  assert.ok(parsed);
+  assert.equal(parsed.size, body.length);
+  assert.equal(parsed.sha256, sha256Hex(body));
+  const negotiated = desktop.sent.filter(r => r.action === 'caps' || r.action === 'stream-open' || r.action === 'offer');
+  assert.deepEqual(negotiated.filter(r => r.action !== 'caps'), [{ action: 'stream-open', purpose: 'task-copy' }]);
+  assert.ok(negotiated.every(r => r.purpose === 'task-copy'));
+  const landed = await fs.readFile(path.join(ownerScopedPath(env.profileBeta, env.ownerId, 'peer-attachment-inbox'), parsed.ticket));
+  assert.equal(sha256Hex(landed), sha256Hex(body));
+  await until(() => desktop.sent.some(r => r.action === 'close'));
+  const leases: string[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    const opened = await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'stream-open', purpose: 'task-copy' }]);
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    leases.push((opened.result as { connection: string }).connection);
+  }
+  for (const connection of leases) {
+    assert.equal((await desktop.invoke('device-beta', FILE_PEER_CHANNEL, [{ action: 'close', connection }])).ok, true);
+  }
+});
