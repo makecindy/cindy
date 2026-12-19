@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   scope: 'owner-a:1',
   boundary: false,
   db: {},
-  main: { isDestroyed: () => false, webContents: { mainFrame: {} } },
+  main: { isVisible: () => true, isDestroyed: () => false, webContents: { mainFrame: {} } },
 }));
 vi.mock('electron', () => ({
   ipcMain: {
@@ -105,6 +105,8 @@ describe('screenshot compose delivery', () => {
     expect(mocks.start).not.toHaveBeenCalled();
     expect(start(event, { draftKey: 'task-a', extra: true })).toBe(true);
     expect(mocks.start).toHaveBeenCalledWith({ draftKey: 'task-a' });
+    expect(start(event, { draftKey: 'task-a', hideCurrentWindow: true })).toBe(true);
+    expect(mocks.start).toHaveBeenLastCalledWith({ draftKey: 'task-a' }, mocks.main);
     await handOffScreenshotToTask(image, 'attach', mocks.scope, undefined, { draftKey: 'task-a' });
     expect(take()).toMatchObject({ action: 'attach', target: { draftKey: 'task-a' }, url: 'media:a' });
   });

@@ -105,6 +105,7 @@ const ACTION_ICONS: Partial<Record<ComposerSuggestionAction['id'], typeof Paperc
   'retry-plugins': RotateCw,
   'attach-files': Paperclip,
   'capture-screenshot': Scissors,
+  'capture-screenshot-hide-window': Scissors,
   'new-goal': Target,
   'plan-mode': ClipboardList,
   collaboration: UsersRound,

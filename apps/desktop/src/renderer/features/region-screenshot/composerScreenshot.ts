@@ -33,11 +33,11 @@ function waitForSuggestionPanelGone(): Promise<void> {
   });
 }
 
-export async function startComposerScreenshot(draftKey: string): Promise<boolean> {
+export async function startComposerScreenshot(draftKey: string, hideCurrentWindow = false): Promise<boolean> {
   await waitForSuggestionPanelGone();
   const start = window.electronAPI?.regionScreenshotCompose?.start;
   if (!start) return false;
-  return start({ draftKey }).catch(() => false);
+  return start(hideCurrentWindow ? { draftKey, hideCurrentWindow } : { draftKey }).catch(() => false);
 }
 
 interface ComposerTarget {

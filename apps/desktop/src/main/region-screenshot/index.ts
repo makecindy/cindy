@@ -8,6 +8,7 @@ import {
   screen,
   shell,
   systemPreferences,
+  type BrowserWindow,
   type Display,
 } from 'electron';
 
@@ -203,14 +204,17 @@ function registerIpc(): void {
     active?.setTranslationLanguage(event.sender, event.senderFrame, token, value) ?? false);
 }
 
-function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
+function startFromComposer(target: RegionScreenshotComposeTarget, windowToHide?: BrowserWindow): boolean {
   if (process.platform !== 'darwin' && process.platform !== 'win32') return false;
   if (isAppSessionBoundaryPending() || active || starting) return false;
-  void startRegionScreenshot(target);
+  void startRegionScreenshot(target, windowToHide);
   return true;
 }
 
-async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
+async function startRegionScreenshot(
+  composerTarget: RegionScreenshotComposeTarget | null = null,
+  windowToHide?: BrowserWindow,
+): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;
@@ -222,8 +226,24 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
   const startedAt = Date.now();
   let helper: SnapshotHelper | null = null;
   let abandoned = false;
+  let hidden = false;
+  let sessionOpened = false;
+  const restoreWindow = (focus: boolean) => {
+    if (!hidden || !windowToHide || windowToHide.isDestroyed()) return;
+    hidden = false;
+    if (focus) windowToHide.show();
+    else windowToHide.showInactive();
+  };
   try {
     if (process.platform === 'darwin' && !(await ensureMacScreenRecordingPermission())) return;
+    if (windowToHide) {
+      if (windowToHide.isDestroyed() || !windowToHide.isVisible()) return;
+      windowToHide.hide();
+      hidden = true;
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      if (windowToHide.isDestroyed() || windowToHide.isVisible()
+        || isAppSessionBoundaryPending() || ownerScope !== activeOwnerScopeKey()) return;
+    }
     const helperReady = SnapshotHelper.start(false).then((value) => {
       if (abandoned) value.dispose();
       else helper = value;
@@ -287,7 +307,8 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
         if (active === session) active = null;
         queueMicrotask(() => {
           const action = (result as RegionScreenshotResult | null)?.action ?? null;
-          if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action, composerTarget)) {
+          restoreWindow(action === null && !session.hasEditor);
+          if (!windowToHide && snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action, composerTarget)) {
             void sessionHelper.activate(snap.frontmostPid).finally(() => sessionHelper.dispose());
           } else {
             sessionHelper.dispose();
@@ -297,9 +318,9 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
     });
     active = session;
     helper = null;
-    const opened = await session.open();
+    sessionOpened = await session.open();
     log.info('screenshot opened', {
-      opened,
+      opened: sessionOpened,
       captureMs: capturedAt - startedAt,
       frameMs: captureMs,
       snapshotMs,
@@ -312,6 +333,7 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
     log.warn('region screenshot failed', { error });
     active?.close();
   } finally {
+    if (!sessionOpened) restoreWindow(true);
     abandoned = true;
     helper?.dispose();
     starting = false;
