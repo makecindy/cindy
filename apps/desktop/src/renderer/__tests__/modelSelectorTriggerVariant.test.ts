@@ -601,6 +601,44 @@ describe('resolveRemoteModelListStatus', () => {
       }),
     ).toBe('ready');
   });
+
+  it('keeps multi-agent remote pickers ready when optional pi is unregistered', () => {
+    const piUnregistered = {
+      capabilities: null,
+      loading: false,
+      error: "[MAKER_NOT_FOUND] Agent 'pi' is not registered (available: claude-code, codex)",
+    };
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('ready');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: 'pi',
+        cc: ready,
+        codex: ready,
+        pi: piUnregistered,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+    expect(
+      resolveRemoteModelListStatus({
+        deviceId: 'dev-no-pi',
+        agentKind: null,
+        cc: ready,
+        codex: ready,
+        pi: failed,
+        providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+      }),
+    ).toBe('error');
+  });
 });
 
 function measurePanesAt(width: number): () => void {
@@ -1072,6 +1110,37 @@ describe('ModelSelector trigger variants', () => {
     expect(requestProviderModelsAutoRefresh).not.toHaveBeenCalled();
   });
 
+  it('refreshes a local BYOK plugin task in the background when its selector opens', async () => {
+    const pending = Promise.withResolvers<{ ok: true }>();
+    requestProviderModelsAutoRefresh.mockReturnValueOnce(pending.promise);
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat',
+      remoteAgent: undefined,
+      modelId: 'fixture/model',
+      effort: 'high',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc',
+      pluginEngineSession: {
+        providerId: 'acp-plugin:fixture:droid@byok-fixture',
+        engine: null,
+        engineName: 'Droid',
+        modelId: 'fixture/model',
+        onSelectModel: vi.fn(),
+      },
+    }));
+
+    const trigger = screen.getByRole('button', { name: /Current: Droid/ });
+    try {
+      await act(async () => { fireEvent.click(trigger); });
+      expect(requestProviderModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(document.querySelector('[data-plugin-engine-missing]')).toBeTruthy();
+    } finally {
+      pending.resolve({ ok: true });
+    }
+  });
+
   it('keeps short model discovery out of the morph opening geometry', async () => {
     vi.useFakeTimers();
     let resolveRefresh!: (value: { ok: true }) => void;
@@ -1277,7 +1346,6 @@ describe('ModelSelector trigger variants', () => {
       act(() => notifyComposerResize?.());
       expect(within(trigger()).getByText('超高')).toBeTruthy();
 
-      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       providersRef.providers = [
         {
           id: 'anthropic',
@@ -1304,6 +1372,7 @@ describe('ModelSelector trigger variants', () => {
       const fastProps = { ...props, fastMode: true };
       view.rerender(React.createElement(ModelSelector, fastProps));
       expect(trigger().querySelector('.lucide-zap')).not.toBeNull();
+      Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 72 });
       act(() => notifyComposerResize?.());
       expect(within(trigger()).queryByText('超高')).toBeNull();
       Object.defineProperty(squeezed, 'clientWidth', { configurable: true, value: 128 });

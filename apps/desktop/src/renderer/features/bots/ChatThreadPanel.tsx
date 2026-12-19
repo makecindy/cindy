@@ -1,4 +1,4 @@
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
@@ -8,7 +8,7 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, Trash2, Unlock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -197,7 +197,7 @@ function ThreadRepliesSkeleton({ count, label }: { count: number; label: string 
   );
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -208,6 +208,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
   onDeleteMessage?: (messageId: string) => Promise<void> | void;
+  onToggleLockTopic?: (message: BotGroupMessageView) => Promise<void> | void;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   onOpenBotChat?: (member: BotGroupMemberView) => void;
   canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
@@ -915,6 +916,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         external={isOtherHuman && member?.external === true ? true : undefined}
         members={members}
         mentionLabels={mentionLabels}
+        selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
         sharing={sharing}
@@ -1015,6 +1017,47 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
+  const selfMember = members.find(member => member.isSelf === true);
+  const replySlowmodeSeconds = activeBotGroupSlowmodeSeconds({
+    supportsSlowmode: group.supportsSlowmode,
+    chatMode: group.chatMode,
+    threadRootId: rootId,
+    slowmodeSeconds: group.slowmodeSeconds,
+    topicPostSlowmodeSeconds: group.topicPostSlowmodeSeconds,
+    viewerRole: selfMember?.role ?? null,
+    viewerActorKind: selfMember?.actorKind ?? null,
+  });
+  const replySelfLastSentAt = useMemo(() => {
+    let latest = 0;
+    for (const reply of realReplies) {
+      if (!reply.deleted && reply.isSelf && reply.kind === 'message' && reply.createdAt > latest) {
+        latest = reply.createdAt;
+      }
+    }
+    return latest || null;
+  }, [realReplies]);
+  const canToggleLock = Boolean(root && !root.deleted && root.canLock && onToggleLockTopic && !readOnly);
+  const renderLockControl = (compact: boolean) => {
+    if (!canToggleLock || !root) return undefined;
+    return (
+      <Tip text={t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}>
+        <Button
+          variant="secondary"
+          tone="quiet"
+          size={compact ? 'xs' : 'sm'}
+          data-testid="bot-group-thread-lock-toggle"
+          className={cn(
+            compact ? 'gap-1 px-1.5 text-12 font-normal' : 'gap-1.5 px-2.5',
+            'text-[var(--text-secondary)]',
+          )}
+          onClick={() => void onToggleLockTopic!(root)}
+        >
+          {root.locked ? <Unlock size={compact ? 13 : 14} aria-hidden /> : <Lock size={compact ? 13 : 14} aria-hidden />}
+          {t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}
+        </Button>
+      </Tip>
+    );
+  };
   const renderFollowControl = (placement: 'header' | 'inline' | 'floating') => {
     if (following === undefined) return undefined;
     const compact = placement !== 'header';
@@ -1043,6 +1086,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       </Tip>
     );
   };
+  const renderThreadActions = (placement: 'header' | 'inline') => {
+    const lockControl = renderLockControl(placement === 'inline');
+    const followControl = renderFollowControl(placement);
+    if (!lockControl && !followControl) return undefined;
+    if (lockControl && followControl) {
+      return <div className="flex items-center gap-1">{lockControl}{followControl}</div>;
+    }
+    return lockControl ?? followControl;
+  };
   return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
     if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
   }} panelRef={panelRef} resize={resize} onClose={onClose}
@@ -1055,7 +1107,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}
-    actions={inlineFollow ? undefined : renderFollowControl('header')}>
+    actions={inlineFollow ? undefined : renderThreadActions('header')}>
         <div className="relative flex min-h-0 flex-1 flex-col">
           {inlineFollow && followFloating && following !== undefined ? (
             <div className="pointer-events-none absolute right-4 top-2.5 z-raised flex justify-end">
@@ -1092,7 +1144,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   }),
             ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} viewportVisible={visible} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
-                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies" action={inlineFollow ? renderFollowControl('inline') : undefined}>
+                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies" action={inlineFollow ? renderThreadActions('inline') : undefined}>
                   {rootRows.length > 0
                     ? rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)
                     : showSkeleton && awaitingReplies ? <ThreadMessageSkeletonRow lines={THREAD_SKELETON_ROWS[0]} firstRow /> : null}
@@ -1179,6 +1231,22 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <p role="status" className="border-t border-[var(--border-default)] px-4 py-3 text-center text-13 text-[var(--text-tertiary)]">
               {t('bots.groupChat.errors.topicRootDeleted')}
             </p>
+          ) : root?.locked ? (
+            <div
+              role="status"
+              data-testid="bot-group-thread-locked-notice"
+              className="flex items-center justify-center gap-3 border-t border-[var(--border-default)] px-4 py-3 text-13 text-[var(--text-secondary)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Lock size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+                <span>{t('bots.groupChat.errors.topicLocked')}</span>
+              </span>
+              {canToggleLock && root ? (
+                <Button variant="secondary" size="sm" compact type="button" onClick={() => void onToggleLockTopic!(root)}>
+                  {t('bots.groupChat.timeline.unlockTopic')}
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
@@ -1189,6 +1257,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               members={members}
               running={false}
               disabled={readOnly}
+              slowmodeSeconds={replySlowmodeSeconds}
+              slowmodeScope="message"
+              slowmodeSelfLastSentAt={replySelfLastSentAt}
               footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>

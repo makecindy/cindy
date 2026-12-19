@@ -4,6 +4,13 @@ description: "从手机或电脑控制另一台电脑，或从 Mac 发起任务�
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/remote-daemon/src/service/macStandby.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
+  - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -16,9 +23,14 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: ad94fa7c5bef0409db137056b2bf73416ab06024
+verified: 2026-12-18
+verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -30,7 +42,30 @@ verifiedRevision: ad94fa7c5bef0409db137056b2bf73416ab06024
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
+在 Mac 上，**Cindy 远程桌面** 需要单独授权。点击缺少权限的那一项旁的 **去授权**。在系统设置中找到 **Cindy 远程桌面** 并打开开关。如果列表中没有它，将引导浮窗里的应用拖入对应列表，也可以点击 **在访达中显示 Cindy 远程桌面** 后从访达拖入。录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。授权后 Cindy 会自动检测。如果 macOS 提示重新打开，请按系统提示操作。
+
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
+
+从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
+
+Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## 在手机上展开需要悬停的子菜单
+
+如果轻点菜单项无法展开子菜单，打开 **操作 → 操作方式**，选择 **触控板**。滑动手指，把指针移到菜单项上停一停，无需点击。子菜单展开后，再把指针移到想选的选项上，轻点一下。
+
+## Windows 更新后询问网络权限
+
+Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行受管 Node 运行时 `daemon-node.exe` 和媒体程序 `cindy-remote-media.exe`，后续更新会沿用这些位置。首次使用或从旧版迁移时，Windows 仍可能询问一次（已有安装会在下一次待命服务重启后切到固定的 Node 路径）。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
+
+## 连接 Windows 时提示隐私屏未开启
+
+勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
+
+当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+
+- 从电脑连接时，点 **关闭隐私屏并连接**。
+- 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。
 
 ## 在多屏 Mac 上找不到刚打开的窗口
 

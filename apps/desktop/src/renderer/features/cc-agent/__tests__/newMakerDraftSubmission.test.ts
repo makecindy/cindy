@@ -3,11 +3,14 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { Button } from '@/components/ui/button';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
+import { getPendingRemoteCreation, resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
 import { Schema } from '@tiptap/pm/model';
 import { EditorState } from '@tiptap/pm/state';
 import {
@@ -18,7 +21,7 @@ import {
 } from '@/components/new-chat/SlashCommandDecoration';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
-import { createWorkerLabel } from '../workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from '../workerLabel';
 import { createWorkerDraft } from '../workerFormDraft';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck } from '../newTaskTeamDraft';
 import * as draftStore from '@/state/newMakerDraft';
@@ -49,10 +52,13 @@ import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isScopedPeer, isSharedTaskPeer, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { equivalentPermissionModes, isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
+import { deviceLinkDisplayName } from '@/hooks/useControllableDevices';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
+import { isDraftRemoteAccessDenied } from '../draftRemoteAccessDenied';
+import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -106,6 +112,9 @@ function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'sourcePinnedForRouting') {
     callbacks.sourcePinnedForRouting = node.initializer;
   }
+  if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'toastCreateSessionFailed') {
+    callbacks.toastCreateSessionFailed = node.initializer;
+  }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)
     && ['controlledPluginMirrorPending', 'controlledModelGroupMirrorPending'].includes(node.name.text)) {
     callbacks[node.name.text] = node.initializer;
@@ -131,7 +140,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -212,13 +221,17 @@ function visitSession(node: ts.Node) {
     && node.arguments[0]?.getText(sessionViewSource).includes('const pending = consumePending(sessionId)')) {
     sessionCallbacks.pending = node.arguments[0];
   }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    && node.left.getText(sessionViewSource) === 'creationPreview?.editAfterFailure' && ts.isJsxElement(node.right)) {
+    sessionCallbacks.creationFailureAlert = node;
+  }
   ts.forEachChild(node, visitSession);
 }
 visitSession(sessionViewSource);
 function sessionExecutable(name: string) {
   if (!sessionCallbacks[name]) throw new Error(`SessionView ${name} callback missing`);
   return ts.transpileModule(`(${sessionCallbacks[name].getText(sessionViewSource)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
 }
 
@@ -306,6 +319,7 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 async function submit(options: {
   bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
+  suggestWorkerLabels?: NonNullable<Window['electronAPI']['orcaSuggestWorkerLabels']>;
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
   directoryFails?: boolean;
@@ -406,8 +420,10 @@ async function submit(options: {
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
+  writableDirs?: string[];
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
+  toastError?: ReturnType<typeof vi.fn>;
 } = {}) {
   const providers = options.providers ?? [provider()];
   const backend = options.backendProviders ?? providers;
@@ -517,6 +533,7 @@ async function submit(options: {
   vi.stubGlobal('window', { electronAPI: {
     remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
+    orcaSuggestWorkerLabels: options.suggestWorkerLabels,
     worktreeDetectCwd: detectCwd,
     worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
     worktreeListSparseProfiles: async () => ({ profiles: [] }),
@@ -538,13 +555,21 @@ async function submit(options: {
       success: true, commands: options.slashCatalog?.filter(c => c.kind === 'agent-builtin') ?? [],
     }),
   } } });
+  const createSessionErrorRef = { current: null as unknown };
+  const createSessionErrorHandledRef = { current: false };
   const createSession = vi.fn(async (body) => {
+    createSessionErrorRef.current = null;
+    createSessionErrorHandledRef.current = false;
     try {
       const result = await createSessionViaIpc(body);
       if (options.switchOwnerDuringCreate) currentOwner = false;
       return result;
     }
-    catch (error) { errors.push(error); return null; }
+    catch (error) {
+      createSessionErrorRef.current = error;
+      errors.push(error);
+      return null;
+    }
   });
   const sendMessage = vi.fn<typeof makerChatStore.sendMessage>(async (_id, _text, model, effort) => {
     if (!options.activePluginEngine) {
@@ -562,7 +587,7 @@ async function submit(options: {
   Object.values(remoteProjectsStore).forEach(spy => spy.mockClear());
   const setPending = vi.fn();
   const setPendingGoal = vi.fn();
-  const toastError = vi.fn();
+  const toastError = options.toastError ?? vi.fn();
   const toastWarning = vi.fn();
   const clearDraft = vi.fn();
   const refreshDisplayedBranch = vi.fn();
@@ -584,7 +609,9 @@ async function submit(options: {
     ? { ...options.collab, team: followNewTaskTeamHost(team, target) } : options.collab;
   const noteLeadInputSent = vi.fn();
   const environment = {
-    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
+    startNewTaskTeam,
+    teamReviewNotice: teamNeedsReview ? 'orca.newTaskTeam.recheckTeam' : undefined,
+    setCreateWorkerOpen: vi.fn(),
     orcaTeamEnableRuns: {
       noteLeadInputSent,
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
@@ -672,7 +699,7 @@ async function submit(options: {
     chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: options.submittedPermissionMode ?? 'default',
     effectiveSourceId: selectedProviderId,
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
-    createSessionErrorHandledRef: { current: false },
+    createSessionErrorRef, createSessionErrorHandledRef,
     effectiveCollab: effectiveCollab ?? { enabled: !!options.worktreeSkillsAfterCollab },
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
@@ -688,7 +715,7 @@ async function submit(options: {
     remoteDraftPermissionForDevice: options.remoteDraftPermissionForDevice ?? null,
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
-    effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
+    effectiveExtraDirs: [], effectiveWritableDirs: options.writableDirs ?? [], effectiveFastMode: false, effectivePlanMode: false,
     effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
@@ -726,9 +753,9 @@ async function submit(options: {
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
     remoteProjectsStore,
-    createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), toastCreateSessionFailed: noop, carryDraftFavoriteAnchorToSession: noop,
+    createSession, rememberCreatedWorkspace: vi.fn(), beginPendingCreatedWorkspace: vi.fn(() => null), endPendingCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: noop,
     clearPendingLocalWorkdirModelRestore: vi.fn(),
-    makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
+    makerChatStore: { setSessionRuntime: vi.fn(), sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
     sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
@@ -787,6 +814,8 @@ async function submit(options: {
     ) => void,
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
+    deviceDirectory: null,
+    deviceLinkDisplayName,
     revealOrcaWorkersTab: vi.fn(async () => {
       if (options.revealTeamSidebarFails) throw new Error('sidebar unavailable');
     }),
@@ -799,7 +828,7 @@ async function submit(options: {
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
+    isDraftRemoteAccessDenied, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -833,7 +862,8 @@ async function submit(options: {
   }
   if (options.collab) {
     environment.draftEnableOrcaOptions = runInNewContext(collabBuilderCode, {
-      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel, createWorkerLabel,
+      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel,
+      createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel,
     });
   }
   const localDraftEffort = runInNewContext(executable('localDraftEffort'), environment)();
@@ -863,6 +893,7 @@ async function submit(options: {
     }),
     draftInitialModel: selection.model,
     draftInitialEffort: selection.effort,
+    toastCreateSessionFailed: runInNewContext(executable('toastCreateSessionFailed'), environment),
   });
   Object.assign(environment, {
     sendWithPluginEngine: runInNewContext(executable('sendWithPluginEngine'), environment),
@@ -882,6 +913,281 @@ async function submit(options: {
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
+
+describe('draft remote creation failures', () => {
+  const fallback = 'ccAgent.draft.createSessionFailed';
+  const accessGuidance = 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED';
+  const ipcPrefix = "Error invoking remote method 'device-link:invoke': Error: ";
+  const localIpcPrefix = "Error invoking remote method 'local-db:sessions:create': Error: ";
+  const relayRejection = 'relay rejected reliable link (REMOTE_DISABLED)';
+  const historicalDiagnostics = [
+    '[REMOTE_AGENT_ACCESS_DENIED] prior access refusal',
+    '[DEVICE_LINK_REMOTE_DISABLED] prior remote control refusal',
+    `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`,
+  ].map(message => `Log from previous request: Error: ${message}`);
+
+  function createFailureToast(error: Error, handled = false) {
+    const toastError = vi.fn();
+    const show = runInNewContext(executable('toastCreateSessionFailed'), {
+      createSessionErrorHandledRef: { current: handled },
+      createSessionErrorRef: { current: error },
+      isDraftRemoteAccessDenied,
+      t: (key: string) => key,
+      toast: { error: toastError },
+    });
+    show(error);
+    show();
+    return toastError.mock.calls;
+  }
+
+  function renderFailureAlert(creationPreview: { editAfterFailure: () => void; failureMessage?: string }) {
+    const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {
+      React, Button, t: (key: string) => key, creationPreview,
+    });
+    return renderToStaticMarkup(alert);
+  }
+
+  it.each([false, true])('keeps the real preview after device removal during creation (ACP: %s)', async (acp) => {
+    const { remoteProjectsStore: store } = await vi.importActual<typeof import('@/features/device-link/remoteProjectsStore')>(
+      '@/features/device-link/remoteProjectsStore',
+    );
+    store.clear();
+    const restore = Object.entries(remoteProjectsStore).map(([name, spy]) => {
+      const implementation = spy.getMockImplementation();
+      spy.mockImplementation((...args: unknown[]) => Reflect.apply(store[name as keyof typeof store], store, args));
+      return () => {
+        spy.mockReset();
+        if (implementation) spy.mockImplementation((...args: unknown[]) => Reflect.apply(implementation, undefined, args));
+      };
+    });
+    try {
+      const navigate = vi.fn();
+      const result = await submit({
+        deviceId: 'task-computer', navigate, message: 'Keep this unsent draft',
+        ...(acp ? { activePluginEngine: syntheticPluginEngine } : {}),
+        createRemote: async () => {
+          store.removeDevice('task-computer');
+          throw new Error(ipcPrefix + '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+        },
+      });
+      const preview = store.getCreationPreview('remote-created');
+      expect(preview?.editAfterFailure).toBeTypeOf('function');
+      expect(preview?.failureMessage).toBe(accessGuidance);
+      expect(preview?.message.content).toBe('Keep this unsent draft');
+      expect(store.wasDeviceExplicitlyRemoved('task-computer')).toBe(true);
+      expect(store.getDeviceIds()).toEqual([]);
+      expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      store.removeDevice('task-computer');
+      expect(store.getCreationPreview('remote-created')?.editAfterFailure).toBe(preview!.editAfterFailure);
+      const markup = renderFailureAlert({ ...preview!, editAfterFailure: preview!.editAfterFailure! });
+      expect(markup).toContain(accessGuidance);
+      expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+      await preview!.editAfterFailure!();
+      expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        'remote-create-draft-remote-created', expect.objectContaining({ clientId: expect.any(String) }),
+      );
+      expect(navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.objectContaining({ replace: true }));
+      expect(store.getCreationPreview('remote-created')).toBeUndefined();
+      expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
+    } finally {
+      store.clear();
+      restore.forEach(reset => reset());
+    }
+  });
+
+  const deniedErrors = [
+    '[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target',
+    `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`,
+    '[REMOTE_AGENT_ACCESS_DENIED] Remote Agent access was denied',
+  ].flatMap(message => [new Error(message), new Error(ipcPrefix + message)]);
+  deniedErrors.push(
+    createIpcError('DEVICE_LINK_REMOTE_DISABLED', 'remote control is disabled by the target'),
+    Object.assign(new Error(relayRejection), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
+    Object.assign(new Error(ipcPrefix + `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection}`), { code: 'DEVICE_LINK_NOT_CONNECTED' }),
+    Object.assign(new Error('Remote Agent access was denied'), { code: 'REMOTE_AGENT_ACCESS_DENIED' }),
+  );
+
+  it.each(deniedErrors)('uses the access guide in the creation toast for $message', (error) => {
+    expect(createFailureToast(error)).toEqual([[accessGuidance], [accessGuidance]]);
+  });
+
+  it.each(deniedErrors)('shows the access guide and retains preview editing for $message', async (error) => {
+    const navigate = vi.fn();
+    const result = await submit({
+      deviceId: 'task-computer', navigate,
+      createRemote: async () => { throw error; },
+    });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/remote-created', { replace: true, flushSync: true });
+    expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.any(Object)]);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.remoteProjectsStore.setCreationPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      editAfterFailure: expect.any(Function), failureMessage: accessGuidance,
+    }));
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
+  });
+
+  it.each([
+    ...deniedErrors.map(error => ({ error, toast: accessGuidance, inline: accessGuidance })),
+    ...historicalDiagnostics.flatMap(message => [message, ipcPrefix + message])
+      .map(message => ({ error: new Error(message), toast: fallback, inline: fallback })),
+    { error: createIpcError('REMOTE_WORKDIR_NOT_FOUND', 'Directory was removed'), toast: 'ipcError.REMOTE_WORKDIR_NOT_FOUND', inline: fallback },
+    { error: createIpcError('PRECONDITION_FAILED', 'binary_not_ready: Engine is missing'), toast: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower', inline: fallback },
+  ])('uses the matching ACP creation toast and preview for $error.message', async ({ error, toast, inline }) => {
+    const result = await submit({
+      deviceId: 'task-computer', deviceName: 'Fixture Tower', navigate: vi.fn(),
+      activePluginEngine: syntheticPluginEngine,
+      createRemote: async () => { throw error; },
+    });
+    expect(result.invokeRemote).toHaveBeenCalledExactlyOnceWith('task-computer', 'maker:create-session', [
+      expect.objectContaining({ agentKind: 'acp' }),
+    ]);
+    expect(result.createSession).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    const preview = result.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)?.[0];
+    expect(preview?.editAfterFailure).toBeTypeOf('function');
+    const markup = renderFailureAlert(preview);
+    expect([result.toastError.mock.calls, markup]).toEqual([
+      [[toast]], expect.stringContaining(`>${inline}<button`),
+    ]);
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+  });
+
+  it.each([
+    ['DEVICE_LINK_REMOTE_DISABLED', 'prior remote control refusal'],
+    ['DEVICE_LINK_NOT_CONNECTED', relayRejection],
+  ])('does not treat an IPC-normalized historical %s as a local ACP creation refusal', async (code, detail) => {
+    const error = new Error(`${localIpcPrefix}Log from previous request: Error: [${code}] ${detail}`);
+    expect(isDraftRemoteAccessDenied(error)).toBe(false);
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      workingDir: '',
+      createLocal: async () => { throw error; },
+    });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.errors[0]).toMatchObject({ code, message: detail });
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(fallback);
+  });
+
+  it.each([
+    {
+      name: 'an explicit Agent refusal with an UNKNOWN normalized code',
+      error: new Error(localIpcPrefix + '[REMOTE_AGENT_ACCESS_DENIED] Access was denied'),
+      code: 'UNKNOWN',
+      toast: accessGuidance,
+    },
+    {
+      name: 'a current structured device refusal',
+      error: Object.assign(new Error('Remote control was disabled'), { code: 'DEVICE_LINK_REMOTE_DISABLED' }),
+      code: 'DEVICE_LINK_REMOTE_DISABLED',
+      toast: accessGuidance,
+    },
+    {
+      name: 'a historical Agent diagnostic',
+      error: new Error(localIpcPrefix + 'Log from previous request: Error: [REMOTE_AGENT_ACCESS_DENIED] Access was denied'),
+      code: 'UNKNOWN',
+      toast: fallback,
+    },
+  ])('uses the shared Agent creation toast for $name through local IPC', async ({ error, code, toast }) => {
+    const result = await submit({
+      activePluginEngine: {
+        ...syntheticPluginEngine,
+        engine: { ...syntheticPluginEngine.engine, deviceId: 'share:fixture' },
+      },
+      workingDir: '',
+      createLocal: async () => { throw error; },
+    });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', agentDeviceId: 'share:fixture',
+    }));
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.errors[0]).toMatchObject({ code, message: error.message });
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(toast);
+  });
+
+  it.each([accessGuidance, undefined])('renders the preview failure alert with message %s', (failureMessage) => {
+    const markup = renderFailureAlert({ editAfterFailure: vi.fn(), failureMessage });
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain(`>${failureMessage ?? fallback}<button`);
+    expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+  });
+
+  it.each([
+    '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline',
+    '[DEVICE_LINK_NOT_CONNECTED] relay rejected reliable link (DEVICE_OFFLINE)',
+    '[DEVICE_LINK_NOT_CONNECTED] Remote device is not connected',
+    '[DEVICE_LINK_TIMEOUT] Remote request timed out',
+  ].flatMap(message => [message, ipcPrefix + message]))('keeps pending confirmation for %s', async (message) => {
+    const error = new Error(message);
+    const toastError = vi.fn();
+    const submission = submit({
+      deviceId: 'task-computer', toastError,
+      createRemote: async () => { throw error; },
+      probeRemote: () => { throw new Error('[NOT_FOUND] Task is absent'); },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(getPendingRemoteCreation('remote-created')).toMatchObject({ hostCreateStarted: true, state: 'queued' });
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    } finally {
+      resetDesktopRemoteOutboxForTest();
+    }
+    const result = await submission;
+    expect(result.toastError).toHaveBeenCalledExactlyOnceWith(fallback);
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(createFailureToast(error)).toEqual([[fallback], [fallback]]);
+  });
+
+  it.each([
+    { message: 'Remote request timed out' },
+    { message: 'Diagnostic mentions REMOTE_DISABLED or REMOTE_AGENT_ACCESS_DENIED' },
+    ...historicalDiagnostics.map(message => ({ message })),
+    { message: "Error invoking remote method '': Error: [DEVICE_LINK_REMOTE_DISABLED] remote control is disabled" },
+    { message: `Diagnostic quotes ${relayRejection}` },
+    { message: '[DEVICE_LINK_NOT_CONNECTED] Diagnostic mentions REMOTE_DISABLED' },
+    { message: `[DEVICE_LINK_NOT_CONNECTED] Diagnostic quotes ${relayRejection}` },
+    { message: `[DEVICE_LINK_NOT_CONNECTED] ${relayRejection} in a previous request` },
+    { message: '[DEVICE_LINK_ACCESS_REVOKED] Access was revoked' },
+    { message: '[DEVICE_LINK_CONTROL_DISABLED] This computer cannot control other devices' },
+    { message: '[REMOTE_WORKDIR_NOT_FOUND] Directory was removed', expected: 'ipcError.REMOTE_WORKDIR_NOT_FOUND' },
+    { message: '[PRECONDITION_FAILED] binary_not_ready: Engine is missing', expected: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower' },
+    { message: '[REMOTE_CODEX_SOURCE_UNSUPPORTED] Source is unsupported', expected: 'settings.remote.startSession.unsupportedCodexSource' },
+  ].flatMap(testCase => [testCase, { ...testCase, message: ipcPrefix + testCase.message }]))(
+    'keeps the existing send message for $message', async ({ message, expected }) => {
+      const error = new Error(message);
+      const result = await submit({
+        deviceId: 'task-computer', deviceName: 'Fixture Tower',
+        createRemote: async () => { throw error; },
+      });
+      expect(result.toastError).toHaveBeenCalledExactlyOnceWith(expected ?? fallback);
+      expect(result.remoteProjectsStore.setCreationPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+        editAfterFailure: expect.any(Function),
+      }));
+      expect(result.remoteProjectsStore.setCreationPreview.mock.calls.at(-1)?.[0].failureMessage).toBeUndefined();
+      expect(createFailureToast(error)).toEqual([[fallback], [fallback]]);
+    },
+  );
+
+  it.each([
+    ['REMOTE_CODEX_SOURCE_UNSUPPORTED', 'settings.remote.startSession.unsupportedCodexSource'],
+    ['REMOTE_PROVIDER_UPDATING', 'ccAgent.draft.remoteProviderUpdating'],
+    ['REMOTE_NATIVE_OAUTH_UNAVAILABLE', 'ccAgent.draft.remoteNativeOauthUnavailable'],
+  ] as const)('keeps the specialized creation toast for %s', (code, expected) => {
+    const error = createIpcError(code, `Diagnostic mentions ${relayRejection}`);
+    expect(createFailureToast(error)).toEqual([[expected], [expected]]);
+    const wrapped = Object.assign(new Error(ipcPrefix + error.message), { code });
+    expect(createFailureToast(wrapped)).toEqual([[expected], [expected]]);
+  });
+
+  it('leaves the toast to directory recovery when it already handled the error', () => {
+    expect(createFailureToast(createIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Picker proof required'), true)).toEqual([]);
+  });
+});
 
 describe('new-task team submission', () => {
   const members = ['developer', 'reviewer'].map(role => ({
@@ -1569,6 +1875,31 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it.each(['send', 'goal'] as const)('keeps the selected workspace when Git discovers a parent during %s', async entry => {
+    const workingDir = '/fixture/repo/src/search-workspace';
+    const resolveDetectedProjectWorktreeMode = runInNewContext(executable('resolveDetectedProjectWorktreeMode'), {
+      getDraft: () => ({ worktreeEnabledByProject: { '/fixture/repo': true } }),
+      resolveDraftWorktreeTarget: draftStore.resolveDraftWorktreeTarget,
+      effectiveWorkingDir: workingDir, effectiveDeviceLinkDeviceId: null, effectiveAgentDeviceId: null,
+      effectiveCollab: { enabled: false }, activePluginEngine: null,
+      wtOneOff: null, wtExistingWorktree: null, wtUseMainOnce: false,
+    });
+    const result = await submit({
+      entry, workingDir, resolveDetectedProjectWorktreeMode,
+      worktree: { enabled: true, sourceBranch: '', baseRepo: null, confirmedIneligible: null },
+      detectView: {
+        cwd: workingDir, deviceId: null, status: 'loading', retry: vi.fn(),
+        resolve: async () => ({
+          gitInstalled: true, isGitRepo: true, isInsideWorktree: false, supportsOnDemand: true,
+          repoRoot: '/fixture/repo', currentBranch: 'main',
+        }),
+      },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir }));
+    expect(result.createWorktree).not.toHaveBeenCalled();
+  });
+
   it('passes the on-demand mode, engine, branch and sparse profile to local worktree creation', async () => {
     const result = await submit({
       agentKind: 'pi',
@@ -2070,6 +2401,24 @@ describe('homepage submission to Main admission and first-message handoff', () =
           workerAgent: 'codex', model: 'remote-only', providerId: 'remote-provider',
           executionDeviceId: 'work-pc', workingDir: '/worker', agentDeviceId: 'model-pc',
         }),
+      }),
+    }));
+  });
+
+  it.each(['send', 'goal'] as const)('hands off a suggested label and the original role when creating a remote %s', async entry => {
+    const suggestWorkerLabels = vi.fn().mockResolvedValue({ 'ui设计师': 'ui-designer' });
+    const result = await submit({
+      entry, deviceId: 'host-b', suggestWorkerLabels,
+      collab: { enabled: true, worker: 'codex', workerConfig: {
+        role: 'UI设计师', model: 'remote-only', providerId: 'remote-provider', initialTask: 'private first task',
+      } },
+    });
+    expect(result.errors).toEqual([]);
+    expect(suggestWorkerLabels).toHaveBeenCalledExactlyOnceWith(['UI设计师']);
+    const setPending = entry === 'send' ? result.setPending : result.setPendingGoal;
+    expect(setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        options: expect.objectContaining({ label: 'ui-designer', role: 'UI设计师', delegateTask: 'private first task' }),
       }),
     }));
   });
@@ -3945,6 +4294,61 @@ describe('plugin engine draft collaboration', () => {
     expect(result.listAgentSkills).not.toHaveBeenCalled();
     expect(result.sendMessage).toHaveBeenCalledOnce();
     expect(result.sendMessage.mock.calls[0][1]).toBe('/cindy-plugin-creator hello');
+  });
+});
+
+describe.each([
+  { writableDirs: [] },
+  { writableDirs: ['/fixture/extra'] },
+])('first send with writable directories $writableDirs', ({ writableDirs }) => {
+  it.each([
+    { workingDir: '/remote/project', remoteHostId: 'ssh-host', expected: 'ssh-host' },
+    { workingDir: '/fixture/repo', remoteHostId: undefined, expected: null },
+    { workingDir: '', remoteHostId: 'ssh-host', expected: null },
+  ])('sets the host before sending in "$workingDir" with host $remoteHostId', async ({ workingDir, remoteHostId, expected }) => {
+    const result = await submit({ workingDir, remoteHostId, writableDirs });
+    const { setSessionRuntime } = result.environment.makerChatStore;
+    expect(result.errors).toEqual([]);
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledOnce();
+    expect(setSessionRuntime).toHaveBeenCalledWith(
+      result.sendMessage.mock.calls[0][0], expect.objectContaining({ remoteHostId: expected }),
+    );
+    expect(setSessionRuntime).toHaveBeenCalledBefore(result.sendMessage);
+  });
+});
+
+describe('local worktree project selection', () => {
+  it.each([
+    ['send', 'apps/first', true],
+    ['send', 'apps/second', false],
+    ['goal', 'apps/first', false],
+  ] as const)('keeps the selected directory for %s in %s (on demand: %s)', async (entry, subdir, onDemand) => {
+    const workingDir = `/fixture/repo/${subdir}`;
+    const result = await submit({
+      entry, workingDir, worktree: { enabled: true, sourceBranch: 'feature/marker', onDemand },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir, workspaceKind: 'project' }));
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      baseRepo: '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
+    }));
+    expect(result.environment.sessionsStore.patchLocal).toHaveBeenCalledWith('created', {
+      workingDir: '/fixture/repo/.cindy-worktrees/creator',
+    });
+    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
+    else expect(result.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the plugin checkout rooted at the repository and identifies the selected subdirectory separately', async () => {
+    const workingDir = '/fixture/repo/apps/first';
+    const result = await submit({
+      workingDir, activePluginEngine: syntheticPluginEngine, worktree: { enabled: true, sourceBranch: 'feature/marker' },
+    });
+    expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+      workingDir: '/fixture/repo', localPluginWorktree: { sourceDir: workingDir, sourceBranch: 'feature/marker' },
+    });
+    expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
   });
 });
 

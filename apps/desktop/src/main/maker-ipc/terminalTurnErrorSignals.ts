@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
@@ -22,6 +23,7 @@ export function readTerminalTurnErrorSignals(
               reconnectHandoff?: unknown;
               toolLoop?: unknown;
               outputLimit?: unknown;
+              actionRequired?: unknown;
               usageLimit?: unknown;
               usageResetAt?: unknown;
               codexErrorInfo?: unknown;
@@ -56,6 +58,8 @@ export function readTerminalTurnErrorSignals(
           },
         } : {}),
         ...(toolLoop ? { toolLoop } : {}),
+        ...(errData?.reason === ACP_ACTION_REQUIRED_REASON
+          ? { actionRequired: readAcpActionRequiredDetails(errData.actionRequired) } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errData?.usageLimit === true ? { usageLimit: true } : {}),
         ...(typeof errData?.usageResetAt === 'number' && Number.isFinite(errData.usageResetAt)

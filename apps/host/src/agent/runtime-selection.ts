@@ -35,6 +35,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
+  piModelSelectionUnderLockOptions,
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts';
@@ -147,7 +148,8 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
-import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
+import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
+import { clearNoopScheduledModelBaseline } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -157,7 +159,7 @@ import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-i
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { getPluginEngineHandoffWindow, getPluginEngineResumeSupport } from '../../../desktop/src/main/maker-host/pluginEngineModelCache.js';
-import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -231,6 +233,7 @@ export interface HostRuntimeSelectionDeps {
     wakeSession: AgentInputCoordinator['wakeSession'];
     refreshQueuedRoute: AgentInputCoordinator['refreshQueuedRoute'];
     cancelUsageLimitWait(sessionId: string): void;
+    cancelDeferredQuietArchive(sessionId: string): void;
     discardWorkingDirectoryRecovery(sessionId: string): void;
     startPorts(): HostRuntimeStartPorts;
   };
@@ -253,7 +256,7 @@ export interface HostRuntimeSelectionDeps {
 
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
-  'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
+  'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
   'profileRouteStartupSignal', 'accountSelectionReplay',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
@@ -269,7 +272,13 @@ void everyStartPortListed;
 
 export interface HostRuntimeStartPorts {
   buildCreateOptsWithStderr<O extends object>(opts: O): O & { remoteHostId?: string | null };
-  checkWorkDirExists(sessionId: string, workingDir: string | undefined, agentKind: string, remoteHostId: string | null | undefined): Promise<boolean>;
+  checkWorkDirExists(
+    sessionId: string,
+    workingDir: string | undefined,
+    agentKind: string,
+    remoteHostId: string | null | undefined,
+    options?: { suppressMissingBroadcast?: boolean },
+  ): Promise<boolean>;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: object): Promise<unknown>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb(sessionId: string): Promise<string[]>;
@@ -347,6 +356,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
   }));
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
+    cancelDeferredQuietArchive: sessionId => deps.inputQueue.cancelDeferredQuietArchive(sessionId),
     forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchService.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: () => {},
@@ -555,6 +565,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       readSessionExtraDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionExtraDirsFromDb(sessionId),
       directoryGrantsForRuntime,
       readSessionWritableDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionWritableDirsFromDb(sessionId),
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
+        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
       ensureRemoteReadyForSessionStart: params => deps.inputQueue.startPorts().ensureRemoteReadyForSessionStart(params),
       bootstrapSession: (opts, assertAccess, nativeHistoryResume) =>
         deps.inputQueue.startPorts().bootstrapSession(opts, assertAccess, nativeHistoryResume),
@@ -662,6 +674,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
   }));
   const ports = (): SessionRuntimeSelectionPorts => explicitPorts<SessionRuntimeSelectionPorts>({
+    needsSubscriptionAccountHandoff: undefined,
     maker: maker(),
     updateRouteEffort: undefined,
     agentSwitchPending: pendingSwitches,
@@ -1066,11 +1079,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertSelectionCurrent?: () => void;
       }) {
       const result = await handleSetModel(id, model, providerId, undefined, undefined, {
-        source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+        ...piModelSelectionUnderLockOptions(previousRoute, options),
         assertSelectionCurrent: options?.assertSelectionCurrent,
-        ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
-        ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
-        ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
       });
       if (result.superseded || result.contextWindowConfirmationRequired) {
         throw new Error('Pi model selection needs confirmation or was superseded');
@@ -1113,7 +1123,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
           isSelfDeviceId: () => false,
           settlePendingRuntimeControlIfIdle: undefined,
-          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
+          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, builtinSourceOnly, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
             const bridge = getModelGroupStartBridge();
             if (!bridge) {
               return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable on this Host.' };
@@ -1138,15 +1148,24 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 message: `Model group "${modelGroup}" has no available route right now.`,
               };
             }
-            if (resolved.route.agentKind === 'acp') {
+            const resolvedIsAcp = resolved.route.agentKind === 'acp';
+            if (resolvedIsAcp && builtinSourceOnly) {
               return {
                 ok: false,
                 errorCode: 'UNSUPPORTED_CAPABILITY',
-                message: 'Plugin engine candidates in a model group cannot be applied via set_session_runtime.',
+                message: 'Plugin engine candidates in a model group cannot be applied to built-in-only runtime controls.',
               };
             }
-            const resolvedHarness: AgentKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
-            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId);
+            if (resolvedIsAcp && requestedFastMode !== undefined && requestedFastMode !== false) {
+              return {
+                ok: false,
+                errorCode: 'INVALID_ARGS',
+                message: 'Fast is unavailable for plugin engines.',
+              };
+            }
+            const resolvedHarness: EngineKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
+            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId)
+              ?? (readAcpProfile ? await readAcpProfile(targetSessionId) : null);
             await beforeMutation?.();
             const result = await writeConcrete({
               targetSessionId,
@@ -1163,14 +1182,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 providerId: resolved.route.providerId,
                 ...(requestedEffort === null
                   ? { effort: null }
-                  : resolved.route.effort
-                    ? { effort: resolved.route.effort as Effort }
-                    : {}),
-                ...(requestedFastMode !== undefined
-                  ? { fastMode: requestedFastMode }
-                  : resolved.route.fastMode !== undefined
-                    ? { fastMode: resolved.route.fastMode }
-                    : {}),
+                  : resolvedIsAcp
+                    ? (isPluginEngineEffort(resolved.route.effort) ? { effort: resolved.route.effort as Effort } : {})
+                    : resolved.route.effort
+                      ? { effort: resolved.route.effort as Effort }
+                      : {}),
+                ...(!resolvedIsAcp
+                  ? (requestedFastMode !== undefined
+                      ? { fastMode: requestedFastMode }
+                      : resolved.route.fastMode !== undefined
+                        ? { fastMode: resolved.route.fastMode }
+                        : {})
+                  : {}),
               },
             });
             if (!result.ok) return result;
@@ -1266,7 +1289,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
       return writeTaskRuntime(input, captureRouteOwner(), check,
-        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid)));
+        id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
     },
     commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
       commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -1300,7 +1323,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!result.ok) throw new Error(result.errorCode);
     },
     setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
-      return writeTaskRuntime(input, captureRouteOwner(), check);
+      return writeTaskRuntime({ ...input, builtinSourceOnly: true }, captureRouteOwner(), check);
     },
     pendingSwitches,
     agentSwitchDeps,
@@ -1380,6 +1403,20 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         profileSignal.throwIfAborted();
       };
       assertCurrent();
+      if (!options.modelOverride && !isSessionInTurn(sessionId)) {
+        const db = getDbClient();
+        const row = await getSessionRowSnapshot(sessionId);
+        assertCurrent();
+        const raw = row?.scheduledModelBaseline;
+        const baseline = parseScheduledModelBaseline(raw);
+        if (row?.status === 'active' && raw && baseline && isNoopScheduledModelBaseline(baseline, {
+          ...row, agentKind: dbToMakerEngineKind(row.agentKind),
+        })) {
+          const cleared = await clearNoopScheduledModelBaseline(db, sessionId, raw, baseline);
+          assertCurrent();
+          if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+        }
+      }
       if (pendingSwitches.get(sessionId)) {
         await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
           assertCurrent, pendingSwitches.revision?.(sessionId));

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
 import { hasUserVisibleText } from '../../shared/visibleText.js';
@@ -11,12 +12,14 @@ import {
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
+  isAcpTransientExecutorStepErrorMessage,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
+  actionRequired?: AcpActionRequiredDetails;
   errorInstanceId?: string;
   message?: string;
   sdkError?: string;
@@ -86,13 +89,15 @@ export function isRemoteAgentRouteLostReason(reason: unknown): boolean {
 export const ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON = 'acp-transient-entity-not-found';
 export const ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON = 'acp-transient-invalid-argument';
 export const ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON = 'acp-transient-model-catalog';
+export const ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON = 'acp-transient-executor-step';
 
 export function isContinuationOnlyAutoResumeReason(reason: unknown): boolean {
   return isAcceptedTurnContinuationOnlyReason(reason) || isRemoteAgentRouteLostReason(reason)
     || reason === 'session_event_loop_crashed'
     || reason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
     || reason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+    || reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
+    || reason === ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
 }
 
 export function shouldPreserveWaitingContinuationOnlyAutoResume(input: {
@@ -195,6 +200,8 @@ const ACP_TRANSIENT_MODEL_CATALOG_RE =
 
 export const ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
+export const ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS = 2;
+
 export const UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS = 2;
 
 export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
@@ -237,15 +244,29 @@ export function isAcpTransientModelCatalogError(signals: InterruptedTurnErrorSig
   );
 }
 
+export function isAcpTransientExecutorStepError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.providerId !== undefined && !isAntigravityProviderId(signals.providerId)) {
+    return false;
+  }
+  return (
+    signals.reason === 'acp-request-failed' &&
+    signals.errorStatus == null &&
+    typeof signals.message === 'string' &&
+    isAcpTransientExecutorStepErrorMessage(signals.message, signals.reason)
+  );
+}
+
 function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boolean {
   return isAcpTransientEntityNotFoundError(signals)
-    || isAcpTransientInvalidArgumentError(signals);
+    || isAcpTransientInvalidArgumentError(signals)
+    || isAcpTransientExecutorStepError(signals);
 }
 
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
   if (isAcpTransientModelCatalogError(signals)) return ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+  if (isAcpTransientExecutorStepError(signals)) return ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -267,6 +288,8 @@ export function acpTransientRebuildMaxAttemptsForReason(reason: string | undefin
       return ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
     case ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON:
       return ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS;
+    case ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON:
+      return ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS;
     default:
       return undefined;
   }
@@ -289,6 +312,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (isOAuthAccountPoolUnavailableError(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (

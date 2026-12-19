@@ -100,7 +100,11 @@
     "removeTitle": "去题名",
     "managersOnlyTopicNotice": "今唯群主与管事可开新题，君可入旧题共议。",
     "newTopic": "新启一题",
-    "closeNewTopic": "敛此撰框"
+    "closeNewTopic": "敛此撰框",
+    "slowmodeActive": "缓言之制：每 {{duration}} 许发一言",
+    "slowmodeTopicActive": "缓言之制：每 {{duration}} 许立一新题",
+    "slowmodeCooldown": "缓言之制 · 尚候 {{duration}} 可发",
+    "slowmodeTopicCooldown": "缓言之制 · 尚候 {{duration}} 可立新题"
   },
   "timeline": {
     "newMessages_one": "新讯 {{count}} 则",
@@ -389,7 +393,18 @@
     "topicPostPermission": "孰可开新题",
     "topicPostPermissionAll": "诸成员皆可",
     "topicPostPermissionManagers": "唯群主与管事",
-    "replyModeTopicAllNote": "话题之制下，自答唯行于群首新题；题内对答须 @ 或引述该同伴。"
+    "replyModeTopicAllNote": "话题之制下，自答唯行于群首新题；题内对答须 @ 或引述该同伴。",
+    "slowmodeSection": "缓言之制",
+    "slowmodeOff": "关闭",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分",
+    "slowmodeHours": "{{count}} 时",
+    "messageSlowmode": "发言间隔",
+    "messageSlowmodeHint": "限常员连发之最小间隔；群主、执事与同伴不在此限。",
+    "topicPostSlowmode": "立新题间隔",
+    "topicPostSlowmodeHint": "限常员立新题及题内答复之最小间隔；群主、执事与同伴不在此限。",
+    "topicReplySlowmode": "题内答复间隔",
+    "topicReplySlowmodeHint": "限常员题内连答之最小间隔；群主、执事与同伴不在此限。"
   },
   "errors": {
     "memberLimit": "一群议须同伴 2–6 位",
@@ -423,7 +438,10 @@
     "topicPostForbidden": "今唯群主与管事可开新题。",
     "threadShareForbidden": "话题之制下不可同步回复至群首。",
     "topicRootDeleted": "原题已删，不可续议。",
-    "messageDeleteForbidden": "君无权删此言。"
+    "messageDeleteForbidden": "君无权删此言。",
+    "slowmodeLimited": "今行缓言之制，候期满乃可复发。",
+    "topicLocked": "此题已封，不可复答。",
+    "topicLockForbidden": "唯群主与执事可封启话题。"
   },
   "followUp": {
     "next": "分职 · 次步",
@@ -554,7 +572,14 @@
     "deleteMessageBody": "既删不可复，群中诸人皆不复见。",
     "deleteTopicTitle": "欲删此题乎？",
     "deleteTopicMessage": "原题既删不可复，旧议唯留只读。",
-    "deleteMessageConfirm": "删除"
+    "deleteMessageConfirm": "删除",
+    "lockTopic": "封此话题",
+    "unlockTopic": "启此话题",
+    "lockTopicFailed": "封启话题未果。",
+    "chatModeSwitchedToTopic": "自此始用话题之式",
+    "chatModeSwitchedToStandard": "自此复归常谈",
+    "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
+    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -809,7 +834,9 @@
     "loadReactorsFailed": "暂不可见应者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "复语未遂",
@@ -820,6 +847,8 @@
   "topicCard": {
     "replyTopic": "续议此题",
     "expand": "展阅",
-    "collapse": "收卷"
+    "collapse": "收卷",
+    "lockedBadge": "已封",
+    "viewTopic": "观此话题"
   }
 }

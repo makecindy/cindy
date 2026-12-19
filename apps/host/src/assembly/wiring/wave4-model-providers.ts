@@ -2,24 +2,28 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { isDeviceLinkInvoke } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.js';
-import { createProviderDiscoveryImport } from '../../agent/m7/providerDiscoveryImport.js';
+import { createProviderAuthorization } from '../../agent/wave4/providerAuthorizationCore.js';
+import { createImportAccess } from '../../agent/wave4/providerImportAccessCore.js';
+import { providerWriters } from './profile-models.js';
 import { createProviderDraftMemory, type ProviderAuthority } from '../../agent/m7/providerDraftMemory.js';
 import { createProviderFetchSources } from '../../agent/m7/providerFetchSources.js';
 import { bindProviderShareOwner } from '../../agent/m7/providerShareOwner.js';
 import { assertHostTaskOwner } from '../../agent/provisional-session-commit.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
-import type { ProfileModelsServices } from './profile-models.js';
+import type { ProfileModelsServices, WriterSource } from './profile-models.js';
 import type { SharedWiringServices } from './services.js';
 
 export type Wave4ModelProvidersServices = Pick<SharedWiringServices,
-  'account' | 'admission' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission'
+  'account' | 'admission' | 'captureWave4' | 'eventHub' | 'sessionControlAdmission' | 'taskWriteAdmission'
 > & Pick<ProfileModelsServices, 'providerConfig'>;
+
+type ProviderServices = Wave4ModelProvidersServices & WriterSource & Pick<SharedWiringServices, 'hostLog'>;
 
 function retired(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider document is no longer current');
 }
 
-function bindDocument(ports: Wave4ModelProvidersServices, life: AbortSignal, caller: HostIpcHandlerContext) {
+function bindDocument(ports: ProviderServices, life: AbortSignal, caller: HostIpcHandlerContext) {
   const profile = ports.admission;
   const session = ports.sessionControlAdmission?.current();
   const config = ports.providerConfig;
@@ -59,9 +63,16 @@ function bindDocument(ports: Wave4ModelProvidersServices, life: AbortSignal, cal
     ports.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: owner });
   };
   const memory = createProviderDraftMemory({ ...scoped, publish });
-  const imports = createProviderDiscoveryImport({ ...scoped, config,
-    pick: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'A native import picker is required') });
-  life.addEventListener('abort', imports.close, { once: true });
+  let cached: ReturnType<typeof createImportAccess> | undefined;
+  const imports = () => cached ??= createImportAccess({
+    config, authority, admission: () => lease, retired: life,
+    scope: request => ports.captureWave4(request)?.scope ?? null,
+    admin: { run: (admission, run) => providerWriters(ports).admin!.run(admission, run) },
+    async builtinChanged() { lease.assertDeliveryCurrent(); ports.hostProviderSettings.broadcastProviderChanged(); },
+    settle: result => {
+      if (result.outcome === 'unknown') ports.hostLog.warn('Provider import outcome uncertain');
+    },
+  });
   const diagnostics = createProviderFetchSources({ authority, admission: () => lease, document: scoped.captureDocument,
     readHeaders: config.readHeaders, readKey: config.readKey, oauthStorage: config.recipeSecretIo });
   const notes = bindProviderShareOwner(() => ({
@@ -72,9 +83,22 @@ function bindDocument(ports: Wave4ModelProvidersServices, life: AbortSignal, cal
   return { lease, memory, imports, diagnostics, setNote: notes['provider-share:set-received-note'] };
 }
 
-export function wireWave4ModelProviders(ports: Wave4ModelProvidersServices) {
+export function wireWave4ModelProviders(ports: ProviderServices) {
+  const authorizations = new WeakMap<object, ReturnType<typeof createProviderAuthorization>>();
   const documents = new WeakMap<AbortSignal, ReturnType<typeof bindDocument>>();
   return {
+    modelProviderCommand(caller: HostIpcHandlerContext, name: 'model-access:rotate' | 'model-groups:apply-switch-offer' |
+      'maker:provider:models-auto-refresh' | 'maker:provider:models-refresh' | 'maker:provider:models-rediscover', args: readonly unknown[]) {
+      const source = ports.captureWave4(caller);
+      if (!source || !caller.registerReplyCheck) return retired();
+      caller.registerReplyCheck(() => {
+        try { source.scope.assertCurrent(); return true; } catch { return false; }
+      });
+      if (name === 'model-access:rotate') return source.rotate();
+      const run = source.operation('models', name);
+      if (!run) throwIpcError('UNSUPPORTED_CAPABILITY', 'Model execution unavailable');
+      return run(args);
+    },
     providerDocument(caller: HostIpcHandlerContext) {
       if (caller.caller !== 'local' || isDeviceLinkInvoke() || !caller.callerDocument || !caller.registerReplyCheck ||
           !caller.assertCallerAuthorized) throwIpcError('PERMISSION_DENIED', 'Native provider document required');
@@ -84,7 +108,30 @@ export function wireWave4ModelProviders(ports: Wave4ModelProvidersServices) {
       const source = documents.get(life) ?? bindDocument(ports, life, caller);
       source.lease.assertCurrent();
       documents.set(life, source);
-      return source;
+      const authorization = () => {
+        const config = ports.providerConfig ?? retired();
+        const existing = authorizations.get(config);
+        if (existing) return existing;
+        const actions = createProviderAuthorization({
+          config, authority: ports.taskWriteAdmission,
+          scope(request) {
+            const bound = documents.get(getHostDocumentLifetime(request));
+            const scope = ports.captureWave4(request)?.scope;
+            if (!bound || !scope) return null;
+            return {
+              ...scope,
+              assertBeforeCommit() { bound.lease.assertCurrent(); scope.assertBeforeCommit(); },
+              assertCurrent() { bound.lease.assertDeliveryCurrent(); scope.assertCurrent(); },
+            };
+          },
+          admin: () => providerWriters(ports).admin!,
+          codex: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
+          changed: () => ports.hostProviderSettings.broadcastProviderChanged(),
+        });
+        authorizations.set(config, actions);
+        return actions;
+      };
+      return { ...source, authorization };
     },
   };
 }

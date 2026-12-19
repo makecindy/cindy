@@ -14,7 +14,7 @@ vi.mock('original-fs', async () => {
 });
 
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
-import type { FireContext, Logger, Notifier, Schedule } from '@cindy/maker-scheduler';
+import type { FireContext, Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
@@ -90,6 +90,7 @@ import {
   createScheduledModelSelectionResolver,
   resolveScheduledModelSelection,
 } from '../../maker-ipc/scheduledModelSelection';
+import { applyScheduledRuntimeModelSelection } from '../../maker-ipc/scheduledRuntimeModelSelection.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { Scheduler, type ScheduleStorage } from '@cindy/maker-scheduler';
 
@@ -196,6 +197,7 @@ function createFireContext(): FireContext {
 
 interface RunnerHarness {
   runner: MakerScheduleRunner;
+  logger: Logger;
   createSession: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
 }
@@ -294,6 +296,7 @@ function createRunnerHarness(
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+  const logger = createLogger();
   const runner = new MakerScheduleRunner({
     maker,
     bootstrapSession: opts.bootstrapSession,
@@ -301,7 +304,7 @@ function createRunnerHarness(
     resolveInheritedModel: opts.resolveInheritedModel,
     getDb: () => ({}) as never,
     notifier,
-    logger: createLogger(),
+    logger,
     checkModelRoute: opts.checkModelRoute,
     ...(opts.isAgentOnOtherDevice ? { isAgentOnOtherDevice: opts.isAgentOnOtherDevice } : {}),
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
@@ -323,7 +326,7 @@ function createRunnerHarness(
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
   });
-  return { runner, createSession, closeSession };
+  return { runner, logger, createSession, closeSession };
 }
 
 async function fireToCompletion(
@@ -539,6 +542,42 @@ describe('MakerScheduleRunner model selection', () => {
       exists.mockResolvedValue(false);
       await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
     });
+
+    it.each(['fresh', 'reused', 'follow-target', 'user-fixed'] as const)(
+      'preserves the source of a %s bound route at enqueue',
+      async source => {
+        const h = createSessionHarness();
+        const route = { agentKind: 'codex' as const, providerId: 'primary', model: 'A', agentDeviceId: null };
+        Object.assign(h.session, route);
+        mocks.getSessionProvider.mockReturnValue(route.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ ...route, status: 'active', source: 'user' });
+        const enqueuePrompt = vi.fn(async (_request: { explicitModelRoute?: boolean }): Promise<never> => {
+          throw new Error('captured queue request');
+        });
+        const { runner } = createRunnerHarness(h, { agentKind: 'codex', model: 'A', workDir: '/repo' }, {
+          sessionAlive: true,
+          modelGroupStart: picked(),
+          resolveBoundModelGroup: async () => source === 'follow-target'
+            ? { kind: 'follow-target' }
+            : { kind: 'route', route, ...(source === 'fresh' ? { decisionId: 'picked-A' } : {}) },
+          resolveModelSelection: async choice => choice,
+          acquirePendingAgentSwitch: async (_id, _signal, selection) =>
+            selection ? { release: () => {}, selection } : () => {},
+          schedulerQueue: {
+            isSessionBusy: () => false, isPromptTracked: () => true, hasQueuedPrompt: () => false,
+            removeQueuedPrompt: vi.fn(), enqueuePrompt,
+          },
+        });
+        const schedule = baseSchedule({
+          targetSessionId: h.session.id, agentKind: 'codex',
+          ...(source === 'user-fixed' ? { modelAgentKind: 'codex', model: 'A', providerId: 'primary' } : { modelGroup: 'S' }),
+        });
+        await expect(runner.fire(schedule, createFireContext())).rejects.toThrow('captured queue request');
+        expect(enqueuePrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          explicitModelRoute: source === 'user-fixed',
+        }));
+      },
+    );
 
     it('switches a bound task to the live candidate resolved by resolveBoundModelGroup and commits decisionId on dispatch', async () => {
       const h = createSessionHarness();
@@ -1552,6 +1591,81 @@ describe('MakerScheduleRunner model selection', () => {
   });
 
   describe('resolved automation selection survives the full fire', () => {
+    const redactedRoute = { model: 'codex-abort-preview', providerId: ['', 'synthetic', 'private-provider'].join('/') };
+    const visibleRoute = { model: 'deepseek/deepseek-v4-pro', providerId: 'custom:xai' };
+    const contextWindowReason = 'the context window change requires confirmation';
+    it.each([
+      { result: { superseded: true }, route: visibleRoute, labels: visibleRoute, reason: 'the selection was superseded' },
+      { result: { contextWindowConfirmationRequired: 16_000 }, route: redactedRoute, reason: contextWindowReason },
+      { result: { contextTokensForConfirmation: 12_000 }, route: redactedRoute, reason: contextWindowReason },
+    ])('persists a timed runtime selection failure when $reason', async ({ result, route, labels, reason }) => {
+      const h = createSessionHarness();
+      const rawCause = new Error('synthetic adapter abort with private provider diagnostics');
+      const runtimeResult = { deferred: false, superseded: false, ...result, cause: rawCause, error: rawCause.message };
+      const applyRuntimeSelection = vi.fn(async () => runtimeResult);
+      const observeFailure = vi.fn();
+      const harness = createRunnerHarness(h, { model: h.session.model, workDir: '/work' }, {
+        sessionAlive: true,
+        acquirePendingAgentSwitch: async (sessionId, signal, selection, _beforeApply, assertCurrent) => ({
+          release: vi.fn(),
+          selection: await applyScheduledModelSelection(selection!, {
+            getTarget: async () => ({ agentKind: 'claude-code', status: 'active' }),
+            isBusy: () => false,
+            resolveSelection: async (choice) => choice,
+            switchHarness: async () => ({ engineReady: true }),
+            applyModel: async (resolved) => {
+              await applyScheduledRuntimeModelSelection(applyRuntimeSelection, sessionId, resolved, signal, assertCurrent)
+                .catch(error => { observeFailure(error); throw error; });
+            },
+          }),
+        }),
+      });
+      const now = createFireContext().firedAt;
+      let schedule = baseSchedule({ ...route, modelAgentKind: 'claude-code', targetSessionId: h.session.id, nextFireAt: now });
+      const runs = new Map<string, ScheduleRun>();
+      const storage = {
+        list: async () => [schedule],
+        insert: async (inserted: Schedule) => inserted,
+        delete: async () => undefined,
+        listActive: async () => [schedule],
+        get: async () => schedule,
+        claimDueFire: async () => { schedule = { ...schedule, nextFireAt: undefined }; return schedule; },
+        update: async (_id: string, patch: Partial<Schedule>) => { schedule = { ...schedule, ...patch }; return schedule; },
+        insertRun: async (run: ScheduleRun) => { runs.set(run.id, run); return run; },
+        updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+          const original = runs.get(id);
+          if (!original) return null;
+          const updated = { ...original, ...patch };
+          runs.set(id, updated);
+          return updated;
+        },
+        deleteRun: async () => null,
+        touchRunHeartbeats: async () => undefined,
+        hasRunningRuns: async () => false,
+        hasUnfinishedRuns: async () => false,
+        listRuns: async () => [...runs.values()],
+        markRunningAsInterrupted: async () => [],
+        hasFreshRunningRuns: async () => false,
+      } satisfies ScheduleStorage;
+      const scheduler = new Scheduler({ runner: harness.runner, storage, clock: { now: () => now } });
+      harness.runner.attachScheduler(scheduler);
+
+      await scheduler.tick();
+
+      const message = `Scheduled model selection could not be applied (model: ${labels?.model ?? '[redacted]'}, source: ${labels?.providerId ?? '[redacted]'}; reason: ${reason})`;
+      expect(observeFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message }));
+      expect(observeFailure.mock.calls[0][0].cause).toBeUndefined();
+      const persisted = await scheduler.listRuns(schedule.id);
+      expect(persisted).toEqual([expect.objectContaining({ status: 'failed', errorMsg: message, scheduleId: schedule.id })]);
+      expect(applyRuntimeSelection).toHaveBeenCalledExactlyOnceWith(h.session.id, route.model, route.providerId,
+        expect.objectContaining({ effort: null, fastMode: false }),
+        expect.objectContaining({ source: 'user', applyingUserSelectionOnSend: true }));
+      expect(harness.logger.warn).toHaveBeenCalledExactlyOnceWith(`[runner] ${message}`, {
+        scheduleId: schedule.id, runId: persisted[0].id,
+      });
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
     it.each(['accepted', 'intent'])('rejects a remote source suspended during direct dispatch preparation (%s)', async (stage) => {
       const h = createSessionHarness();
       Object.assign(h.session, { agentDeviceId: 'studio' });
@@ -1978,7 +2092,8 @@ describe('MakerScheduleRunner model selection', () => {
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
     expect(transaction).toHaveBeenCalledWith('scheduler-session', h.session.model, 'byom-b',
       { model: h.session.model, providerId: null },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
+        routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(listener.mock.invocationCallOrder[0]);
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(h.send.mock.invocationCallOrder[0]);
     expect(harness.closeSession).not.toHaveBeenCalledWith('scheduler-session', 'runtime-refresh');
@@ -2895,7 +3010,8 @@ describe('MakerScheduleRunner model selection', () => {
       }));
       expect(transaction).toHaveBeenCalledWith('scheduler-session', 'new-model', 'byom-b',
         { model: 'old-model', providerId: 'byom-a' },
-        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
+          routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
       expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(
         harness.createSession.mock.invocationCallOrder[0]);
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -3126,7 +3242,8 @@ describe('MakerScheduleRunner model selection', () => {
       expect(applyPiModelSelectionUnderLock).toHaveBeenCalledWith(
         'scheduler-session', 'gpt-5.6-sol', 'byom-a',
         expect.anything(),
-        expect.objectContaining({ applyingUnattendedSelection: consented }),
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: consented,
+          routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } },
       );
     });
 

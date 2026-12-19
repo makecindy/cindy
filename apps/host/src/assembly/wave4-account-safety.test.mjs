@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -18,7 +19,7 @@ import { wireWave4AccountSafety } from './wiring/wave4-account-safety.ts';
 import { wave4AccountSafetyFamily } from './wave4-account-safety.ts';
 
 test('native account availability reads use the issuing document, admitted profile and saved passport', { timeout: 30000 }, async t => {
-  const root = await mkdtemp(join(await realpath(tmpdir()), 'account-safety-'));
+  const root = realpathSync.native(await mkdtemp(join(tmpdir(), 'account-safety-')));
   const profile = join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
   const source = join(root, 'source');
   const prior = { CINDY_HOST_APP_DATA_DIR: process.env.CINDY_HOST_APP_DATA_DIR, CINDY_HOST_ENDPOINT_DIR: process.env.CINDY_HOST_ENDPOINT_DIR };
@@ -109,8 +110,9 @@ test('native account availability reads use the issuing document, admitted profi
   const proxy = createHostIpcProxy({ baseUrl, token: access, instanceId: 'host', documentPolicy: route.documentPolicy,
     modelConnection: () => active, readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {} });
   const doc = { id: randomUUID(), signal: new AbortController().signal };
-  const deletion = () => proxy.invoke(entries[0], [], doc);
-  const contact = () => proxy.invoke(entries[1], [], doc);
+  const entry = channel => entries.find(candidate => candidate.channel === channel);
+  const deletion = () => proxy.invoke(entry('auth:account-deletion:get-availability'), [], doc);
+  const contact = () => proxy.invoke(entry('auth:contact-change:get-availability'), [], doc);
   assert.deepEqual(await deletion(), { success: true, value: { available: true, manualAppleRevocationRequired: false } });
   assert.deepEqual(await contact(), { available: true, type: 'email' });
   credentials.write(tombstones, JSON.stringify({ version: 1, accountKeys: ['["global","account"]'] }));
@@ -125,7 +127,7 @@ test('native account availability reads use the issuing document, admitted profi
   assert.equal(received.length, 1);
   const navigation = new AbortController();
   const retiredDoc = { id: randomUUID(), signal: navigation.signal };
-  const secondWindow = () => proxy.invoke(entries[0], [], retiredDoc);
+  const secondWindow = () => proxy.invoke(entry('auth:account-deletion:get-availability'), [], retiredDoc);
   onAuthGet = async () => { navigation.abort(); await proxy.retireDocument(retiredDoc.id); };
   await assert.rejects(secondWindow);
   onAuthGet = undefined;

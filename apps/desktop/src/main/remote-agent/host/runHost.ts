@@ -17,7 +17,7 @@ import {
   SHARED_TURN_STILL_RUNNING,
   SHARED_TURN_STOPPED_BEFORE_DISPATCH,
 } from '../sharedTurnRejection';
-import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot } from '../nativeHistoryTransfer';
+import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -234,7 +234,8 @@ export interface RemoteAgentHostDeps {
   runtimeSelectionDeviceId?(): string | null | undefined;
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,
-    checkpoint?: NativeHistoryCheckpointSnapshot): Promise<unknown>;
+    checkpoint?: NativeHistoryCheckpointSnapshot, assertReleaseAllowed?: () => void,
+    context?: NativeHistoryTransferContext): Promise<unknown>;
   fastPolicy?(controller: string, command: import('@cindy/device-link').RemoteAgentFastPolicy): Promise<unknown>;
   prepareImageEvent?(hostSessionId: string, event: AgentEvent, upstream: GeneratedImageUpstream | undefined, retainForRecovery: boolean): Promise<AgentEvent>;
   imageArtifacts?(hostSessionId: string, request: Extract<RemoteAgentRequest, { op: 'images' }>): Promise<unknown>;
@@ -255,6 +256,7 @@ export interface RemoteAgentHostDeps {
     canUse?(controller: string): boolean;
     supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
+    assertBudget?(providerId: string, controller: string): void;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
@@ -397,6 +399,7 @@ interface GroupSwitchRound {
   tried: Set<string>;
   at: number;
   relayResumeSwitch?: RelayResumeSwitch;
+  pendingPluginQuota?: { token: string; providerId: string; model: string; nativeSessionId: string };
 }
 
 interface GroupSwitchOffer {
@@ -2190,9 +2193,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const checkRelayModel = async (model?: string): Promise<unknown> => {
           const reply = await reverse(run, { type: 'model-access', ...(model ? { model } : {}) }, AbortSignal.timeout(10_000));
           const value = reply.type === 'callback' ? reply.value : undefined;
-          if (value && typeof value === 'object' && !Array.isArray(value)
-            && (value as { code?: unknown }).code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED') {
-            throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const code = (value as { code?: unknown }).code;
+            if (code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') {
+              throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.');
+            }
+            if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED') {
+              throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
+            }
           }
           return value;
         };
@@ -2867,9 +2875,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || decision.cause === 'auth'
         || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     const localMemberActive = relayDeps?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) !== false;
+    const pending = round?.pendingPluginQuota;
+    const retry = isPlugin && phase === 'start' && decision.action === 'switch' && decision.cause === 'usage-limit'
+      && pending && pending.providerId === run.providerId && pending.model === model
+      && pending.nativeSessionId === run.resumeSessionId
+      && takeGroupSwitchToken(run.controller, run.hostSessionId, pending.token) ? pending : undefined;
     if (localAccountRecovery && localMemberActive && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
       && deps.canSwitchLocalAccount && localAccountFailureCause
-      && (!round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
+      && (retry || !round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
       const sendCallId = run.lastSendCallId;
       const authorizedModel = run.authorizedModel;
       const providerId = run.providerId;
@@ -2903,10 +2916,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return null;
       }
       if (available) {
+        if (retry) {
+          if (!round || groupSwitchRounds.get(key(run.controller, run.hostSessionId)) !== round
+            || round.pendingPluginQuota !== retry || !takeGroupSwitchToken(run.controller, run.hostSessionId, retry.token)) {
+            logDecision('not-issued', 'probe-invalidated');
+            return null;
+          }
+          delete round.pendingPluginQuota;
+          logDecision('issued', 'switchAvailable');
+          return retry.token;
+        }
         const exclude = noteGroupSwitchTried(run, member);
         exclude.delete(member.memberKey);
         logDecision('issued', 'switchAvailable');
-        return issueGroupSwitchToken(run, exclude, member, trace);
+        const token = issueGroupSwitchToken(run, exclude, member, trace);
+        if (isPlugin && nativeSessionId && decision.cause === 'usage-limit') {
+          const issued = groupSwitchRounds.get(key(run.controller, run.hostSessionId))!;
+          issued.pendingPluginQuota = { token, providerId, model, nativeSessionId };
+        }
+        return token;
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
     }
@@ -3247,6 +3275,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (request.model) {
             try { return { type: 'callback', value: deps.providerAccess.isAllowed(providerId, run.controller, request.model, run.sessionId) }; }
             catch (error) {
+              if (error instanceof Error && error.message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]'))
+                return { type: 'callback', value: { allowed: false, code: 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED' } };
               if (error instanceof Error && error.message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]'))
                 return { type: 'callback', value: { allowed: false, code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' } };
               throw error;
@@ -3751,6 +3781,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : currentPluginEngineModel(run);
         if (!run.providerId || requested !== run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, targetModel)) failProviderNotAllowed();
+        deps.pluginEngines?.assertBudget?.(run.providerId, run.controller);
       }
       const access = pluginEngineRun ? undefined : deps.providerAccess;
       if (access && (method === 'send' || method === 'steer') && run.providerId
@@ -4423,7 +4454,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         for (const run of runs.values()) {
           if (run.controller === controller && run.hostSessionId === hostSessionId && run.closedAt === undefined) fail('REMOTE_AGENT_BUSY', 'close the running session before transferring its history');
         }
-        const result = await deps.nativeHistory!(`${controller}:${request.sessionId}`, request.command, workingDir, assertCurrent);
+        const result = await deps.nativeHistory!(`${controller}:${request.sessionId}`, request.command, workingDir, assertCurrent,
+          undefined, undefined, { taskSessionId: hostSessionId });
         assertCurrent();
         return result;
       }
@@ -4924,7 +4956,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
           ...(deps.forkHosted ? { nativeFork: true } : {}),
-          ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true } : {}),
+          ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true, nativeHistoryClaudeAccountCheck: true as const } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
           ...(deps.decisions ? { decisions: true } : {}),
@@ -5129,6 +5161,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             onDenied();
             failProviderNotAllowed();
           }
+          deps.pluginEngines!.assertBudget?.(engineId, controller);
           providerId = engineId;
         } else if (deps.providerAccess) {
           const runtimeAxes = payload.requireRuntimeSelection && controllerTrust === 'owner'
@@ -5273,9 +5306,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               : !deps.directGuestExecution.sessionAllowed(controller, payload.sessionId, builtinKindOf(request.agentKind)))) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
           }
-          if (pluginEngine
-            ? !providerId || !deps.pluginEngines!.isOffered(providerId, controller, payload.options.model)
-            : providerId && deps.providerAccess && !deps.providerAccess.isAllowed(providerId, controller, payload.options.model, payload.sessionId)) {
+          if (pluginEngine) {
+            if (!providerId || !deps.pluginEngines!.isOffered(providerId, controller, payload.options.model)) {
+              failProviderNotAllowed();
+            }
+            deps.pluginEngines!.assertBudget?.(providerId, controller);
+          } else if (providerId && deps.providerAccess && !deps.providerAccess.isAllowed(providerId, controller, payload.options.model, payload.sessionId)) {
             failProviderNotAllowed();
           }
         };
@@ -5584,6 +5620,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     },
     runCount(): number {
       return [...runs.values()].filter((run) => run.closedAt === undefined).length;
+    },
+    maintenanceActiveCount(): number {
+      return [...runs.values()].filter((run) => run.closedAt === undefined).length
+        + runDisposals.size
+        + pendingStandbyCompletions.size
+        + sharedImageJobs.activeCount()
+        + remoteDecisionJobs.activeCount();
     },
     dispose(): Promise<void> {
       if (disposal) return disposal;

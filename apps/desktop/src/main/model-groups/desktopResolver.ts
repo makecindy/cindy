@@ -11,7 +11,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../device-link/index.js';
-import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
+import { findReceivedShare, onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -234,7 +234,10 @@ function readPoolQuota(
         return evaluatePoolQuota(matchedPool.accounts.filter(account =>
           account.routingModelIds?.includes(source.model)), source, now, true);
       }
-      return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const fact = evaluatePoolQuota(matchedPool.accounts, source, now, true);
+      const credits = matchedPool.accounts.length === 1 ? matchedPool.accounts[0]?.codexCredits : undefined;
+      return fact.windows?.length && (credits?.unlimited || (credits?.remaining ?? 0) > 0)
+        ? { ...fact, credits: true } : fact;
     }
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
@@ -326,6 +329,12 @@ function readPoolQuota(
     return evaluatePoolQuota(accounts, source, now);
   }
   return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
+}
+
+export function readSharedRouteQuota(shareId: string, providerId: string) {
+  const share = findReceivedShare(shareId);
+  return share?.status === 'active' && share.hostOnline && share.hostCapable && share.providerId === providerId
+    ? getQuotaOverviewService().cachedSharedQuota(shareId) : null;
 }
 
 async function quotaWindows(options?: {
@@ -704,7 +713,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
+  taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {

@@ -15,6 +15,9 @@ import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../
 import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../../../desktop/src/main/localDb/startupCore.js';
+import { AppConnection } from '../../../../../desktop/src/main/mcp-apps/connection.js';
+import { MCP_APPS_INVOKE, type McpAppDocument } from '../../../../../desktop/src/shared/mcpApps.js';
+import { MCP_APP_REVISION_KEY_STORAGE_KEY } from '../../../../../desktop/src/shared/providerSecrets.js';
 import { pagePermissionGrants } from '../../../../../desktop/src/main/mcp-apps/pagePermissions.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../../../desktop/src/main/mcp-apps/service.js';
 import { configureAppDataDir } from '../../../../../desktop/src/main/userDataPath.js';
@@ -25,6 +28,8 @@ import { createHostAnswerRoute, createHostPluginGateway, guardAnswerDispatcher }
 import { hostRuntimeLayout } from '../../../runtime-layout.mjs';
 import { configureHostOwner } from '../../claude-auth.mjs';
 import { admitHostProfile } from '../../handover-admission.js';
+import { captureColdPluginTask } from '../../m7/coldPluginTaskCore.js';
+import { createPluginTaskOrigins } from '../../../plugins/pluginTaskOriginCore.js';
 import { createPluginAnswerSource, type PluginAnswerPorts } from './answers.js';
 
 const key = '_ns__acme__hello';
@@ -80,7 +85,7 @@ before(async () => { host = await openProfile(); });
 after(async () => { await host?.close(); });
 
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, readCredential: Options['credentials']['read'] = unexpected) {
   const { dir, profile, lease, db, ownerId, credentials } = host;
   const id = randomUUID();
   const file = join(dir, id + '.delivered');
@@ -96,7 +101,7 @@ function fixture(t: TestContext) {
     instanceKey: key, namespace: 'acme', dir, enabled: true, approval: { state: 'approved', revision: 'r1' },
     manifest: { id: 'hello', kind: 'chip', name: 'Hello', version: '1.0.0', tools: [{ name: 'submit' }] },
   };
-  const hooks = { before: () => {}, result: () => {} };
+  const hooks = { before: () => {}, result: () => {}, sent: (_callId: string) => {} };
   const getGhost = (instance: string) => instance === key ? ghost as unknown as InstalledGhost : null;
   const pipe: GhostPipeDispatcher = new GhostPipeDispatcher({
     getGhost, spawn: unexpected, runtimeStateOf: () => 'running',
@@ -104,6 +109,7 @@ function fixture(t: TestContext) {
       assert.equal(instance, key);
       assert.equal(payload.tool, 'submit');
       fs.appendFileSync(file, String(payload.args.value));
+      hooks.sent(payload.callId);
       const result = state.success ? { ok: true, result: fs.readFileSync(file, 'utf8') } : { ok: false, message: 'declined' };
       const { accepted } = pipe.handleToolResult(instance, { callId: payload.callId, ...result });
       if (accepted) state.accepted++;
@@ -138,7 +144,7 @@ function fixture(t: TestContext) {
   const getSession = (value: string) => value === id ? session as unknown as ReturnType<Options['getSession']> : undefined;
   const real = createHostPluginGateway({
     runtime, cards, profileDir: profile, ownerId, version: 'test', getSession,
-    credentials: { encrypt: unexpected, decrypt: unexpected, read: unexpected },
+    credentials: { encrypt: unexpected, decrypt: unexpected, read: readCredential },
     requestHostPermission: unexpected, fileConfirmation: new GhostGrantConfirmBridge({ broadcast: unexpected }),
     pluginDevices: { getLocalDeviceId: unexpected, deviceLabel: unexpected, captureCaller: unexpected,
       captureTarget: unexpected, invoke: unexpected, withAccountAccess: unexpected },
@@ -202,11 +208,56 @@ function fixture(t: TestContext) {
     return { stream, request, remote, local: (raw: unknown = input) => source.local(request, id, raw),
       valid: () => checks.length > 0 && checks.every(check => check()), finish: () => done.forEach(fn => fn()) };
   }
-  return { request, source, owner, window, state, hooks, session, ghost, hold, observed, pipe, cards, id, ports,
+  return { gateway: real, request, source, owner, window, state, hooks, session, ghost, hold, observed, pipe, cards, id, ports,
     clear: () => db.prepare('UPDATE sessions SET cleared_at=2 WHERE id=?').run(id),
     delivered: () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
     useRoute(fn: typeof route) { route = fn; } };
 }
+
+test('the Node view gateway refuses same-account session pages and withholds an in-flight read after revocation', async t => {
+  const f = fixture(t, name => name.endsWith(`_${MCP_APP_REVISION_KEY_STORAGE_KEY}`) ? 'a'.repeat(64) : null);
+  const invoke = (input: unknown) => runDeviceLinkInvokeContext({ ...context, channel: MCP_APPS_INVOKE },
+    () => f.gateway.invoke('device:origin', f.id, input));
+  await assert.rejects(invoke({ op: 'open-session' }), { message: 'MCP_APP_SESSION_UNAVAILABLE' });
+
+  const server = { id: 'gateway_view_fixture', name: 'Gateway view fixture', transport: 'http' as const, url: 'https://gateway.example.invalid/mcp' };
+  await f.gateway.customMcp.createCustomMcpServer({ ...server, headers: {} });
+  await f.gateway.prepareMcpProviders([]);
+  const uri = 'ui://gateway/form';
+  const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: uri } } };
+  const content = { version: 1, serverId: server.id, serverRevision: f.gateway.host.serverRevision(server),
+    resourceUri: uri, tool, arguments: {}, result: { content: [] } };
+  host.db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(randomUUID(), 'card', f.id, 'assistant', JSON.stringify({ mcpApp: content }), JSON.stringify({ mcpApp: true }), 2);
+
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let pause = false;
+  const read = async () => {
+    if (pause) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: '<p>Private view</p>' }] };
+  };
+  t.mock.method(AppConnection.prototype, 'getClient', async () => ({
+    getServerCapabilities: () => ({ tools: {}, resources: {} }),
+    listTools: async () => ({ tools: [tool] }),
+    readResource: read,
+  }));
+  const opened = await invoke({ op: 'open', clientId: 'card' }) as McpAppDocument;
+  assert.equal(opened.html, '<p>Private view</p>');
+  await invoke({ op: 'teardown', viewId: opened.viewId, alreadyNotified: true });
+
+  pause = true;
+  const late = assert.rejects(invoke({ op: 'open', clientId: 'card' }), { message: 'MCP_APP_OWNER_CHANGED' });
+  await Promise.race([entered.promise, late.then(() => assert.fail('open ended before reading the resource'))]);
+  f.state.boundary = true;
+  try {
+    resume.resolve();
+    await late;
+  } finally { f.state.boundary = false; }
+});
 
 for (const path of ['local', 'remote'] as const) {
   test(`${path} approved delivery survives only a post-commit hold`, async t => {
@@ -414,4 +465,86 @@ test('a mismatched session row cannot authorize the clicked task', async t => {
   await assert.rejects(f.request(false).remote());
   assert.equal(f.observed.length, 0);
   assert.equal(f.delivered(), '');
+});
+
+function insertColdReceipt() {
+  const row = { id: randomUUID(), pluginId: key, operation: 'create' as const, targetId: '',
+    requestKey: randomUUID(), fingerprint: 'content', payload: '{}', revision: 1, createdAt: 2 };
+  host.db.prepare(`INSERT INTO sessions(id,created_at,updated_at,source,permission_mode,agent_kind)
+    VALUES (?,1,1,'plugin','ask','codex')`).run(row.id);
+  host.db.prepare(`INSERT INTO plugin_task_requests(id,plugin_id,operation,target_id,request_key,fingerprint,payload,revision,created_at)
+    VALUES (@id,@pluginId,@operation,@targetId,@requestKey,@fingerprint,@payload,@revision,@createdAt)`).run(row);
+  return row;
+}
+
+test('cold receipt loses authority on start even if cold again, changed rows and database replacement', () => {
+  for (const change of ['started', 'plan', 'cleared', 'receipt', 'database', 'retire']) {
+    const receipt = insertColdReceipt();
+    let watch: (() => void) | undefined;
+    let live = false;
+    const proof = captureColdPluginTask(getCurrentDbClientSnapshot()!, receipt, 1, {
+      isLive: () => live,
+      watchStart(id, invalidate) {
+        assert.equal(id, receipt.id);
+        watch = invalidate;
+        return () => { watch = undefined; };
+      },
+    });
+    proof.assertCurrent();
+    assert.ok(watch);
+    if (change === 'started') {
+      live = true;
+      watch();
+      live = false;
+    }
+    if (change === 'cleared') host.db.prepare('UPDATE sessions SET cleared_at=3 WHERE id=?').run(receipt.id);
+    if (change === 'plan') host.db.prepare('UPDATE sessions SET plan_mode_enabled=1 WHERE id=?').run(receipt.id);
+    if (change === 'receipt') host.db.prepare("UPDATE plugin_task_requests SET fingerprint='other' WHERE id=?").run(receipt.id);
+    if (change === 'database') host.replaceDb();
+    if (change === 'retire') proof.invalidate();
+    assert.throws(proof.assertCurrent, /PERMISSION_DENIED/);
+    assert.equal(watch, undefined);
+    host.db.prepare('UPDATE sessions SET plan_mode_enabled=0,cleared_at=NULL WHERE id=?').run(receipt.id);
+    assert.throws(proof.assertCurrent, /PERMISSION_DENIED/);
+    assert.deepEqual(host.db.prepare('SELECT permission_mode FROM sessions WHERE id=?').get(receipt.id), { permission_mode: 'ask' });
+  }
+});
+
+test('pending origin crosses the local answer gateway once and cannot outlive lost delivery', async t => {
+  const f = fixture(t);
+  const origins = createPluginTaskOrigins();
+  origins.reset(true);
+  const req = f.request();
+  Object.assign(req.request, { nativeHostInstance: 'native' });
+  const row = insertColdReceipt();
+  let claimed: ReturnType<typeof origins.claimOrigin> = null;
+  const captured = () => claimed;
+  f.ports.captureTaskSource = (request, registration, id) => {
+    assert.equal(request, req.request);
+    assert.equal(id, f.id);
+    assert.equal(registration.document, request.callerDocument);
+    return { lease: host.lease, assertCurrent: () => host.lease.assertCurrent() };
+  };
+  f.hooks.sent = callId => {
+    origins.sent(f.pipe, key, callId);
+    const capture = origins.begin(key, callId, row.requestKey, revision => assert.equal(revision, 'r1'));
+    assert.ok(capture);
+    const proof = captureColdPluginTask(getCurrentDbClientSnapshot()!, row, 1, {
+      isLive: () => false, watchStart: () => () => {},
+    });
+    capture(row, proof);
+    claimed = origins.claimOrigin(key, row.id);
+    assert.equal(claimed?.origin.request, req.request);
+    assert.equal(claimed?.origin.sessionId, f.id);
+    assert.equal(claimed?.cold, proof);
+    proof.invalidate();
+    assert.equal(origins.claimOrigin(key, row.id), null);
+  };
+  f.hooks.result = () => req.stream.abort();
+  await assert.rejects(req.local());
+  const claim = captured();
+  assert.ok(claim);
+  assert.throws(claim.check);
+  await assert.rejects(req.local());
+  assert.deepEqual([f.state.prompts, f.state.accepted, f.delivered()], [1, 1, 'once']);
 });

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 import { feishuEvents } from '../events.js';
 import { createFeishuScope, runInScope } from '../moduleScope.js';
@@ -192,6 +193,7 @@ afterEach(async () => {
 });
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   wsClient = await import('../wsClient.js');
 });
 
@@ -499,6 +501,7 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.senderId).toBe(OWNER);
     expect(events[0]!.speaker).toBeUndefined();
+    expect(events[0]!.verifiedOwnerRespondentId).toBe(OWNER);
     expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
   });
 
@@ -518,6 +521,7 @@ describe('feishu group inbound gate', () => {
         await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_guest_group' }));
         expect(events.map((event) => event.senderId)).toEqual([OWNER, 'g/oc_chat1']);
         expect(events[1].speaker?.isOwner).toBe(false);
+        expect(events[1].verifiedOwnerRespondentId).toBeUndefined();
       } finally {
         await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
         feishuEvents.removeAllListeners('message');

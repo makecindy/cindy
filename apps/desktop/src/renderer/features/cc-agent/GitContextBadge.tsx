@@ -10,7 +10,14 @@ import {
   CircleHelp,
   CircleMinus,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -41,6 +48,8 @@ import {
   PrSummaryPopoverContent,
 } from './PrSummaryPopoverContent';
 
+const PR_CHIP_ROUNDING_TOLERANCE_PX = 0.01;
+
 type PrSummary = string | null;
 
 export function GitContextBadge({ session }: { session: Session }) {
@@ -53,13 +62,16 @@ function GitContextBadgeContent({ session }: { session: Session }) {
   const badgeRef = useRef<HTMLDivElement>(null);
   const { t } = useTranslation();
   const { head, branchSource, prRefs, prStatuses } = useSessionGitContext(session);
+  const fitToHeader = window.electronAPI?.platform === 'win32' && prRefs.length > 0;
+  const [visibleCount, setVisibleCount] = useState<number>(MAX_STATUS_QUERIES);
+  const limit = fitToHeader ? visibleCount : MAX_STATUS_QUERIES;
   useEffect(() => {
     setSummary((current) =>
-      current && !prRefs.slice(0, MAX_STATUS_QUERIES).some((ref) => ref.id === current)
+      current && !prRefs.slice(0, limit).some((ref) => ref.id === current)
         ? null
         : current,
     );
-  }, [prRefs]);
+  }, [limit, prRefs]);
 
   const localBranch =
     head?.kind === 'branch'
@@ -77,11 +89,34 @@ function GitContextBadgeContent({ session }: { session: Session }) {
     hasPrRefs: prRefs.length > 0,
   });
 
+  useLayoutEffect(() => {
+    const badge = badgeRef.current;
+    if (!fitToHeader || !badge || typeof ResizeObserver === 'undefined') return;
+    const chips = Array.from(badge.querySelectorAll<HTMLElement>('[data-pr-chip]'));
+    const measure = () => {
+      const end = badge.getBoundingClientRect().right;
+      const overflow = chips.findIndex((chip) => {
+        const rect = chip.getBoundingClientRect();
+        return !rect.width || rect.right - end > PR_CHIP_ROUNDING_TOLERANCE_PX;
+      });
+      setVisibleCount(overflow < 0 ? chips.length : overflow);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(badge);
+    chips.forEach((chip) => observer.observe(chip));
+    return () => observer.disconnect();
+  }, [fitToHeader, prRefs, branchLabel]);
+
   return (
     <div
       ref={badgeRef}
-      className="ml-1.5 flex min-w-0 shrink items-center gap-1"
-      style={WINDOW_NO_DRAG_STYLE}
+      data-windows-prs={fitToHeader || undefined}
+      className={cn(
+        'ml-1.5 flex min-w-0 shrink items-center gap-1',
+        fitToHeader && 'min-w-[min(20%,5.5rem)] gap-0 overflow-clip max-[520px]:min-w-0 [&>div+div]:ml-1',
+      )}
+      style={fitToHeader ? undefined : WINDOW_NO_DRAG_STYLE}
     >
       {managerOpen && (
         <SessionPrManager
@@ -99,12 +134,18 @@ function GitContextBadgeContent({ session }: { session: Session }) {
             <span
               className={cn(
                 'max-[1100px]:hidden inline-flex min-w-0 max-w-44 items-center gap-1 rounded-full px-1.5 py-0.5',
+                fitToHeader && 'overflow-clip px-0',
                 'text-xs text-[var(--cmd-palette-item-meta)]',
               )}
+              style={WINDOW_NO_DRAG_STYLE}
               aria-label={t('ccAgent.gitContext.branchAria', { branch: branchLabel })}
             >
-              <GitBranch size={12} strokeWidth={1.5} className="shrink-0" />
-              <span className="truncate">{branchLabel}</span>
+              <GitBranch
+                size={12}
+                strokeWidth={1.5}
+                className={cn('shrink-0', fitToHeader && 'ml-1.5')}
+              />
+              <span className={cn('truncate', fitToHeader && 'mr-2.5')}>{branchLabel}</span>
             </span>
           </Tooltip.Trigger>
           <Tooltip.Content side="bottom" variant="mono">
@@ -116,6 +157,8 @@ function GitContextBadgeContent({ session }: { session: Session }) {
       {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref, index) => (
         <PrChip
           key={ref.id}
+          allowCompact={fitToHeader && index === 0}
+          concealed={index >= limit}
           className={
             index === 0
               ? 'max-[520px]:hidden'
@@ -138,6 +181,8 @@ function GitContextBadgeContent({ session }: { session: Session }) {
 
 function PrChip({
   className,
+  allowCompact,
+  concealed,
   session,
   prRef,
   managerOpen,
@@ -147,6 +192,8 @@ function PrChip({
   setSummary,
 }: {
   className?: string;
+  allowCompact: boolean;
+  concealed: boolean;
   session: Session;
   prRef: SessionPrRef;
   managerOpen: boolean;
@@ -160,7 +207,7 @@ function PrChip({
   const { remoteHostId, deviceLinkDeviceId } = session;
   const readOnly = session.source === 'review';
   const canManage = !isSharedTaskPeer(deviceLinkDeviceId ?? '');
-  const summaryOpen = summary === prRef.id;
+  const summaryOpen = !concealed && summary === prRef.id;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const prCard = useSessionPrCard(session.id, prStatusKey(prRef),
     (summaryOpen || settingsOpen) && canManage && !readOnly);
@@ -195,13 +242,18 @@ function PrChip({
     [],
   );
   useEffect(() => {
+    if (concealed) {
+      cancelOpen();
+      triggerHovered.current = false;
+      keyboardPreview.current = false;
+    }
     if (!summaryOpen) {
       clickedOpen.current = false;
       cancelClose();
       cardHold.current = { pointer: false, focus: false, menu: false };
       panelHovered.current = false;
     }
-  }, [summaryOpen]);
+  }, [concealed, summaryOpen]);
 
   const closeSummary = () => {
     clickedOpen.current = false;
@@ -274,7 +326,16 @@ function PrChip({
   };
 
   return (
-    <div className={cn('inline-flex shrink-0 items-center', className)}>
+    <div
+      aria-hidden={concealed || undefined}
+      inert={concealed}
+      className={cn(
+        'inline-flex shrink-0 items-center',
+        className,
+        concealed && 'invisible',
+        allowCompact && 'max-w-full',
+      )}
+    >
       <PrSummaryDialogs
         prRef={prRef}
         sessionId={session.id}
@@ -360,11 +421,15 @@ function PrChip({
               event.preventDefault();
               handleClick();
             }}
-            className="group/pr-action inline-flex h-7 min-w-6 items-center justify-center text-xs text-[var(--cmd-palette-item-meta)] hover:text-foreground focus-visible:outline-none"
+            className={cn(
+              'group/pr-action inline-flex h-7 min-w-6 items-center justify-center text-xs text-[var(--cmd-palette-item-meta)] hover:text-foreground focus-visible:outline-none',
+              allowCompact && 'max-w-full',
+            )}
           >
             <span
               className={cn(
                 'inline-flex min-h-5 items-center justify-center gap-1 rounded-full px-1.5 py-0.5 transition-colors group-hover/pr-action:bg-titlebar-button-hover group-focus-visible/pr-action:ring-2 group-focus-visible/pr-action:ring-[var(--focus-ring)]',
+                allowCompact && 'max-h-7 max-w-full flex-wrap gap-y-3 overflow-clip',
                 summaryOpen && 'bg-titlebar-button-hover',
               )}
             >

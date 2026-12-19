@@ -6,9 +6,14 @@ import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../shared/appearanceSetting
 import { createIpcError } from '../shared/ipc-errors.js';
 import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
+import { isRegionalRequest, regionalConnectionId, regionalDesktopId, regionalSigningBytes, type RegionalCommand } from './im/regionalControlProtocolCore.js';
+
+import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
+import { contributionHandoffMessage, type ContributionHandoffReceipt } from './plugin-contributions/contributionHandoffProofCore.js';
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
+export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 
 type Role = 'main' | 'secondary';
 type SenderEvent = IpcMainEvent | IpcMainInvokeEvent;
@@ -97,7 +102,8 @@ export function createHostWindowRoles(source: WindowSource) {
     target.check();
     if (target.id !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
         !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
-    const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration };
+    const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
+    const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;
     const message = JSON.stringify(['cindy-window-open', 1, 2, stream.instance, stream.id, progress.windowChallenge,
       generation, documentId, born, ownerStamp.dataOwnerId, ownerStamp.ownerGeneration, target.role]);
     const proof = sign(null, Buffer.from(message), identity.privateKey).toString('base64url');
@@ -111,6 +117,33 @@ export function createHostWindowRoles(source: WindowSource) {
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
+      signRegionalControl(documentTicket: string, command: RegionalCommand) {
+        check();
+        if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
+          || !matchesHostIpcOwnerStamp(stream.owner, ownerStamp)
+          || (target.role !== 'main' && !command.operation.startsWith('wx.'))) expired();
+        const request = { ...command, version: 2 as const, requestId: randomUUID(), expiresAt: Date.now() + 30_000,
+          owner: ownerStamp, peerInstance: regionalDesktopId(instanceId, identity.publicKey), documentTicket };
+        if (!isRegionalRequest(request)) expired();
+        const connectionId = regionalConnectionId(streamId, documentId, documentTicket);
+        const bytes = regionalSigningBytes({ instanceId, streamId, documentId, connectionGeneration, connectionId }, request);
+        return { ...request, proof: sign(null, bytes, identity.privateKey).toString('base64url') };
+      },
+      contributionHandoff: {
+        assertCurrent: check,
+        binding: () => ({ instance: instanceId, streamId, connectionGeneration, documentId, windowRole: target.role,
+          dataOwnerId: ownerStamp.dataOwnerId, ownerGeneration: ownerStamp.ownerGeneration }),
+        signContributionHandoff(unsigned: Omit<ContributionHandoffReceipt, 'proof'>) {
+          check();
+          if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
+            || !matchesHostIpcOwnerStamp(stream.owner, ownerStamp) || unsigned.version !== 1
+            || unsigned.instance !== instanceId || unsigned.streamId !== streamId
+            || unsigned.connectionGeneration !== connectionGeneration || unsigned.documentId !== documentId
+            || unsigned.windowRole !== target.role || unsigned.dataOwnerId !== ownerStamp.dataOwnerId
+            || unsigned.ownerGeneration !== ownerStamp.ownerGeneration) expired();
+          return sign(null, Buffer.from(contributionHandoffMessage(unsigned)), identity.privateKey).toString('base64url');
+        },
+      },
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
@@ -128,6 +161,17 @@ export function createHostWindowRoles(source: WindowSource) {
     };
   }
   return {
+    consent({ sender, senderFrame }: SenderEvent, doc: Parameters<typeof captureConsent>[1],
+      channel: ConsentChannel, sourcePorts: Omit<Parameters<typeof captureConsent>[0], 'assertCurrent'>) {
+      const target = identify(source, sender, senderFrame) ?? expired();
+      return captureConsent({
+        ...sourcePorts,
+        assertCurrent() {
+          const now = identify(source, sender, senderFrame);
+          if (now?.window !== target.window || now.role !== target.role) expired();
+        },
+      }, doc, target.role, channel, identity.privateKey);
+    },
     capture, open, replaceMain() { main?.revoke(); },
     ready(stream: HostWallpaperStream) {
       if (stream.signal.aborted || ready === stream) return;

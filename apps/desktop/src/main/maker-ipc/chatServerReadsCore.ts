@@ -5,13 +5,14 @@ import { describeBotGroupThreadRootFallback, extractBotGroupThreadCodeRefsFromMe
 import type {
   BotGroupExecutionFailureView, BotGroupMessageReaders, BotGroupMessageView, BotGroupThreadSummary, BotGroupThreadUnread, ChatServerApi,
 } from '@cindy/maker-shared/botGroupChat';
-import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
+import { chatId as id, isGroupRoom, readChatMessages, readChatSnapshot, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
 import { threadPreviewText } from './chatServerThreads.js';
-import { rateLimitDeadline } from './chatServerErrors.js';
+import { ChatResponseError, rateLimitDeadline } from './chatServerErrors.js';
 
 type Check = () => void;
 type Reply<K extends keyof ChatServerApi> = Omit<Extract<Awaited<ReturnType<NonNullable<ChatServerApi[K]>>>, { ok: true }>, 'ok'>;
 type Reactor = Reply<'reactors'>['reactors'][number];
+type ReactorSnapshot = { room: unknown; members?: Member[] };
 type MemberName = (member: Member, members: Member[]) => string;
 
 export const THREAD_LIST_RATE_LIMIT_FALLBACK_MS = 15_000;
@@ -25,6 +26,22 @@ export const threadInput = z.object({
   groupId: id, rootId: id, before: z.number().int().positive().optional(), sourceMessageIds: z.array(id).optional(),
   markRead: z.boolean().optional(), cacheOnly: z.boolean().optional(),
 });
+
+export async function readThreadOutsideHistory(api: ChatRequest, room: string, rootId: string, query: URLSearchParams, selfId: string) {
+  const snapshot = await readChatSnapshot(api, room);
+  if (snapshot.room.id !== room || !isGroupRoom(snapshot.room)) throw new Error('NOT_A_GROUP');
+  if ((snapshot.room.state && snapshot.room.state !== 'joined') || snapshot.members.some(m => m.id === selfId && m.state !== 'joined')) {
+    throw new ChatResponseError('NOT_MEMBER', 403);
+  }
+  const [root, page] = await Promise.all([
+    api<Message>(`/conversations/${room}/messages/${rootId}`),
+    readChatMessages(api, room, query),
+  ]);
+  if (root?.id !== rootId || !/^\d+$/.test(root.seq) || !Array.isArray(page)
+    || page.some(reply => reply.threadRootId !== rootId || !/^\d+$/.test(reply.seq))) throw new Error('CHAT_RESPONSE_INVALID');
+  return { snapshot, root, page };
+}
+
 export const listThreadsInput = z.object({
   groupId: id,
   scope: z.enum(['mine', 'all']).optional(),
@@ -126,6 +143,7 @@ export function projectThreadRows(rows: readonly ServerThreadRow[], members: Mem
     ]);
     projected.push({
       rootId: root.id,
+      ...(root.locked ? { locked: true } : {}),
       rootAuthorName: rootView.authorName,
       rootAuthorBotId: rootView.authorBotId,
       rootText: rootPlainText || rootFallback?.text || '',
@@ -207,8 +225,12 @@ export function createReactorReads(ports: ReactorPorts) {
     if (!ports.isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
     const self = ports.selfId() || (await ports.api<{ actor: { id: string } }>('/me')).actor.id;
     const roster = await ports.api<Member[]>(`/conversations/${i.groupId}/members`);
+    return projectMembers(roster, self);
+  }
+  function projectMembers(roster: Member[], self: string): (actorId: string) => Reactor {
+    const byId = new Map(roster.map(member => [member.id, member]));
     return actorId => {
-      const member = roster.find(m => m.id === actorId);
+      const member = byId.get(actorId);
       return { actorId, name: member ? ports.memberName(member, roster) : null, isSelf: actorId === self, formerMember: !!member && member.state !== 'joined' };
     };
   }
@@ -232,7 +254,32 @@ export function createReactorReads(ports: ReactorPorts) {
     check();
     return { reactors: [...actorIds].map(project) };
   }
-  return { members, page, collect };
+  async function collectPage(input: unknown, options: {
+    check(room: string): void;
+    snapshot(room: string): ReactorSnapshot | undefined;
+    readMembers(room: string): Promise<Member[]>;
+  }): Promise<Reply<'reactorsPage'>> {
+    const i = reactorsInput.parse(input);
+    const room = i.groupId;
+    options.check(room);
+    const known = options.snapshot(room);
+    const snapshot = known ?? await ports.api<ReactorSnapshot>(`/conversations/${room}/snapshot`);
+    options.check(room);
+    if (!snapshot?.room || !ports.isGroupRoom(snapshot.room)) throw new Error('NOT_A_GROUP');
+    if ((snapshot.room as { id?: unknown }).id !== room) throw new Error('CHAT_RESPONSE_INVALID');
+    const self = ports.selfId() || (await ports.api<{ actor: { id: string } }>('/me')).actor.id;
+    options.check(room);
+    const actors = new Set(await page(i, undefined));
+    options.check(room);
+    const cached = snapshot.members;
+    const covered = cached ? new Set(cached.map(member => member.id)) : undefined;
+    const roster = cached && [...actors].every(actorId => covered?.has(actorId)) ? cached
+      : actors.size ? await options.readMembers(room) : [];
+    options.check(room);
+    const project = projectMembers(roster, self);
+    return { reactors: [...actors].map(project) };
+  }
+  return { members, page, collect, collectPage };
 }
 
 export interface MessageReadersPorts {

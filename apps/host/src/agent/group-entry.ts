@@ -7,7 +7,7 @@ import { hostOutbound } from '../outbound.mjs';
 import { parseGroupRepository } from '../../../desktop/src/shared/botGroupChat.js';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
@@ -46,6 +46,17 @@ const MAX_MESSAGES = 100;
 const SUMMARY_CONCURRENCY = 8;
 const MAX_SHARE_SOURCE_READS = 8;
 const MAX_SHARE_SOURCE_CONCURRENCY = 4;
+const groupGetOptions = z.object({
+  cacheOnly: z.boolean().optional(),
+  conversationKind: z.literal('direct').optional(),
+  beforeSequence: z.number().int().positive().optional(),
+  afterSequence: z.string().regex(/^\d+$/).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  sourceMessageIds: z.array(chatId).optional(),
+  shownShares: z.array(z.object({ id: chatId, messageId: chatId, threadRootId: chatId, sharerId: z.string().min(1).max(200).optional() })).optional(),
+  includeHistoricalThreads: z.boolean().optional(),
+});
+type GroupGetOptions = z.infer<typeof groupGetOptions>;
 
 interface GroupRead<T> {
   current(): boolean;
@@ -54,6 +65,19 @@ interface GroupRead<T> {
 }
 
 const inactiveRoom = (room: Room) => room.archived || Boolean(room.dissolved_at);
+
+const sessionIdentity = (token: string | null | undefined): { issuer: string; subject: string } | null => {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { iss?: unknown; sub?: unknown };
+    if (typeof claims.iss !== 'string' || typeof claims.sub !== 'string' || !claims.sub) return null;
+    const issuer = new URL(claims.iss);
+    if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) return null;
+    return { issuer: claims.iss, subject: claims.sub };
+  } catch { return null; }
+};
 
 function desktopGroupSummary(
   projection: ReturnType<typeof createChatGroupProjection>,
@@ -519,13 +543,19 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     summaryOnly: boolean,
     includeExecution = false,
     assistantIdsForRoom?: (roomId: string) => string[],
+    options: GroupGetOptions = {},
   ): Promise<BotGroupDetail> {
+    const limit = options.limit ?? MAX_MESSAGES;
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (options.beforeSequence !== undefined) query.set('before', String(options.beforeSequence));
+    if (options.afterSequence !== undefined) query.set('after', options.afterSequence);
+    const latestPage = options.beforeSequence === undefined && options.afterSequence === undefined;
     const current = captureScope();
     const [person, value] = await Promise.all([identity(), snapshot(id)]);
     const { projection } = person;
     const s = projection.shownSnapshot(value);
     const assistantDevice = s.room.assistant_device_id ?? null;
-    const page = summaryOnly ? [] : await readChatMessages(request, id, new URLSearchParams({ limit: String(MAX_MESSAGES) }));
+    const page = summaryOnly ? [] : await readChatMessages(request, id, query);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
     const visible = projection.shownMessages(page, s.members, assistantDevice);
     const messages = projection.messageViews(id, visible, s.members, s.members, assistantDevice)
@@ -558,7 +588,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         }
       }
     }
-    const mainChat = summaryOnly || page.length === MAX_MESSAGES ? await mainChatForPreview(request, s, page) : page;
+    const mainChat = summaryOnly || !latestPage || page.length === limit
+      ? await mainChatForPreview(request, s, latestPage ? page : []) : page;
     if (!current()) throw new Error('OWNER_CHANGED');
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     const assistantIds = assistantIdsForRoom
@@ -569,11 +600,24 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
         : person.capabilities, mainChat),
       ...(assistantIds.length ? { assistantSessionIds: assistantIds } : {}),
+      ...(person.capabilities.supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       ...(!summaryOnly ? projection.readPosition(s) : {}),
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
-      messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
+      messages, hasMoreBefore: !summaryOnly && page.length === limit,
+      ...(options.afterSequence !== undefined ? { forwardCursor: page.length === limit
+        ? String(Math.max(...page.map(message => Number(message.seq)))) : null } : {}),
       round: { status: 'idle', speakers: [], canContinue: false, canStop: false }, plans: [], ...executionDetail,
     };
+  }
+
+  async function readGroupDetail(idInput: unknown, rawOptions?: unknown): Promise<BotGroupDetail> {
+    const room = chatId.parse(idInput);
+    const options = groupGetOptions.parse(rawOptions ?? {});
+    if (options.conversationKind === 'direct' || options.cacheOnly || personalList.hidden(room))
+      throw new Error('CONVERSATION_NOT_FOUND');
+    const value = await detail(room, false, false, undefined, options);
+    if (personalList.hidden(room)) throw new Error('CONVERSATION_NOT_FOUND');
+    return value;
   }
 
   const fresh = <T>(read: GroupRead<T> | undefined) => read?.current() && now() < read.freshUntil ? read.promise : undefined;
@@ -1171,6 +1215,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return service.sendMessage(input, origin);
   };
   return { ...provider, nativeGroupCommands, refreshExecution, stopExecution, listDesktopGroups, hiddenChatGroups, sendMessage,
+    readGroupDetail,
+    readProjectDir: (groupId: string) =>
+      execution?.current() ? execution.bindings.local.workspaces().read(groupId, { repair: false })?.projectDir ?? null : null,
     editMessage(input: unknown, assertWritable: () => void, signal: AbortSignal) {
       const current = captureScope();
       const assertCurrent = () => {
@@ -1216,8 +1263,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             return value;
           };
           const { actor } = await readChatMe(get);
+          const owner = getActiveDataOwnerPushStamp().dataOwnerId;
+          const session = sessionIdentity(ports.token?.());
           if (actor.kind !== 'human' || actor.disabled || chatId.parse(actor.id) !== pin.self ||
-              actor.externalId !== getActiveDataOwnerPushStamp().dataOwnerId) throw Error('IDENTITY_MISMATCH');
+              !owner || !session || session.subject !== owner || actor.externalId !== `${session.issuer}#${session.subject}`)
+            throwIpcError('PERMISSION_DENIED', 'Chat identity does not match the active account');
           if (!room) return;
           const snapshot = await validatedSnapshot(get, chatId.parse(room));
           await pin.subscribe(snapshot.cursor);

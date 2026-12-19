@@ -1,4 +1,5 @@
 export * from "./protocol.js";
+export * from "./mobileBoundByokCatalog.js";
 export * from "./deviceNameMerge.js";
 export * from "./allowlist.js";
 export * from "./client.js";
@@ -21,6 +22,7 @@ export * from "./pluginSyncProtocol.js";
 export * from "./discordSchedulerProtocol.js";
 export * from "./remoteResources.js";
 export * from "./remoteDesktop.js";
+export * from "./aiVirtualDisplay.js";
 export * from "./remoteDesktopViewerSession.js";
 export * from "./remoteDesktopViewerMedia.js";
 export * from "./remoteDesktopVideoRoute.js";

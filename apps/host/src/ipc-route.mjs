@@ -22,7 +22,7 @@ import {
   readHostIpcFocusRequest,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
-import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
@@ -107,7 +107,8 @@ export function createHostIpcRoute(deps) {
     }
     const documentId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
     const validDocument = typeof documentId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(documentId);
-    const connected = documentPolicy.requiresDocumentConnection(channel) ||
+    const scope = documentPolicy.documentScope(channel, Array.isArray(body?.args) ? body.args : undefined);
+    const connected = scope === 'connection' ||
       (channel === DOCUMENT_LIFETIME_CONTROL && headers[MODEL_CONNECTION_HEADER] !== undefined);
     const stream = connected ? documentStream : undefined;
     if (connected && (!stream || stream.id !== headers[MODEL_CONNECTION_HEADER] || !assertCallerAuthorized))
@@ -162,17 +163,21 @@ export function createHostIpcRoute(deps) {
     if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
       || typeof paging.connection !== 'string'
       || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
-    const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
+    const uiLocale = trustedNativeClient && (paging || usesHostUiLocale(channel))
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
-      ...(trustedNativeClient === true && stream && validDocument && documentPolicy.requiresDocumentLifetime(channel)
+      ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
+      ...(trustedNativeClient === true && stream && validDocument &&
+        (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
+        typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
+        ? { wallpaperDownloadId: body.downloadId } : {}),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
@@ -204,9 +209,9 @@ export function createHostIpcRoute(deps) {
     try {
       assertCallerAuthorized?.();
       if (confirm && (entry.ipcKind === 'event' || !entry.nativeOnly || !stream || !deletionTransport || entry.access !== 'write' ||
-          !documentPolicy.requiresDocumentLifetime(channel)))
+          scope === null))
         return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
-      if (documentPolicy.requiresDocumentLifetime(channel)) {
+      if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
         settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,

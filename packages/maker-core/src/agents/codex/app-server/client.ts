@@ -1,3 +1,4 @@
+import { stripCodexHttpDiagnosticTrailer } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../../interfaces/logger.js';
 import {
   JSONRPC_ERROR_CODE,
@@ -17,6 +18,19 @@ import type { Transport } from './transport.js';
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
+
+function validateTurnEncoding(method: string) {
+  return (key: string, value: unknown) => {
+    const invalidKey = !key.isWellFormed();
+    const text = invalidKey ? key : value;
+    if (typeof text === 'string' && !text.isWellFormed()) {
+      const field = invalidKey ? 'field name' : key === 'text' ? 'text' : 'params';
+      const offset = text.search(/[\uD800-\uDFFF]/u);
+      throw new TypeError(`Codex ${method}: invalid Unicode in ${field} at UTF-16 offset ${offset}`);
+    }
+    return value;
+  };
+}
 
 export class AppServerMessageTooLargeError extends Error {
   constructor(
@@ -159,13 +173,38 @@ function peekOversizedEnvelope(line: string): OversizedEnvelope {
 }
 
 export class AppServerResponseError extends Error {
+  readonly detail: string;
   readonly code: number;
   readonly data: unknown;
 
-  constructor(method: string, error: JsonRpcErrorObject) {
+  constructor(readonly method: string, error: JsonRpcErrorObject) {
     super(`codex app-server ${method} error ${error.code}: ${error.message}`);
+    this.detail = error.message;
     this.code = error.code;
     this.data = error.data;
+  }
+}
+
+export function codexThreadStartupRejection(error: unknown): 'model-not-found' | 'http-not-found' | undefined {
+  if (!(error instanceof Error) || !(error.cause instanceof AppServerResponseError)) return;
+  const rpc = error.cause;
+  if (rpc.method !== Method.ThreadStart && rpc.method !== Method.ThreadResume) return;
+  const data = rpc.data;
+  const hasModelCode = (value: unknown): boolean => isRecord(value) && (
+    value.code === 'model_not_found' || (isRecord(value.error) && value.error.code === 'model_not_found')
+  );
+  if (hasModelCode(data) || (isRecord(data) && data.codexErrorInfo === 'modelNotFound')) return 'model-not-found';
+  const detail = rpc.detail.trim();
+  if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
+  const status = /^(?:unexpected status|HTTP)\s+(?:(404)(?:\s+not found)?|400(?:\s+bad request)?)\s*:\s*/i.exec(detail);
+  const body = (status ? stripCodexHttpDiagnosticTrailer(detail.slice(status[0].length)) : detail).trim();
+  if (body.startsWith('{')) {
+    try {
+      if (hasModelCode(JSON.parse(body))) return 'model-not-found';
+    } catch {}
+  }
+  if (status?.[1] || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*(?::[ \t]*)?not found)?[.\s]*$/i.test(detail)) {
+    return 'http-not-found';
   }
 }
 
@@ -510,7 +549,13 @@ export class AppServerClient {
     }
     const transport = this.transport;
     const id = this.nextId++;
-    const payload = JSON.stringify({ id, method, params });
+    let payload: string;
+    try {
+      const validate = method === Method.TurnStart || method === Method.TurnSteer ? validateTurnEncoding(method) : undefined;
+      payload = JSON.stringify({ id, method, params }, validate);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     let credentialGeneration: string | null | undefined;
     try {
       credentialGeneration = this.captureCredentialGeneration?.();
