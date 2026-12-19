@@ -28,6 +28,8 @@ export interface McpHandlerDeps {
     agentKind: CustomMcpListContext['agentKind']; agentDeviceId?: string | null; remoteHostId?: string;
   } | null>;
   refreshProviders(): Promise<void>;
+  noteRemovedCustomMcp?(id: string, registryEpoch?: number): void;
+  customMcpRegistryEpoch?(): number;
   broadcastChanged(): void;
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
@@ -170,7 +172,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (typeof mcpId !== 'string' || mcpId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'mcpId required');
     }
+    const registryEpoch = deps.customMcpRegistryEpoch?.();
     await deleteCustomMcpServer(mcpId);
+    deps.noteRemovedCustomMcp?.(mcpId, registryEpoch);
     await afterChange();
     return { ok: true };
   });

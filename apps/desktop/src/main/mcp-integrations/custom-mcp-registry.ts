@@ -6,6 +6,7 @@ import {
   isUnsafeMcpServerId,
   validateCustomMcpConfig,
 } from '../maker-host/custom-mcp-store.js';
+import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.js';
 import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 export function createCustomMcpRegistry(ports: {
@@ -21,6 +22,28 @@ let registryEpoch = 0;
 let refreshRevision = 0;
 let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
 let pendingRefresh: Promise<void> | null = null;
+const serverGenerations = new Map<string, number>();
+const removedServerIds = new Set<string>();
+const liveConfigs = new Map<string, CustomMcpConfig>();
+let lastPresentServerIds = new Set<string>();
+
+function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
+  if (callEpoch !== undefined && callEpoch !== registryEpoch) return;
+  if (removedServerIds.has(id)) return;
+  removedServerIds.add(id);
+  liveConfigs.delete(id);
+  serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
+  for (const arr of registeredArrays) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const provider = arr[i];
+      if (provider instanceof CustomMcpProvider && provider.name === id) arr.splice(i, 1);
+    }
+  }
+}
+
+function customMcpRegistryEpoch(): number {
+  return registryEpoch;
+}
 
 function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
   for (const arr of arrays) {
@@ -36,6 +59,10 @@ function resetCustomMcpRegistry(): void {
   readyOwner = null;
   pendingRefresh = null;
   registeredArrays.length = 0;
+  lastPresentServerIds = new Set();
+  serverGenerations.clear();
+  removedServerIds.clear();
+  liveConfigs.clear();
   resetAppServers();
 }
 
@@ -89,6 +116,17 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   try {
     const configs = await listCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    const presentIds = new Set(configs.map((config) => config.id));
+    for (const id of lastPresentServerIds) {
+      if (!presentIds.has(id)) noteCustomMcpRemoval(id);
+    }
+    for (const id of presentIds) {
+      removedServerIds.delete(id);
+      if (!serverGenerations.has(id)) serverGenerations.set(id, 1);
+    }
+    lastPresentServerIds = presentIds;
+    liveConfigs.clear();
+    for (const config of configs) liveConfigs.set(config.id, config);
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       const validation = validateCustomMcpConfig(config, reservedIds);
@@ -103,7 +141,14 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy);
+      const provider = new CustomMcpProvider(
+        config,
+        readCustomMcpToken,
+        createAppServerProxy,
+        serverGenerations.get(config.id),
+        (id) => liveConfigs.get(id) ?? null,
+        () => serverGenerations.get(config.id),
+      );
       return [provider];
     });
   } catch (err) {
@@ -149,5 +194,5 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   });
 }
 
-return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, __resetCustomMcpRegistryForTest };
+return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, noteCustomMcpRemoval, customMcpRegistryEpoch, __resetCustomMcpRegistryForTest };
 }

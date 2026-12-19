@@ -300,6 +300,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
         options.maintenance?.assertAccepting();
         return trackGatewayOp(() => customStore.deleteCustomMcpServer(id));
       },
+      noteRemovedCustomMcp: (id: string, registryEpoch?: number) => custom.noteCustomMcpRemoval(id, registryEpoch),
+      customMcpRegistryEpoch: () => custom.customMcpRegistryEpoch(),
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
     },

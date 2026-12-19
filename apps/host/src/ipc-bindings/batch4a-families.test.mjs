@@ -93,6 +93,7 @@ async function createBatch4aHarness(t, overrides = {}) {
   let harnessRefreshCount = 0;
   let piInvalidatedCount = 0;
   let providerRefreshCount = 0;
+  const customMcpRemovals = [];
 
   const assertWritable = () => {
     if (held) {
@@ -124,6 +125,8 @@ async function createBatch4aHarness(t, overrides = {}) {
     createCustomMcpServer: cfg => customStore.createCustomMcpServer(cfg),
     updateCustomMcpServer: (id, cfg) => customStore.updateCustomMcpServer(id, cfg),
     deleteCustomMcpServer: id => customStore.deleteCustomMcpServer(id),
+    noteRemovedCustomMcp: (id, registryEpoch) => { customMcpRemovals.push([id, registryEpoch]); },
+    customMcpRegistryEpoch: () => 7,
     refreshCustomMcpProviders: async () => { providerRefreshCount += 1; },
     readCustomMcpToken: () => null,
   };
@@ -240,6 +243,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     invoke,
     events,
     mcpBroadcasts,
+    customMcpRemovals,
     setHeld: value => { held = value; },
     counts: () => ({ harnessRefreshCount, piInvalidatedCount, providerRefreshCount }),
     assertNoResultMismatch: () => {
@@ -426,6 +430,7 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
 
   assert.deepEqual(await h.invoke('maker:mcp:custom:refresh'), { ok: true });
   assert.deepEqual(await h.invoke('maker:mcp:custom:delete', 'srv1'), { ok: true });
+  assert.deepEqual(h.customMcpRemovals, [['srv1', 7]]);
   const afterDelete = await h.invoke('maker:mcp:custom:list');
   assert.equal(afterDelete.servers.some(s => s.id === 'srv1'), false);
 

@@ -174,3 +174,18 @@ it('getConfigFingerprint stays stable for identical config and changes on URL, h
   expect(tokenChanged).not.toBe(baseA);
   expect(headerChanged).not.toBe(baseA);
 });
+
+it('getConfigFingerprint changes when a recreated registration has a new generation', () => {
+  const full: CustomMcpConfig = {
+    id: 'mytools',
+    name: 'My Tools',
+    transport: 'http',
+    url: 'https://example.com/mcp',
+    headers: {},
+  };
+  let generation = 1;
+  const provider = new CustomMcpProvider(full, () => null, undefined, 1, undefined, () => generation);
+  const before = provider.getConfigFingerprint(ctx);
+  generation = 2;
+  expect(provider.getConfigFingerprint(ctx)).not.toBe(before);
+});

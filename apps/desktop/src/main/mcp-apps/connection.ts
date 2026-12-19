@@ -44,6 +44,7 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  generation?: number;
 }
 
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
