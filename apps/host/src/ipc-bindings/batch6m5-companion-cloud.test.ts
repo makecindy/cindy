@@ -210,6 +210,8 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
         saveSkill: async () => assert.fail('fixture unexpectedly writes a skill'),
         removeSkill: async () => assert.fail('fixture unexpectedly removes a skill'),
         ensureCanonicalSession: async () => assert.fail('fixture unexpectedly creates a task'),
+        sessionClearedAt: async () => assert.fail('fixture unexpectedly reads a task'),
+        advanceHistoryBoundary: async () => assert.fail('fixture unexpectedly clears a task'),
         insertHistory: async () => assert.fail('fixture unexpectedly inserts history'),
         localMessageTimes: async () => [],
         rebuildContext: async () => assert.fail('fixture unexpectedly rebuilds context'),

@@ -36,6 +36,7 @@ export function fakeLocal(overrides: Partial<CompanionMaterializeHost> = {}) {
   const skills = new Map<string, string>();
   const disabledSkills = new Set<string>();
   const rows: CompanionMirrorRow[] = [];
+  const boundaries = new Map<string, number>();
   let profile: { status: string; displayName: string; description: string } | null = null;
   const host = {
     readProfile: vi.fn(async () => profile),
@@ -51,6 +52,12 @@ export function fakeLocal(overrides: Partial<CompanionMaterializeHost> = {}) {
     }),
     removeSkill: vi.fn(async (_bot: string, slug: string) => { skills.delete(slug); }),
     ensureCanonicalSession: vi.fn(async () => 'session-1'),
+    sessionClearedAt: vi.fn(async (sessionId: string) => boundaries.get(sessionId) ?? null),
+    advanceHistoryBoundary: vi.fn(async (_botId: string, sessionId: string, at: number) => {
+      const boundary = Math.max(boundaries.get(sessionId) ?? 0, at);
+      boundaries.set(sessionId, boundary);
+      return boundary;
+    }),
     localMessageTimes: vi.fn(async (_sid: string, from: number) =>
       rows.filter(row => row.createdAt >= from).map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId }))),
     insertHistory: vi.fn(async (_sid: string, row: { clientId: string; role: string; text: string; createdAt: number }) => {

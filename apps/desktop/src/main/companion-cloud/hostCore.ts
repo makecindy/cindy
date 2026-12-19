@@ -28,6 +28,7 @@ import { assertWorkspaceMoveReady } from '../workspace-migration/service.js';
 import { companionHomes, inactiveCompanionCopyIds } from './homes.js';
 import { createMcpServerNamesReader } from './mcpServerNames.js';
 import { companionHasLocalData } from './localData.js';
+import { advanceHistoryBoundary, confirmedHistoryClear } from './historyBoundaryCore.js';
 import { companionCapabilitiesPatch, portableCompanionCapabilities, type CompanionArrivalNotice } from './capabilities.js';
 import { MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { replyArtifactAttachments, replyTextWithFiles } from './replyArtifacts.js';
@@ -40,6 +41,7 @@ import type { CompanionWriteFence } from './materialize.js';
 import {
   COMPANION_AUTOMATION_PREFIX,
   COMPANION_CAPABILITIES_KEY,
+  COMPANION_HISTORY_CLEAR_KEY,
   COMPANION_MEMORY_PREFIX,
   COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY,
@@ -115,8 +117,10 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
   const readMcpServerNames = createMcpServerNamesReader(ports.listMcpServers, activeOwnerScopeKey);
   return async function readCompanionValues(botId: string, selfDeviceId: string | null = null): Promise<CompanionPreferenceValue[]> {
     const userDataDir = ownerScopedUserDataPath();
-    const [row] = await getDbClient().drizzle
-      .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson })
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson,
+        clearedAt: confirmedHistoryClear(db) })
       .from(botProfiles)
       .leftJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
       .where(eq(botProfiles.id, botId)).limit(1);
@@ -132,6 +136,10 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
     try {
       const config = JSON.parse(row.capabilities ?? '{}') as unknown;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CAPABILITIES_UNREADABLE');
+      const sync = readCompanionCloudSync(config as Record<string, unknown>);
+      if (!sync.off && row.clearedAt !== null && row.clearedAt >= (sync.since ?? 0)) {
+        values.push({ key: COMPANION_HISTORY_CLEAR_KEY, value: { clearedAt: row.clearedAt } });
+      }
       projectMode = readBotProjectMode(config as Record<string, unknown>);
       const mcpNames = await readMcpServerNames();
       values.push({ key: COMPANION_CAPABILITIES_KEY, value: portableCompanionCapabilities(
@@ -314,6 +322,11 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
     applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),
     ensureCanonicalSession: input.ensureCanonicalSession,
+    advanceHistoryBoundary: async (botId, sessionId, clearedAt, fence) => {
+      if (input.hasClaimedInput?.(botId) || await input.isTurnActive?.(sessionId)) throw new Error('CONTEXT_REBUILD_PENDING');
+      fence.assertCurrent();
+      return advanceHistoryBoundary(getDbClient().drizzle, botId, sessionId, clearedAt);
+    },
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle
       .select({ role: messages.role, createdAt: messages.createdAt, clientId: messages.clientId, rewindAt: messages.rewindAt }).from(messages)
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))

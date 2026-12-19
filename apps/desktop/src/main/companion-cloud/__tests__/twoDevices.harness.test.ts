@@ -48,6 +48,7 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
   const memories = new Map<string, Map<string, string>>();
   const skills = new Map<string, Map<string, string>>();
   const sessions = new Map<string, string>();
+  const boundaries = new Map<string, number>();
   const rows = new Map<string, CompanionMirrorRow[]>();
   const deliveries: Array<{ botId: string; text: string; clientId: string }> = [];
   const rebuilds: string[] = [];
@@ -108,6 +109,12 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
       saveSkill: async (botId, slug, content, _enabled) => { (skills.get(botId) ?? (skills.set(botId, new Map()), skills.get(botId)!)).set(slug, content); },
       removeSkill: async (botId, slug) => { skills.get(botId)?.delete(slug); },
       ensureCanonicalSession: async (botId) => ensureSession(botId),
+      sessionClearedAt: async id => boundaries.get(id) ?? null,
+      advanceHistoryBoundary: async (_botId, id, at) => {
+        const boundary = Math.max(boundaries.get(id) ?? 0, at);
+        boundaries.set(id, boundary);
+        return boundary;
+      },
       localMessageTimes: async (sessionId, fromMs) => visible(sessionId).filter(row => row.createdAt >= fromMs)
         .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId })),
       insertHistory: async (sessionId, row) => {

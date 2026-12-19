@@ -1,7 +1,7 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { captureSessionClearCommit } from './session-clear-boundary.js';
-import { resolveClearSessionBoundary } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
+import { resolveClearSessionBoundary, tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
 import { QueueInteractionHolders } from './queue-interaction-holders.js';
 import { compactInputOptions } from '../../../desktop/src/main/maker-ipc/sessionControlCore.js';
 import { captureSessionControlLease } from './session-control-admission.js';
@@ -2521,6 +2521,8 @@ export function createInputQueue(deps) {
             coordinator.observeClearBoundary(id, preview.boundary);
             return api.projection(id);
           }
+          const releaseClear = tryBeginSessionWrite(id, 'clear');
+          if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             noteQuietArchiveUserAction(id);
@@ -2552,6 +2554,7 @@ export function createInputQueue(deps) {
             await flushed(id);
             return api.projection(id);
           } finally {
+            releaseClear();
             releaseWritePause(id, pausedBeforeWrite, { resume: !state.persistenceError });
           }
         });

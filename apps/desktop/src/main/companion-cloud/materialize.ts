@@ -17,6 +17,7 @@ import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
   COMPANION_WORKBENCH_KEY, TOMBSTONE_HASH, isCompanionProfileSnapshot, valueHash,
+  COMPANION_HISTORY_CLEAR_KEY, historyClearTime,
 } from './uploader.js';
 
 export interface CompanionLocalProfile { status: string; displayName: string; description: string }
@@ -72,8 +73,9 @@ export interface CompanionMaterializeHost {
     fence: CompanionWriteFence,
     options?: { allowMissingModel?: boolean },
   ) => Promise<string | { sessionId: string; missingModel?: boolean }>;
+  advanceHistoryBoundary: (botId: string, sessionId: string, clearedAt: number, fence: CompanionWriteFence) => Promise<number | null>;
   localMessageTimes: (sessionId: string, fromMs: number) => Promise<Array<{ role: string; createdAt: number; clientId: string; removed?: boolean }>>;
-  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
+  sessionClearedAt: (sessionId: string) => Promise<number | null>;
   latestContextRebuildAt?: (sessionId: string) => Promise<number | null>;
   insertHistory: (sessionId: string, row: {
     clientId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
@@ -411,6 +413,12 @@ export async function materializeCompanion(input: {
   if (typeof ensured === 'object' && ensured.missingModel && !notices.includes('model_setup')) {
     notices.push('model_setup');
   }
+  const cloudClear = historyClearTime(prefs.get(COMPANION_HISTORY_CLEAR_KEY)?.value);
+  if (cloudClear !== null && cloudClear > (await step(() => host.sessionClearedAt(sessionId)) ?? 0)) {
+    state.update(botId, actor.id, entry => { entry.pendingRebuild = true; }, { required: true });
+    const clearedAt = await step(() => host.advanceHistoryBoundary(botId, sessionId, cloudClear, fence));
+    if (clearedAt === null || clearedAt < cloudClear) throw new Error('COMPANION_TASK_UNAVAILABLE');
+  }
   const roomId = await step(() => input.roomId());
   const imported = await importCloudHistoryDetailed({
     api,
@@ -429,7 +437,7 @@ export async function materializeCompanion(input: {
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
   const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
     && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
-  const needsRebuild = inserted > 0 || known?.pendingRebuild === true;
+  const needsRebuild = inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
     entry.prefsSeeded = false;
@@ -557,7 +565,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     }, { required: true });
   }
   if (!messages.length) return { inserted: 0, hasMoreOlder, maxInsertedCreatedAt: null };
-  const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
+  const readClearBoundary = () => input.host.sessionClearedAt(input.sessionId);
   const [local, initialClearBoundary] = await Promise.all([
     input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt),
     readClearBoundary(),
@@ -587,7 +595,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       }
       fence.assertCurrent();
     }
-    if (message.attachments?.length && input.host.sessionClearedAt) {
+    if (message.attachments?.length) {
       clearedAt = await readClearBoundary();
       fence.assertCurrent();
       if (isCleared(message.createdAt)) continue;
@@ -598,7 +606,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
       try {
         await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
           role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
-          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: clearedAt } : {}) }, fence);
+          expectedClearBoundaryMs: clearedAt }, fence);
         break;
       } catch (error) {
         if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;

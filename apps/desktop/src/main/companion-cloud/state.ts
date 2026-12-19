@@ -51,6 +51,7 @@ const bot = z.object({
   automationRestoreIssues: z.record(z.string(), z.string()).optional(),
   demoted: z.boolean().optional(),
   pendingRebuild: z.boolean().optional(),
+  publishedHistoryClear: z.number().int().positive().optional(),
   backedUp: z.boolean().optional(),
   profileCorrection: z.object({
     homeDeviceId: z.string(), version: z.string(),

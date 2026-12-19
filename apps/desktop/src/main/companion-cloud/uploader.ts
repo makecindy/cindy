@@ -6,6 +6,7 @@ import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from '
 import { STORE_KEY_MAX_LENGTH, readCompanionRestoreSnapshot, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
 
 export const COMPANION_PROFILE_KEY = 'companion.profile.v1';
+export const COMPANION_HISTORY_CLEAR_KEY = 'companion.history-clear.v1';
 export const COMPANION_MEMORY_PREFIX = 'companion.memory.v1:';
 export const COMPANION_SKILL_PREFIX = 'companion.skill.v1:';
 export const COMPANION_SKILL_FILES_PREFIX = 'companion.skill-files.v1:';
@@ -32,6 +33,13 @@ export interface CompanionPreferenceValue {
   localFiles?: LocalBotSkillFile[];
 }
 export const COMPANION_READ_INCOMPLETE = 'COMPANION_READ_INCOMPLETE';
+
+export function historyClearTime(value: unknown): number | null {
+  const at = (value as { clearedAt?: unknown } | null)?.clearedAt;
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at <= 0 || !Number.isFinite(new Date(at).getTime())) return null;
+  if (at > Date.now()) throw new Error('COMPANION_STILL_CHANGING');
+  return at;
+}
 
 const PROFILE_FIELDS = ['name', 'description', 'soul', 'systemPrompt', 'user'] as const;
 export type CompanionProfileSnapshot = Record<(typeof PROFILE_FIELDS)[number], string>;
@@ -263,6 +271,20 @@ export function createCompanionUploader(deps: {
     let skipped = 0;
     for (const [key, value] of desired) {
       await guard();
+      if (key === COMPANION_HISTORY_CLEAR_KEY) {
+        const at = historyClearTime(value);
+        if (at === null || at <= (known?.publishedHistoryClear ?? 0)) continue;
+        if (writes >= budget) break;
+        const current = await readPreference(deps.api, actorId, key);
+        await guard();
+        const remote = historyClearTime(current?.value) ?? 0;
+        if (at > remote) {
+          await write(actorId, key, value, canonicalJson(value), current?.revision ?? 0, guard);
+          writes++;
+        }
+        deps.state.update(botId, actorId, entry => { entry.publishedHistoryClear = Math.max(at, remote); });
+        continue;
+      }
       const json = canonicalJson(value);
       const inPreferences = key.length <= MAX_KEY_LENGTH && Buffer.byteLength(json) <= maxBytes;
       const hash = sha256(json);

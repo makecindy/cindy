@@ -30,6 +30,59 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
+  it('defers takeover while the receiving clock is behind the confirmed clear', async () => {
+    const { api } = cloud([profilePref, { key: 'companion.history-clear.v1', value: { clearedAt: Date.now() + 60_000 } }],
+      [roomMessage('old', 1, 'human', 'old', 200)]);
+    const local = fakeLocal();
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM }))
+      .rejects.toThrow('COMPANION_STILL_CHANGING');
+    expect(state.isDemoted(actor.externalId)).toBe(true);
+    expect(local.host.advanceHistoryBoundary).not.toHaveBeenCalled();
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending context rebuild through a failed import and a restart after the clear was saved', async () => {
+    const { api } = cloud([profilePref, { key: 'companion.history-clear.v1', value: { clearedAt: 150 } }]);
+    const local = fakeLocal();
+    local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    const { state, files } = memoryState();
+    await expect(materializeCompanion({ api, host: local.host, actor, state,
+      roomId: async () => { throw new Error('OFFLINE'); } })).rejects.toThrow('OFFLINE');
+    expect(state.isDemoted(actor.externalId)).toBe(true);
+    const restored = memoryState(files.get('state.json')).state;
+    const result = await materializeCompanion({ api, host: local.host, actor, state: restored, roomId: async () => ROOM });
+    expect(result).toMatchObject({ inserted: 0, rebuild: 'rebuilt' });
+    expect(local.host.advanceHistoryBoundary).toHaveBeenCalledOnce();
+    expect(restored.bot(actor.externalId)?.pendingRebuild).toBeUndefined();
+  });
+
+  it.each([undefined, null, -1, '500', 150, Number.MAX_SAFE_INTEGER])('preserves a newer local clear with cloud time %s', async clearedAt => {
+    const { api } = cloud([profilePref, ...(clearedAt === undefined ? [] : [{ key: 'companion.history-clear.v1', value: { clearedAt } }])],
+      [roomMessage('old', 1, 'human', 'old', 200), roomMessage('new', 2, actor.id, 'new', 201)]);
+    const local = fakeLocal({ sessionClearedAt: async () => 200 });
+    await materializeCompanion({ api, host: local.host, actor, state: memoryState().state, roomId: async () => ROOM });
+    expect(local.host.advanceHistoryBoundary).not.toHaveBeenCalled();
+    expect(local.rows.map(row => row.content)).toEqual(['new']);
+  });
+
+  it('carries a clear across homes before downloading attachments, including the exact boundary', async () => {
+    const at = Date.now() - 100;
+    const room = [-1, 0, 1].map((offset, index) => ({
+      ...roomMessage(`m${index}`, index + 1, 'human', '', at + offset),
+      content: [{ type: 'text', text: `text ${offset}` }, { type: 'media', mediaId: `image-${index}`, caption: 'sample.png' }],
+    }));
+    const { api } = cloud([profilePref, { key: 'companion.history-clear.v1', value: { clearedAt: at } }], room);
+    const local = fakeLocal();
+    const download = vi.fn(async (_room: string, mediaId: string) =>
+      ({ name: 'sample.png', category: 'image', mimeType: 'image/png', size: 3, url: mediaId, path: null }));
+    const result = await materializeCompanion({ api, state: memoryState().state, host: local.host, actor, roomId: async () => ROOM, download });
+    expect(result.inserted).toBe(1);
+    expect(download.mock.calls).toEqual([[ROOM, 'image-2']]);
+    expect(local.rows.map(row => row.content)).toEqual(['text 1']);
+    expect(local.host.rebuildContext).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['cindy-default', null, 'cindy://avatar/preset/cindy'],
     ['cindy-default', '🦊', '🦊'],
@@ -306,8 +359,8 @@ describe('materializeCompanion', () => {
     const { state } = memoryState();
     const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1])).toEqual([
-      { clientId: 'cloud-history:m2', role: 'user', text: 'question on laptop', createdAt: mirroredAt + 1000 },
-      { clientId: 'cloud-history:m3', role: 'assistant', text: 'reply from laptop', createdAt: mirroredAt + 2000 },
+      { clientId: 'cloud-history:m2', role: 'user', text: 'question on laptop', createdAt: mirroredAt + 1000, expectedClearBoundaryMs: null },
+      { clientId: 'cloud-history:m3', role: 'assistant', text: 'reply from laptop', createdAt: mirroredAt + 2000, expectedClearBoundaryMs: null },
     ]);
     expect(result).toMatchObject({ inserted: 2, rebuild: 'rebuilt' });
     expect(local.host.rebuildContext).toHaveBeenCalledOnce();

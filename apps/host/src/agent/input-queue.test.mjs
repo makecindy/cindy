@@ -1,6 +1,7 @@
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
+import { tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -12750,6 +12751,22 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
   });
   assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
   assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
+});
+
+test('session writer clear cannot commit during a home change and succeeds after release', async t => {
+  const id = 'writer-clear-transfer';
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const at = new Date(500).toISOString();
+  const release = tryBeginSessionWrite(id, 'handover');
+  try {
+    await assert.rejects(h.queue.sessionControls().clearSession(id, at), /COMPANION_HOME_CHANGING/);
+    assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
+  } finally { release(); }
+  await h.queue.sessionControls().clearSession(id, at);
+  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
 });
 
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {

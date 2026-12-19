@@ -31,6 +31,19 @@ function setup(server: Array<{ key: string; value: unknown; revision: number }> 
 }
 
 describe('companion profile uploader', () => {
+  it('never moves the clear backwards or deletes it when a local copy lacks the boundary', async () => {
+    const key = 'companion.history-clear.v1';
+    const t = setup([{ key, value: { clearedAt: 20 }, revision: 5 }]);
+    for (const at of [10, 20, 30, null, 10]) {
+      t.setValues(at === null ? [] : [{ key, value: { clearedAt: at } }]);
+      await t.uploader.syncBot('mia', 'actor-1');
+    }
+    expect(t.writes()).toEqual([expect.objectContaining({ key, expectedRevision: 5, value: { clearedAt: 30 } })]);
+    const reads = t.calls.length;
+    await t.uploader.syncBot('mia', 'actor-1');
+    expect(t.calls).toHaveLength(reads);
+  });
+
   it('does not retry a superseded preference write and accepts a fresh upload afterwards', async () => {
     const old = memory('a.md', 'old local memory');
     const newer = memory('a.md', 'new cloud memory');
