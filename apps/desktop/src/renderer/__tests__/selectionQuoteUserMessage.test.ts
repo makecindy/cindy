@@ -183,6 +183,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     cleanup();
     clearDraft(sessionId);
     clearDraft(pendingDraftKey);
+    localStorage.removeItem('chat.selectionMenuPlacement');
     window.getSelection()?.removeAllRanges();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -221,14 +222,15 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     return containerRef.current!;
   }
 
-  function selectText(start: HTMLElement, end = start, startOffset = 0, endOffset?: number) {
+  function selectText(start: HTMLElement, end = start, startOffset = 0, endOffset?: number,
+    rects = [new DOMRect(120, 100, 160, 20)]) {
     const startNode = document.createTreeWalker(start, NodeFilter.SHOW_TEXT).nextNode()!;
     const endNode = document.createTreeWalker(end, NodeFilter.SHOW_TEXT).nextNode()!;
     const range = document.createRange();
     range.setStart(startNode, startOffset);
     range.setEnd(endNode, endOffset ?? endNode.textContent!.length);
     Object.defineProperty(range, 'getClientRects', {
-      value: () => [new DOMRect(120, 100, 160, 20)],
+      value: () => rects,
     });
     const selection = window.getSelection()!;
     selection.removeAllRanges();
@@ -237,6 +239,41 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     act(() => { vi.advanceTimersByTime(16); });
     return selection;
   }
+
+  it.each([
+    ['auto', 100, 60],
+    ['below', 100, 128],
+    ['below', 238, 198],
+    ['auto', 50, 78],
+  ] as const)('places the %s selection menu at the available edge of a line at %i', async (placement, y, expected) => {
+    vi.stubGlobal('innerHeight', 300);
+    if (placement === 'below') localStorage.setItem('chat.selectionMenuPlacement', placement);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 32));
+    await renderMessages();
+    const message = screen.getByText(userText);
+    selectText(message, message, 0, undefined, [new DOMRect(120, y, 160, 20)]);
+    const button = screen.getByRole('button', { name: 'chat.quote.addToChat' });
+    expect(button.parentElement!.style.top).toBe(`${expected}px`);
+    fireEvent.click(button);
+    expect(getDraft(sessionId)?.text?.content?.[0]?.content?.[0]?.attrs?.text).toBe(userText);
+  });
+
+  it('positions the selection menu outside a backward multiline selection and responds to another window', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 64));
+    await renderMessages();
+    const message = screen.getByText(userText);
+    const selection = window.getSelection()!;
+    vi.spyOn(selection, 'anchorOffset', 'get').mockReturnValue(userText.length);
+    vi.spyOn(selection, 'focusOffset', 'get').mockReturnValue(0);
+    selectText(message, message, 0, undefined, [new DOMRect(120, 140, 100, 20), new DOMRect(100, 160, 160, 20)]);
+    const menu = screen.getByRole('button', { name: 'chat.quote.addToChat' }).parentElement!;
+    expect(menu.style.top).toBe('68px');
+    act(() => {
+      localStorage.setItem('chat.selectionMenuPlacement', 'below');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'chat.selectionMenuPlacement' }));
+    });
+    expect(menu.style.top).toBe('188px');
+  });
 
   it.each(['floating button', 'native menu'])('quotes a user message through the %s', async (action) => {
     await renderMessages();
