@@ -984,6 +984,96 @@ describe('orca remote worker runtime', () => {
     expect(deps.onTurnEnded).toHaveBeenCalledWith('proxy-1', { status: 'done', finalText: 'Second reply' });
   });
 
+  it('requires a new running snapshot after reconnect even when another input was queued successfully', async () => {
+    const { runtime, deps, state } = setup({ running: true });
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(true);
+    expect(deps.onTurnStarted).not.toHaveBeenCalled();
+    state.offline = true;
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1')).toBe(true);
+    state.offline = false;
+    await expect(runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'new input', clientId: 'c-1' }))
+      .resolves.toMatchObject({ ok: true, mode: 'queued' });
+    expect(runtime.isReachable('proxy-1')).toBe(true);
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(false);
+    vi.mocked(deps.onWorkerStateChanged).mockClear();
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(true);
+    expect(deps.onWorkerStateChanged).toHaveBeenCalledWith('lead-1');
+    runtime.stop();
+  });
+
+  it.each(['maker:list-active', 'local-db:sessions:get'])(
+    'discards a running snapshot when a sibling reconnects during %s', async pausedChannel => {
+      const { runtime, deps, state, invoke } = setup({
+        running: true,
+        modelIdentity: { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai' },
+      });
+      runtime.untrack('proxy-1');
+      runtime.track({ ...ref, pendingReport: { clientIds: ['c-1'], baselineMessageId: null } });
+      runtime.track({ ...ref, workerId: 'worker-2', proxySessionId: 'proxy-2', remoteSessionId: 'remote-2' });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const original = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (deviceId, channel, args) => {
+        const result = await original(deviceId, channel, args);
+        if (channel === pausedChannel && args[0] !== 'remote-2') {
+          entered.resolve();
+          await release.promise;
+        }
+        return result;
+      });
+      const poll = runtime.pollNow();
+      await entered.promise;
+      state.offline = true;
+      await runtime.abort('proxy-2');
+      expect(runtime.isReachable('proxy-1')).toBe(false);
+      state.offline = false;
+      state.running = false;
+      state.modelIdentity = undefined;
+      await expect(runtime.dispatch({ proxySessionId: 'proxy-2', rawContent: 'next', clientId: 'c-2' }))
+        .resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(runtime.isReachable('proxy-1')).toBe(true);
+      release.resolve();
+      await poll;
+      expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(false);
+      expect(runtime.modelIdentity('proxy-1')).toBeUndefined();
+      expect(runtime.workingDir('proxy-1')).toBeNull();
+      expect(deps.onTurnStarted).not.toHaveBeenCalled();
+      await runtime.pollNow();
+      expect(runtime.isTurnRunning('proxy-1')).toBe(false);
+      state.running = true;
+      await runtime.pollNow();
+      expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(true);
+      expect(deps.onTurnStarted).toHaveBeenCalledExactlyOnceWith('proxy-1');
+      runtime.stop();
+    },
+  );
+
+  it.each(['idle', 'offline'])('preserves last-known activity when a stale %s result arrives after reconnect', async result => {
+    const { runtime, state, invoke } = setup({ running: true });
+    await runtime.pollNow();
+    const snapshot = Promise.withResolvers<unknown>();
+    invoke.mockImplementationOnce(() => snapshot.promise);
+    const poll = runtime.pollNow();
+    state.offline = true;
+    await runtime.abort('proxy-1');
+    expect(runtime.isReachable('proxy-1')).toBe(false);
+    state.offline = false;
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'next', clientId: 'c-1' });
+    if (result === 'idle') snapshot.resolve({ sessions: [] });
+    else snapshot.reject(new Error('[DEVICE_OFFLINE] disconnected'));
+    await poll;
+    expect(runtime.isReachable('proxy-1')).toBe(true);
+    expect(runtime.isTurnRunning('proxy-1')).toBe(true);
+    expect(runtime.isTurnRunning('proxy-1', 'confirmed')).toBe(false);
+    state.running = false;
+    await runtime.pollNow();
+    expect(runtime.isTurnRunning('proxy-1')).toBe(false);
+    runtime.stop();
+  });
+
   it('marks the device unreachable without failing the worker, then recovers and still reports', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
