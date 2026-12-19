@@ -15017,6 +15017,11 @@
           "accessChatHint": "그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "ownedMemberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "memberAccessNoneHint": "이 그룹에서는 소유자만 응답을 요청할 수 있어요.",
+          "memberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 소유자의 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
           "accessMenu": "이 그룹 권한",
           "botControls": {
