@@ -77,6 +77,20 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   }, []);
   const context = useMemo(() => ({ persistent, mounted, publish, unpublish, host }), [persistent, publish, unpublish]);
   const { beginResize, commitWidth } = usePersistentTaskSidebarWidth(Platform.OS === 'android' && persistent, setSidebarWidth);
+  const resizeSnapshot = useRef<{ width: number | null } | null>(null);
+  const startSidebarResize = useCallback(() => {
+    resizeSnapshot.current = { width: sidebarWidth };
+    beginResize();
+  }, [beginResize, sidebarWidth]);
+  const abandonSidebarResize = useCallback(() => {
+    const previous = resizeSnapshot.current;
+    resizeSnapshot.current = null;
+    if (previous) setSidebarWidth(previous.width);
+  }, []);
+  const commitSidebarResize = useCallback((width: number) => {
+    resizeSnapshot.current = null;
+    commitWidth(width);
+  }, [commitWidth]);
   const resizeSidebar = useCallback((width: number) => {
     beginResize();
     setSidebarWidth(width);
@@ -88,7 +102,9 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const divider = useSessionPaneDivider({
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
     left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: resizeSidebar,
-    onStartResize: beginResize, onResizeCommitted: commitWidth,
+    onStartResize: Platform.OS === 'android' ? startSidebarResize : beginResize,
+    onResizeCommitted: commitSidebarResize,
+    onResizeAbandoned: Platform.OS === 'android' ? abandonSidebarResize : undefined,
   });
   return <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>

@@ -26,15 +26,16 @@ type PaneResize = {
   onResize(width: number): void;
   onStartResize?(): void;
   onResizeCommitted?(width: number): void;
+  onResizeAbandoned?(): void;
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
 };
 
-export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, onStartResize, onResizeCommitted, elastic }: PaneResize) {
+export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bottom, bounds, onResize, onStartResize, onResizeCommitted, onResizeAbandoned, elastic }: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
   const active = enabled && !!bounds;
-  const latest = useRef({ active, width, bounds, onResize, onStartResize, onResizeCommitted, elastic });
-  latest.current = { active, width, bounds, onResize, onStartResize, onResizeCommitted, elastic };
+  const latest = useRef({ active, width, bounds, onResize, onStartResize, onResizeCommitted, onResizeAbandoned, elastic });
+  latest.current = { active, width, bounds, onResize, onStartResize, onResizeCommitted, onResizeAbandoned, elastic };
   const anchor = useRef({ left, top, bottom });
   if (!dragging) anchor.current = { left, top, bottom };
   const band = anchor.current;
@@ -66,16 +67,21 @@ export function useSessionPaneDivider({ enabled, width, left, getLeft, top, bott
       move(dx: number) { if (running) resize(initial + dx); },
       end(dx: number) {
         if (!running) return;
-        const { active: enabled, bounds: finalBounds, onResizeCommitted: commit } = latest.current;
-        const finalWidth = resize(initial + dx);
+        const { active: enabled, bounds: finalBounds, onResizeCommitted: commit, onResizeAbandoned: abandon } = latest.current;
+        const canCommit = enabled && finalBounds?.min === initialBounds?.min && finalBounds?.max === initialBounds?.max;
+        const finalWidth = canCommit || !abandon ? resize(initial + dx) : undefined;
         running = false;
         finish();
-        if (enabled && finalWidth !== undefined && finalWidth !== initial
-          && finalBounds?.min === initialBounds?.min && finalBounds?.max === initialBounds?.max) {
-          commit?.(finalWidth);
-        }
+        if (canCommit && finalWidth !== undefined && finalWidth !== initial) commit?.(finalWidth);
+        else abandon?.();
       },
-      cancel() { if (!running) return; resize(initial); running = false; finish(); },
+      cancel() {
+        if (!running) return;
+        const abandon = latest.current.onResizeAbandoned;
+        if (abandon) abandon(); else resize(initial);
+        running = false;
+        finish();
+      },
     };
   }, []);
   const gesture = useMemo(() => Gesture.Pan().enabled(active)

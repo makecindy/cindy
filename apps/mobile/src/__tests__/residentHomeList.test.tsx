@@ -630,3 +630,54 @@ it('keeps the new drawer entry when an older retained owner unmounts later', () 
   act(() => (list as HTMLButtonElement).click());
   expect(nextSelect).toHaveBeenCalledOnce(); expect(oldSelect).not.toHaveBeenCalled();
 });
+
+it('restores the saved sidebar width when Android reports a release after the available range changed', async () => {
+  sidebarStorage.getItem.mockResolvedValue('365');
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  expect(pane.width()).toBe(365);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onUpdate({ translationX: -21 }));
+  expect(pane.width()).toBe(344);
+  state.width = 780;
+  await pane.render();
+  await act(async () => state.pan.handlers.onEnd({ translationX: 60 }));
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+  state.width = 1000;
+  await pane.render();
+  expect(pane.width()).toBe(365);
+});
+
+it('does not replace the remembered wide Android width when cancelling a drag in a temporarily narrower pane', async () => {
+  sidebarStorage.getItem.mockResolvedValue('410');
+  const pane = mountSavedAndroidTaskWidth();
+  state.width = 860;
+  await pane.render();
+  expect(pane.width()).toBe(380);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onUpdate({ translationX: -31 }));
+  expect(pane.width()).toBe(349);
+  act(() => state.pan.handlers.onFinalize({}, false));
+  expect(pane.width()).toBe(380);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+  state.width = 1000;
+  await pane.render();
+  expect(pane.width()).toBe(410);
+});
+
+it('does not replace a clamped Android preference when a completed drag ends without changing the displayed width', async () => {
+  sidebarStorage.getItem.mockResolvedValue('410');
+  const pane = mountSavedAndroidTaskWidth();
+  state.width = 860;
+  await pane.render();
+  expect(pane.width()).toBe(380);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onUpdate({ translationX: -31 }));
+  expect(pane.width()).toBe(349);
+  await act(async () => state.pan.handlers.onEnd({ translationX: 0 }));
+  expect(pane.width()).toBe(380);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+  state.width = 1000;
+  await pane.render();
+  expect(pane.width()).toBe(410);
+});
