@@ -693,6 +693,46 @@ it('does not dispatch a buddy projection after capability discovery outlives its
   expect(current.send).not.toHaveBeenCalled();
 });
 
+it('refreshes ACP cross-device reply guidance without authorizing or sending a reply', async () => {
+  const { deps, session } = createDeps();
+  const helper = { sendToSession: vi.fn(), sendToRemoteSession: vi.fn(), authorizeCall: vi.fn() };
+  const providers = createLiziMcpProviders({ xdtHelper: helper }).map(provider => ({
+    ...provider, capability: { title: provider.name, description: '', source: 'builtin' as const },
+  }));
+  let supportsRemote = true;
+  Object.assign(session, {
+    agentKind: 'acp',
+    readSendToSessionHint: () => readAcpSendToSessionHint({
+      agentKind: 'acp', providers, supportsRemote,
+      context: { agentKind: 'pi', workingDir: session.workDir, sessionId: session.id },
+      hasAcceptedHelper: () => true, isCurrent: () => true,
+    }),
+  });
+  const transaction = createMakerSendTransaction(deps);
+  const receive = async (clientId: string, replyUnavailable?: true) => {
+    await transaction.sendToAgentAccepted(session.id, 'Inspect logs', undefined, {
+      persistUserMessage: { clientId, content: 'Inspect logs',
+        origin: { kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote', replyUnavailable } },
+    });
+    return vi.mocked(session.send).mock.calls.at(-1)?.[0];
+  };
+
+  const allowed = await receive('allowed');
+  expect(allowed).toContain('name="send_to_session"');
+  expect(allowed).toContain('target_session_id="studio::s-1"');
+  expect(allowed).toContain('只有用户要求你回复，或确实需要回复时才这样做');
+  const oneWay = await receive('one-way', true);
+  expect(oneWay).toContain('把结果留在当前任务里');
+  expect(oneWay).not.toContain('send_to_session');
+  supportsRemote = false;
+  const localOnly = await receive('local-only');
+  expect(localOnly).toContain('不能直接给另一台电脑上的这个任务发消息');
+  expect(localOnly).not.toContain('send_to_session');
+  expect(helper.sendToSession).not.toHaveBeenCalled();
+  expect(helper.sendToRemoteSession).not.toHaveBeenCalled();
+  expect(helper.authorizeCall).not.toHaveBeenCalled();
+});
+
 it('uses dynamic readSendToSessionHint with initiatorSessionId for ACP direct sends with source origin', async () => {
   const { deps, session } = createDeps();
   let helperEnabled = true;
@@ -789,7 +829,7 @@ it.each([
     const hydrated = await hydrateQueuedAgentReferences(queued);
     const providers = createLiziMcpProviders({ xdtHelper: helperDeps }).map(provider => ({ ...provider,
       capability: { title: provider.name, description: '', source: 'builtin' as const } }));
-    const hint = kind === 'acp' ? await readAcpSendToSessionHint({ agentKind: 'acp', providers,
+    const hint = kind === 'acp' ? await readAcpSendToSessionHint({ agentKind: 'acp', providers, supportsRemote: false,
       context: helperContext, hasAcceptedHelper: () => true, isCurrent: () => true }) : { agentKind: 'pi' as const, supportsRemote: false };
     const wire = buildMakerUserMessage(hydrated, [], { sendToSession: hint });
     const wireText = typeof wire === 'string' ? wire : typeof wire.content === 'string' ? wire.content
