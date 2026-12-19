@@ -14,7 +14,7 @@ import { TaskTagLabels, TaskTagsPanel } from "./TaskTags";
 import { TaskTagsSheet, useTaskTagsSheet } from "./TaskTagsSheet";
 import type { OpenAiAccountProvider } from "./sessionControls";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -276,6 +276,14 @@ export function SessionMenuSheet({
   const [renameError, setRenameError] = useState<string | null>(null);
   const renamePrefill = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle'));
   const [titleDraft, setTitleDraft] = useState(renamePrefill);
+  const activeTitleDraft = useMemo(
+    () => createRef<string>(),
+    [opening, renaming, session.id, session.deviceLinkDeviceId, tagDeviceId],
+  );
+  useLayoutEffect(() => {
+    activeTitleDraft.current = visible && renaming ? titleDraft : null;
+    return () => { activeTitleDraft.current = null; };
+  }, [activeTitleDraft, renaming, titleDraft, visible]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extraDirsNotice, setExtraDirsNotice] = useState<string | null>(null);
   const renameSeqRef = useRef(0);
@@ -410,9 +418,11 @@ export function SessionMenuSheet({
     writeDisabled: busy,
   });
 
-  const submitRename = useCallback(() => {
+  const submitRename = useCallback((event?: { nativeEvent: { text: string } }) => {
+    if (activeTitleDraft.current === null) return;
+    const next = (event?.nativeEvent.text ?? activeTitleDraft.current).trim();
+    activeTitleDraft.current = null;
     renameSeqRef.current += 1;
-    const next = titleDraft.trim();
     setRenaming(false);
     setRenameGenerating(false);
     setRenameError(null);
@@ -422,16 +432,18 @@ export function SessionMenuSheet({
       return;
     }
     onRename(next);
-  }, [onClose, onRename, renameOnly, renamePrefill, session.title, titleDraft]);
+  }, [activeTitleDraft, onClose, onRename, renameOnly, renamePrefill, session.title]);
 
   const cancelRename = useCallback(() => {
+    if (activeTitleDraft.current === null) return;
+    activeTitleDraft.current = null;
     renameSeqRef.current += 1;
     setRenaming(false);
     setRenameGenerating(false);
     setRenameError(null);
     setTitleDraft(renamePrefill);
     if (renameOnly) onClose();
-  }, [onClose, renameOnly, renamePrefill]);
+  }, [activeTitleDraft, onClose, renameOnly, renamePrefill]);
 
   const handleAiRename = useCallback(async () => {
     if (renameGenerating) return;
@@ -630,6 +642,8 @@ export function SessionMenuSheet({
             <TextInput
               autoFocus
               onChangeText={(value) => {
+                if (activeTitleDraft.current === null) return;
+                activeTitleDraft.current = value;
                 if (renameGenerating) {
                   renameSeqRef.current += 1;
                   setRenameGenerating(false);
@@ -1117,7 +1131,7 @@ export function SessionMenuSheet({
       primaryActions={[{
         accessibilityLabel: t('session.menu.confirmRename'),
         label: t('session.menu.renameSubmit'),
-        onPress: submitRename,
+        onPress: () => submitRename(),
         testID: 'session.renameButton',
         tone: 'primary',
       }]}
