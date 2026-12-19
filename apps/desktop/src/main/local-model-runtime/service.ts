@@ -343,7 +343,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
 
   async function rememberedPaused(owner?: LocalModelOwnerScope | null): Promise<LocalModelPullProgress[]> {
     const records = await loadPausedRecords();
-    return records.filter(record => !record.identity || record.identity.ownerKey === ownerKey(owner))
+    const key = owner?.dataOwnerId ? ownerKey(owner) : undefined;
+    return records.filter(record => !record.identity || record.identity.ownerKey === key)
       .map(record => pausedByName.get(record.name) ?? progressFromPausedRecord(record));
   }
 
@@ -474,7 +475,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     });
     const pull = pulls[0] ?? null;
     const pausedPull = pulls.find((item) => item.phase === 'paused') ?? null;
-    const catalogDirty = await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
+    const signedOut = opts?.owner?.dataOwnerId === null;
+    const catalogDirty = !signedOut && await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
       () => false,
     );
     const detectedLocalPresetIds = await detectedLocalPresetIdsPromise;
@@ -505,7 +507,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    const imported = tagsOk
+    const imported = tagsOk && !signedOut
       ? await importLocalOllamaTags(tags, opts).catch((error) => {
           log.warn('import local ollama tags failed', {
             error: error instanceof Error ? error.message : String(error),
@@ -783,6 +785,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     try {
       await waitForCancelledBlobs({ digests });
     } catch (error) {
+      if (identity) throw error;
       log.warn('wait for cancelled ollama blobs failed', {
         name,
         error: error instanceof Error ? error.message : String(error),
@@ -800,6 +803,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       }, verify, identity && (identity.partials ?? []));
     } catch (error) {
       verify();
+      if (identity) throw error;
       log.warn('purge cancelled ollama blobs failed', {
         name,
         error: error instanceof Error ? error.message : String(error),
@@ -854,9 +858,13 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     if (opts?.ownerStillActive?.() === false) return { ok: false, code: 'OWNER_CHANGED' };
     assertModelWrite(opts);
     const record = paused(name);
-    if (record && record.identity?.ownerKey !== ownerKey(opts?.owner)) throw new OwnerChangedError();
     cleaning.add(key);
     try {
+      if (record && record.identity?.ownerKey !== ownerKey(opts?.owner)) {
+        const tags = await fetchOllamaTags(fetchImpl);
+        assertModelWrite(opts);
+        if (!tagsIncludeModel(tags, name) || !isDeepStrictEqual(paused(name), record)) throw new OwnerChangedError();
+      }
       await deleteModel(name);
       return await removeManagedOllamaModel(name, { stillActive: opts?.ownerStillActive });
     } finally {

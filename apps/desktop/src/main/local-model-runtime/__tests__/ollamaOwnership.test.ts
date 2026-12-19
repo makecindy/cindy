@@ -12,13 +12,14 @@ import { beginAppSessionBoundary } from '../../appSessionState.js';
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { registerLocalModelHandlers } from '../ipc.js';
 import { createPausedPullStore } from '../pausedPullStore.js';
-import { createLocalModelService } from '../service.js';
+import { createLocalModelService, type LocalModelOwnerScope } from '../service.js';
 
 vi.mock('node:os', async importOriginal => {
   const os = await importOriginal<typeof import('node:os') & { default: typeof import('node:os') }>();
   const homedir = () => process.env.HOME || os.homedir();
   return { ...os, homedir, default: { ...os.default, homedir } };
 });
+vi.mock('../localConnectDetect.js', () => ({ detectLocalConnectPresets: async () => [] }));
 vi.mock('../../lifecycle.js', () => ({ onQuit: vi.fn() }));
 vi.mock('../../maker-host/custom-provider-store.js', () => ({ getCustomProvider: async () => null }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
@@ -48,8 +49,12 @@ async function fixture() {
   const store = createPausedPullStore(path.join(dir, 'paused.json'));
   const deleted: string[] = [];
   const stopped: string[] = [];
+  const owner: LocalModelOwnerScope = { dataOwnerId: 'first', generation: 1 };
   const state = {
-    owner: { dataOwnerId: 'first', generation: 1 },
+    owner,
+    changed: () => {},
+    models: [] as { name: string }[],
+    onPull: async () => {},
     probe: (_url: string) => {},
     settle: async () => {},
     pulls: new Set<string>(),
@@ -65,7 +70,7 @@ async function fixture() {
     }
     state.probe(req.url!);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ version: '0.15.0', models: [] }));
+    res.end(JSON.stringify({ version: '0.15.0', models: state.models }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -76,6 +81,7 @@ async function fixture() {
     fetchImpl: (url, init) => fetch(base + new URL(url).pathname, init),
     streamPull: async (model, emit, signal) => {
       if (state.touch) await writeFile(partial, 'synthetic');
+      await state.onPull();
       emit({ status: 'pulling', digest, completed: 5, total: 10 });
       state.pulls.add(model);
       if (!signal!.aborted) await once(signal!, 'abort');
@@ -88,7 +94,7 @@ async function fixture() {
   registerLocalModelHandlers({ handle(key, handler) { handlers.set(key, handler); } }, {
     service, currentOwnerSession: () => state.owner,
     assertTrustedSender: caller => expect(caller).toBe(event),
-    refreshCatalog: async () => {}, broadcastChanged: () => { state.notifications++; },
+    refreshCatalog: async () => {}, broadcastChanged: () => { state.notifications++; state.changed(); },
     broadcastStatus: () => {}, broadcastPullProgress: () => {}, broadcastInstallProgress: () => {},
   });
   const call = async (key: string, ...args: unknown[]) => handlers.get('maker:local-model:' + key)!(event, ...args);
@@ -395,4 +401,112 @@ it('fences the shared downloader and late extraction before publishing a runtime
       await expect(readFile(manifest)).rejects.toMatchObject({ code: 'ENOENT' });
     }
   }
+});
+
+it('accepts the next IPC delete while the previous writer is releasing', async () => {
+  await using f = await fixture();
+  const next = Promise.withResolvers<unknown>();
+  f.state.changed = () => {
+    if (f.state.notifications === 1) queueMicrotask(() => queueMicrotask(() => {
+      f.call('delete', other).then(next.resolve, next.reject);
+    }));
+  };
+  const both = await Promise.allSettled([f.call('delete', name), next.promise]);
+  for (const outcome of both) if (outcome.status === 'rejected') throw outcome.reason;
+  expect(f.deleted).toEqual([name, other]);
+  expect(f.state.notifications).toBe(2);
+});
+
+it.each(['legacy', 'foreign'])('deletes an installed model without consuming its %s checkpoint', async kind => {
+  await using f = await fixture();
+  if (kind === 'legacy') await f.store.write({ name, status: 'paused', phase: 'paused', done: true }, [digest]);
+  else {
+    await f.pause();
+    f.change();
+  }
+  const saved = await f.store.read(name);
+  f.state.models = [{ name }];
+  await expect(f.call('delete', 'fixture')).resolves.toMatchObject({ ok: true });
+  expect(f.deleted).toEqual(['fixture']);
+  expect(await f.store.read(name)).toEqual(saved);
+  expect(await readFile(f.partial, 'utf8')).toBe('synthetic');
+  await expect(f.call('discard-paused', name)).rejects.toThrow();
+});
+
+it('rechecks ownership after confirming an installed model over a legacy checkpoint', async () => {
+  await using f = await fixture();
+  await f.store.write({ name, status: 'paused', phase: 'paused', done: true }, [digest]);
+  f.state.models = [{ name }];
+  f.state.probe = url => { if (url === '/api/tags') f.change(); };
+  await expect(f.call('delete', name)).rejects.toThrow();
+  expect(f.deleted).toEqual([]);
+  expect(await f.store.read(name)).not.toBeNull();
+});
+
+it('lists installed models after sign-out without exposing or consuming owned downloads', async () => {
+  await using f = await fixture();
+  await f.pause();
+  const saved = await f.store.read(name);
+  f.state.models = [{ name: other }];
+  f.state.owner = { dataOwnerId: null, generation: 2 };
+  expect(await f.call('list')).toMatchObject({ models: [{ name: other }], pulls: [], pausedPull: null });
+  await expect(f.call('delete', other)).rejects.toThrow();
+  expect(f.deleted).toEqual([]);
+  expect(await f.store.read(name)).toEqual(saved);
+  f.state.owner = { dataOwnerId: 'first', generation: 3 };
+  expect(await f.call('list')).toMatchObject({ pausedPull: { name } });
+  await f.pause();
+});
+
+it.each(['cancel', 'discard'])('reclaims a growing partial after %s settles', async action => {
+  await using f = await fixture();
+  const { pending } = await f.start();
+  if (action === 'discard') await f.call('abort', 'pause', name);
+  f.state.settle = () => writeFile(f.partial, 'final in-flight chunk');
+  if (action === 'discard') await f.call('discard-paused', name);
+  else await f.call('abort', 'cancel', name);
+  expect(await pending).toMatchObject({ stopped: action === 'discard' ? 'pause' : 'cancel' });
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await f.store.read(name)).toBeNull();
+  expect(f.deleted).toEqual([]);
+});
+
+it.each(['finished', 'renamed', 'referenced', 'shared', 'unreadable'])('checks %s layers after settling', async kind => {
+  await using f = await fixture();
+  const blob = f.partial.replace(/-partial$/, '');
+  if (kind !== 'renamed') f.state.onPull = () => writeFile(blob, 'complete');
+  await f.pause();
+  f.state.settle = async () => {
+    if (kind === 'renamed') await rename(f.partial, blob);
+    if (kind === 'shared') await f.store.write({ name: other, status: 'paused', phase: 'paused', done: true }, [digest]);
+    if (kind === 'referenced' || kind === 'unreadable') {
+      const dir = path.join(path.dirname(blob), '..', 'manifests', 'library');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'other'), kind === 'unreadable' ? '{' : JSON.stringify({ layers: [{ digest }] }));
+    }
+  };
+  if (kind === 'unreadable') {
+    await expect(f.call('discard-paused', name)).rejects.toThrow();
+    expect(await f.store.read(name)).not.toBeNull();
+  } else await f.call('discard-paused', name);
+  if (kind === 'finished' || kind === 'renamed') await expect(readFile(blob)).rejects.toMatchObject({ code: 'ENOENT' });
+  else expect(await readFile(blob, 'utf8')).toBe('complete');
+  expect(f.deleted).toEqual([]);
+});
+
+it('keeps the checkpoint when the daemon has not settled and rechecks replacement files on retry', async () => {
+  await using f = await fixture();
+  await f.pause();
+  const saved = await f.store.read(name);
+  f.state.settle = async () => { throw new Error('still writing'); };
+  await expect(f.call('discard-paused', name)).rejects.toThrow('still writing');
+  expect(await f.store.read(name)).toEqual(saved);
+  expect(await readFile(f.partial, 'utf8')).toBe('synthetic');
+  f.state.settle = async () => {
+    await writeFile(f.partial + '.new', 'replacement');
+    await rename(f.partial + '.new', f.partial);
+  };
+  await f.call('discard-paused', name);
+  expect(await readFile(f.partial, 'utf8')).toBe('replacement');
+  expect(f.deleted).toEqual([]);
 });

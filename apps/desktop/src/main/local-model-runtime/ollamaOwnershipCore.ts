@@ -44,6 +44,11 @@ export function createModelWrites(read: (() => LocalModelOwnerScope) | undefined
     const stopped = new AbortController();
     const signal = AbortSignal.any([shutdown.signal, stopped.signal]);
     const off = onAppSessionInvalidated(() => stopped.abort());
+    while (writer?.users === 0) await writer.completion;
+    if (signal.aborted) {
+      off();
+      refused();
+    }
     const lease = writer ??= sharedWriter();
     lease.users++;
     const ownerStillActive = () => {
@@ -61,9 +66,9 @@ export function createModelWrites(read: (() => LocalModelOwnerScope) | undefined
     } finally {
       off();
       if (--lease.users === 0) {
-        writer = undefined;
         lease.release();
         await lease.completion;
+        writer = undefined;
       }
     }
   }
