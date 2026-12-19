@@ -17,6 +17,7 @@ const captured = vi.hoisted(() => ({
   friendly: false,
   mode: "light" as ThemeMode,
   header: null as Captured | null,
+  submitName: null as ((event: { nativeEvent: { text: string } }) => void) | null,
   icons: [] as { name: string; props: Captured }[],
   layouts: [] as ((event: { nativeEvent: { layout: { width: number } } }) => void)[],
   listItems: [] as Captured[],
@@ -72,6 +73,10 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("@/components/AppText", () => ({
+  TextInput: ({ onSubmitEditing }: { onSubmitEditing: typeof captured.submitName }) => {
+    captured.submitName = onSubmitEditing;
+    return null;
+  },
   Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => {
     captured.texts.push({ children: Array.isArray(children) ? children.join("") : children, style: flatten(style) });
     return createElement("span", null, children);
@@ -329,6 +334,7 @@ import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
+import { RenameDeviceModal } from "@/session/RenameDeviceModal";
 import { fullSwipeDistance } from "@/session/useTaskRowSwipeWidth";
 import i18n from "@/i18n";
 import DeviceManagementScreen from "../../app/devices/manage";
@@ -351,6 +357,7 @@ describe("Android device management follows iOS interactions", () => {
     captured.friendly = false;
     captured.mode = "light";
     captured.header = null;
+    captured.submitName = null;
     captured.icons = [];
     captured.layouts = [];
     captured.listItems = [];
@@ -359,6 +366,27 @@ describe("Android device management follows iOS interactions", () => {
     captured.swipeables = [];
     captured.swipeTranslation = 0;
     captured.texts = [];
+  });
+
+  it.each([
+    { initial: "", final: "Office Mac" },
+    { initial: "Office", final: "  " },
+  ])("uses the final native name on Done instead of '$initial'", ({ initial, final }) => {
+    let draft = initial;
+    const save = vi.fn(() => draft);
+    renderToStaticMarkup(createElement(RenameDeviceModal, {
+      draft,
+      error: null,
+      onCancel: vi.fn(),
+      onChangeDraft: (value) => { draft = value; },
+      onConfirm: save,
+      saving: false,
+      visible: true,
+    }));
+    captured.submitName!({ nativeEvent: { text: final } });
+    expect(draft).toBe(final);
+    if (final.trim()) expect(save).toHaveReturnedWith(final);
+    else expect(save).not.toHaveBeenCalled();
   });
 
   it('refreshes last seen on foreground with the same roster and keeps RTT sampling stable across renders', async () => {

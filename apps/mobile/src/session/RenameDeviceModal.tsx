@@ -70,8 +70,10 @@ export function RenameDeviceModal({
             editable={!saving}
             maxLength={MAX_DEVICE_NAME_LENGTH}
             onChangeText={onChangeDraft}
-            onSubmitEditing={() => {
-              if (canSave) onConfirm();
+            onSubmitEditing={({ nativeEvent: { text } }) => {
+              if (saving) return;
+              onChangeDraft(text);
+              if (text.trim()) onConfirm();
             }}
             placeholder={t('devices.list.renameDevice.placeholder')}
             placeholderTextColor={colors.textPlaceholder}

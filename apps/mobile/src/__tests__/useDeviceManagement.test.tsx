@@ -192,6 +192,69 @@ it('saves a trimmed device name once, then uses the authoritative returned name'
   expect(state.renameSaving).toBe(false);
 });
 
+it('saves the final device name even before the input has rerendered', async () => {
+  await render();
+  act(() => state.openRename(device));
+  act(() => state.setRenameDraft('Office'));
+  apiFetch.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => {
+    state.setRenameDraft('  Office Mac  ');
+    await state.confirmRename();
+  });
+  expect(apiFetch).toHaveBeenLastCalledWith(
+    '/api/device-link/devices/mac%2F1',
+    expect.objectContaining({ method: 'PATCH', body: { name: 'Office Mac' } }),
+  );
+  expect(state.renameDraft).toBe('  Office Mac  ');
+  expect(state.renameError?.message).toBe('offline');
+  apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, name: 'Office Mac' });
+  await act(async () => state.confirmRename());
+  expect(state.devices[0]?.name).toBe('Office Mac');
+  expect(state.renameTarget).toBeNull();
+});
+
+it('never submits the previous name after clearing or cancelling in the same turn', async () => {
+  await render();
+  act(() => state.openRename(device));
+  act(() => state.setRenameDraft('Office'));
+  apiFetch.mockClear();
+  await act(async () => {
+    state.setRenameDraft('  ');
+    await state.confirmRename();
+  });
+  expect(state.renameTarget).toEqual(device);
+  expect(state.renameDraft).toBe('  ');
+  act(() => state.setRenameDraft('New name'));
+  await act(async () => {
+    state.closeRename();
+    await state.confirmRename();
+  });
+  expect(state.renameTarget).toBeNull();
+  expect(apiFetch).not.toHaveBeenCalled();
+});
+
+it.each([device, { ...device, deviceId: 'pc/2' }])(
+  'ignores callbacks from a closed editor after reopening $deviceId',
+  async (next) => {
+    await render();
+    act(() => state.openRename(device));
+    act(() => state.setRenameDraft('Office'));
+    const old = state;
+    act(() => state.closeRename());
+    act(() => state.openRename(next));
+    act(() => state.setRenameDraft('Current'));
+    apiFetch.mockClear();
+    await act(async () => {
+      old.setRenameDraft('Stale');
+      await old.confirmRename();
+      old.closeRename();
+    });
+    expect(state.renameTarget).toEqual(next);
+    expect(state.renameDraft).toBe('Current');
+    expect(apiFetch).not.toHaveBeenCalled();
+  },
+);
+
 it('keeps the rename editor and original name after a failed save', async () => {
   await render();
   act(() => state.openRename(device));

@@ -76,7 +76,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const [loaded, setLoaded] = useState(initialCachedDevices.current.length > 0);
   const [loadError, setLoadError] = useState<ReturnType<typeof directoryLoadError> | null>(null);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
+  const [renameDraft, setRenameDraftValue] = useState('');
+  const renameInput = useRef<{ target: DeviceView; text: string } | null>(null);
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<Error | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeviceView | null>(null);
@@ -183,29 +184,45 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const openRename = useCallback(
     (device: DeviceView) => {
       if (loading || savingRef.current || deleteTarget) return;
-      setRenameTarget(device);
-      setRenameDraft(device.name);
+      const target = { ...device };
+      renameInput.current = { target, text: target.name };
+      setRenameTarget(target);
+      setRenameDraftValue(target.name);
       setRenameError(null);
     },
     [loading, deleteTarget],
   );
 
+  const setRenameDraft = useCallback(
+    (value: string) => {
+      const input = renameInput.current;
+      if (!input || input.target !== renameTarget || savingRef.current) return;
+      input.text = value;
+      setRenameDraftValue(value);
+    },
+    [renameTarget],
+  );
+
   const closeRename = useCallback(() => {
-    if (!savingRef.current) setRenameTarget(null);
-  }, []);
+    if (savingRef.current || renameInput.current?.target !== renameTarget) return;
+    renameInput.current = null;
+    setRenameTarget(null);
+  }, [renameTarget]);
 
   const confirmRename = useCallback(
     async (draft?: string) => {
       const target = renameTarget;
-      const name = (draft ?? renameDraft).trim();
+      const input = renameInput.current;
       const lifetime = lifetimeRef.current;
       const owner = lifetime.owner;
       const relayGeneration = getSelfHostedRelayRouteGeneration();
       const isCurrent = () =>
         lifetime.active && isMobileAuthOwnerCurrent(owner);
-      if (!isCurrent() || !target || !name || savingRef.current) return;
+      if (!isCurrent() || !target || input?.target !== target || savingRef.current) return;
+      const name = (draft ?? input.text).trim();
+      if (!name) return;
       if (name === target.name.trim()) {
-        setRenameTarget(null);
+        closeRename();
         return;
       }
       if (name.length > MAX_DEVICE_NAME_LENGTH) {
@@ -253,6 +270,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
                 : item,
             ),
         );
+        renameInput.current = null;
         setRenameTarget(null);
       } catch (cause) {
         if (isCurrent()) setRenameError(new Error(formatRemoteError(cause)));
@@ -263,7 +281,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
         }
       }
     },
-    [apiFetch, renameDraft, renameTarget],
+    [apiFetch, closeRename, renameTarget, setRenameDraft],
   );
 
   const openDelete = useCallback(
