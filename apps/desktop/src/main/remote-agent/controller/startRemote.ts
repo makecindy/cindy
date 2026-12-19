@@ -865,7 +865,7 @@ async function prepareAndStartRemoteAgentSession(
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
-    const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
+    const early: Array<{ type: 'event'; value: unknown } | { type: 'state'; value: Record<string, unknown> }> = [];
     const startupHandshakes = createMcpHandshakeTracker();
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
       const antigravity = isAntigravityProviderId(providerId);
@@ -899,6 +899,9 @@ async function prepareAndStartRemoteAgentSession(
     };
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
+    const requiredNativeSessionId = deps.requiredNativeSessionId
+      ?? (kind === 'codex' && opts.vendorOptions?._cindyRequireNativeResume === true
+        ? (reconnect ? expectedResume : opts.resumeSessionId) : undefined);
     const capture = reconnectOfferCapture.getStore();
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
@@ -1026,7 +1029,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
-          if (deps.requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
+          if (requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
             return { type: 'callback', value: false };
           }
           const value = typeof expected === 'string' && opts.onInvalidResumeSession
@@ -1177,11 +1180,14 @@ async function prepareAndStartRemoteAgentSession(
         await closeStartedRun(client).catch(() => undefined);
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
-      if ((deps.requiredNativeSessionId && started.id !== deps.requiredNativeSessionId)
+      const wrongThread = (id: unknown) => typeof id === 'string' && id !== requiredNativeSessionId;
+      const historyMismatch = requiredNativeSessionId && (wrongThread(started.id) || wrongThread(started.state.id)
+        || early.some(item => item.type === 'state' && wrongThread(item.value.id)));
+      if (historyMismatch
           || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
-        const code = deps.requiredNativeSessionId || endedNativeResumeRequired
+        const code = requiredNativeSessionId || endedNativeResumeRequired
           ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
         throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
       }
@@ -1203,7 +1209,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       for (const item of early.splice(0)) {
         if (item.type === 'event') controller?.onEvent(item.value, runId);
-        else controller?.onState(item.value as Record<string, unknown>);
+        else controller?.onState(item.value);
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
         resumeLost = true;
