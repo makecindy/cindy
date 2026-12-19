@@ -6,10 +6,10 @@ import { toGhostPluginDetail } from '../../../renderer/features/plugin/lib/ghost
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/device-link';
 function setup(
-  projection: Pick<
+  projection: Partial<Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
     'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme' | 'asset' | 'bundle'
-  > = {},
+  >> = {},
 ) {
   let owner = 'a',
     now = 1_000,
