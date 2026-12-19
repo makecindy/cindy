@@ -288,15 +288,16 @@ it('offers no capability selection for a V2 teammate', async () => {
   expect(view.queryByText('bots.capabilities.projectIntro')).toBeNull();
 });
 
-it('loads learned skills by omitting an unavailable default model chain instead of sending it empty', async () => {
+it('loads learned and local skills for ACP while omitting an unavailable default model chain', async () => {
   h.session.mockResolvedValue({ agentKind: 'acp' });
-  const list = vi.fn(async () => ({ agentKind: 'acp', servers: [] }));
+  const list = vi.fn(async () => ({ agentKind: 'pi', engineKind: 'acp', servers: [] }));
+  const listAgentSkills = vi.fn(async (kind: string) => ({ success: true, skills: [{ name: `local-${kind}`, enabled: true }] }));
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [
       { slug: 'weekly', name: 'Weekly notes', enabled: true },
     ] } },
     maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: list,
-      listAgentSkills: async () => ({ success: true, skills: [] }), plugins: { list: async () => [] } },
+      listAgentSkills, plugins: { list: async () => [] } },
   } });
   const view = render(<BotCapabilitySettings expanded
     bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
@@ -304,6 +305,8 @@ it('loads learned skills by omitting an unavailable default model chain instead 
     skills={[]} onChange={vi.fn()} />);
 
   await waitFor(() => expect(list).toHaveBeenCalledWith({ agentKind: 'acp', botSessionId: 's1' }));
+  expect(await view.findByRole('switch', { name: 'local-acp' })).toBeTruthy();
+  expect(view.getByRole('switch', { name: 'local-pi' })).toBeTruthy();
   expect(view.queryByRole('alert')).toBeNull();
   expect(view.queryByRole('button', { name: 'bots.retry' })).toBeNull();
   expect(view.getByRole('switch', { name: 'Weekly notes' }).getAttribute('aria-checked')).toBe('true');
