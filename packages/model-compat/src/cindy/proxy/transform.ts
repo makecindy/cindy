@@ -1214,22 +1214,62 @@ export function createResponsesReasoningContentRecoveryRule(opts: {
   };
 }
 
-export function stripResponsesToolAudioFromBody(rawBody: Buffer): Buffer | null {
-  let body: unknown;
-  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
-  if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
+function replaceResponsesToolAudio(input: unknown[], notice: string): boolean {
   let changed = false;
-  for (const item of body.input) {
+  for (const item of input) {
     if (!isPlainObject(item)
       || (item.type !== 'custom_tool_call_output' && item.type !== 'function_call_output')
       || !Array.isArray(item.output)) continue;
     item.output = item.output.map((part: unknown) => {
       if (!isPlainObject(part) || part.type !== 'input_audio') return part;
       changed = true;
-      return { type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' };
+      return { type: 'input_text', text: notice };
     });
   }
-  return changed ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+  return changed;
+}
+
+export function stripResponsesToolAudioFromBody(rawBody: Buffer): Buffer | null {
+  let body: unknown;
+  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
+  if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
+  return replaceResponsesToolAudio(body.input, '[Audio omitted: this model does not accept audio input.]')
+    ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+}
+
+function stripHistoricalResponsesToolAudioFromBody(rawBody: Buffer): Buffer | null {
+  let body: unknown;
+  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
+  if (!isPlainObject(body) || !Array.isArray(body.input)
+    || body.previous_response_id != null || body.conversation != null) return null;
+
+  for (let index = body.input.length - 1; index >= 0; index -= 1) {
+    const item: unknown = body.input[index];
+    if (!isPlainObject(item) || item.role !== 'user') continue;
+    if (!isResponsesUserMessage(item)) return null;
+    const content = item.content;
+    const hasContent = typeof content === 'string' ? content.trim().length > 0
+      : Array.isArray(content) && content.some(part => isPlainObject(part) && (
+        (part.type === 'input_text' && typeof part.text === 'string' && part.text.trim().length > 0)
+        || part.type === 'input_audio' || part.type === 'input_image' || part.type === 'input_file'
+      ));
+    if (!hasContent) return null;
+    const changed = replaceResponsesToolAudio(body.input.slice(0, index),
+      '[Historical tool audio omitted after the upstream rejected the combined audio input size. Re-read the recording if needed.]');
+    return changed ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+  }
+  return null;
+}
+
+export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
+  return {
+    id: 'responses_cumulative_audio',
+    enabled: () => true,
+    matches: text => /\bThe combined audio input is too large\./i.test(text),
+    strip: stripHistoricalResponsesToolAudioFromBody,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+  };
 }
 
 export function createResponsesToolAudioRecoveryRule(opts: {
