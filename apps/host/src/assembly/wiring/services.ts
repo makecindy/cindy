@@ -97,7 +97,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;

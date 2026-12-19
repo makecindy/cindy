@@ -3,7 +3,7 @@ import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
-import { REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
+import { DOCUMENT_SCOPED_IM_PUSH_CHANNELS, REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -24,7 +24,12 @@ import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import {
+  HOST_MIGRATION_PROGRESS as migration,
+  HOST_WORKSPACE_MIGRATION_PROGRESS as workspaceMigration,
+  SKILLHUB_LOCAL_STATE_CHANGED,
+  SKILLHUB_PUBLISH_PROGRESS,
+} from '@cindy/maker-shared/host-channel-contract';
 import {
   HOST_GIT_WATCH_STREAM_HEADER,
   HOST_WINDOW_KEY_HEADER,
@@ -306,8 +311,11 @@ export function createHostServer(input) {
           return;
         }
       }
-      const migrationPath = url.pathname === migration.path || url.pathname === migration.bind;
-      if (migrationPath || request.headers[migration.header] !== undefined) {
+      const migrationPath = url.pathname === migration.path || url.pathname === migration.bind
+        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind;
+      const migrationHeader = request.headers[migration.header] !== undefined
+        || request.headers[workspaceMigration.header] !== undefined;
+      if (migrationPath || migrationHeader) {
         if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
           send(response, 403, { error: 'PERMISSION_DENIED' }); return;
         }
@@ -896,7 +904,9 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = event.type === 'host_wallpaper_progress' || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
+          const visible = event.type === 'host_wallpaper_progress'
+            || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
+            || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
@@ -1060,11 +1070,13 @@ export function createHostServer(input) {
                   return true;
                 };
               }
-              if (deps.regionalHandover && !isCaptureTraffic) {
+              if ((deps.regionalHandover || life) && !isCaptureTraffic) {
                 deliver.regional = frame => {
                   const current = () => {
                     try { life.assertCurrent(); } catch { return false; }
-                    return !!deps.regionalHandover() && frame.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(frame.channel)
+                    const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(frame.channel))
+                      || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(frame.channel);
+                    return allowedChannel && frame.type === 'plugin_push'
                       && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
                       && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
                   };

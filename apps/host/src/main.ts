@@ -8,7 +8,8 @@ import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
-import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
+import {confirmCloudGuestWhenOnline, readCloudGuest} from '@cindy/auth-client/linux-cloud';
+import { createCloudGuestCommands } from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
@@ -901,6 +902,7 @@ async function resolveAccountUser(
       if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) {
         const base = endpoints.modelAccessApiBaseUrl;
         confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
+        startCloudGuestCommands();
       }
     },
     setDevice(id, canRegister) {
@@ -1249,6 +1251,35 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
+let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
+function startCloudGuestCommands(): void {
+  if (cloudGuestCommands !== undefined) {
+    if (!authClosed) cloudGuestCommands?.start();
+    return;
+  }
+  cloudGuestCommands = null;
+  const log = createLogger('cloud-guest-commands');
+  void readCloudGuest().then(guest => {
+    if (!guest || authClosed) return;
+    const route = '/api/model-access/personal/cloud-computer/host-commands';
+    const base = () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
+    const post = (suffix: string, body: unknown) => serverApi(route + suffix, {
+      baseUrl: () => base() ?? '',
+      method: 'POST', body, timeoutMs: 15_000, cache: 'no-store', redactErrorDetails: true, skipSessionInvalidation: true,
+      expectedErrors: [{ status: 403 }, { status: 404 }],
+    });
+    cloudGuestCommands = createCloudGuestCommands({
+      dir: path.join(os.homedir(), '.local', 'state', 'cindy-cloud', guest.requestId, 'commands'),
+      ready: () => Boolean(currentSessionToken && base()) && !authClosed,
+      take: () => post('/take', {}),
+      report: (id, report) => post(`/${id}/result`, report),
+      log,
+    });
+    cloudGuestCommands.start();
+  }, (error: unknown) => {
+    log.warn('cloud_guest_commands.unavailable', error instanceof Error ? error.message : String(error));
+  });
+}
 
 function endAuthRefreshes(): void {
   authRefreshEpoch += 1;
@@ -1473,8 +1504,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ? getActiveAppSession().mode === 'local'
     : !authClosed && account.authenticated && account.realm === realm && accountUser?.id === ownerId)
     && !isAppSessionBoundaryPending() && getActiveDataOwnerPushStamp().ownerGeneration === generation;
-  const opened = !startupSettled && realm && current()
-    ? await migrationProgress.open({ owner: ownerId, realm, generation }, current, openDb) : await openDb();
+  const opened = !startupSettled && (realm || localOwner) && current()
+    ? await migrationProgress.open({
+      owner: ownerId,
+      realm: localOwner ? null : realm,
+      generation,
+      userDataDir: dataDir,
+    }, current, openDb) : await openDb();
   ownerDatabaseEpoch++;
   const client = createDbClientForHandle({
     db: opened.db,
@@ -4956,7 +4992,9 @@ function projectAuthState() {
   const local = session.mode === 'local';
   return projectHostAuthState({ account, accountUser, owner: local ? session.dataOwnerId : runtime.owner,
     ...(local ? { mode: 'local' as const } : {}),
-    generation: session.generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
+    generation: session.generation, deviceId: currentDeviceId,
+    accountDeletionRestored: hostAssemblyContext.accountRestoredNotice.readAuthStateProjection(),
+    unavailable: runtime.unavailable ?? null });
 }
 
 let stopIdleImMaintenance: ReturnType<typeof startIdleWorktreeMaintenance> | undefined;
@@ -5277,6 +5315,7 @@ const loginFlow = createHostLoginFlow({
   getEndpoints: (realm) => readAuthEndpoints(realm),
   openBrowser: (url) => openSystemBrowser(url),
   completeLogin: (input) => accountSwitcher.adoptCompletedLogin(input),
+  restoredNotice: hostAssemblyContext.accountRestoredNotice.loginHook(),
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -6689,10 +6728,12 @@ const stop = () => {
   const upgradeBridge = upgradeRequested && !authClosed && account.authenticated && remoteIdentityReady &&
     !isAppSessionBoundaryPending() ? remoteDaemonBridge : null;
   shuttingDown = true;
+  cloudGuestCommands?.stop();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
   authClosed = true;
   loginFlow.dispose();
+  hostAssemblyContext.accountRestoredNotice.dispose();
   endAuthRefreshes();
   let releaseOwnerBoundary = () => {};
   void finishHostShutdown(ownerBoundary, server, {

@@ -8720,6 +8720,7 @@
           "reasonExpired": "云主机已到期，续费后才能更新。",
           "reasonReleaseUnavailable": "暂时取不到新版本，请稍后再试。",
           "reasonUnsupported": "这台云主机暂不支持在这里更新。",
+          "reasonHostOutdated": "这台云主机上的 Cindy 后台服务版本过旧，不能在线更新。在网页控制台重装一次系统后即可在线更新；重装会清空系统盘中的环境与文件。",
           "outcomeUpdated": "已更新到 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，无需更新。",
           "outcomeBusy": "有任务正在运行，这次没有更新。",
