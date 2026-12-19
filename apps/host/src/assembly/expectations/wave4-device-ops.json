@@ -9,6 +9,7 @@
     "setup-migration:first-run-guide",
     "setup-migration:preview",
     "setup-migration:sources",
-    "task-export-directory:reset"
+    "task-export-directory:reset",
+    "task-management:request"
   ]
 }

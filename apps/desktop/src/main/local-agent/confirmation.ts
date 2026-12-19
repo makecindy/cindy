@@ -41,9 +41,10 @@ export async function confirmLocalAgent(
       if (mainFrame) cancel();
     });
   }
-  const current = () => getWindow() === parent && parent.webContents === contents &&
-    contents.mainFrame === frame && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner &&
-    isTrustedAppRendererWindow(parent);
+  const original = () => isTrustedAppRendererWindow(parent) && parent.webContents === contents &&
+    contents.mainFrame === frame;
+  const current = () => getWindow() === parent && original() && !isAppSessionBoundaryPending() &&
+    activeOwnerScopeKey() === owner;
   const boundary = new AbortController();
   const unsubscribe = onAppSessionInvalidated(() => boundary.abort());
   try {
@@ -51,7 +52,7 @@ export async function confirmLocalAgent(
       contents, frame, current,
       send: request => contents.send('local-agent:confirmation', request),
       dismiss: requestId => {
-        if (contents.mainFrame === frame && isTrustedAppRendererWindow(parent))
+        if (original())
           contents.send('local-agent:confirmation:dismissed', requestId);
       },
     }, copy, signal ? AbortSignal.any([boundary.signal, signal]) : boundary.signal, register);

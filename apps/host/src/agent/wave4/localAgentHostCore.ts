@@ -149,6 +149,7 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   };
   const settings = (confirm: Parameters<typeof createInstalledLocalAgentSettings>[0]['confirm'], check: () => void = deny) => {
     const authorized = Promise.resolve({
+      captureGrantAuthority: active.captureGrantAuthority,
       connections: active.connections,
       setCreateVisibleSessions: active.setCreateVisibleSessions,
       revoke: (id: string) => active.revokeConfirmed(id, check),

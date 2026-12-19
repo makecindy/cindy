@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 describe('MacComputerPermissionGuideNativeHost', () => {
-  it('keeps the native app row below the title and names the setup action', () => {
+  it('attaches one card to System Settings and guides inside its list without blocking the drop', () => {
     const source = fs.readFileSync(
       new URL(
         '../../../../native/computer-permission-guide/macos-computer-permission-guide-helper.swift',
@@ -72,37 +72,23 @@ describe('MacComputerPermissionGuideNativeHost', () => {
       'utf8',
     );
 
-    expect(source).toContain('hostSize = NSSize(width: 500, height: 226)');
-    expect(source).toContain('cardFrame = NSRect(x: 68, y: 12, width: 432, height: 152)');
-    expect(source).toContain('"Open computer automation"');
+    expect(source).toContain('guideCardFrame(size: size, settingsFrame: settingsFrame, visibleFrame: screen?.visibleFrame)');
     expect(source).toContain('case zhTW = "zh-TW"');
     expect(source).toContain('readyTitle: "Computer Use 已準備就緒"');
     expect(source).toContain('setAccessibilityLabel("CuaDriver")');
     expect(source).not.toContain('setAccessibilityLabel("Computer Use")');
-    expect(source).not.toContain('"Computer Use · Step');
-    expect(source).toContain(
-      'if let desiredFrame = attachedSwitchGuideFrame(settingsFrame: settingsFrame)',
+    expect(source).toContain('overlayPanel.ignoresMouseEvents = true');
+    expect(source).toContain('override func hitTest(_ point: NSPoint) -> NSView? { nil }');
+    expect(source).toContain('extra: remoteName.map { [$0] } ?? ["CuaDriver"]');
+    expect(source).not.toContain('SwitchGuideController');
+    const overlay = source.slice(
+      source.indexOf('private func placeOverlay('),
+      source.indexOf('private func resolveModalSheetState'),
     );
-    const switchCaseStart = source.indexOf('case .switchGuide:');
-    const dragCaseStart = source.indexOf('case .drag:', switchCaseStart);
-    expect(switchCaseStart).toBeGreaterThan(-1);
-    expect(dragCaseStart).toBeGreaterThan(switchCaseStart);
-    const switchCaseBody = source.slice(switchCaseStart, dragCaseStart);
-    const fallbackStart = switchCaseBody.indexOf('} else {');
-    expect(fallbackStart).toBeGreaterThan(-1);
-    const fallbackBranch = switchCaseBody.slice(fallbackStart);
-    expect(fallbackBranch).toContain('switchGuideController.prepareForDismissal()');
-    expect(fallbackBranch).toContain('switchPanel.orderOut(nil)');
-    expect(fallbackBranch).not.toContain('return');
-    expect(fallbackBranch).not.toContain('panel.orderOut(nil)');
-    const panelAttachAfterSwitch = source.indexOf(
-      'let desiredFrame = attachedPanelFrame(settingsFrame: settingsFrame)',
-      dragCaseStart,
-    );
-    expect(panelAttachAfterSwitch).toBeGreaterThan(dragCaseStart);
-    expect(source).not.toContain(
-      'guard let desiredFrame = attachedSwitchGuideFrame(settingsFrame: settingsFrame) else',
-    );
+    expect(overlay).toContain('hidden: Bool');
+    expect(overlay).toContain('if isDragging, let snapshot');
+    expect(overlay).toContain('let switchTarget');
+    expect(source).toContain('hidden: hasModalSheet || complete');
   });
 
   it('detects auth modals from AX modal relationships instead of window count', () => {
@@ -120,7 +106,7 @@ describe('MacComputerPermissionGuideNativeHost', () => {
     expect(source).toContain('AXIsProcessTrusted()');
     expect(source).toContain('systemSettingsAttachedSheetCandidates');
     expect(source).toContain('didEstablishFallbackWindowBaseline');
-    expect(source).toContain('presentation == .switchGuide');
+    expect(source).toContain('lastDropAt != nil || cardController.hasBeenDragged');
     expect(source).toContain('intersectionArea >= area * 0.9');
     expect(source).toContain('didEncounterUnavailableAttribute = true');
     expect(source).toContain('return didEncounterUnavailableAttribute ? nil : false');
@@ -129,7 +115,7 @@ describe('MacComputerPermissionGuideNativeHost', () => {
 
     const resolver = source.slice(
       source.indexOf('private func resolveModalSheetState'),
-      source.indexOf('private func attachedPanelFrame'),
+      source.indexOf('private func coordinateScale'),
     );
     expect(resolver).toContain(
       'fallbackModalWindowIDs = info.attachedSheetCandidateWindowIDs',
@@ -155,7 +141,7 @@ describe('MacComputerPermissionGuideNativeHost', () => {
     expect(source).toContain('case ko');
     expect(source).toContain('GuideLocale(rawValue: CommandLine.arguments[2])');
     expect(source).not.toContain('usesChineseCopy');
-    expect(source).toContain('NSColor.controlBackgroundColor.cgColor');
+    expect(source).toContain('effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])');
     expect(source).toContain('NSColor.separatorColor.cgColor');
     expect(source).toContain('viewDidChangeEffectiveAppearance()');
     expect(source).not.toContain('layer?.backgroundColor = NSColor.white.cgColor');

@@ -81,6 +81,7 @@ async function fixture(t: TestContext) {
   const forbidden = (): never => { throw new Error('Unexpected local agent mutation'); };
   const settings = createLocalAgentSettingsCore({
     current: () => !state.running ? undefined : Promise.resolve(state.wait?.()).then(() => ({
+      captureGrantAuthority: () => () => state.running,
       connections: () => [{ ...grant, name: state.name, code: ready.code }],
       revoke: forbidden, revokeAll: forbidden, setCreateVisibleSessions: forbidden,
     })),

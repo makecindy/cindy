@@ -6659,3 +6659,51 @@ test('Harmony taskPage formats compacted tool results, surfaces diagnostics erro
   assert.equal(rows[1].title, 'Projected card summary');
   assert.equal(rows[1].toolFailed, true);
 });
+
+test('Harmony direct cloud companion room respects companion.session-clear.v1 and stops older paging at the boundary', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(950), actor = roomUuid(951), self = roomUuid(952);
+  const clearAt = Date.UTC(2026, 0, 1, 0, 10);
+  const prefActors = [];
+  const firstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const secondPage = [
+    roomMessage(100, actor, 15),
+    roomMessage(99, self, 10),
+    roomMessage(98, actor, 5),
+  ];
+  const app = await roomFixture('direct-clear-boundary', async (url, _body, _token, _method, chatActor) => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      prefActors.push(chatActor);
+      return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 1 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') return firstPage;
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return secondPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  assert.deepEqual(prefActors, [actor]);
+  assert.equal(room.clearedAt, clearAt);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '101');
+
+  await app.companions.readRoom(true);
+  assert.deepEqual(prefActors, [actor]);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(98)), false);
+  assert.equal(room.before, null);
+});

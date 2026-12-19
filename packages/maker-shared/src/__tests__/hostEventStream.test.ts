@@ -51,6 +51,8 @@ describe('Host event transport', () => {
     h.frame({ type: 'host_prompt', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } });
     h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } });
     h.frame({ type: 'host_prompt', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'forge-oidc-install:confirm-request', payload: { requestId: 'forge-1', document: 'doc-1' } });
+    h.frame({ type: 'host_prompt', channel: 'forge-oidc-install:confirm-dismissed', payload: { requestId: 'forge-1', document: 'doc-1' } });
     h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } });
     h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } });
     h.frame({ seq: 11, type: 'done' });
@@ -60,13 +62,15 @@ describe('Host event transport', () => {
       { type: 'plugin_push', channel: 'ghosts:form-dismissed', payload: { requestId: 'form-1', document: 'doc-1' } },
       { type: 'plugin_push', channel: 'ghosts:model-picker:request', payload: { requestId: 'picker-1', document: 'doc-1' } },
       { type: 'plugin_push', channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'picker-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'forge-oidc-install:confirm-request', payload: { requestId: 'forge-1', document: 'doc-1' } },
+      { type: 'plugin_push', channel: 'forge-oidc-install:confirm-dismissed', payload: { requestId: 'forge-1', document: 'doc-1' } },
       { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { requestId: 'pub-1', document: 'doc-1' } },
       { type: 'plugin_push', channel: 'plugin-publisher:confirm', payload: { dismissed: 'pub-1', document: 'doc-1' } },
       { seq: 11, type: 'done' },
     ]);
     h.frame({ type: 'host_prompt', channel: 'plugin-publisher:confirm', payload: { document: 'doc-1' } });
     await tick();
-    expect(h.events).toHaveLength(7);
+    expect(h.events).toHaveLength(9);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
   it('forwards document-bound publisher progress prompts and rejects progress without a transfer stage', async () => {

@@ -20,7 +20,7 @@ export interface HistoryReadRuntimePorts {
   profile: string;
   admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwner(): HostIpcOwnerStamp | null;
-  isDocumentCurrent(document: string): boolean;
+  isDocumentCurrent(document: string, ctx: HostIpcHandlerContext): boolean;
   holdGeneration(): number;
   getMaker(): HistoryMaker | null;
   executor(): HistoryReadExecutor | null;
@@ -60,7 +60,7 @@ export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
     profile: ports.profile,
     admission: () => ports.admission(),
     readOwner: () => ports.readOwner(),
-    isDocumentCurrent: document => ports.isDocumentCurrent(document),
+    isDocumentCurrent: (document, ctx) => ports.isDocumentCurrent(document, ctx),
     holdGeneration: () => ports.holdGeneration(),
     getMaker: () => current()?.view ?? null,
     async restoreHistory(id, _purpose, beforeStart) {

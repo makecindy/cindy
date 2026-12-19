@@ -96,6 +96,10 @@ vi.mock('../server.js', () => ({
     if (mock.startupError) throw mock.startupError;
     return {
       rpc: { protocol: 1, port: 12345, instance: 'n'.repeat(42) + (++mock.nonce % 10) },
+      captureGrantAuthority: () => {
+        const generation = mock.generation;
+        return () => generation === mock.generation;
+      },
       connections: () => [
         { id: 'grant-a', name: 'Notes', clientId: 'notes' },
         { id: 'grant-b', name: 'Board', clientId: 'board' },
@@ -560,4 +564,18 @@ it.each(['frame', 'reinstall', 'navigation', 'account'])('rechecks %s at the pai
     await localAgentConnections();
   }
   expect(check()).toBe(false);
+});
+
+it('refuses a replacement frame with the same webContents id and consumes only the original decision', async () => {
+  mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const pending = revokeLocalAgentConnections('grant-b');
+  await Promise.resolve();
+  const id = mock.confirm.mock.calls[0][0].requestId;
+  const contents = mock.window.webContents;
+  const frame = contents.mainFrame;
+  contents.mainFrame = { ...frame };
+  expect(answer(id, true)).toBe(false);
+  cancelLocalAgentConfirmations();
+  expect(await pending).toBe(false);
+  expect(mock.revoke).not.toHaveBeenCalled();
 });

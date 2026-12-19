@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { LocalAgentModel } from './catalog.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { LocalAgentInstanceInfo } from '../../shared/localAgent.js';
 
@@ -971,6 +972,24 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     throw new LocalAgentError('DISCOVERY_UNAVAILABLE', '未能保存本机应用连接信息。');
   }
+  const captureGrantAuthority = (id?: string) => {
+    const scope = deps.scope();
+    const selected = () => grants.filter(g => g.scope === scope && (id === undefined || g.id === id));
+    const original = selected();
+    return () => {
+      if (!scope || closing || deps.scope() !== scope) return false;
+      const current = selected();
+      if ((id && !original.length) || current.length !== original.length || original.some((g, i) => g !== current[i])) return false;
+      try {
+        const bytes = readBoundedFileNoFollowSync(discoveryFile, 4096);
+        if (!bytes) return false;
+        const live = JSON.parse(bytes.toString('utf8'));
+        return live.protocol === 1 && live.port === address.port && live.instance === instanceId;
+      } catch {
+        return false;
+      }
+    };
+  };
   const sweep = setInterval(() => {
     if (unsaved) {
       unsaved = false;
@@ -993,6 +1012,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     base,
     rpc: Object.freeze({ protocol: 1 as const, port: address.port, instance: instanceId }),
     discoveryFile,
+    captureGrantAuthority,
     connections: () =>
       grants
         .filter((g) => g.scope === deps.scope())
@@ -1003,14 +1023,16 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           ...(g.createVisibleSessions === true ? { createVisibleSessions: true } : {}),
         })),
     setCreateVisibleSessions(connectionId: string, enabled: boolean, assertCaller?: () => void) {
+      const authorized = captureGrantAuthority(connectionId);
       const grant = grants.find(g => g.id === connectionId && g.scope === deps.scope());
       const operation = preferenceChanges.then(async () => {
-        if (!grant || !grants.includes(grant) || grant.scope !== deps.scope() || closing) return false;
+        assertCaller?.();
+        if (!grant || !authorized()) return false;
         const check = () => {
           assertCaller?.();
           assertGrant(grant);
+          if (!authorized()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
         };
-        check();
         await persist({ kind: 'preference', grant, enabled, check });
         deps.changed?.();
         return grants.includes(grant) && grant.scope === deps.scope() && !closing;
@@ -1027,11 +1049,10 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       const selected = grants.filter(g => g.scope === scope && (id === undefined || g.id === id));
       if (!scope || (id !== undefined && !selected.length)) return false;
       const ids = new Set(selected.map(g => g.id));
+      const authorized = captureGrantAuthority(id);
       const check = () => {
         assertCaller();
-        if (closing || deps.scope() !== scope || !selected.every(g => grants.includes(g)) ||
-            (id === undefined && grants.some(g => g.scope === scope && !ids.has(g.id))))
-          throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
+        if (!authorized()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
       };
       await persist({ kind: 'revoke', ids, check });
       if (id === undefined) {
