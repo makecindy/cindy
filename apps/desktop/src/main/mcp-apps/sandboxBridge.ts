@@ -24,7 +24,8 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 // At most one tool that overlaps the initial result or starts immediately after it.
 // No request details leave the wrapper. A POST receipt is not the RPC response.
 let initialToolId,firstToolStartUntil,initialToolActive=false;
-let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling;
+let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
+let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
@@ -36,9 +37,33 @@ const state=(message,fromHost=false)=>{
  if(['${mcpAppSandboxNotice.initialized}','${mcpAppSandboxNotice.sizeChanged}','${mcpAppSandboxNotice.escape}'].includes(message.method)||(fromHost&&message.method==='${mcpAppSandboxNotice.hostContextChanged}'))
   window.parent.postMessage(message,'*');
 };
+const wakePolling=()=>{
+ clearTimeout(pollBackoff);
+ pollBackoff=undefined;
+ const resume=resumePolling;
+ resumePolling=undefined;
+ resume?.();
+};
+const stop=()=>{
+ stopped=true;
+ pendingVisibleContext=pendingTeardown=undefined;
+ clearTimeout(initializationTimer);
+ wakePolling();
+};
+const relay=reply=>{
+ state(reply,true);
+ frame.contentWindow.postMessage(reply,resourceOrigin);
+};
+const deliverPendingTeardown=()=>{
+ const reply=pendingTeardown;
+ pendingTeardown=undefined;
+ if(!reply)return;
+ if(closingRetained)teardownId=reply.id;
+ relay(reply);
+};
 const fail=error=>{
  if(stopped)return;
- stopped=true;clearTimeout(initializationTimer);
+ stop();
  const notice={jsonrpc:'2.0',method:'${mcpAppSandboxNotice.failed}'};
  if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED'||error?.message==='MCP_APP_RESOURCE_NAVIGATION_FAILED')notice.params={code:error.message};
  window.parent.postMessage(notice,'*');
@@ -52,18 +77,30 @@ async function invoke(input){
 window.addEventListener('message',event=>{
  const message=event.data;
  if(event.source===window.parent){
-  if(message?.type==='${mcpAppSandboxCommand.composerPet}'&&!stopped&&!windowPaused&&!closingRetained&&initialized){
+  if(stopped)return;
+  if(message?.type==='${mcpAppSandboxCommand.composerPet}'&&!windowPaused&&!closingRetained&&initialized){
    frame.contentWindow.postMessage(message,resourceOrigin);
    return;
   }
   if(message?.type==='${mcpAppSandboxCommand.colorScheme}' && Object.keys(message).length===2 &&
      (message.scheme==='light'||message.scheme==='dark'))document.documentElement.style.colorScheme=message.scheme;
-  if(windowPaused&&message?.type==='${mcpAppSandboxCommand.closeRetained}'&&Object.keys(message).length===1){
-   closingRetained=true;resumePolling?.();
+  if(windowPaused&&!closingRetained&&message?.type==='${mcpAppSandboxCommand.closeRetained}'&&Object.keys(message).length===1){
+   closingRetained=true;
+   pendingVisibleContext=undefined;
+   deliverPendingTeardown();
+   wakePolling();
   }
   if(!closingRetained&&message?.type==='${mcpAppSandboxCommand.windowPaused}' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
-   if(!windowPaused){hiddenContextDelivered=false;resumePolling?.();}
+   if(!windowPaused){
+    hiddenContextDelivered=false;
+    resumeVersion++;
+    const context=pendingVisibleContext;
+    pendingVisibleContext=undefined;
+    if(context)relay(context);
+    deliverPendingTeardown();
+    wakePolling();
+   }
   }
   return;
  }
@@ -95,7 +132,7 @@ window.addEventListener('message',event=>{
    finalSaveId=message.id;
   }else{
    if(message.id!==teardownId||!('result' in message||'error' in message))return;
-   stopped=true;
+   stop();
   }
   void invoke({op:'message',message}).catch(fail);
   return;
@@ -108,7 +145,7 @@ window.addEventListener('message',event=>{
   return;
  }
  if(message.method==='ui/initialize'&&initialized){
-  generation++;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
+  generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
@@ -142,8 +179,10 @@ window.addEventListener('keydown',event=>{
 });
 async function poll(){
  try{while(!stopped){
+  const version=resumeVersion;
   const events=await invoke({op:'poll',after});
   for(const event of events){
+   if(stopped)break;
    if(!Number.isSafeInteger(event.seq)||event.seq<=after)continue;
    after=event.seq;
    if(event.generation!==undefined&&event.generation!==generation)continue;
@@ -170,9 +209,17 @@ async function poll(){
    }
    if(reply?.method==='${mcpAppSandboxNotice.hostContextChanged}'&&typeof reply.params?.cindy?.window?.visible==='boolean'){
     hiddenContextDelivered=reply.params.cindy.window.visible===false;
-    if(!hiddenContextDelivered)windowPaused=false;
+    if(windowPaused&&!hiddenContextDelivered){
+     pendingVisibleContext=reply;
+     continue;
+    }
+    pendingVisibleContext=undefined;
    }
-   state(reply,true);frame.contentWindow.postMessage(reply,resourceOrigin);
+   if(windowPaused&&reply?.method==='ui/resource-teardown'&&'id' in reply){
+    pendingTeardown??=reply;
+    continue;
+   }
+   relay(reply);
    if(initialToolId!==undefined&&event.generation===generation&&reply?.method===undefined&&
       reply?.id===initialToolId&&('result' in reply||'error' in reply)){
     initialToolId=undefined;
@@ -182,9 +229,12 @@ async function poll(){
   }
   if(windowPaused&&hiddenContextDelivered&&!closingRetained&&!stopped){
    await new Promise(resolve=>{resumePolling=resolve;});
-   resumePolling=undefined;
+  }else if(!events.length&&!stopped&&!closingRetained&&version===resumeVersion){
+   await new Promise(resolve=>{
+    resumePolling=resolve;
+    pollBackoff=setTimeout(wakePolling,250);
+   });
   }
-  if(!events.length&&!stopped)await new Promise(resolve=>setTimeout(resolve,250));
  }}catch(error){fail(error);}
 }
 const resourceOrigin=${encode(resourceOrigin)};
