@@ -189,7 +189,8 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       }
       setState(result); setDetailError(null);
     } catch (error) {
-      const key = sharedTaskErrorKey(error);
+      const key = !item.deviceId && extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY'
+        ? 'settings.devices.standbyHint' : sharedTaskErrorKey(error);
       if (current()) {
         setState(null);
         setDetailError(item.owned && (key === 'sharedTask.unavailable' || key === 'sharedTask.retry')
@@ -415,7 +416,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
 
   const unaccepted = target?.owned && state?.available && !state.detail ? target.owned : null;
   const hostView = target && <>
-    {detailError || unaccepted ? <div className="py-6 text-center"><p className="mb-4 text-13 text-[var(--text-secondary)]">{t(detailError ?? 'sharedTask.statusUnconfirmed')}</p>
+    {detailError || unaccepted ? <div className="py-6 text-center"><p className="mb-4 text-balance text-13 text-[var(--text-secondary)]">{t(detailError ?? 'sharedTask.statusUnconfirmed')}</p>
       <div className="flex flex-wrap justify-center gap-3">
         <Button variant="secondary" onClick={() => void loadDetail(target, true)}>{t('sharedTask.retryAction')}</Button>
         {unaccepted && <Button variant="secondary" tone="danger" onClick={() => ask({ kind: 'close', all: false, targets: [unaccepted] })}>{t('sharedTask.cancelSharing')}</Button>}

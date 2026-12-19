@@ -45,6 +45,21 @@ export function captureSharedTaskAgentCommand(sessionId: string, assertCaller: (
   };
 }
 
+export async function dispatchSharedTaskHostCommand(raw: unknown, ports: {
+  local: boolean;
+  isStandby(): boolean;
+  run<T>(work: () => Promise<T>): Promise<T>;
+  waitForRelay(): Promise<void>;
+  available(): boolean;
+  host(): SharedTaskHost;
+}): Promise<unknown> {
+  if (ports.local && ports.isStandby()) throwIpcError('DEVICE_LINK_STANDBY', 'Another instance owns the device link');
+  return ports.run(async () => {
+    await ports.waitForRelay();
+    return executeSharedTaskHostCommand(raw, ports);
+  });
+}
+
 export async function executeSharedTaskHostCommand(raw: unknown, deps: {
   available(): boolean; host(): SharedTaskHost;
 }): Promise<unknown> {

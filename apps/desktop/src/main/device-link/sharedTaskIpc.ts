@@ -7,7 +7,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
-import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, executeSharedTaskHostCommand } from './sharedTaskCommands.js';
+import { dispatchSharedTaskAccountCommand, executeSharedTaskAccountCommand, dispatchSharedTaskHostCommand } from './sharedTaskCommands.js';
 import { inspectDeviceLinkSettings, readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
 
 type CommandRunner = <T>(work: () => Promise<T>) => Promise<T>;
@@ -37,9 +37,9 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Only the sharedTask owner can manage members');
     if (!context) assertTrustedAppRendererEvent(event);
-    return run(async () => {
-      await waitForRelay();
-      return executeSharedTaskHostCommand(raw, { available: availableOnline, host: requireSharedTaskHost });
+    return dispatchSharedTaskHostCommand(raw, {
+      local: !context, isStandby, run, waitForRelay,
+      available: availableOnline, host: requireSharedTaskHost,
     });
   });
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {

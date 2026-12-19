@@ -640,3 +640,38 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
   expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(2);
   expect(screen.getByText(owned[1].title)).toBeTruthy();
 });
+
+it('keeps the takeover lists when the older standby list promises reject after the newer lists load', async () => {
+  const oldOwned = Promise.withResolvers<unknown>();
+  const oldJoined = Promise.withResolvers<unknown>();
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  let phase: 'old' | 'new' = 'old';
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: false };
+    if (phase === 'old') return action === 'owned' ? oldOwned.promise : oldJoined.promise;
+    return action === 'owned' ? ownedItems : joinedItems;
+  });
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await waitFor(() => {
+    expect(state.account).toHaveBeenCalledWith({ action: 'owned' });
+    expect(state.account).toHaveBeenCalledWith({ action: 'list' });
+  });
+  await act(async () => change({ standby: true }));
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+
+  ownedItems = [{ ...owned[0], title: 'Fresh Own Task' }];
+  joinedItems = [{ ...joinedTask, title: 'Fresh Joined Task' }];
+  phase = 'new';
+  await act(async () => change({ standby: false }));
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  await act(async () => {
+    oldOwned.reject(new Error('offline'));
+    oldJoined.reject(new Error('offline'));
+  });
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  tab('joined');
+  await screen.findByRole('button', { name: 'Fresh Joined Task' });
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+});

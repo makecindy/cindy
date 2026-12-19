@@ -113,6 +113,23 @@ describe('shared-task IPC availability', () => {
 });
 
 describe('shared-task guest delegation setting IPC', () => {
+  it('reports the same standby code on the host channel as on the account channel', async () => {
+    const run = vi.fn();
+    bindSharedTaskCommands(async () => {
+      run();
+      throw Object.assign(new Error('SharedTask writer unavailable'), { code: 'PRECONDITION_FAILED' });
+    }, () => true);
+    registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' }))
+      .rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
+    await expect(invoke(SHARED_TASK_HOST_CHANNEL, { action: 'state', sessionId: 'task' }))
+      .rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
+    expect(run).not.toHaveBeenCalled();
+    expect(h.waitForRelay).not.toHaveBeenCalled();
+    expect(h.host.open).not.toHaveBeenCalled();
+    expect(h.list).not.toHaveBeenCalled();
+  });
+
   it('limits standby to inspecting the local saved setting without starting a writer or refreshing tasks', async () => {
     let standby = true;
     const run = vi.fn();
@@ -175,4 +192,21 @@ describe('shared-task guest delegation setting IPC', () => {
     await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: 'yes' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     expect(h.writeSetting).not.toHaveBeenCalled();
   });
+});
+
+it('validates local callers before standby and leaves tunneled host requests with the writer', async () => {
+  const writer = vi.fn();
+  bindSharedTaskCommands(async work => { writer(); return work(); }, () => true);
+  registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+  const read = () => invoke(SHARED_TASK_HOST_CHANNEL, { action: 'state', sessionId: 'task' });
+  h.trusted.mockImplementationOnce(() => { throw new Error('untrusted renderer'); });
+  await expect(read()).rejects.toThrow('untrusted renderer');
+  h.context = { sharedTask: {} };
+  await expect(read()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(writer).not.toHaveBeenCalled();
+  expect(h.waitForRelay).not.toHaveBeenCalled();
+  h.context = {};
+  await expect(read()).resolves.toEqual({ available: true, detail: null });
+  expect(writer).toHaveBeenCalledTimes(1);
+  expect(h.waitForRelay).toHaveBeenCalledTimes(1);
 });
