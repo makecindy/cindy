@@ -22,7 +22,7 @@ import type { captureCompanionSchedules } from './companionSchedulesCore.js';
 type Check = () => void;
 type Compensate = (check: Check) => Promise<void>;
 type Detach = (botId: string, check: Check) => Promise<Compensate>;
-type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'remove' | 'migrate'>;
+type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'assertMovable' | 'remove' | 'migrate'>;
 
 interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePorts,
   'broadcastBotLifecycleChanged' | 'broadcastBotRemoteResourceChanged' | 'log'> {
@@ -69,6 +69,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       const original = identity();
       if (!original || original instanceof Promise) throwIpcError('NOT_FOUND', 'Companion unavailable');
       const workspace = await captureWorkspaceResources(root, botId);
+      if (keepLocalProject) await schedules?.assertMovable(logical);
       let deleted = false;
       const sessionCurrent = (session: string | null) =>
         session === original.session || (action === 'delete' && session === null);

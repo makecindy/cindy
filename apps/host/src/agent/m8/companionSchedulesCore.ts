@@ -2,13 +2,15 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { createHostScheduler } from '../scheduler.js';
 
 export type CompanionScheduleSource = Partial<Pick<ReturnType<typeof createHostScheduler>,
-  'supportsProjectAutomation' | 'deleteCompanionProjectSchedules' | 'migrateCompanionProjectSchedules'>>;
+  'supportsProjectAutomation' | 'deleteCompanionProjectSchedules' | 'migrateCompanionProjectSchedules' |
+  'assertCompanionProjectSchedulesMovable'>>;
 
 type Check = () => void;
 
 export function captureCompanionSchedules(source: CompanionScheduleSource, checkScheduler: Check,
   track: <T>(work: Promise<T>) => Promise<T>) {
-  const { deleteCompanionProjectSchedules: remove, migrateCompanionProjectSchedules: migrate } = source;
+  const { deleteCompanionProjectSchedules: remove, migrateCompanionProjectSchedules: migrate,
+    assertCompanionProjectSchedulesMovable: movable } = source;
   const assertCurrent = () => {
     checkScheduler();
     if (!source.supportsProjectAutomation?.())
@@ -33,6 +35,12 @@ export function captureCompanionSchedules(source: CompanionScheduleSource, check
         },
       }));
       check();
+    },
+    async assertMovable(dir: string) {
+      assertCurrent();
+      if (!movable) throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
+      await movable(dir);
+      assertCurrent();
     },
     async migrate(from: string, to: string, assertOwner: Check) {
       const check = guarded(assertOwner);

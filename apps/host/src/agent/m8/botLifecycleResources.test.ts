@@ -95,6 +95,7 @@ async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle'
   };
   const fakeSchedules = {
     assertCurrent() {},
+    assertMovable: async () => assert.fail('unexpected keep check'),
     async remove(dir: string, cleanup: { assertCurrent(): void; finish(check: () => void): Promise<void> }) {
       assert.equal(dir, workspace);
       cleanup.assertCurrent();
@@ -331,4 +332,71 @@ test('a scheduler stop during the environment finish fails the check that finish
   assert.equal(refused, true);
   assert.equal(result.status, 'deleted');
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
+});
+
+async function keepingProject(t: TestContext, rows: Array<[string, string, number]>, active = false) {
+  const f = await fixture(t, { scheduler: 'started' });
+  if (active)
+    f.db.exec("UPDATE bot_profiles SET status='active',canonical_session_id='s'; UPDATE sessions SET status='active'; UPDATE bot_session_links SET role='canonical'");
+  const retained = path.join(f.root, 'retained');
+  fs.writeFileSync(path.join(f.home, '.cindy-retained-project'), retained);
+  fs.writeFileSync(path.join(f.workspace, 'memory.md'), 'notes');
+  const add = f.db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone, agent_kind,
+    notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?)`);
+  rows.forEach(([id, source, notify], index) => add.run(id, id, source, f.workspace, notify, index + 1, index + 1));
+  const placed = () => f.schedules().map(row => [row.id, row.dir === retained ? 'retained' : row.dir === f.workspace ? 'workspace' : row.dir]);
+  const untouched = () => {
+    assert.deepEqual(f.txs, []);
+    assert.deepEqual(f.effects, []);
+    assert.deepEqual(fs.readdirSync(f.workspace), ['memory.md']);
+    assert.equal(fs.existsSync(retained), false);
+    assert.deepEqual(placed(), rows.map(([id]) => [id, 'workspace']));
+  };
+  return { ...f, retained, placed, untouched };
+}
+
+const keepMixes: Record<string, Array<[string, string, number]>> = {
+  'a personal schedule with desktop notifications': [['a-personal', 'user', 1]],
+  'a project schedule ahead of a personal one with desktop notifications': [['a-project', 'project', 0], ['b-personal', 'user', 1]],
+  'a personal schedule with desktop notifications ahead of a project one': [['a-personal', 'user', 1], ['b-project', 'project', 0]],
+  'a project schedule with desktop notifications': [['a-project', 'project', 1]],
+  'a project schedule with desktop notifications ahead of a plain personal one': [['a-project', 'project', 1], ['b-personal', 'user', 0]],
+};
+
+for (const [mix, rows] of Object.entries(keepMixes)) {
+  const blocked = rows.find(([, source, notify]) => source === 'user' && notify === 1)?.[0];
+  test('keeping the local project with ' + mix + (blocked
+    ? ' is refused before anything moves, and the same request succeeds once that schedule can move'
+    : ' moves every schedule and the files with the project'), async t => {
+    const f = await keepingProject(t, rows);
+    if (blocked) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+        f.untouched();
+        assert.deepEqual(f.statuses(), ['archived', 'archived']);
+      }
+      await f.host.getSchedulerIfInitialized()!.update(blocked, { notify: { desktop: false, feishu: false } });
+    }
+    assert.equal((await f.run('delete', { keepLocalProject: true })).status, 'deleted');
+    assert.deepEqual(f.placed(), rows.map(([id]) => [id, 'retained']));
+    assert.deepEqual(fs.readdirSync(f.retained), ['memory.md']);
+    assert.equal(fs.existsSync(f.workspace), false);
+  });
+}
+
+test('an active companion whose project cannot carry a personal schedule stays active, in place and usable', async t => {
+  const f = await keepingProject(t, [['a-project', 'project', 0], ['b-personal', 'user', 1]], true);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+  f.untouched();
+  assert.deepEqual(f.statuses(), ['active', 'active']);
+  assert.equal((await f.run('pause')).status, 'paused');
+});
+
+test('deleting without keeping after that refusal removes the files as chosen and hides nothing elsewhere', async t => {
+  const f = await keepingProject(t, [['a-project', 'project', 0], ['b-personal', 'user', 1]]);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+  assert.equal((await f.run()).status, 'deleted');
+  assert.equal(fs.existsSync(f.home), false);
+  assert.equal(fs.existsSync(f.retained), false);
+  assert.deepEqual(f.placed(), [['b-personal', 'workspace']]);
 });

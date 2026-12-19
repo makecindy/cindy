@@ -228,6 +228,7 @@ test('retiring maintenance waits for pending companion schedule cleanup and fenc
     },
   });
   const schedules = manager.capture()!.companionSchedules();
+  await assert.rejects(schedules.assertMovable('project'), /Companion schedules unavailable/);
   const removal = schedules.remove('project', { assertCurrent() {}, async finish() { finalized = true; } });
   await entered.promise;
   let drained = false;
