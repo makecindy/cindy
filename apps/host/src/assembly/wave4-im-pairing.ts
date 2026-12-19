@@ -25,6 +25,7 @@ function lane(key: string) {
       organization: 'required', tenantName: 'optional' } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
     [key + '.binding']: binding, [key + '.bindings[]']: binding,
     [key + '.binding.workingDevice']: device, [key + '.bindings[].workingDevice']: device,
+    [key + '.feishuGroupSettings[*]']: { requireMention: 'required', alwaysUseThread: 'required', overrides: 'required' },
   };
 }
 

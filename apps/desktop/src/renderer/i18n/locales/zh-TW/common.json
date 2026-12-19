@@ -7939,7 +7939,7 @@
             "requireMention": "群組裡必須 @ 才回覆",
             "requireMentionHint": "開啟後，Cindy 不會回覆群組裡未 @ Cindy 的訊息，包括話題裡的訊息和直接回覆 Cindy 的訊息。私訊不受影響。",
             "alwaysUseThread": "一律使用話題回覆",
-            "alwaysUseThreadHint": "開啟後，每次都使用話題回覆。關閉時，依發送訊息的位置回覆（不新開話題）。",
+            "alwaysUseThreadHint": "開啟後，每次都使用話題回覆。關閉時，依傳送訊息的位置回覆（不新開話題）。",
             "overrides": "按群組設定話題回覆",
             "overrideCount_other": "已設定 {{count}} 個群組",
             "default": "預設",

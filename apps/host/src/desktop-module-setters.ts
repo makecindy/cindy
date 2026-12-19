@@ -49,6 +49,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/hook-control/inboxBinding.ts#registerInboxHookBinding': { status: 'internal', reason: 'The shared hook manager registers the account-scoped conversation binding lookup in both launchers.' },
   'apps/desktop/src/main/hook-control/inboxBinding.ts#registerPersistedInboxBinding': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/hook-control/interactions.ts#registerHookInteraction': { status: 'internal', reason: 'The shared session runner registers an interaction for each active hook turn.' },
+  'apps/desktop/src/main/hook-control/officialSettingsCore.ts#setOfficialFeishuGroupSettings': { status: 'bound', where: 'apps/host/src/assembly/im-official.ts' },
   'apps/desktop/src/main/hook-control/taskCards.ts#registerOfficialBoundTasks': { status: 'internal', reason: 'The account-owned hook manager in either launcher exposes its durable Feishu task bindings independently of transport readiness.' },
   'apps/desktop/src/main/hook-control/taskCards.ts#registerOfficialCardRoute': { status: 'internal', reason: 'The shared hook manager registers the current account’s official card route.' },
   'apps/desktop/src/main/hook-control/taskCards.ts#registerScheduledOfficial': { status: 'internal', reason: 'The shared hook manager registers the current account’s scheduled route on authenticated Feishu binding state and update frames in both launchers.' },

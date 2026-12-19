@@ -73,6 +73,7 @@ function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' 
     } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
     [path + '.binding']: providerBinding, [path + '.bindings[]']: providerBinding,
     [path + '.binding.workingDevice']: device, [path + '.bindings[].workingDevice']: device,
+    [path + '.feishuGroupSettings[*]']: { requireMention: required, alwaysUseThread: required, overrides: required },
   };
 }
 const hookFields = {
