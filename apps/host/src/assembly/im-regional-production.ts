@@ -269,7 +269,14 @@ export function createHostImRegionalProductionLifecycle(
         warn: message => ports.log.warn(message),
       });
       window = attach;
-      attach.start();
+      try {
+        attach.start();
+      } catch {
+        if (window === attach) window = null;
+        void attach.close().catch(() => {});
+        ports.log.warn('Regional IM owner attach unavailable');
+        return undefined;
+      }
       return {
         regional: attach.regional,
         close: async () => {
