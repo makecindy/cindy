@@ -673,10 +673,14 @@ export function createWin32NativeProbe(
         !native.assignProcessToJobObject ||
         !native.queryInformationJobObject
       ) return null;
+      const createJobObject = native.createJobObject;
+      const setInformationJobObject = native.setInformationJobObject;
+      const assignProcessToJobObject = native.assignProcessToJobObject;
+      const queryInformationJobObject = native.queryInformationJobObject;
 
       let job: Win32Handle;
       try {
-        job = native.createJobObject(0, 0);
+        job = createJobObject(0, 0);
       } catch {
         return null;
       }
@@ -703,14 +707,14 @@ export function createWin32NativeProbe(
         limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_FLAGS_OFFSET);
         if (
           Number(
-            native.setInformationJobObject(
+            setInformationJobObject(
               job,
               JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
               limits,
               limits.length,
             ),
           ) === 0 ||
-          Number(native.assignProcessToJobObject(job, processHandle)) === 0
+          Number(assignProcessToJobObject(job, processHandle)) === 0
         ) {
           native.closeHandle(job);
           return null;
@@ -733,7 +737,7 @@ export function createWin32NativeProbe(
           try {
             if (
               Number(
-                native.queryInformationJobObject(
+                queryInformationJobObject(
                   job,
                   JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
                   accounting,
