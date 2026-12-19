@@ -14,6 +14,7 @@ import {
 import {
   providerShareFavoriteSource,
   providerShareFavoriteWireKey,
+  parseModelFavoriteMutation,
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
 import { resolveStoredModelEntry } from '@cindy/model-providers/unified-selection';
@@ -1208,6 +1209,34 @@ it('keeps a local favorite and another computer\'s favorite of the same model ap
   await act(async()=>test.view.onOptions(test.view.groups.find((g:any)=>g.key==='recommended').rows[0]));
   expect(test.view.options.isFavorite).toBe(false);
 });
+it.each(['sample', 'chatgpt/sample'])('keeps the host identity when editing a favorite stored as %s', async modelId => {
+  const { mobileUnifiedEntries } = await vi.importActual<typeof import('@/session/unifiedMobileModels')>('@/session/unifiedMobileModels');
+  test.entriesFor = (providers, agents) => mobileUnifiedEntries(providers, agents, undefined, true);
+  const saved = { uid: 'copy', providerId: 'account', modelId, agent: 'codex', effort: 'medium', fast: true };
+  test.prefs.favorites = [saved];
+  const { onSelect } = await mount(undefined, {
+    activeModelId: 'chatgpt/sample',
+    providers: [{
+      id: 'account', name: 'Provider', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, routing: { codex: {} },
+      models: { codex: [{ id: 'chatgpt/sample', name: 'Sample', contextWindow: 200_000,
+        efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true }] },
+    }],
+  });
+  const favorite = test.view.groups.find((group: any) => group.key === 'favorites').rows[0];
+  expect(favorite.entry.modelId).toBe('sample');
+  expect(favorite.config.modelId).toBe('chatgpt/sample');
+  await act(async () => test.view.onOptions(favorite));
+  await act(async () => test.view.options.onEditFavorite());
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config, effort: 'high' }));
+  await act(async () => test.view.options.onSaveEdit());
+  const [item] = test.prefs.favorites;
+  expect(parseModelFavoriteMutation({ kind: 'update', expected: saved, item })).toMatchObject({
+    kind: 'update', expected: saved, item: { providerId: saved.providerId, modelId, effort: 'high' },
+  });
+  expect(item).toEqual({ ...saved, effort: 'high' });
+  expect(onSelect).not.toHaveBeenCalled();
+});
 it('removes and edits another computer\'s favorite without losing its location',async()=>{
   test.prefs.favorites=[{uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
   await mountRemote(null);
@@ -1217,7 +1246,7 @@ it('removes and edits another computer\'s favorite without losing its location',
   await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
   await act(async()=>test.view.options.onSaveEdit());
   expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({favorites:[
-    {uid:'remote',providerId:studioSource,modelId:'model',agent:'codex',effort:'high',fast:false},
+    {uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'high',fast:false},
   ]}));
   expect(test.view.options.isFavorite).toBe(true);
   await act(async()=>test.view.options.onFavorite());
