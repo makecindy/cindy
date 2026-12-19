@@ -4831,6 +4831,28 @@ describe('mobile group threads', () => {
     expect(h.chat.reload).toHaveBeenCalled();
   });
 
+  it.each([
+    { saved: false, taps: 2 },
+    { saved: true, taps: 2 },
+    { saved: false, taps: 3 },
+  ])('keeps the last Android thread follow choice across $taps taps before render (saved=$saved)', async ({ saved, taps }) => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    h.chat.threadMeta = { threads: [], shares: {}, following: saved, readSeq: '1' };
+    let finish!: () => void;
+    const save = vi.fn(async (next: boolean) => next);
+    save.mockImplementationOnce(next => new Promise<boolean>(resolve => { finish = () => resolve(next); }));
+    h.chat.followThread = save;
+    await render(threadGroup(), 'ready', rootId, '');
+    const button = node.querySelector<HTMLButtonElement>('button[aria-label="groupChat.thread.follow"], button[aria-label="groupChat.thread.following"]')!;
+    await act(async () => {
+      for (let tap = 0; tap < taps; tap++) button.click();
+    });
+    expect(save.mock.calls).toEqual([[!saved]]);
+    await act(async () => { finish(); });
+    expect(save.mock.calls).toEqual(taps === 2 ? [[!saved], [saved]] : [[!saved]]);
+  });
+
   it('shows a Thread follow at once and returns to the saved state when the save fails', async () => {
     let fail!: (error: Error) => void;
     h.chat.server = true; h.chat.followThread = vi.fn(() => new Promise<boolean>((_resolve, reject) => { fail = reject; }));
