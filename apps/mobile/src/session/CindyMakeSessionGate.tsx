@@ -25,13 +25,14 @@ import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
 type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded' };
 
-export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false }: {
+export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false, entryInsetLeft }: {
   sessionId: string;
   deviceId?: string;
   children: ReactNode;
   renderPage?(session: RemoteSession, deviceId: string): ReactNode;
   ownsSessionSubscription?: boolean;
   preserveMountedCompanion?: boolean;
+  entryInsetLeft?: number;
 }) {
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
@@ -146,7 +147,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   if (source === 'plugin-page' && renderPage && blockedScope !== scope) return page ? renderPage(page, deviceId) : null;
   if (blockedScope === scope || ((!CINDY_MAKE_ENABLED || renderPage) && source === undefined)) {
     const status = blockedScope === scope ? 'missing' : lookup?.key === key ? lookup.status : 'loading';
-    return <SessionEntryStatus title={t('session.entry.title')}
+    return <SessionEntryStatus title={t('session.entry.title')} insetLeft={entryInsetLeft}
       copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader>
       {status !== 'loading' ? <MainWindowActionButton action={{
         label: t('session.entry.retry'), testID: 'session.entryRetry',
@@ -161,11 +162,13 @@ export function CompanionHomeEntryResolver({
   deviceId,
   deviceName,
   botId,
+  entryInsetLeft,
   onResolved,
 }: {
   deviceId: string;
   deviceName: string;
   botId: string;
+  entryInsetLeft?: number;
   onResolved: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -265,6 +268,7 @@ export function CompanionHomeEntryResolver({
   const status = lookup.key === key ? lookup.status : 'loading';
   return (
     <SessionEntryStatus
+      insetLeft={entryInsetLeft}
       title={t('session.entry.title')}
       copy={t(`session.entry.${status}`)}
       loading={status === 'loading'}
