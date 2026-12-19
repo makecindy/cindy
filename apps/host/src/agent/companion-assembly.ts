@@ -57,14 +57,15 @@ export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEve
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
-    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
+    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>
+    & Partial<Pick<InputQueue, 'applyCompanionClearBoundary'>>;
   entry: ReturnType<typeof createHostCompanionEntry>;
   request<T>(scope: Scope, ...args: Parameters<RuntimePorts['request']>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
-    | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
+    | 'rebuildContext' | 'applySessionClearedAt' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
   handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
@@ -207,6 +208,12 @@ export function createHostCompanionAssembly(ports: {
           if (ports.input.isTurnRunning(id)) return 'busy';
           return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
         },
+        ...(ports.input.applyCompanionClearBoundary ? {
+          async applySessionClearedAt(id, clearedAtMs, fence) {
+            fence.assertCurrent();
+            return ports.input.applyCompanionClearBoundary!(id, clearedAtMs, fence.assertCurrent);
+          },
+        } : {}),
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,

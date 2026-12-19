@@ -4,7 +4,7 @@ import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
-import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRateLimitDeadline, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, CHAT_REACTORS_PAGE_LIMIT, chatGroupView, chatRateLimitDeadline, chatRoomRow, chatReadAt, createChatServerClient, resolveChatRowPreview, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, resolveBotGroupQuote, buildBotGroupQuoteCard, buildBotGroupTaskCard, botGroupProcessCard } from '@cindy/maker-shared/botGroupChat';
 import { orderedBotGroups } from '@/session/botGroupRemote';
@@ -2147,6 +2147,100 @@ it('stops reactors pagination immediately when the caller aborts the signal', as
   expect(request.mock.calls.filter(([route]) => route.includes('/reactions?'))).toHaveLength(1);
 });
 
+it('reads a single page of reactors and reuses provided members without extra requests', async () => {
+  const members = Array.from({ length: CHAT_REACTORS_PAGE_LIMIT }, (_, i) => ({
+    id: id(300 + i),
+    kind: 'human' as const,
+    name: `Member ${i}`,
+    state: i === 1 ? 'left' as const : 'joined' as const,
+    ownerActorId: id(300 + i),
+    ownerName: '',
+    avatar: null,
+    role: 'member' as const,
+  }));
+  const fullPage = members.map(member => ({ actor_id: member.id }));
+  const request = vi.fn(async (route: string) => {
+    if (route.includes('/reactions?')) return route.includes('%F0%9F%91%8D') ? fullPage : [];
+    throw new Error(`unexpected route ${route}`);
+  });
+  const client = createChatServerClient(request as never);
+  const result = await client.reactors(id(1), id(20), '👍', undefined, { members, selfId: id(300) });
+  expect(result).toHaveLength(CHAT_REACTORS_PAGE_LIMIT);
+  expect(result[0]).toEqual({ actorId: id(300), name: 'Member 0', isSelf: true, formerMember: false });
+  expect(result[1]).toEqual({ actorId: id(301), name: 'Member 1', isSelf: false, formerMember: true });
+  const reactionRoutes = request.mock.calls.map(([route]) => route).filter(route => route.includes('/reactions?'));
+  expect(reactionRoutes).toHaveLength(1);
+  expect(reactionRoutes[0]).not.toContain('after=');
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+
+  const empty = await client.reactors(id(1), id(20), '🔥');
+  expect(empty).toEqual([]);
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+});
+
+it('reuses fresh ChatHistory members and coalesces fallback member reads across concurrent calls', async () => {
+  const baseMembers = [
+    { id: id(10), kind: 'human' as const, name: 'Maya', state: 'joined' as const, ownerActorId: id(10), ownerName: '', avatar: null, role: 'member' as const },
+  ];
+  const expandedMembers = [
+    ...baseMembers,
+    { id: id(11), kind: 'human' as const, name: 'Noah', state: 'left' as const, ownerActorId: id(11), ownerName: '', avatar: null, role: 'member' as const },
+  ];
+  let stale = false;
+  let fresh = true;
+  const resolveMembers: Array<(value: typeof expandedMembers) => void> = [];
+  const history = {
+    metadataStale: () => stale,
+    hasFreshMessages: () => fresh,
+    committedSnapshot: () => ({ ...snapshot(), members: baseMembers, cacheGeneration: 'g1' }),
+    invalidate: (_room: string, metadata?: boolean) => { if (metadata) stale = true; },
+  } as unknown as ChatHistory;
+  const account = {
+    known: { id: id(10), at: Date.now() - 120_000, capabilities: {} },
+    peekHistory: () => history,
+  };
+  const request = vi.fn(async (route: string) => {
+    if (route.endsWith('/members')) return await new Promise<typeof expandedMembers>(resolve => { resolveMembers.push(resolve); });
+    if (route.includes('/reactions?')) {
+      return route.includes('after=') ? [] : route.includes('%F0%9F%91%8D') ? [{ actor_id: id(10) }] : [{ actor_id: id(10) }, { actor_id: id(11) }];
+    }
+    throw new Error(`unexpected route ${route}`);
+  });
+  const client = createChatServerClient(request as never, undefined, async () => history, undefined, account);
+
+  const cached = await client.reactors(id(1), id(20), '👍');
+  expect(cached).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members') || route === '/me')).toHaveLength(0);
+
+  const first = client.reactors(id(1), id(20), '❤️');
+  const second = client.reactors(id(1), id(21), '🎉');
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(1));
+  expect(request.mock.calls.filter(([route]) => route.endsWith('/members'))).toHaveLength(1);
+  expect(request.mock.calls.filter(([route]) => route === '/me')).toHaveLength(0);
+
+  account.known.at = Date.now();
+  client.invalidateHistory(id(1), true);
+  await Promise.resolve();
+  const afterInvalidate = client.reactors(id(1), id(22), '👍', undefined, { members: baseMembers });
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(2));
+  resolveMembers[0]!(expandedMembers);
+  resolveMembers[1]!(expandedMembers);
+  expect(await first).toEqual([
+    { actorId: id(10), name: 'Maya', isSelf: true, formerMember: false },
+    { actorId: id(11), name: 'Noah', isSelf: false, formerMember: true },
+  ]);
+  expect(await second).toHaveLength(2);
+  expect(await afterInvalidate).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+
+  stale = false;
+  fresh = false;
+  const cold = client.reactors(id(1), id(23), '👍');
+  await vi.waitFor(() => expect(resolveMembers).toHaveLength(3));
+  resolveMembers[2]!(expandedMembers);
+  expect(await cold).toEqual([{ actorId: id(10), name: 'Maya', isSelf: true, formerMember: false }]);
+  expect(request.mock.calls.filter(([route]) => route === '/me')).toHaveLength(0);
+});
+
 it('caps backward backfill pages in load() and preserves before cursor for manual scrollback', async () => {
   let batchIndex = 0;
   const request = vi.fn(async (route: string) => {
@@ -2465,5 +2559,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+  });
+
+  it('reads companion.session-clear.v1 with X-Chat-Actor and validates clearedAtMs', async () => {
+    const actorId = id(90);
+    const request = vi.fn()
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: 1_700_000_123_000 }, revision: 2 }])
+      .mockResolvedValueOnce([{ key: 'companion.session-clear.v1', value: { clearedAtMs: -5 }, revision: 3 }])
+      .mockResolvedValueOnce([]);
+    const client = createChatServerClient(request as never);
+
+    await expect(client.companionClearBoundary(actorId)).resolves.toBe(1_700_000_123_000);
+    expect(request).toHaveBeenCalledWith(
+      '/preferences?key=companion.session-clear.v1',
+      'GET',
+      undefined,
+      actorId,
+    );
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
+    await expect(client.companionClearBoundary(actorId)).resolves.toBeNull();
   });
 });

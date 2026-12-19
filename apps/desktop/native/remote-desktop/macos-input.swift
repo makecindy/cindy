@@ -1590,6 +1590,113 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-scree
   print("locked"); exit(0)
 }
 guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--file-drop-at" {
+  guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
+    let x = Float(CommandLine.arguments[2]), let y = Float(CommandLine.arguments[3]),
+    x.isFinite, y.isFinite else { exit(2) }
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.3)
+  var hit: AXUIElement?
+  var pid: pid_t = 0
+  guard AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success, let item = hit,
+    AXUIElementGetPid(item, &pid) == .success,
+    NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder" else { exit(2) }
+  func directory(_ url: URL) -> Bool {
+    guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost",
+      let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
+      else { return false }
+    return values.isDirectory == true && values.isSymbolicLink != true && values.isPackage != true
+  }
+  func outputDirectory(_ url: URL) -> Never {
+    guard directory(url), let encoded = try? JSONEncoder().encode(url.standardizedFileURL.path) else { exit(2) }
+    FileHandle.standardOutput.write(encoded)
+    exit(0)
+  }
+  func fileURL(_ element: AXUIElement) -> URL? {
+    guard let raw = handoffString(element, kAXURLAttribute, limit: 16384),
+      let url = URL(string: raw), url.isFileURL else { return nil }
+    return url
+  }
+  func firstItemURL(_ node: AXUIElement, depth: Int, remaining: inout Int) -> URL? {
+    guard depth > 0, remaining > 0 else { return nil }
+    remaining -= 1
+    if let url = fileURL(node) { return url }
+    var raw: CFArray?
+    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 8, &raw) == .success,
+      let children = raw as? [AXUIElement] else { return nil }
+    for child in children {
+      if let url = firstItemURL(child, depth: depth - 1, remaining: &remaining) { return url }
+    }
+    return nil
+  }
+  func finderFolder(_ window: AXUIElement, _ view: AXUIElement?) -> URL? {
+    if let raw = handoffString(window, kAXDocumentAttribute, limit: 16384),
+      let url = URL(string: raw), directory(url) { return url }
+    var remaining = 36
+    if let view = view, let item = firstItemURL(view, depth: 6, remaining: &remaining),
+      let title = handoffString(window, kAXTitleAttribute, limit: 1024) {
+      let folder = item.deletingLastPathComponent()
+      if directory(folder), FileManager.default.displayName(atPath: folder.path) == title { return folder }
+    }
+    guard let frame = handoffFrame(window), let id = handoffWindowID(pid, frame) else { return nil }
+    let command = "tell application id \"com.apple.finder\" to get POSIX path of (target of Finder window id \(id) as alias)"
+    guard let script = NSAppleScript(source: command),
+      let result = script.executeAndReturnError(nil).stringValue, result.hasPrefix("/") else { return nil }
+    return URL(fileURLWithPath: result, isDirectory: true)
+  }
+  var itemName: String?
+  var view: AXUIElement?
+  var content = false
+  var windowFound = false
+  for _ in 0..<24 {
+    guard let element = hit else { break }
+    let role = handoffString(element, kAXRoleAttribute) ?? ""
+    if let url = fileURL(element), directory(url) { outputDirectory(url) }
+    if ["AXToolBar", "AXButton", "AXMenuBar", "AXSheet"].contains(role) { exit(2) }
+    if ["AXRow", "AXCell"].contains(role) {
+      var remaining = 12
+      if let url = firstItemURL(element, depth: 4, remaining: &remaining), directory(url) { outputDirectory(url) }
+    }
+    if ["AXScrollArea", "AXList", "AXOutline", "AXTable", "AXBrowser", "AXGrid"].contains(role) {
+      content = true
+      if view == nil { view = element }
+    }
+    if role == "AXStaticText" && itemName == nil {
+      itemName = handoffString(element, kAXValueAttribute, limit: 1024)
+    }
+    if role == "AXWindow" {
+      windowFound = true
+      if content && handoffString(element, kAXIdentifierAttribute) == "FinderWindow",
+        let folder = finderFolder(element, view), directory(folder) {
+        if let name = itemName, !name.contains("/"), name != ".", name != ".." {
+          let child = folder.appendingPathComponent(name)
+          if directory(child) { outputDirectory(child) }
+        }
+        outputDirectory(folder)
+      }
+      break
+    }
+    hit = handoffElement(handoffAttr(element, kAXParentAttribute))
+  }
+  let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+  let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+  for info in windows {
+    guard info[kCGWindowOwnerPID as String] as? pid_t == pid,
+      let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), rect.contains(point),
+      let level = info[kCGWindowLayer as String] as? Int else { continue }
+    if level == 0 && windowFound { exit(2) }
+    if level == Int(CGWindowLevelForKey(.desktopIconWindow)) {
+      guard let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first else { exit(2) }
+      if let name = itemName, !name.contains("/"), name != ".", name != ".." {
+        let child = desktop.appendingPathComponent(name)
+        if directory(child) { outputDirectory(child) }
+      }
+      outputDirectory(desktop)
+    }
+  }
+  exit(2)
+}
 if CommandLine.arguments.dropFirst() == ["--editable-check"] {
   print("editable-v1"); exit(0)
 }

@@ -2,6 +2,8 @@ import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { readTranscriptPage } from '../../../desktop/src/main/companion-cloud/room.js';
+import { readPreference } from '../../../desktop/src/main/companion-cloud/store.js';
+import { COMPANION_SESSION_CLEAR_KEY, parseCompanionSessionClear } from '../../../desktop/src/main/companion-cloud/uploader.js';
 import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import type { CompanionDeletionDisposition } from '../../../desktop/src/shared/companionCloud.js';
@@ -682,6 +684,7 @@ export function startHostCompanionRuntime(ports: {
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
         host: cloudSyncWritingHost(), endpoint: ports.endpoint, humanActorId: next.humanActorId, selfDeviceId: ports.selfDeviceId,
+        hotWindowPruneIntervalMs: 0,
         onRetiredCopy: ports.removeRetired && (actor => {
           if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
             void removeRetiredCopy(actor).catch(() => undefined);
@@ -1113,12 +1116,12 @@ export function startHostCompanionRuntime(ports: {
               const room = known.get(botId);
               if (!room) return unavailable();
               const read = { ...admission, resources: new Map() };
-              const api: CompanionApi = async <T>(route: string) => {
+              const api: CompanionApi = async <T>(route: string, _method?: string, _body?: unknown, actorId?: string) => {
                 assertCurrent();
                 gate.check();
                 const scope = scopeRoom(route, read);
                 try {
-                  const result = await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true, undefined, assertCurrent);
+                  const result = await ports.request<T>(route, admission.signal, 'GET', undefined, actorId, assertCurrent, true, undefined, assertCurrent);
                   assertCurrent();
                   scope?.allowed();
                   return result;
@@ -1130,7 +1133,13 @@ export function startHostCompanionRuntime(ports: {
               };
               const result = await readTranscriptPage(api, room.roomId, room.actorId, before);
               assertCurrent();
-              return result;
+              const oldest = result.messages[0];
+              if (!oldest) return result;
+              const clear = await readPreference(api, room.actorId, COMPANION_SESSION_CLEAR_KEY);
+              assertCurrent();
+              const clearedAt = parseCompanionSessionClear(clear?.value);
+              if (clearedAt === null || oldest.createdAt > clearedAt) return result;
+              return { messages: result.messages.filter(message => message.createdAt > clearedAt) };
             },
           }, unavailable);
         },

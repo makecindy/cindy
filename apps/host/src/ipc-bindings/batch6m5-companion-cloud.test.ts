@@ -37,6 +37,10 @@ const owner = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
 const knownRoom = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 const newRoom = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb';
 const media = 'aaaaaaaa-bbbb-4aaa-abbb-aaaaaaaaaaaa';
+const clearPreferenceKey = 'companion.session-clear.v1';
+const clearPreferenceRequest = `GET /preferences?key=${clearPreferenceKey}`;
+const messageCreatedAt = '2026-01-01T00:00:00Z';
+const newestMessageCreatedAt = '2026-01-02T00:00:00Z';
 const known = { id: 'known-actor', externalId: 'known', name: 'Known', kind: 'bot', homeDeviceId: 'remote-home' };
 const cold = { id: 'cold-actor', externalId: 'cold', name: 'Cold', kind: 'bot', homeDeviceId: 'remote-home' };
 
@@ -53,6 +57,7 @@ async function fixture(context: TestContext, options: {
   extraRooms?: number;
   legacyStateOnly?: boolean;
   messageCount?: number;
+  laterMessage?: boolean;
 } = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
@@ -85,6 +90,8 @@ async function fixture(context: TestContext, options: {
   let proofFresh = true;
   let actors: Array<typeof remoteActor & { disabled?: boolean }> = [remoteActor, { ...cold }];
   let messageStatus = 200;
+  let clearPreferenceStatus = 200;
+  let clearedAtMs: number | undefined;
   let mediaStatus = 200;
   let deviceError: string | undefined;
   let renewals = 0;
@@ -97,9 +104,11 @@ async function fixture(context: TestContext, options: {
   let roomCount = 0;
   const cloudTraffic: string[] = [];
   const probes: string[] = [];
-  const messages = Array.from({ length: options.messageCount ?? 1 }, (_, index) => ({
+  const messageCount = options.messageCount ?? 1;
+  const messages = Array.from({ length: messageCount }, (_, index) => ({
     id: index === 0 ? 'message' : `message-${index + 1}`, seq: String(index + 1), authorId: known.id,
-    createdAt: '2026-01-01T00:00:00Z', content: [{ type: 'text', text: 'earlier message' }],
+    createdAt: options.laterMessage && index === messageCount - 1 ? newestMessageCreatedAt : messageCreatedAt,
+    content: [{ type: 'text', text: 'earlier message' }],
   })).reverse();
   const cloud = createServer(async (req, res) => {
     const lane = `${req.method} ${req.url}`;
@@ -135,6 +144,11 @@ async function fixture(context: TestContext, options: {
       const query = new URL(req.url, 'http://127.0.0.1').searchParams;
       const before = Number(query.get('before') ?? Infinity);
       body = status === 200 ? messages.filter(message => Number(message.seq) < before).slice(0, Number(query.get('limit') ?? 100)) : {};
+    } else if (lane === clearPreferenceRequest) {
+      status = clearPreferenceStatus;
+      body = req.headers['x-chat-actor'] === known.id && clearedAtMs !== undefined
+        ? [{ key: clearPreferenceKey, revision: 1, value: { clearedAtMs } }]
+        : [];
     } else if (req.url?.startsWith('/preferences?')) {
       const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
       body = req.headers['x-chat-actor'] === known.id ? [{ key, revision: 1, value: writes
@@ -332,6 +346,8 @@ async function fixture(context: TestContext, options: {
     refresh: runtime.refresh,
     async moveOther() { actors = [remoteActor, { ...cold, homeDeviceId: 'other-home' }]; await runtime.refresh(); },
     setMessageStatus(status: number) { messageStatus = status; },
+    setClearPreferenceStatus(status: number) { clearPreferenceStatus = status; },
+    setClearedAt(value: number) { clearedAtMs = value; },
     setMediaStatus(status: number) { mediaStatus = status; },
     pendingProofs: () => authority.rooms.size,
     setDeviceError(code?: string) { deviceError = code; },
@@ -393,7 +409,7 @@ test('known transcript is GET-only during hold, while a cold transcript refuses 
   const result = await f.request('transcript', 'known') as { messages: { text: string }[] };
   assert.equal(result.messages[0]?.text, 'earlier message');
   await assert.rejects(f.request('transcript', 'cold'), /PRECONDITION_FAILED/);
-  assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`]);
+  assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`, clearPreferenceRequest]);
   assert.deepEqual(f.fingerprint(), fingerprint);
 });
 
@@ -407,7 +423,27 @@ test('a transcript cursor keeps its page boundary when the profile becomes held'
   assert.deepEqual(older.messages.map(message => message.seq), ['1', '2']);
   assert.equal(older.nextBefore, undefined);
   const messages = `GET /conversations/${knownRoom}/messages?limit=100`;
-  assert.deepEqual(f.cloudTraffic, [messages, `${messages}&before=3`]);
+  assert.deepEqual(f.cloudTraffic, [messages, clearPreferenceRequest, `${messages}&before=3`, clearPreferenceRequest]);
+});
+
+test('a clear recorded during hold filters latest and older transcript pages', async t => {
+  const f = await fixture(t, { messageCount: 102, laterMessage: true });
+  const latest = await f.request('transcript', 'known') as CompanionTranscriptPage;
+  assert.equal(latest.nextBefore, '3');
+  f.holdAndDispose();
+  const fingerprint = f.fingerprint();
+  f.setClearedAt(Date.parse(messageCreatedAt));
+  assert.deepEqual(await f.request('transcript', 'known', latest.nextBefore), { messages: [] });
+  assert.deepEqual(await f.request('transcript', 'known'), { messages: latest.messages.slice(-1) });
+  assert.deepEqual(f.fingerprint(), fingerprint);
+});
+
+test('a held transcript refuses to return messages while the clear preference is unavailable', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  f.setClearPreferenceStatus(503);
+  await assert.rejects(f.request('transcript', 'known'), /Cloud companion data is not available/);
+  assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`, clearPreferenceRequest]);
 });
 
 test('a held known-room GET does not dispatch after the current DB changes during request preparation', async t => {
@@ -449,7 +485,8 @@ test('writable cold read uses original ensureRoom once and later reads reuse the
   await f.request('transcript', 'cold');
   assert.equal(f.roomCount(), 1);
   assert.equal(JSON.parse(f.bytes()).bots.cold.roomId, newRoom);
-  assert.deepEqual(f.cloudTraffic, ['POST /conversations', ...Array(2).fill(`GET /conversations/${newRoom}/messages?limit=100`)]);
+  const messages = `GET /conversations/${newRoom}/messages?limit=100`;
+  assert.deepEqual(f.cloudTraffic, ['POST /conversations', messages, clearPreferenceRequest, messages, clearPreferenceRequest]);
 });
 
 test('hold acquired while preparing the cold request prevents dispatch and local room writes', async t => {
@@ -687,7 +724,9 @@ for (const held of [false, true]) {
     assert.deepEqual(await f.request('transcript', 'known', '2'), older);
     const latestRequest = `GET /conversations/${knownRoom}/messages?limit=100`;
     const olderRequest = `${latestRequest}&before=2`;
-    assert.deepEqual(f.cloudTraffic, [latestRequest, olderRequest, latestRequest, olderRequest, olderRequest]);
+    assert.deepEqual(f.cloudTraffic, held
+      ? [latestRequest, clearPreferenceRequest, olderRequest, clearPreferenceRequest, latestRequest, olderRequest, olderRequest, clearPreferenceRequest]
+      : [latestRequest, clearPreferenceRequest, olderRequest, latestRequest, olderRequest, olderRequest]);
   });
 }
 
@@ -976,7 +1015,8 @@ test('a pending transcript proof survives 1024 other successful room reads', { t
   gate.release();
   assert.deepEqual(await pending, [{ status: 'fulfilled', value: expected }]);
   assert.equal(f.pendingProofs(), 0);
-  assert.equal(new Set(f.cloudTraffic).size, 1025);
+  assert.equal(new Set(f.cloudTraffic.filter(line => line.startsWith('GET /conversations/'))).size, 1025);
+  assert.equal(f.cloudTraffic.filter(line => line === clearPreferenceRequest).length, 1026);
   assert.ok(f.cloudTraffic.every(line => line.startsWith('GET ')));
 });
 

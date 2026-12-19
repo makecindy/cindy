@@ -11,9 +11,11 @@ export interface AgentIslandSessionPatch {
 export function notifyAgentIslandSessionPatch(
   sessionId: string,
   patch: AgentIslandSessionPatch,
+  isCurrent?: () => boolean,
 ): void {
   void import('../agent-island/service.js')
     .then(({ getAgentIslandService }) => {
+      if (isCurrent?.() === false) return;
       const service = getAgentIslandService();
       if (!service) return;
       if (patch.notificationsMuted !== undefined) {

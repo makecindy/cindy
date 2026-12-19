@@ -765,6 +765,59 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 describe('shadow on the other computer', () => {
+  it('never reuses a removed directory path when reopening a task with fewer extra directories', async () => {
+    const project = path.join(root, 'Main Project');
+    const first = path.join(root, 'Demo Project');
+    const second = path.join(root, 'Demo Project Copy');
+    const file = 'report draft.txt';
+    fs.mkdirSync(project);
+    write(path.join(first, file), 'first');
+    write(path.join(second, file), 'second');
+    const inputs: HostedStartInput[] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const open = async (extraDirs: string[]) => {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'task-1', workingDir: project, extraDirs, model: 'claude-opus', permissionMode: 'default',
+      }, {
+        invoke: async (args) => host.handle('controller-1', args[0]),
+        rgPath: RG,
+        prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+        collectProjectFiles: async () => [],
+        isGitRepo: async () => false,
+        newId: randomUUID,
+      });
+      await handle.close({ reason: 'navigation' });
+      const input = inputs.at(-1)!;
+      const workspace = new ExecutorWorkspace({ workingDir: project, extraDirs });
+      workspace.setAliases(shadowAliases({ ...input, virtualWorkspace: true }, project, [], { extraDirs, writableDirs: [] }));
+      workspace.setVirtualRoot(input.mirrorRoot);
+      return workspace;
+    };
+    try {
+      const before = await open([first, second]);
+      const removed = before.toAgentPath(path.join(first, file));
+      const retained = before.toAgentPath(path.join(second, file));
+      const after = await open([second]);
+      expect(() => after.resolve(removed)).toThrow(/virtual workspace root/);
+      const legacy = path.join(inputs[0].mirrorRoot, 'additional', 'dir-0', file);
+      expect(() => after.resolve(legacy)).toThrow(/virtual workspace root/);
+      expect(after.resolve(retained)).toBe(path.join(second, file));
+      expect(after.toAgentPath(path.join(second, file))).toBe(retained);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');
     fs.mkdirSync(project, { recursive: true });
@@ -832,7 +885,10 @@ describe('shadow on the other computer', () => {
     });
     expect(input.personalInstructions).toBe('personal instructions');
     expect(input.extraDirs?.[0]).toBe(path.join(input.shadowDir, 'src'));
-    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-1'));
+    const external = path.join(root, 'external');
+    const key = process.platform === 'win32' ? external.toLowerCase() : external;
+    const directoryId = createHash('sha256').update(key).digest('hex').slice(0, 24);
+    expect(input.extraDirs?.[1]).toBe(path.join(input.mirrorRoot, 'additional', 'dir-v2-' + directoryId));
     expect(input.writableDirs?.[0]).toBe(input.extraDirs?.[1]);
     expect(input.workspace.homeDir).toBe(os.homedir());
     expect(input.options.userPrompt).toBe(`Please inspect ${path.join(input.shadowDir, 'src', 'index.ts')}.`);
@@ -938,7 +994,7 @@ describe('shadow on the other computer', () => {
     const mappedCaseVariants = process.platform === 'win32' ? [
       path.join(input.mirrorRoot, 'HOME'),
       path.join(input.mirrorRoot, 'TMP'),
-      path.join(input.mirrorRoot, 'ADDITIONAL', 'dir-0'),
+      path.join(input.mirrorRoot, 'ADDITIONAL', path.basename(input.extraDirs![0]).toUpperCase()),
     ] : [];
     for (const target of mappedCaseVariants) expect(fs.existsSync(mapped.resolve(target))).toBe(true);
     const cases = [

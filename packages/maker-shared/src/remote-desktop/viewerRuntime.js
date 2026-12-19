@@ -300,6 +300,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     inputGateUntil = 0,
     clipboardModifier = "control",
     pasteOnHost = false,
+    desktopFiles = false,
+    fileClipboard = false,
+    uploadingFiles = false,
+    fileDragOrigin = null,
     hostPaste = null,
     hostPasteSerial = 0,
     cx = 0.5,
@@ -1250,7 +1254,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   function queue(event, deferFlush = false) {
-    if (!control) return;
+    if (!control || (uploadingFiles && event.kind !== "release")) return;
+    if (event.kind === "button" || event.kind === "scroll") sendDeferredCommand();
     if (!pending.length) pendingSince = performance.now();
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
     if (event.kind === "key" || event.kind === "text") {
@@ -1340,7 +1345,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const pasteAt = pending.findIndex((event) => event.kind === "hostPaste");
     if (pasteAt === 0) {
       hostPaste = pending.shift();
-      post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
+      if (hostPaste.fileAction)
+        post({ type: "fileIntent", action: hostPaste.fileAction, pasteId: hostPaste.id });
+      else post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
       return;
     }
     if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
@@ -1415,6 +1422,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       flush();
     }
     heldMouse.clear();
+    clearFileDrag();
     wheelRestX = wheelRestY = 0;
     resetWheel();
     updateMouseButtons();
@@ -1661,6 +1669,39 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   listen(stage, "pointerleave", stopEdgePan);
+  const fileTarget = config.desktop ? find("file-target") : null;
+  let fileHoverFrame = null, fileHoverPoint = null;
+  function clearFileDrag() {
+    if (fileHoverFrame !== null) cancelAnimationFrame(fileHoverFrame);
+    fileHoverFrame = fileHoverPoint = null;
+    fileDragOrigin = null;
+    if (fileTarget) {
+      fileTarget.hidden = true;
+      fileTarget.removeAttribute("data-active");
+    }
+  }
+  function insideFileTarget(e) {
+    if (!fileTarget || fileTarget.hidden) return false;
+    const r = fileTarget.getBoundingClientRect();
+    return e.clientX >= r.left && e.clientX <= r.right &&
+      e.clientY >= r.top && e.clientY <= r.bottom;
+  }
+  if (config.desktop) {
+    for (const type of ["dragover", "drop"]) {
+      listen(stage, type, (e) => {
+        e.preventDefault();
+        if (!e.dataTransfer || !e.isTrusted || !e.dataTransfer.types.includes("Files")) return;
+        const local = desktopPoint(e);
+        const allowed = desktopFiles && control && !uploadingFiles && !deviceTouch && insideDesktop(local);
+        if (type === "dragover") {
+          e.dataTransfer.dropEffect = allowed ? "copy" : "none";
+        } else if (allowed && e.dataTransfer.files.length) {
+          showKeyboard(true);
+          post({ type: "fileDrop", files: Array.from(e.dataTransfer.files), point: point(local) });
+        }
+      });
+    }
+  }
   function mouse(e, down) {
     if (!control || ![0, 1, 2].includes(e.button)) return;
     const local = desktopPoint(e);
@@ -1672,6 +1713,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       showKeyboard(true);
       stage.setPointerCapture(e.pointerId);
       heldMouse.set(e.button, e.pointerId);
+      if (e.button === 0 && desktopFiles && e.isTrusted)
+        fileDragOrigin = { x: e.clientX, y: e.clientY };
     } else if (!heldMouse.delete(e.button)) return;
     queue({ kind: "button", button: e.button, down, x: cx, y: cy });
     flush();
@@ -1909,6 +1952,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function desktopMove(e) {
     const local = desktopPoint(e);
     const picture = shown ?? layout();
+    if (fileDragOrigin && fileTarget && heldMouse.get(0) === e.pointerId &&
+        Math.hypot(e.clientX - fileDragOrigin.x, e.clientY - fileDragOrigin.y) > 18) {
+      if (fileTarget.hidden) fileTarget.hidden = false;
+      fileHoverPoint = { clientX: e.clientX, clientY: e.clientY };
+      if (fileHoverFrame === null) fileHoverFrame = requestAnimationFrame(() => {
+        fileHoverFrame = null;
+        if (fileHoverPoint) fileTarget.toggleAttribute("data-active", insideFileTarget(fileHoverPoint));
+      });
+    }
     trackEdgePointer(local, picture);
     if (!control) return;
     if (!heldMouse.size && !insideDesktop(local, picture)) return;
@@ -1992,6 +2044,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           mouse(e, false);
         }
         return;
+      }
+      if (e.button === 0 && fileDragOrigin && heldMouse.get(0) === e.pointerId) {
+        const download = e.isTrusted && e.type === "pointerup" && insideFileTarget(e);
+        clearFileDrag();
+        if (download) {
+          heldMouse.delete(0);
+          queueHostPaste("download");
+          return;
+        }
       }
       mouse(e, false);
       return;
@@ -2100,7 +2161,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       : code;
   const hardwareKeys = new Set();
   const commandKeys = new Set();
+  let deferredCommand = null;
   const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
+  function sendDeferredCommand() {
+    if (!deferredCommand) return;
+    deferredCommand = null;
+    pressKey("MetaLeft");
+  }
   function pressKey(code) {
     if (!hardwareKeys.has(code)) {
       if (macKeyboard && hardwareKeys.has("MetaLeft") && !isModifier(code))
@@ -2110,6 +2177,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: true });
   }
   function releaseKey(code, send) {
+    if (code === "MetaLeft" && deferredCommand) {
+      if (send && deferredCommand === "tap") sendDeferredCommand();
+      else {
+        deferredCommand = null;
+        return send;
+      }
+    }
     commandKeys.delete(code);
     if (!hardwareKeys.delete(code)) return false;
     if (code === "MetaLeft") {
@@ -2122,12 +2196,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return send;
   }
   function forgetKeys() {
+    deferredCommand = null;
     hardwareKeys.clear();
     commandKeys.clear();
   }
-  function queueHostPaste() {
-    if (!pasteOnHost || !control) return;
-    queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+  function queueHostPaste(fileAction) {
+    if ((!pasteOnHost && !fileAction) || !control) return;
+    queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
     flush();
   }
   function clipboardShortcut(e, code) {
@@ -2148,6 +2223,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const isPaste = (chord && code === "KeyV") || shiftInsertPaste;
     const isCopy =
       (chord && (code === "KeyC" || code === "KeyX")) || ctrlInsertCopy;
+    if (desktopFiles && fileClipboard && !e.shiftKey && (chord || (macKeyboard ? e.metaKey : e.ctrlKey)) &&
+        (code === "KeyC" || code === "KeyV")) {
+      if (macKeyboard && clipboardModifier === "control" && e.metaKey &&
+          (deferredCommand || hardwareKeys.has("MetaLeft"))) {
+        if (hardwareKeys.has("MetaLeft")) releaseKey("MetaLeft", true);
+        deferredCommand = "clipboard";
+      }
+      if (!e.repeat) queueHostPaste(code === "KeyC" ? "copy" : "paste");
+      return true;
+    }
     if (!isPaste && !isCopy) return false;
     if (isPaste && pasteOnHost) {
       if (!e.repeat) queueHostPaste();
@@ -2187,8 +2272,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     if (control && validKeys.has(normalizedKey(e.code))) {
       e.preventDefault();
+      if (uploadingFiles) return;
       const code = normalizedKey(e.code);
+      if (code === "MetaLeft" && macKeyboard && clipboardModifier === "control" &&
+          desktopFiles && fileClipboard && !hardwareKeys.size) {
+        deferredCommand ??= "tap";
+        return;
+      }
       if (clipboardShortcut(e, code)) return;
+      sendDeferredCommand();
       pressKey(code);
     }
   });
@@ -3019,12 +3111,33 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "hostPaste":
         queueHostPaste();
         break;
+      case "fileProgress":
+        if (message.active && (hostPaste?.fileAction === "copy" || hostPaste?.fileAction === "download")) {
+          hostPaste = null;
+          pendingSince = performance.now();
+          flush();
+        } else {
+          uploadingFiles = message.active === true;
+          if (uploadingFiles) release();
+        }
+        break;
+      case "fileClipboard":
+        fileClipboard = message.enabled === true;
+        break;
       case "hostPasteDone":
         if (hostPaste && message.pasteId === hostPaste.id) {
           const modifiers = hostPaste.modifiers;
+          const fileAction = hostPaste.fileAction;
           hostPaste = null;
           if (control) {
             pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
+            if (fileAction === "paste" && message.pasteText === true) {
+              const code = clipboardModifier === "meta" ? "MetaLeft" : "ControlLeft";
+              pending.unshift({ kind: "release" }, { kind: "key", code, down: true },
+                { kind: "key", code: "KeyV", down: true }, { kind: "key", code: "KeyV", down: false },
+                { kind: "key", code, down: false });
+            }
+            if (fileAction === "download") pending.unshift({ kind: "release" });
             pendingSince = performance.now();
             flush();
           }
@@ -3259,6 +3372,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
+        desktopFiles = config.desktop && !pasteOnHost && message.desktopFiles === true;
+        fileClipboard = message.fileClipboard === true;
+        uploadingFiles = false;
+        clearFileDrag();
         hostPaste = null;
         inputGateUntil = 0;
         dw = message.width;
@@ -3338,6 +3455,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         inputGateUntil = 0;
         control = message.enabled;
         if (!control) {
+          uploadingFiles = false;
+          if (hostPaste?.fileAction) hostPaste = null;
           resetKeyboardView();
           showKeyboard(false, releaseHost);
         }
