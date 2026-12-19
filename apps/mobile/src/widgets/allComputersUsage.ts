@@ -62,10 +62,10 @@ function isFresherSourceCandidate(
 }
 
 function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
-  const scopeDiff = Number(b.snapshot.usage.scope === 'all') - Number(a.snapshot.usage.scope === 'all');
-  if (scopeDiff !== 0) return scopeDiff;
   const dailyDiff = Number(b.snapshot.usage.daily.length > 0) - Number(a.snapshot.usage.daily.length > 0);
   if (dailyDiff !== 0) return dailyDiff;
+  const scopeDiff = Number(b.snapshot.usage.scope === 'all') - Number(a.snapshot.usage.scope === 'all');
+  if (scopeDiff !== 0) return scopeDiff;
   const generatedDiff = b.snapshot.generatedAtMs - a.snapshot.generatedAtMs;
   if (generatedDiff !== 0) return generatedDiff;
   const receivedDiff = b.receivedAtMs - a.receivedAtMs;

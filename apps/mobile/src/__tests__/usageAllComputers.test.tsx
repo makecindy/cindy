@@ -643,6 +643,60 @@ describe('UsageScreen scope switching', () => {
     expect(container.textContent).not.toContain('Claude Mac');
   });
 
+  it.each([5000, 0])('shows a local day with %i tokens until aggregate history is available', (tokens) => {
+    const now = Date.now();
+    const makeState = (name: string, snapshot: Snapshot) => ({
+      kind: 'snapshot' as const, deviceName: name, snapshot, receivedAtMs: now,
+    });
+    const all = makeSnapshot({
+      generatedAtMs: now,
+      usage: { scope: 'all', days: [], daily: [] },
+    });
+    const local = makeSnapshot({
+      generatedAtMs: now - 60_000,
+      usage: {
+        scope: 'local',
+        days: ['2026-12-06'],
+        daily: [{ money: [0, 0, 0], paid: 0, tokens: [tokens, 0, 0] }],
+      },
+    });
+    const store: UsageWidgetStore = {
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'mac',
+      computers: [{ id: 'mac', name: 'Mac Studio' }, { id: 'pc', name: 'Office PC' }],
+      states: { mac: makeState('Mac Studio', all), pc: makeState('Office PC', local) },
+    };
+
+    setMockStore(store);
+    act(() => { root.render(<UsageScreen />); });
+    const dashboard = () => container.querySelector('[data-testid="usage.all.dashboard"]')!.textContent;
+    expect(dashboard()).toContain('devices.usageOnlyDevice:{"name":"Office PC"}');
+    expect(dashboard()).toContain('session.menu.usage.totalTokens');
+    expect(dashboard()).not.toContain('session.menu.usage.unavailable');
+    if (tokens > 0) expect(dashboard()).toContain('5K');
+    expect(container.querySelector('[data-testid="usage.scope.all"]')?.getAttribute('aria-selected')).toBe('true');
+
+    const ready = makeSnapshot({
+      generatedAtMs: now + 60_000,
+      usage: {
+        scope: 'all',
+        days: ['2026-12-06'],
+        daily: [{ money: [0, 0, 0], paid: 0, tokens: [0, 0, 0] }],
+      },
+    });
+    act(() => setMockStore({ ...store, states: { ...store.states, mac: makeState('Mac Studio', ready) } }));
+    expect(dashboard()).toContain('devices.presentation.home.allComputers');
+    expect(dashboard()).toContain('session.menu.usage.totalTokens');
+    expect(dashboard()).not.toContain('devices.usageOnlyDevice');
+    expect(dashboard()).not.toContain('5K');
+
+    const noLocalData = makeSnapshot({ usage: { scope: 'local', days: [], daily: [] } });
+    act(() => setMockStore({ ...store, states: { ...store.states, pc: makeState('Office PC', noLocalData) } }));
+    expect(dashboard()).toContain('devices.presentation.home.allComputers');
+    expect(dashboard()).toContain('session.menu.usage.unavailable');
+  });
+
   it('refreshes on foreground resume while focused and invalidates in-flight refreshes on background or blur', () => {
     const activeChecks: (() => boolean)[] = [];
     storeMock.refresh.mockImplementation(async (...args: unknown[]) => {
