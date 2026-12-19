@@ -182,24 +182,37 @@ function quotedWordContinues(text: string, index: number): boolean {
   return !/['"\\]/.test(char);
 }
 
-function closesParameterExpansion(text: string, index: number): boolean {
-  if (text[index] !== '}') return false;
-  const open = text.lastIndexOf('${', index);
-  if (open < 0) return false;
+function matchingExpansionClose(text: string, open: number): number {
   let depth = 0;
   let quote: '"' | "'" | null = null;
-  for (let position = open + 2; position <= index; position += 1) {
+  for (let position = open + 2; position < text.length; position += 1) {
     const char = text[position];
     if (char === '\\' && quote !== "'") { position += 1; continue; }
     if (quote) { if (char === quote) quote = null; continue; }
     if (char === '"' || char === "'") { quote = char; continue; }
-    if (char === '{') depth += 1;
-    else if (char === '}') {
-      if (depth === 0) return position === index;
+    if (char === '$' && text[position + 1] === '{') { depth += 1; position += 1; continue; }
+    if (char === '}') {
+      if (depth === 0) return position;
       depth -= 1;
     }
   }
+  return -1;
+}
+
+function closesParameterExpansion(text: string, index: number): boolean {
+  if (text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index);
+  while (open >= 0) {
+    if (matchingExpansionClose(text, open) === index) return true;
+    open = text.lastIndexOf('${', open - 1);
+  }
   return false;
+}
+
+function parameterExpansionEnd(text: string, index: number): number {
+  let position = index;
+  while (closesParameterExpansion(text, position)) position += 1;
+  return position;
 }
 
 function separatorToken(value: string): string | undefined {
@@ -1145,7 +1158,8 @@ export class ExecutorWorkspace {
       (allowSpaces ? /^[\p{L}\p{N}_./: +-]+$/u : /^[\p{L}\p{N}_./:+-]+$/u).test(value);
     const listSeparator = dialect === 'cmd' ? ';' : ':';
     const nestedWordEnd = (text: string, nextIndex: number, start: number, state: ScannerState): boolean => {
-      if (closesParameterExpansion(text, nextIndex)) return !quotedWordContinues(text, nextIndex + 1);
+      const afterExpansion = parameterExpansionEnd(text, nextIndex);
+      if (afterExpansion > nextIndex) return !quotedWordContinues(text, afterExpansion);
       if (text[nextIndex] !== listSeparator) return false;
       if (inPathList(state.wordStart, start)) return true;
       if (!state.shellPayload || state.wordStart >= start) return false;
@@ -1160,7 +1174,7 @@ export class ExecutorWorkspace {
       aliasTo: string,
       start: number,
     ): boolean => {
-      if (stateAtStart.quote === 'none' || stateAtStart.opaqueNested) return false;
+      if (stateAtStart.quote === 'none') return false;
       const char = text[index];
       const outerClose = stateAtStart.quote === 'single' ? "'" : '"';
       const isOuterBoundary = (nextIndex: number): boolean => {
@@ -1200,12 +1214,11 @@ export class ExecutorWorkspace {
         }
         return pos >= text.length && inner === 'none';
       };
-      if (stateAtStart.innerQuote === 'double' && char === '"') {
-        return (nestedWordEnd(text, index + 1, start, stateAtStart) || isOuterBoundary(index + 1)) && isSafeNestedTarget(aliasTo, true);
+      if ((stateAtStart.innerQuote === 'double' && char === '"') || (stateAtStart.innerQuote === 'single' && char === "'")) {
+        if (nestedWordEnd(text, index + 1, start, stateAtStart)) return isSafeNestedTarget(aliasTo, true);
+        return !stateAtStart.opaqueNested && isOuterBoundary(index + 1) && isSafeNestedTarget(aliasTo, true);
       }
-      if (stateAtStart.innerQuote === 'single' && char === "'") {
-        return (nestedWordEnd(text, index + 1, start, stateAtStart) || isOuterBoundary(index + 1)) && isSafeNestedTarget(aliasTo, true);
-      }
+      if (stateAtStart.opaqueNested) return false;
       if (stateAtStart.shellPayload && stateAtStart.innerQuote === 'none' && /[\s;|&()<>]/.test(char)) {
         return isSafeNestedTarget(aliasTo, false);
       }
@@ -1222,8 +1235,9 @@ export class ExecutorWorkspace {
       const stateAtStart = contextAt(start);
       const { quote: context } = contextAt(index, stateAtStart);
       if ((context === 'single' && char === "'") || (context === 'double' && char === '"')) {
-        if (closesParameterExpansion(text, index + 1)) {
-          return quotedWordContinues(text, index + 2) ? null : 'separator';
+        const afterExpansion = parameterExpansionEnd(text, index + 1);
+        if (afterExpansion > index + 1) {
+          return quotedWordContinues(text, afterExpansion) ? null : 'separator';
         }
         if (text[index + 1] === listSeparator && inPathList(stateAtStart.wordStart, start)) return 'separator';
         return quotedWordContinues(text, index + 1) ? null : 'separator';
