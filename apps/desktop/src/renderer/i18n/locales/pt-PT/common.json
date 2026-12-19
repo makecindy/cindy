@@ -25760,6 +25760,7 @@
       "doneOrca": "Também foram importados {{count}} Workers de colaboração",
       "conflictTitle": "Esta tarefa já existe",
       "conflictBody": "Já existe uma tarefa com o mesmo identificador neste dispositivo (foi importada anteriormente ou teve origem aqui). Importar novamente substituirá a tarefa existente pelo conteúdo deste ficheiro de partilha.",
+      "conflictBodyReplaceUnavailable": "Já existe uma tarefa com o mesmo identificador neste dispositivo. Substituí-la ainda não está disponível neste dispositivo, pelo que a tarefa existente permanece inalterada.",
       "conflictOverwrite": "Substituir e importar",
       "conflictCancel": "Cancelar",
       "failed": "Falha na importação"

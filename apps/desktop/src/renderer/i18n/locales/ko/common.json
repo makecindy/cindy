@@ -25330,6 +25330,7 @@
       "doneOrca": "협업 Worker {{count}}개도 함께 가져왔습니다",
       "conflictTitle": "이 작업이 이미 존재합니다",
       "conflictBody": "동일한 식별자의 작업이 이 기기에 이미 존재합니다(이전에 가져왔거나, 원본 작업이 이 기기에 있습니다). 다시 가져오면 기존 작업이 이 공유 파일의 내용으로 덮어쓰기됩니다.",
+      "conflictBodyReplaceUnavailable": "동일한 식별자의 작업이 이 기기에 이미 존재합니다. 이 기기에서는 아직 기존 작업 덮어쓰기를 지원하지 않으므로 기존 작업은 그대로 유지됩니다.",
       "conflictOverwrite": "덮어쓰고 가져오기",
       "conflictCancel": "취소",
       "failed": "가져오기 실패"

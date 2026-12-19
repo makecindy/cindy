@@ -25760,6 +25760,7 @@
       "doneOrca": "{{count}} Workers de collaboration également importés",
       "conflictTitle": "Cette tâche existe déjà",
       "conflictBody": "Une tâche portant le même identifiant existe déjà sur cet appareil (elle a déjà été importée ou elle provient d'ici). Importer à nouveau écrasera la tâche existante avec le contenu de ce fichier de partage.",
+      "conflictBodyReplaceUnavailable": "Une tâche portant le même identifiant existe déjà sur cet appareil. L'écrasement n'est pas encore disponible sur cet appareil, la tâche existante reste donc inchangée.",
       "conflictOverwrite": "Écraser et importer",
       "conflictCancel": "Annuler",
       "failed": "Échec de l'import"

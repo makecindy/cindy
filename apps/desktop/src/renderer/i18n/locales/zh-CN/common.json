@@ -25333,6 +25333,7 @@
       "doneOrca": "已一并导入 {{count}} 个协同 Worker",
       "conflictTitle": "该任务已存在",
       "conflictBody": "本机已存在相同标识的任务（此前导入过，或原任务就在本机）。重新导入将覆盖已有任务，替换为此分享包中的内容。",
+      "conflictBodyReplaceUnavailable": "本机已存在相同标识的任务。当前设备暂不支持覆盖已有任务，已有任务保持不变。",
       "conflictOverwrite": "覆盖导入",
       "conflictCancel": "取消",
       "failed": "导入失败"

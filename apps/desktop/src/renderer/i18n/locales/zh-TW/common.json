@@ -25330,6 +25330,7 @@
       "doneOrca": "已一併匯入 {{count}} 個協同 Worker",
       "conflictTitle": "該任務已存在",
       "conflictBody": "本機已存在相同標識的任務（此前匯入過，或原任務就在本機）。重新匯入將覆蓋已有任務，替換為此分享包中的內容。",
+      "conflictBodyReplaceUnavailable": "本機已存在相同標識的任務。目前裝置暫不支援覆蓋已有任務，已有任務保持不變。",
       "conflictOverwrite": "覆蓋匯入",
       "conflictCancel": "取消",
       "failed": "匯入失敗"

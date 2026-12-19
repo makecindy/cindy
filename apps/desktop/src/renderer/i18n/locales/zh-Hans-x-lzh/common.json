@@ -25330,6 +25330,7 @@
       "doneOrca": "已并纳协同 Worker {{count}} 个",
       "conflictTitle": "此差事已存",
       "conflictBody": "此机已有同一标识之差事（曾纳之，或原差事即在此机）。重纳则覆既有之差事，代以此分享包之内容。",
+      "conflictBodyReplaceUnavailable": "此机已有同一标识之差事。今此机暂不能覆之，既有之差事如故。",
       "conflictOverwrite": "覆而纳之",
       "conflictCancel": "罢",
       "failed": "纳之未成"
