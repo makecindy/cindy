@@ -373,7 +373,14 @@ export function TaskTagsPanel({
   const insets = useSafeAreaInsets();
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
-  const [scrollY, setScrollY] = useState(0);
+  const thumbOffset = useSharedValue(0);
+  const showScrollThumb = viewportHeight > 0 && contentHeight > viewportHeight + 1;
+  const thumbHeight = showScrollThumb ? Math.max(24, (viewportHeight * viewportHeight) / contentHeight) : 0;
+  const thumbScrollRange = showScrollThumb ? contentHeight - viewportHeight : 1;
+  const thumbTravel = viewportHeight - thumbHeight;
+  const thumbMotion = useAnimatedStyle(() => ({
+    transform: [{ translateY: Math.max(0, Math.min(1, thumbOffset.value / thumbScrollRange)) * thumbTravel }],
+  }));
   const listMaxHeight = Math.min(
     528,
     Math.max(132, windowHeight - insets.top - insets.bottom - 240),
@@ -414,9 +421,9 @@ export function TaskTagsPanel({
   }, [tags, target, expanded, blocked]);
   useEffect(() => {
     scrollOffset.current = 0;
-    setScrollY(0);
+    thumbOffset.value = 0;
     listRef.current?.scrollTo({ y: 0, animated: false });
-  }, [expanded, target]);
+  }, [expanded, target, thumbOffset]);
   const [editing, setEditing] = useState<TaskTag | null>(null);
   const [name, setName] = useState('');
   const editName = useRef('');
@@ -1129,8 +1136,9 @@ export function TaskTagsPanel({
             scrollEnabled={!draggedId}
             scrollEventThrottle={16}
             onScroll={(event) => {
-              scrollOffset.current = event.nativeEvent.contentOffset.y;
-              setScrollY(event.nativeEvent.contentOffset.y);
+              const y = event.nativeEvent.contentOffset.y;
+              scrollOffset.current = y;
+              thumbOffset.value = y;
             }}
             onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
             onContentSizeChange={(_width, height) => setContentHeight(height)}
@@ -1391,7 +1399,7 @@ export function TaskTagsPanel({
               </View>
             )}
           </ScrollView>
-          {contentHeight > viewportHeight + 1 && viewportHeight > 0 && (
+          {showScrollThumb && (
             <View
               pointerEvents="none"
               style={{
@@ -1402,21 +1410,13 @@ export function TaskTagsPanel({
                 width: 4,
               }}
             >
-              <View
-                style={{
+              <Animated.View
+                style={[{
                   width: 4,
                   borderRadius: radius.pill,
                   backgroundColor: colors.textSecondary,
-                  height: Math.max(24, (viewportHeight * viewportHeight) / contentHeight),
-                  transform: [
-                    {
-                      translateY:
-                        Math.max(0, Math.min(1, scrollY / (contentHeight - viewportHeight))) *
-                        (viewportHeight -
-                          Math.max(24, (viewportHeight * viewportHeight) / contentHeight)),
-                    },
-                  ],
-                }}
+                  height: thumbHeight,
+                }, thumbMotion]}
               />
             </View>
           )}
