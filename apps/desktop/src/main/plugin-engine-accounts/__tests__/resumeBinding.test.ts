@@ -32,7 +32,7 @@ it('checks the latest binding under the file lock before publishing any inferred
   let pending: Promise<void> | undefined;
   await withCrossProcessLock(file + '.lock', { label: 'test-profile-switch' }, async ({ held }) => {
     expect(held).toBe(true);
-    const write = writePluginEngineBindings(engine, ['native:old', 'task:example'], 'default', via, { inferredDefault: true });
+    const write = writePluginEngineBindings(engine, ['native:old', 'task:example'], { inferredAccountId: 'default' }, via);
     pending = expect(write).rejects.toThrow('The task subscription account changed');
     writeFileSync(file, payload);
   });

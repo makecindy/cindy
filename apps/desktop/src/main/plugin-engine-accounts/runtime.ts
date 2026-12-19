@@ -1309,7 +1309,7 @@ export async function acquirePluginEngineAccount(
     },
     async bind(ids, via = providerId) {
       assertCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via, { inferredDefault });
+      await writePluginEngineBindings(engineKey, ids, inferredDefault ? { inferredAccountId: selected } : selected, via);
       assertCurrent();
     },
     reserveForTask(taskId) {

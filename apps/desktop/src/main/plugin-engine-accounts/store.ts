@@ -148,17 +148,18 @@ export function readPluginEngineBinding(engineKey: string, key: string): PluginE
 export async function writePluginEngineBindings(
   engineKey: string,
   keys: readonly string[],
-  accountId: string,
+  account: string | { inferredAccountId: string },
   via?: string,
-  { inferredDefault }: { inferredDefault?: boolean } = {},
 ): Promise<void> {
+  const inferred = typeof account !== 'string';
+  const accountId = inferred ? account.inferredAccountId : account;
   const through = via ? { via } : {};
   await store.updateAtomic(({ value }) => {
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
       const id = bindingKey(engineKey, key);
       const existing = bindings[id];
-      if (inferredDefault && existing && (existing.accountId !== accountId || (existing.via && existing.via !== via))) {
+      if (inferred && existing && (existing.accountId !== accountId || (existing.via && existing.via !== via))) {
         throw new Error('The task subscription account changed');
       }
       delete bindings[id];
