@@ -1979,14 +1979,14 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind !== 'markdown')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
+  if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
+  return <div className="rich-answer-body">{parts.map(part => part.kind === 'draft'
+    ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
+        <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
+      </DraftFrameCard>
+    : part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
-    : part.kind === 'draft'
-      ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
-          <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
-        </DraftFrameCard>
-      : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
+    : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
 });
