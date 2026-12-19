@@ -116,7 +116,7 @@ function fakePty() {
 let manager: DeviceTerminalWindows | null = null;
 const mainSender: any = { id: 100, isDestroyed: () => false };
 
-function setup(extra: { enableSpareReplenish?: boolean } = {}) {
+function setup(extra: ConstructorParameters<typeof DeviceTerminalWindows>[1] = {}) {
   manager = new DeviceTerminalWindows((sender) => sender === mainSender, {
     spawn: ((command: string, args: string[], options: any) => {
       const pty = fakePty();
@@ -313,4 +313,56 @@ it.each([
 ] as const)('resolves the ssh command for %s', (_name, alias, options, files, expected) => {
   const exists = (file: string) => (files as readonly string[]).includes(file);
   expect(resolveSshProgram(alias, { ...options, exists } as any)).toEqual(expected);
+});
+
+it('delegates both terminal events to the original Host instance without a local PTY or renderer ticket', async () => {
+  const original = new AbortController();
+  const terminal = new AbortController();
+  const writes: unknown[] = [];
+  const retireDocument = vi.fn();
+  const invoke = vi.fn(async (entry: { channel: string }, _args: readonly unknown[]) =>
+    entry.channel === DEVICE_TERMINAL.OPEN ? 'ticket' : 'instance');
+  const proxy = {
+    invoke, retireDocument,
+    captureEvent: (entry: { channel: string }, args: readonly unknown[]) => async () => { writes.push([entry.channel, args]); },
+  };
+  const stream = {
+    streamId: 'stream', signal: new AbortController().signal, subscribe: () => () => {},
+    terminal: vi.fn(),
+  };
+  setup({ enableSpareReplenish: false, host: {
+    stream: () => stream, proxy: () => proxy,
+    document: sender => sender === mainSender ? { id: 'source', signal: original.signal } : { id: 'terminal', signal: terminal.signal },
+  } });
+  const opener = { webContents: mainSender };
+  await call(DEVICE_TERMINAL.OPEN, opener, { deviceId: 'cloud', name: 'Cloud' });
+  const win = fixture.windows[0];
+  const { generation } = call(DEVICE_TERMINAL.STATE, win);
+  expect(await call(DEVICE_TERMINAL.START, win, generation, 80, 24)).toBeUndefined();
+  expect(invoke.mock.calls[1][1]).toEqual(['ticket', generation, 80, 24]);
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'first');
+  fire(DEVICE_TERMINAL.RESIZE, win, generation, 90, 30);
+  fire(DEVICE_TERMINAL.WRITE, opener, generation, 'foreign');
+  fire(DEVICE_TERMINAL.WRITE, win, generation - 1, 'old');
+  await vi.waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes).toEqual([
+    [DEVICE_TERMINAL.WRITE, [generation, 'instance', 'first']],
+    [DEVICE_TERMINAL.RESIZE, [generation, 'instance', 90, 30]],
+  ]);
+  fire(DEVICE_TERMINAL.WRITE, win, generation, 'queued');
+  original.abort();
+  fire(DEVICE_TERMINAL.RESIZE, win, generation, 1, 1);
+  await Promise.resolve();
+  expect(retireDocument).toHaveBeenCalledWith('terminal');
+  expect(writes).toHaveLength(2);
+  expect(fixture.spawns).toEqual([]);
+});
+
+it('does not fall back to local ssh when an attached terminal loses its Host', async () => {
+  fixture.aliases.set('cloud', 'cindy-studio');
+  setup({ host: { stream: () => undefined, proxy: () => undefined, document: () => undefined } });
+  await expect(call(DEVICE_TERMINAL.OPEN, { webContents: mainSender }, { deviceId: 'cloud', name: 'Cloud' }))
+    .rejects.toThrow('PRECONDITION_FAILED');
+  expect(fixture.spawns).toEqual([]);
+  expect(fixture.windows).toEqual([]);
 });

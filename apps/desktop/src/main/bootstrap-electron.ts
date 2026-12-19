@@ -1746,7 +1746,8 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
   region: CURRENT_CINDY_REGION, env: process.env, argv: process.argv,
 }));
 announceHostWindowKey(hostDelegation());
-let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
+let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
+let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -2212,7 +2213,7 @@ function installHostClientMode(): boolean {
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
-    nativeControls: [localAgentControl],
+    nativeControls: [localAgentControl, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2924,6 +2925,7 @@ function installHostClientMode(): boolean {
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
     onWallpaperProgressReady: port => {
+      terminalStream = port;
       hostWindowRoles.ready(port);
       localAgentRelay.kick();
     },
@@ -4345,7 +4347,14 @@ const deviceTerminalWindows = new DeviceTerminalWindows(
       senderWindow: BrowserWindow.fromWebContents(sender),
       isSecondaryAppWindow,
     }),
-  { enableSpareReplenish: false },
+  {
+    enableSpareReplenish: false,
+    host: hostClientMode ? {
+      proxy: () => hostManagementIpcProxy,
+      document: (sender, event) => capturePickerDocument?.(sender, event),
+      stream: () => terminalStream,
+    } : undefined,
+  },
 );
 deviceTerminalWindows.register();
 
