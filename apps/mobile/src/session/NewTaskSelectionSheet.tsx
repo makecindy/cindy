@@ -9,6 +9,7 @@ export interface NewTaskSelectionSheetProps {
   onDirectoryInputChange?(value: string): void;
   onDirectoryInputSubmit?(): void;
   workspaceLoading?: boolean;
+  workspaceListLoading?: boolean;
   workspaceListIncomplete?: boolean;
   workspaceListRefreshing?: boolean;
   onRetryWorkspaceList?(): void;

@@ -198,7 +198,11 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             );
           })}
         </Section> : null}
-        {p.workspaceListIncomplete && p.onRetryWorkspaceList ? <Section>
+        {p.workspaceListLoading && !p.workspaceListIncomplete && !p.workspaces.length ? <Section>
+          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]} testID="newSession.projectListLoading">
+            {t('devices.resources.loading')}
+          </Text>
+        </Section> : p.workspaceListIncomplete && p.onRetryWorkspaceList ? <Section>
           <HStack spacing={8} testID="newSession.projectListIncomplete">
             <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
               {t('session.new.projectListIncomplete')}
