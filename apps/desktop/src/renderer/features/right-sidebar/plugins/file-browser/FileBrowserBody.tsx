@@ -38,7 +38,7 @@ import { FileFilterInput } from '@/features/cc-agent/workdir-browse/FileFilterIn
 import { FilterResultList } from '@/features/cc-agent/workdir-browse/FilterResultList';
 import {
   FILTER_RESULT_LIMIT,
-  filterFiles,
+  createFileFilter,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
@@ -135,12 +135,17 @@ function FileBrowserBodyWithWorkdir({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
+  const fileFilterEnabled = visible && filterQuery.trim() !== '';
   const projectFiles = useProjectFileList(workdir, remoteHostId, deviceId, {
-    enabled: visible && filterQuery.trim() !== '',
+    enabled: fileFilterEnabled,
   });
+  const projectFileFilter = useMemo(
+    () => fileFilterEnabled ? createFileFilter(projectFiles.files) : null,
+    [fileFilterEnabled, projectFiles.files],
+  );
   const filteredFiles = useMemo(
-    () => filterFiles(filterQuery, projectFiles.files),
-    [filterQuery, projectFiles.files],
+    () => projectFileFilter?.(filterQuery) ?? [],
+    [filterQuery, projectFileFilter],
   );
   const search = useProjectSearch({
     sessionId: ctx.sessionId,

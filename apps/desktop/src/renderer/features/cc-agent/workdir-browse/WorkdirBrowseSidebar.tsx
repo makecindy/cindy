@@ -27,7 +27,7 @@ import { FileTreeHeaderActions } from './FileTreeHeaderActions';
 import { useRevealFileInTree } from './hooks/useRevealFileInTree';
 import { FileFilterInput } from './FileFilterInput';
 import { FilterResultList } from './FilterResultList';
-import { FILTER_RESULT_LIMIT, filterFiles } from './lib/filterFiles';
+import { FILTER_RESULT_LIMIT, createFileFilter } from './lib/filterFiles';
 import { loadSelectedFile, saveSelectedFile } from './lib/selectedFileStore';
 import { loadExpandedSet, saveExpandedSet } from './lib/expandedStore';
 import { clearFileScroll } from './lib/fileScrollStore';
@@ -145,12 +145,17 @@ export function WorkdirBrowseSidebar({
   });
 
   const [filterQuery, setFilterQuery] = useState('');
+  const fileFilterEnabled = filterQuery.trim() !== '';
   const projectFiles = useProjectFileList(workdir, remoteHostId, deviceId, {
-    enabled: filterQuery.trim() !== '',
+    enabled: fileFilterEnabled,
   });
+  const projectFileFilter = useMemo(
+    () => fileFilterEnabled ? createFileFilter(projectFiles.files) : null,
+    [fileFilterEnabled, projectFiles.files],
+  );
   const filteredFiles = useMemo(
-    () => filterFiles(filterQuery, projectFiles.files),
-    [filterQuery, projectFiles.files],
+    () => projectFileFilter?.(filterQuery) ?? [],
+    [filterQuery, projectFileFilter],
   );
 
   const selectedPath = searchParams.get('file');
