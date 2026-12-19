@@ -2798,8 +2798,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
         sshAccess?.peerOnline(value.deviceId);
       }
-      if ((!wasOnline || wasPresenceDisabled) && value.remoteControlEnabled !== false && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) {
-        syncHostWolPeers();
+      if ((!wasOnline || wasPresenceDisabled) && value.remoteControlEnabled !== false && !isScopedPeer(value.deviceId)) {
+        if (current()) deps.getOrca?.()?.remoteWorkers.runtime.deviceOnline(value.deviceId);
+        if (isDesktopPlatform(value.platform)) syncHostWolPeers();
       }
     } else {
       presenceDisabledPeers.delete(value.deviceId);
