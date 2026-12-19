@@ -649,6 +649,11 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
+import {
+  createHostCloudLoginRuntimeHooks,
+  invokeHostCloudLoginWindow,
+  isHostCloudLoginChannel,
+} from './host-window-adapters/cloudLoginWindow.desktop.js';
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
@@ -2248,6 +2253,10 @@ function installHostClientMode(): boolean {
           },
         });
         return invokeHostConsent(entry.channel, accept, body => ipcProxy.invoke(entry, [body], document));
+      }
+      if (isHostCloudLoginChannel(entry.channel)) {
+        return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
+          ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
@@ -6615,19 +6624,23 @@ const registerIpcHandlers = () => {
     });
     registerHostSettingsIpc(broadcastDatabaseSizeWarningChanged);
   }
-  if (cloudInstancesEnabled()) registerCloudSettingsClientIpc({
-    title: () => t('cloudSettings.onboarding.initialize'),
-    isOpenSender: (sender) => isResourceUsageOpenSender({
+  if (cloudInstancesEnabled()) {
+    const isOpenSender = (sender: Electron.WebContents) => isResourceUsageOpenSender({
       sender, mainWindow: mainWindowRef,
       senderWindow: BrowserWindow.fromWebContents(sender), isSecondaryAppWindow,
-    }),
-    createWindow: () => createResourceUsageWindow(undefined, {
-      title: t('cloudSettings.onboarding.initialize'),
-      preload: 'cloudLoginWindowPreload.js', query: 'cloudLoginWindow', hash: '/cloud-login-window',
-      width: 760, height: 720, minWidth: 600, minHeight: 640,
-      register: markCloudLoginWindow, loginCaptcha: true,
-    }),
-  });
+    });
+    registerCloudSettingsClientIpc({
+      title: () => t('cloudSettings.onboarding.initialize'),
+      isOpenSender,
+      ...(hostClientMode ? { hostWindow: createHostCloudLoginRuntimeHooks(isOpenSender) } : {}),
+      createWindow: () => createResourceUsageWindow(undefined, {
+        title: t('cloudSettings.onboarding.initialize'),
+        preload: 'cloudLoginWindowPreload.js', query: 'cloudLoginWindow', hash: '/cloud-login-window',
+        width: 760, height: 720, minWidth: 600, minHeight: 640,
+        register: markCloudLoginWindow, loginCaptcha: true,
+      }),
+    });
+  }
   ipcMain.handle('database-size-warning:get-settings', (event) => {
     assertTrustedAppRendererEvent(event);
     const state = readDatabaseSizeWarningSettingsState();

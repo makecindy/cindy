@@ -83,6 +83,7 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
 import { createCloudSshRuntime, type CloudSshRuntimePorts } from './cloudSshRuntime.js';
 import { createWave4CredentialsSshBridge } from './credentialsSshBridge.js';
+import { cloudLoginHostChannels, createWave4CloudLoginOwner } from './cloudLoginHostCore.js';
 import { cloudSettingsSessionChannels } from '../presweep/cloudSettingsSessionOwner.js';
 import { createPluginCredentialRuntime } from './pluginCredentialRuntime.js';
 import { createIconRuntime, type IconRuntimePorts } from './iconRuntime.js';
@@ -570,6 +571,9 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
   const cloud = once(() => createWave4CredentialsSshBridge(createCloudSshRuntime({
     window, cloud: { ...input.cloud!, lifetime },
   })), x => x.dispose());
+  const cloudLogin = once(() => createWave4CloudLoginOwner({
+    window, cloud: { ...input.cloud!, lifetime }, boundaryPending: ports.isOwnerBoundaryPending,
+  }), x => x.dispose());
   let ssh: ReturnType<typeof createWave4CredentialsSshBridge> | undefined;
   const reuse = once(() => createPluginCredentialRuntime({ window, runtime: input.plugin! }));
   const icons = once(() => createIconRuntime({ ...input.icons, profile, current() {
@@ -710,6 +714,8 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
         return input.sshAccess?.(req, grant, { admission, holdGeneration: ports.profileHoldGeneration }) ?? null;
       const setting = cloudSettingsSessionChannels.find(key => key === name);
       if (setting && input.cloud) return value => cloud().handlers[setting](args(value), req);
+      const login = cloudLoginHostChannels.find(key => key === name);
+      if (login && input.cloud) return value => cloudLogin().invoke(login, args(value), req);
       const action = sshCommands.find(key => key === name);
       if (action && input.ssh) return value => {
         if (!ssh) {
