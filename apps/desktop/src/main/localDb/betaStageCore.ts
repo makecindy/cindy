@@ -17,7 +17,7 @@ function pauseRestoredWork(db: Database.Database) {
     WHERE status IN ('active', 'usageLimited')`).run(now);
   const pauseQueue = db.prepare(`UPDATE agent_input_queue_snapshots
     SET payload = json_insert(payload, '$[#]', json_object('type', @marker, 'version', 1))
-    WHERE json_array_length(payload) > 0 AND NOT EXISTS (
+    WHERE session_id IS NOT NULL AND json_array_length(payload) > 0 AND NOT EXISTS (
       SELECT 1 FROM json_each(payload) AS item
       WHERE CASE WHEN item.type = 'object' THEN
         json_extract(item.value, '$.type') = @marker AND json_extract(item.value, '$.version') = 1
@@ -34,6 +34,16 @@ function pauseRestoredWork(db: Database.Database) {
       WHERE status IN ('pending','dispatching','accepted_running','waiting_desktop','delivery_pending');
     UPDATE wechat_outbox SET status = 'failed_terminal' WHERE status IN ('pending','sending');
   `);
+  const restoredToIngressSchema = !!db.prepare(
+    `SELECT 1 FROM pragma_table_info('agent_input_queue_snapshots') WHERE name = 'phase'`).get();
+  if (restoredToIngressSchema) {
+    db.prepare(`UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+      WHERE source IS NOT NULL AND phase IN ('pending', 'claimed')`).run();
+  }
+  if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_waits'`).get()) {
+    db.prepare(`UPDATE task_inbox_waits SET state = 'cancelled', matched_event_id = NULL
+      WHERE state <> 'cancelled'`).run();
+  }
 }
 
 export function migrateBetaStage(db: Database.Database, drizzleDir: string, schema: number, restoring: boolean) {

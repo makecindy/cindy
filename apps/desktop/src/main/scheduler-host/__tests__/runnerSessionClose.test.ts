@@ -55,7 +55,6 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
-import { prepareQueuedPromptSnapshot } from '../../maker-ipc/schedulerQueueBridge.js';
 import { deliverSessionEvent } from '../../maker-ipc/sessionEventDelivery.js';
 import { currentOperationBudget, operationCheckpoint } from '../../utils/operationBudget.js';
 import { MakerScheduleRunner } from '../runner.desktop';
@@ -299,7 +298,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
           hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: () => {},
           enqueuePrompt: async req => {
             await req.onPreparing?.();
-            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'scheduled' } as AgentInputQueuedMessage);
+            await git.onTurnStart(h.session.id, undefined, { anchor: 'scheduled' });
             await req.onAccepted({ permissionMode: 'bypassPermissions', planMode: false });
             h.session.onEvent(event => {
               deliverSessionEvent({
@@ -373,7 +372,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
           if (outcome === 'next-snapshot') {
             gate = Promise.withResolvers<void>();
             entered = Promise.withResolvers<AbortSignal>();
-            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'next' } as AgentInputQueuedMessage);
+            await git.onTurnStart(h.session.id, undefined, { anchor: 'next' });
             h.emit({ type: 'done', data: {}, sessionTurnGeneration: generation });
             const nextSignal = await entered.promise;
             await vi.advanceTimersByTimeAsync(2_000);

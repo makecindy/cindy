@@ -140,10 +140,9 @@ import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desk
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.desktop.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
-import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, type SchedulerQueuedPromptObserver } from '../../maker-ipc/schedulerQueueBridge.js';
+import { createSchedulerQueueBridge } from '../../maker-ipc/schedulerQueueBridge.js';
 import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
 import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks.js';
-import { runSchedulerQueuedPreparation, type SchedulerQueuedPreparation } from '../../maker-ipc/schedulerQueuedPreparation.js';
 import { createInterruptedTurnAutoResumeHooks } from '../../maker-ipc/interruptedTurnAutoResumeHooks.js';
 import { InterruptedTurnAutoResumeGuard, type InterruptedTurnErrorSignals } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import { AutoResumeBookkeeping } from '../../maker-ipc/autoResumeBookkeeping.js';
@@ -759,8 +758,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     vi.useFakeTimers();
     const h = createSessionHarness(async () => ({ accepted: true }));
     const ctx = createFireContext();
-    const watchers = new Map<string, SchedulerQueuedPromptObserver>();
-    const preparations = new Map<string, SchedulerQueuedPreparation>();
     let accepted: (() => void | Promise<void>) | undefined;
     let releaseIntent!: (value: { attemptId: string }) => void;
     const stalled = new Promise<{ attemptId: string }>(resolve => { releaseIntent = resolve; });
@@ -779,7 +776,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const coordinator = new AgentInputCoordinator({
       closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
-        await preparations.get('snapshot-run-input')?.onPreparing();
+        await queue.runSchedulerQueuedPreparation(_sid, 'snapshot-run-input');
         sendOpts.persistUserMessage?.onPersisting?.();
         persisted(sendOpts.persistUserMessage?.clientId);
         await sendOpts.persistUserMessage?.onPersisted?.();
@@ -787,13 +784,13 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         if (outcome === 'unknown-send') throw new Error('Snapshot operation deadline exceeded');
         return { kind: 'session-dispatch', source: 'test', dispatched: true };
       },
-      beforeDispatchUserTurn: (sid, item, signal) => prepareQueuedPromptSnapshot(snapshots, watchers, sid, item, signal),
-      onAcceptedQueuedMessage: async () => { watchers.delete('snapshot-run-input'); await accepted?.(); },
+      beforeDispatchUserTurn: (sid, item, signal) => queue.prepareSnapshot(snapshots, sid, item, signal),
+      onAcceptedQueuedMessage: async (sid, item) => { queue.onQueueAccepted(sid, item.clientId); await accepted?.(); },
       onPersistedSendRejected: (sid, message, item, recovering) => queue.onPersistedSendRejected(sid, message, item, recovering),
       isResumableTurnErrorCandidate: signals => outcome !== 'deadline-without-recovery'
         && signals.reason === 'scheduler-snapshot-preparation',
       onResumableTurnError: takeOver,
-      onDiscardedQueuedMessage: (_sid, item) => { watchers.get(item.clientId)?.onDiscarded(); watchers.delete(item.clientId); },
+      onDiscardedQueuedMessage: (sid, item) => { queue.takeQueueDiscarded(sid, item.clientId)?.(); },
       steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => false,
       hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
       getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
@@ -801,7 +798,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createSchedulerQueueBridge({
       coordinator, isSessionBusy: () => true, getSessionMeta: async () => ({}),
       getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'snapshot-run-input',
-      discardWatchers: watchers, preparations,
       enqueue: async req => {
         accepted = () => req.onAccepted({ permissionMode: 'ask', planMode: false });
         coordinator.enqueue(req.targetSessionId, {
@@ -825,6 +821,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       if (outcome === 'pause' || outcome === 'delete') ctx.abortController.abort();
       await vi.advanceTimersByTimeAsync(100);
       expect(recordTurnAttempt).toHaveBeenCalledOnce();
+      expect(recordTurnAttempt).toHaveBeenCalledWith(SESSION_ID, { anchor: 'snapshot-run-input' }, expect.anything());
       if (outcome === 'deadline') {
         expect(takeOver).toHaveBeenCalledOnce();
         expect(coordinator.isAutoResumePending(SESSION_ID)).toBe(true);
@@ -880,8 +877,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   function persistedFailureRun(options: { enabled?: boolean; progress?: boolean; replacementFails?: boolean } = {}) {
     const session = createSessionHarness(async () => ({ accepted: true }));
     const accepted = createQueuedAcceptedCallbacks();
-    const preparations = new Map<string, SchedulerQueuedPreparation>();
-    const discarded = new Map<string, SchedulerQueuedPromptObserver>();
     const pending = new Map<string, { runId: string; attemptToken: number }>();
     const listeners = new Set<() => void>();
     const persisted: string[] = [];
@@ -903,7 +898,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       sendToAgent: async (id, _text, _opts, sendOpts) => {
         const clientId = sendOpts.persistUserMessage!.clientId;
         try {
-          await runSchedulerQueuedPreparation(clientId, preparations, () => discarded.delete(clientId));
+          await bridge.runSchedulerQueuedPreparation(id, clientId);
           await sendOpts.persistUserMessage!.onPersisted?.();
           expect(session.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBe('run-q1');
           dispatched.push(sendOpts.origin);
@@ -916,7 +911,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         if (++attempts === 1) throw new SnapshotOperationDeadlineError();
         if (options.replacementFails) throw new Error('[MODEL_SELECTION_UNAVAILABLE] Replacement unavailable');
       },
-      onAcceptedQueuedMessage: async (id, item) => { await accepted.run(id, item, bridge.recoverySourceClientId(id, item)); },
+      onAcceptedQueuedMessage: async (id, item) => { bridge.onQueueAccepted(id, item.clientId); await accepted.run(id, item, bridge.recoverySourceClientId(id, item)); },
       onPersistedSendRejected: (id, error, item, recovering) => bridge.onPersistedSendRejected(id, error, item, recovering),
       persistTerminalSendError: (id, error, token) => {
         if (token === undefined) persisted.push(error);
@@ -933,7 +928,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         if (item.autoResume) book.finalizeSuppressedError(id, item.autoResumeInfo!.sessionTotal, { surfaceBanner: true });
       },
       onUserEnqueue: id => { book.supersedeUnclaimedErrorForUserIntervention(id); failRecovery(); },
-      onDiscardedQueuedMessage: (_id, item) => { accepted.discard(item.clientId); discarded.get(item.clientId)?.onDiscarded(); discarded.delete(item.clientId); },
+      onDiscardedQueuedMessage: (id, item) => { accepted.discard(item.clientId); bridge.takeQueueDiscarded(id, item.clientId)?.(); },
       hasAssistantProgressAfter: async () => options.progress === true,
       steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => false,
       hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
@@ -953,7 +948,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const bridge = createSchedulerQueueBridge({
       coordinator, isSessionBusy: () => true, getSessionMeta: async () => ({ id: SESSION_ID }),
       getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'persisted-scheduler-input',
-      preparations, discardWatchers: discarded, discardAcceptedCallback: accepted.discard,
+      discardAcceptedCallback: accepted.discard,
       enqueue: async req => {
         const createOpts = { agentKind: 'claude-code' as const, model: 'claude-opus-4-6',
           workingDir: '.', permissionMode: 'ask' as const, planMode: false, userPrompt: '',
@@ -1047,7 +1042,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const coordinator = new AgentInputCoordinator({
       closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, createOpts, sendOpts) => {
-        await input.preparations.get(sendOpts.persistUserMessage!.clientId)?.onPreparing?.();
+        await input.schedulerBridge.runSchedulerQueuedPreparation(_sid, sendOpts.persistUserMessage!.clientId);
         planState.enabled = createOpts.planMode === true;
         await sendOpts.persistUserMessage?.onPersisted?.();
         if (vi.mocked(h.session.abort).mock.calls.length > 0) {
@@ -4340,15 +4335,13 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         captureTurnRejection: () => undefined,
       });
       let busy = true;
-      const preparation = new Map<string, SchedulerQueuedPreparation>();
-      const discarded = new Map<string, SchedulerQueuedPromptObserver>();
       const accepted = createQueuedAcceptedCallbacks();
       const coordinator = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},
         sendToAgent: async (id, _text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
           try {
-            await runSchedulerQueuedPreparation(clientId, preparation, () => discarded.delete(clientId));
+            await bridge.runSchedulerQueuedPreparation(id, clientId);
             await sendOpts.persistUserMessage!.onPersisted?.();
             await h.send({ type: 'user', content: 'scheduled heartbeat' });
             const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
@@ -4356,8 +4349,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
             return result;
           } catch (error) { await accepted.rollback(id, clientId); throw error; }
         },
-        onAcceptedQueuedMessage: async (id, item) => { await accepted.run(id, item); },
-        onDiscardedQueuedMessage: (_id, item) => { accepted.discard(item.clientId); discarded.get(item.clientId)?.onDiscarded(); },
+        onAcceptedQueuedMessage: async (id, item) => { bridge.onQueueAccepted(id, item.clientId); await accepted.run(id, item); },
+        onDiscardedQueuedMessage: (id, item) => { accepted.discard(item.clientId); bridge.takeQueueDiscarded(id, item.clientId)?.(); },
         onPersistedSendRejected: (id, error, item, recovering) => bridge.onPersistedSendRejected(id, error, item, recovering),
         steerToAgent: async () => {}, abortSession: async () => {},
         isTurnRunning: () => busy, hasPendingInteraction: () => false,
@@ -4366,7 +4359,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const bridge = createSchedulerQueueBridge({
         coordinator, isSessionBusy: () => busy, getSessionMeta: async () => ({ id: SESSION_ID }),
         getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'mixed-pool-heartbeat',
-        preparations: preparation, discardWatchers: discarded, discardAcceptedCallback: accepted.discard,
+        discardAcceptedCallback: accepted.discard,
         enqueue: async req => {
           const createOpts = { agentKind: 'codex' as const, model, workingDir: '.',
             permissionMode: 'ask' as const, planMode: false, userPrompt: '',
@@ -6047,14 +6040,12 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       await vi.waitFor(() => expect(saved.planModeEnabled).toBe(false));
       mocks.getSessionFsSnapshot.mockResolvedValue(saved);
       mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: pi.model, ...saved });
-      const preparations = new Map<string, SchedulerQueuedPreparation>();
-      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
       const accepted = createQueuedAcceptedCallbacks();
       const coordinator = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},
         sendToAgent: async (id, text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
-          await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          await bridge.runSchedulerQueuedPreparation(id, clientId);
           if (change === 'cold' || change === 'cold-replaced') {
             harness.replaceLiveSession(acp.session);
             const current = change === 'cold' ? acp.session : { ...acp.session } as Session;
@@ -6082,8 +6073,8 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       });
       const bridge = createSchedulerQueueBridge({
         coordinator, isSessionBusy: () => pi.isTurnRunning(), getSessionMeta: async () => ({ id: SESSION_ID }),
-        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'pi-to-acp', preparations,
-        discardWatchers: watchers, discardAcceptedCallback: accepted.discard,
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'pi-to-acp',
+        discardAcceptedCallback: accepted.discard,
         enqueue: async req => {
           const permissions = { permissionMode: 'auto' as const, planMode: req.inheritTargetPlanMode && saved.planModeEnabled };
           req.onQueuedPermissions?.(permissions);

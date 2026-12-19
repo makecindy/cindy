@@ -8,10 +8,9 @@ import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentI
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
-import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
+import type { SchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import {
   notifyRecordedTaskActionDispatchRejected,
   settleTaskActionInput,
@@ -106,7 +105,7 @@ export interface HostCoordinatorExecutor {
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
   beforeDispatchUserTurn(
     ...args: [...Parameters<NonNullable<Deps['beforeDispatchUserTurn']>>,
-      (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
+      (snapshots: Parameters<SchedulerQueueBridge['prepareSnapshot']>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
   persistTerminalSendError(
@@ -122,7 +121,7 @@ export interface HostCoordinatorContext {
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
-  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId' | 'modelFallbackAllowed' | 'rejectStartup'>;
+  scheduleBridge(): SchedulerQueueBridge;
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
@@ -138,8 +137,6 @@ export interface HostCoordinatorContext {
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
-  schedulePreparations: Parameters<typeof runSchedulerQueuedPreparation>[1];
-  scheduleDiscardWatchers: Map<string, SchedulerQueuedPromptObserver>;
   autoResume: HostAutoResume;
   rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
   markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
@@ -173,8 +170,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
       try {
-        await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
-          () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
+        await ctx.scheduleBridge().runSchedulerQueuedPreparation(id, clientId);
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         let scheduledRemoteDeviceId: string | null = null;
@@ -246,6 +242,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
+    discardTransientInbox: undefined,
     getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
     restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
@@ -270,7 +267,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     beforeDispatchUserTurn: (id, item, signal) => {
       ctx.autoResume.autoResumeBookkeeping.markReplacementDispatching(id, item.clientId);
       return executor.beforeDispatchUserTurn(id, item, signal,
-        snapshots => prepareQueuedPromptSnapshot(snapshots, ctx.scheduleDiscardWatchers, id, item, signal));
+        snapshots => ctx.scheduleBridge().prepareSnapshot(snapshots, id, item, signal));
     },
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
@@ -312,8 +309,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     getSchedulerRunSignal: undefined,
     onAcceptedQueuedMessage: async (id, item, restoredFromSnapshot) => {
-      ctx.schedulePreparations.delete(item.clientId);
-      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      ctx.scheduleBridge().onQueueAccepted(id, item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
       const userActionsUnchanged = restoredFromSnapshot ? undefined : ctx.takeQuietHandoff(id, item);
@@ -364,9 +360,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
       ctx.acceptedCallbacks.discard(item.clientId);
       deps.getOrca?.()?.discardQueued(id, item);
-      ctx.schedulePreparations.delete(item.clientId);
-      const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
-      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      const discarded = ctx.scheduleBridge().takeQueueDiscarded(id, item.clientId);
       const autoResume = item.autoResume === true;
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
       finalizeUndispatchedClaimedRetry(id, item, 'cancelled');
@@ -374,7 +368,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (!opts?.mergedInto && item.clientId.startsWith('plugin-task:')) {
         ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, opts?.admissionFailed ? 'failed' : 'cancelled');
       }
-      discarded?.onDiscarded();
+      discarded?.();
     },
 
     isResumableTurnErrorCandidate: ctx.autoResume.canRecoverTurn,

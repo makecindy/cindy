@@ -470,6 +470,17 @@ describe('feishu group inbound gate', () => {
     expect(mocks.resolveReplyMessage).not.toHaveBeenCalled();
   });
 
+  it('remembers the root of a newly opened group topic', async () => {
+    await connect();
+    const events = collectEvents();
+    await mocks.eventHandlers['im.message.receive_v1']!(
+      groupMessage({ threadId: 'omt_new', messageId: 'om_opener' }),
+    );
+
+    expect(events[0]!.feishuTopicRootId).toBe('om_opener');
+    expect(mocks.pushReplyAnchor).toHaveBeenCalledWith('g/oc_chat1/omt_new', 'om_opener', 'om_opener');
+  });
+
   it('replaces other-user mention placeholders with sanitized display names', async () => {
     await connect();
     const events = collectEvents();

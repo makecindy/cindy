@@ -1,3 +1,4 @@
+import { prepareImInputReceipt } from '../shared/inputReceipt.js';
 import { companionLaneRouteKey } from '../shared/imBotBindingRoute';
 import { authorizedIMessageRoute, readBotImConnection } from '../shared/botImConnectionStore';
 import { createHash, randomUUID } from 'node:crypto';
@@ -157,6 +158,35 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       forceConfirmToolCall: channelForceConfirmToolCall,
     },
     turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
+    async prepareInputReceipt(event, sessionId) {
+      const delivery = event.delivery;
+      const ownerChat = im.getOwnerUserId();
+      const group = im.isGroup(event.chatId);
+      if (!delivery || event.protectedContent || event.replyThread || event.speaker?.isOwner !== true
+        || (!group && event.senderId !== ownerChat)) return;
+      const speakerId = event.speaker.id;
+      const record = readBotImConnection(options.connectionId);
+      const origin = im.connectedOrigin;
+      if (!record || record.channel !== 'imessage' || !origin || record.botId !== options.companionBotId) return;
+      const groupGrant = group ? im.groupAuthorization(event.chatId) : null;
+      const route = groupGrant ? authorizedIMessageRoute(record, event.chatId, groupGrant) : undefined;
+      if (group && !route) return;
+      const authority = JSON.stringify([record.id, record.createdAt, record.botId, im.botContextId, event.senderId, event.chatId,
+        ...(route && groupGrant ? [route.botId, route.revision, createHash('sha256').update(groupGrant).digest('hex'), speakerId] : [])]);
+      const assertAuthorized = () => {
+        event.assertCurrent?.();
+        delivery.awaitPersistence();
+        const current = readBotImConnection(options.connectionId);
+        const currentRoute = route && authorizedIMessageRoute(current, event.chatId, im.groupAuthorization(event.chatId));
+        if (event.delivery !== delivery || delivery.isCancelled?.() || im.connectedOrigin !== origin || im.getOwnerUserId() !== ownerChat
+          || im.isGroup(event.chatId) !== group || event.speaker?.isOwner !== true || event.speaker.id !== speakerId
+          || !current || current.id !== record.id || current.createdAt !== record.createdAt || current.botId !== record.botId
+          || event.contextId !== im.botContextId || (route && (!currentRoute || currentRoute.botId !== route.botId
+            || currentRoute.revision !== route.revision || im.groupAuthorization(event.chatId) !== groupGrant))) throw new Error('IM input authority changed');
+      };
+      return prepareImInputReceipt({ source: `imessage:${record.id}:${createHash('sha256').update(origin).digest('hex')}`,
+        messageId: event.messageId, authority }, sessionId, assertAuthorized);
+    },
     onUserMessagePersisted: async ({ userMessageId, persisted }) => {
       if (persisted && userMessageId) im.acknowledgeIncoming(userMessageId);
     },

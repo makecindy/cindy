@@ -127,6 +127,12 @@ function readRemoteWorkerAssignment(item, stored) {
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
+function queuedMessage(clientId, text, persistedContent, chatMessage, createOpts, defaultPermissionMode) {
+  return { clientId, text, persistedContent, createOpts, model: createOpts.model, workingDir: createOpts.workingDir,
+    effort: createOpts.effort ?? '', permissionMode: createOpts.permissionMode ?? defaultPermissionMode,
+    chatMessage: { ...chatMessage, clientId, role: 'user' } };
+}
+
 function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
@@ -225,8 +231,6 @@ export function createInputQueue(deps) {
     const states = new Map();
     const quietHandoffInputs = new WeakMap();
     const companionResourceRefreshes = new Map();
-    const schedulePreparations = new Map();
-    const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
     const acceptedCallbacks = createQueuedAcceptedCallbacks();
     const groupRuns = new Map();
@@ -686,7 +690,7 @@ export function createInputQueue(deps) {
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
-      schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
+      autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
         if (mode) modelGroupInputs.set(createOpts, mode);
         else modelGroupInputs.delete(createOpts);
@@ -722,8 +726,6 @@ export function createInputQueue(deps) {
       getSessionMeta: id => deps.getMaker().getSessionMeta(id),
       getSessionRowSnapshot: id => deps.readSession(id),
       createId: randomUUID,
-      preparations: schedulePreparations,
-      discardWatchers: scheduleDiscardWatchers,
       discardAcceptedCallback: acceptedCallbacks.discard,
       enqueue: async req => {
         const id = req.targetSessionId;
@@ -736,18 +738,15 @@ export function createInputQueue(deps) {
         }
         const createOpts = { ...storedSessionOptions(stored),
           planMode: req.inheritTargetPlanMode ? Boolean(stored.planModeEnabled) : false };
-        const item = { clientId: req.clientId, text: req.message,
-          persistedContent: req.persistedContent, origin: req.origin, createOpts,
-          model: createOpts.model, workingDir: createOpts.workingDir,
-          effort: createOpts.effort ?? '', permissionMode: createOpts.permissionMode ?? 'ask',
-          chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent } };
+        const item = queuedMessage(req.clientId, req.message, req.persistedContent,
+          { content: req.persistedContent }, createOpts, 'ask');
+        item.origin = req.origin;
         const permissions = { permissionMode: createOpts.permissionMode, planMode: createOpts.planMode };
         req.onQueuedPermissions?.(permissions);
         acceptedCallbacks.register(req.clientId, () => req.onAccepted(permissions), req.onAcceptedRollback);
         const pausedBeforeWrite = pauseForWrite(id);
         try {
-          coordinator.enqueue(id, item);
-          await flushed(id);
+          await coordinator.enqueueAndFlushSnapshot(id, item);
         } catch (error) {
           acceptedCallbacks.discard(req.clientId);
           throw error;
@@ -1408,7 +1407,7 @@ export function createInputQueue(deps) {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
             return true;
-          }, onQueueOwned, checkNew);
+          }, onQueueOwned, { beforeEnqueue: checkNew });
         });
       },
       cancelUsageLimitWait(id) {
@@ -1604,9 +1603,13 @@ export function createInputQueue(deps) {
             checkNew?.();
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
-            await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
+            await coordinator.ensureQueueRestored(id);
+            assertLive();
+            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, undefined, undefined, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
             });
+            assertLive();
+            if (!coordinator.hasPendingQueueItem(id, clientId)) throw new Error('Group input was cancelled');
             await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);
             accepted = true;
             return { ok: true, targetSessionId: id, wakeKind: 'queued' };
@@ -1676,9 +1679,9 @@ export function createInputQueue(deps) {
           const enqueued = Promise.withResolvers();
           let didEnqueue = false;
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
-            scheduleBridge.trackPrompt(item.clientId, req);
+            const onAccepted = scheduleBridge.trackPrompt(item.clientId, req);
             try {
-              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput);
+              await api.enqueue(id, item, undefined, userInputOptions, { ...req, onAccepted }, assertCompanionInput);
               didEnqueue = true;
               enqueued.resolve();
               return { clientId: item.clientId };
@@ -1922,14 +1925,14 @@ export function createInputQueue(deps) {
                   && state.quietArchiveUserActionSequence === sequence,
               });
             }
-            coordinator.enqueue(id, prepared.item, {
+            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, {
               handoffFirstInput: handoff?.handoffFirstInput === true,
               resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
               ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
+            }, undefined, () => {
+              accepted = true;
+              if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             });
-            accepted = true;
-            if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
-            await flushed(id);
             if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
@@ -2683,8 +2686,8 @@ export function createInputQueue(deps) {
             createOpts: { ...item.createOpts, ...(stored ? { planMode: stored.planModeEnabled === true } : {}) },
           });
           req.onQueuedPermissions?.(continuation.createOpts);
-          scheduleBridge.trackPrompt(continuation.clientId, req);
-          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => req.onAccepted({
+          const onAccepted = scheduleBridge.trackPrompt(continuation.clientId, req);
+          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => onAccepted({
             permissionMode: continuation.createOpts.permissionMode,
             planMode: continuation.createOpts.planMode,
           }), req.onAcceptedRollback);

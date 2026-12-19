@@ -11,6 +11,7 @@ export interface IMHost {
     write(name: string, plaintext: string): boolean;
     read(name: string): string | null;
     readResult?(name: string): IMSecretReadResult;
+    revision?(name: string): string;
     remove(name: string): void;
     removeConfirmed?(name: string): boolean;
     prepareTelegramBinding?(token: string, ownerUserId: string): (() => boolean) | null;
@@ -115,6 +116,7 @@ export interface IMUnsupportedEntry {
 
 export interface IMMessageEvent {
   assertCurrent?(): void;
+  admissionCommitted?(): void;
   delivery?: {
     isCancelled?(): boolean;
     cancelPending?(): number;
@@ -154,9 +156,14 @@ export interface IMMessageEvent {
   };
   imessageReplyGuid?: string;
   feishuReplyAttachments?: AttachmentRef[];
+  feishuTopicRootId?: string;
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
   groupContextLane?: { chatId: string; threadId: string };
+  inboxIdentity?: string;
+  inboxAliases?: string[];
+  discordReplyReference?: { messageId: string; channelId?: string };
+  telegramHistoryTrigger?: { message_id: number; date: number; media_group_id?: string; reply_to_message?: { message_id: number } };
 }
 
 export interface IMCardActionEvent {

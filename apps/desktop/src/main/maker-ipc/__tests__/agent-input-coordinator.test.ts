@@ -1,3 +1,4 @@
+import { TaskEventInbox } from '../task-event-inbox.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
@@ -8,7 +9,7 @@ import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../bo
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
-import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
+import { canStartBackgroundWake, type RemoteExecBackgroundDispatchInput } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import { findErrorTailMessage } from '../../../renderer/lib/errorTailMessage.js';
 import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
@@ -101,7 +102,7 @@ import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelco
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES } from '../usageLimitAutoResume.js';
 import { MCP_APP_MESSAGE_CLIENT_PREFIX, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
-import { runSchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
+import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import {
   createPiTranslateContext, disposePiTranslateContext, translatePiEvent,
 } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
@@ -1205,7 +1206,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     const sid = 'shared-plugin-receipt';
     const sqlite = new Database(':memory:');
     sqlite.exec([
-      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
@@ -1292,7 +1293,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     const sid = 'durable-acp-worker';
     const sqlite = new Database(':memory:');
     sqlite.exec([
-      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
@@ -1442,6 +1443,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const h = createHarness();
       const sid = 'scheduled-continue-queue-head';
       const onAccepted = vi.fn();
+      const onPreparing = vi.fn(async () => {});
       const createRecovery = async () => {
         h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'not dispatched'));
         h.coordinator.enqueue(sid, makeItem('original-head', 'never dispatched'));
@@ -1460,7 +1462,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
             await enqueue({ sessionId, text: CONTINUE_AFTER_APP_EXIT_PROMPT,
               persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT, inheritTargetPlanMode: true,
               origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Review', runId: 'original-run' },
-              onPreparing: async () => {}, onDiscarded: vi.fn(), onAccepted,
+              onPreparing, onDiscarded: vi.fn(), onAccepted,
             });
             return { runId: 'original-run' };
           }),
@@ -1475,7 +1477,8 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       ]);
       expect(onAccepted).not.toHaveBeenCalled();
       expect(input.acceptedCallbacks.size).toBe(0);
-      expect(input.preparations.size).toBe(0);
+      await input.schedulerBridge.runSchedulerQueuedPreparation(sid, 'manual-click');
+      expect(onPreparing).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
     },
   );
@@ -1611,14 +1614,9 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
 describe('queued welcome dispatch receipts', () => {
   function setup() {
     const h = createHarness();
-    const receipts = createQueuedDispatchReceipts();
-    h.onDispatchedUserTurn.mockImplementation((sid, item) => { receipts.settle(sid, item.clientId, true); });
-    h.onRejectedUserTurn.mockImplementation((sid, item) => { receipts.settle(sid, item.clientId, false); });
-    h.onUndispatchedUserTurn.mockImplementation((sid, item) => { receipts.settle(sid, item.clientId, false); });
-    h.onDiscardedQueuedMessage.mockImplementation((sid, item) => { receipts.settle(sid, item.clientId, false); });
-    const dispatch = (id: string) => receipts.dispatch('welcome-session', id, () =>
-      h.coordinator.enqueue('welcome-session', makeItem(id, `${UI_ACTION_TRIGGER_PREFIX}Say hello.`, { toolsDisabled: true })), true);
-    return { h, receipts, dispatch };
+    const dispatch = (id: string) => h.coordinator.enqueueForDispatch('welcome-session',
+      makeItem(id, `${UI_ACTION_TRIGGER_PREFIX}Say hello.`, { toolsDisabled: true }), undefined, undefined, true);
+    return { h, dispatch };
   }
 
   it('keeps ordinary chat-only receipts ineligible for welcome recovery', async () => {
@@ -1636,7 +1634,7 @@ describe('queued welcome dispatch receipts', () => {
   });
 
   it.each(['recover', 'stop'] as const)('keeps the welcome receipt correct when permissions race: %s', async action => {
-    const { h, receipts, dispatch } = setup();
+    const { h, dispatch } = setup();
     const owner = { client: { query: async () => [{ botId: 'bot-1', mode: 'ask' }] } };
     const snapshot = vi.spyOn(dbCurrent, 'getCurrentDbClientSnapshot').mockReturnValue(owner as never);
     const writerGate = deferred<void>();
@@ -1660,10 +1658,7 @@ describe('queued welcome dispatch receipts', () => {
       logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
     });
     h.onRetryUndispatchedUserTurn.mockImplementation(sid => snapshots.onTurnAbort(sid));
-    h.onUndispatchedUserTurn.mockImplementation((sid, item) => {
-      snapshots.onTurnAbort(sid);
-      receipts.settle(sid, item.clientId, false);
-    });
+    h.onUndispatchedUserTurn.mockImplementation(sid => { snapshots.onTurnAbort(sid); });
     const runtime = { id: 'welcome-session', stablePermissionModeState: { mode: 'ask' } } as unknown as Session;
     h.beforeDispatchUserTurn.mockImplementation(async (sid, _item, signal) => {
       await snapshots.onTurnStart(sid, signal);
@@ -1678,7 +1673,7 @@ describe('queued welcome dispatch receipts', () => {
         guard();
         providerSend(message, opts);
         return sendSuccess();
-      }), () => { recovering.resolve(); return receipts.hasWelcome(sid, opts.persistUserMessage!.clientId); }, opts.onUndispatchedRetry));
+      }), () => { recovering.resolve(); return h.coordinator.hasWelcomeDispatchReceipt(sid, opts.persistUserMessage!.clientId); }, opts.onUndispatchedRetry));
     const settled = vi.fn();
     const result = dispatch('welcome').then(value => { settled(value); return value; });
     try {
@@ -1794,19 +1789,33 @@ describe('queued welcome dispatch receipts', () => {
     expect(vendorStart).not.toHaveBeenCalled();
   });
 
+  it('shares an outstanding dispatch receipt without acknowledging a later duplicate', async () => {
+    const { h, dispatch } = setup();
+    h.setRunning(true);
+    const first = dispatch('welcome'), second = dispatch('welcome');
+    await flush();
+    expect(h.coordinator.getProjection('welcome-session').pendingQueue).toHaveLength(1);
+    h.setRunning(false);
+    h.coordinator.wakeSession('welcome-session', 'idle');
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    await expect(dispatch('welcome')).resolves.toBe(false);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
   it('settles a removed queued welcome without acknowledging another session', async () => {
-    const { h, receipts, dispatch } = setup();
+    const { h, dispatch } = setup();
     h.setRunning(true);
     const settled = vi.fn();
     const result = dispatch('welcome').then(value => { settled(value); return value; });
-    receipts.settle('other-session', 'welcome', true);
+    h.coordinator.enqueue('other-session', makeItem('welcome', 'unrelated'));
+    h.coordinator.remove('other-session', 'welcome');
     await flush();
     expect(h.coordinator.getProjection('welcome-session').pendingQueue[0]?.text)
       .toBe(`${UI_ACTION_TRIGGER_PREFIX}Say hello.`);
     expect(settled).not.toHaveBeenCalled();
     h.coordinator.remove('welcome-session', 'welcome');
     await expect(result).resolves.toBe(false);
-    receipts.settle('welcome-session', 'welcome', true);
+    expect(h.coordinator.hasWelcomeDispatchReceipt('welcome-session', 'welcome')).toBe(false);
     expect(settled).toHaveBeenCalledExactlyOnceWith(false);
   });
 });
@@ -8258,11 +8267,16 @@ describe('AgentInputCoordinator send transaction', () => {
     const error = new Error('target window cannot be prepared');
     const onPreparationFailed = vi.fn();
     const onPreparing = vi.fn(async () => { throw error; });
-    const preparations = new Map([['scheduled', { onPreparing, onPreparationFailed }]]);
+    const bridge = createSchedulerQueueBridge({ coordinator: h.coordinator, isSessionBusy: () => false,
+      getSessionMeta: async () => null, getSessionRowSnapshot: async () => null, createId: () => 'scheduled',
+      enqueue: async () => {} });
+    bridge.trackPrompt('scheduled', { sessionId: sid, text: 'scheduled work', persistedContent: 'scheduled work',
+      origin: { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Check' },
+      onAccepted: () => {}, onPreparing, onPreparationFailed });
     const dispatched: string[] = [];
     h.sendToAgent.mockImplementation(async (sessionId, _message, _create, opts) => {
       const clientId = opts.persistUserMessage?.clientId;
-      await runSchedulerQueuedPreparation(clientId, preparations, () => {});
+      await bridge.runSchedulerQueuedPreparation(sessionId, clientId);
       await persistQueuedUserMessage(sessionId, opts);
       dispatched.push(clientId!);
       return sendSuccess();
@@ -8292,19 +8306,24 @@ describe('AgentInputCoordinator send transaction', () => {
     const h = createHarness();
     const sid = 'scheduler-preparation-session-running-retry';
     const onPreparing = vi.fn(async () => undefined);
-    const preparations = new Map([['scheduled', { onPreparing }]]);
+    const bridge = createSchedulerQueueBridge({ coordinator: h.coordinator, isSessionBusy: () => false,
+      getSessionMeta: async () => null, getSessionRowSnapshot: async () => null, createId: () => 'scheduled',
+      enqueue: async () => {} });
+    bridge.trackPrompt('scheduled', { sessionId: sid, text: 'scheduled work', persistedContent: 'scheduled work',
+      origin: { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Check' },
+      onAccepted: () => {}, onPreparing });
     const prepResults: boolean[] = [];
     let busyOnce = true;
     h.sendToAgent.mockImplementation(async (sessionId, _message, _create, opts) => {
       const clientId = opts.persistUserMessage?.clientId;
-      if (busyOnce && clientId && preparations.has(clientId)) {
+      if (busyOnce && clientId && bridge.hasPendingPreparation(sessionId, clientId)) {
         busyOnce = false;
         h.setRunning(true);
         throw Object.assign(new Error('[SESSION_RUNNING] Session is already running a turn'), {
           code: 'SESSION_RUNNING',
         });
       }
-      prepResults.push(await runSchedulerQueuedPreparation(clientId, preparations, () => {}));
+      prepResults.push(await bridge.runSchedulerQueuedPreparation(sessionId, clientId));
       await persistQueuedUserMessage(sessionId, opts);
       return sendSuccess();
     });
@@ -8314,13 +8333,13 @@ describe('AgentInputCoordinator send transaction', () => {
     }));
     await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(1));
     expect(onPreparing).not.toHaveBeenCalled();
-    expect(preparations.has('scheduled')).toBe(true);
+    expect(bridge.hasPendingPreparation(sid, 'scheduled')).toBe(true);
 
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await vi.waitFor(() => expect(onPreparing).toHaveBeenCalledOnce());
     expect(prepResults).toEqual([true]);
-    await expect(runSchedulerQueuedPreparation('missing', preparations, () => {})).resolves.toBe(false);
+    await expect(bridge.runSchedulerQueuedPreparation(sid, 'missing')).resolves.toBe(false);
   });
 
   it.each([true, false])('waits for the account device before sending the original queue head (cancel=%s)', async cancel => {
@@ -8617,7 +8636,7 @@ describe('AgentInputCoordinator send transaction', () => {
       const sid = 'remote-route-refusal';
       const reason = '[REMOTE_COMPAT_MODE_UNSUPPORTED]';
       const sqlite = new Database(':memory:');
-      sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+      sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT)');
       setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'queue-refusal-test');
       try {
         const live = createHarness();
@@ -11049,16 +11068,17 @@ describe('AgentInputCoordinator send transaction', () => {
       if (!routeIdle()) throw new BotRouteWaitingForIdleError(routeIdle);
       return dispatchToAgent(...args);
     });
-    const wakes = new BackgroundWakeDeferral({
+    const wakes = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({
       settleMs: 0,
-      port: {
-        canStartNow: (id) => canStartBackgroundWake(id, {
+      maxAttempts: 3,
+      policy: {
+        eligible: (id) => canStartBackgroundWake(id, {
           canDispatchImmediately: (sessionId) => h.coordinator.canDispatchImmediately(sessionId),
           isIdleForRouteApply: routeIdle,
           pendingNativeWakes: () => 0,
         }),
         prepare: (id) => h.coordinator.ensureQueueRestored(id),
-        send: async (input) => {
+        deliver: async (input) => {
           input.assertDispatchCurrent?.();
           h.coordinator.enqueue(input.sessionId, makeItem(input.clientId, input.message));
           return { ok: true, queuedMessageId: input.clientId };
@@ -11068,13 +11088,13 @@ describe('AgentInputCoordinator send transaction', () => {
     const surfaced = () => h.projections.some((p) => p.pendingQueue.some((q) => q.clientId === 'remote-exec-bg:w1'));
 
     await wakes.dispatch({ sessionId: sid, clientId: 'remote-exec-bg:w1', message: 'background command finished' });
-    wakes.onSessionMaybeIdle(sid);
+    wakes.notifyAvailability(sid);
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(surfaced()).toBe(false);
 
     nativeTaskRunning = false;
-    wakes.onSessionMaybeIdle(sid);
+    wakes.notifyAvailability(sid);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
@@ -18429,7 +18449,7 @@ describe('Bot subscription startup admission', () => {
       scheduledModelFallbackAllowed: (id, item) => schedulerBridge.modelFallbackAllowed(id, item),
       isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
     });
-    const { schedulerBridge, preparations } = createInputEnqueueHarness(h.coordinator);
+    const { schedulerBridge } = createInputEnqueueHarness(h.coordinator);
     if (routed?.byokRelay) h.setAgentKind('acp');
     const attemptCurrent = vi.spyOn(h.coordinator, 'isAutoResumeAttemptCurrent');
     const sid = 'startup-admission';
@@ -18528,7 +18548,7 @@ describe('Bot subscription startup admission', () => {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
     }
-    return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
+    return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge,
       setAvailable: () => { backup = true; } };
   }
 
@@ -18567,7 +18587,7 @@ describe('Bot subscription startup admission', () => {
         expect(failed).not.toHaveBeenCalled();
         h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
         h.sendToAgent.mockImplementation(async (...args) => {
-          await runSchedulerQueuedPreparation(args[3].persistUserMessage?.clientId, h.preparations, () => {});
+          await h.schedulerBridge.runSchedulerQueuedPreparation(h.sid, args[3].persistUserMessage?.clientId);
           if (mode === 'backup-refused' && h.session.agentKind === 'pi') {
             return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
               startupAdmission: 'no-automatic-replay', message: 'Backup refused startup' };
@@ -20513,7 +20533,7 @@ describe('Orca report durable recovery', () => {
   it.each(['snapshot-failure', 'user-withdrawal', 'merged-replacement'] as const)('preserves report debt unless the user cancels: %s', async mode => {
     const sqlite = new Database(':memory:');
     sqlite.exec([
-      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
@@ -20543,12 +20563,11 @@ describe('Orca report durable recovery', () => {
     const discardedCallback = vi.fn();
     const bindings = {
       settleTaskActionInput: async () => {}, notePluginTaskLifecycle: () => {},
-      saveCancelledInputDelivery, log: mocks.logger, welcomeDispatchReceipts: { settle: vi.fn() },
+      saveCancelledInputDelivery, log: mocks.logger,
       rollbackAgentIslandUserPrompt: () => {}, discardQueuedAttachmentOwnership: () => {},
       orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: discardedCallback },
       orcaTeamServiceForEvents: undefined, settleUndispatchedInterruptedAutoResume: () => {},
-      finalizeUndispatchedClaimedRetry: () => {}, schedulerQueuedPromptDiscardWatchers: new Map(),
-      schedulerQueuedPromptPreparations: new Map(),
+      finalizeUndispatchedClaimedRetry: () => {}, schedulerQueueBridgeHolder: null,
     };
     try {
       const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
@@ -20648,6 +20667,108 @@ describe('Orca report durable recovery', () => {
       clearCurrentDbClient(db);
       sqlite.close();
     }
+  });
+
+  it('retains a queued input for retry when its persistence receipt fails', async () => {
+    const write = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: () => write.promise });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.setExecutionPaused('lead', true);
+    const onEnqueued = vi.fn();
+    const pending = h.coordinator.enqueueAndFlushSnapshot('lead', makeItem('input-1', 'work'), undefined, undefined, onEnqueued);
+    const rejected = expect(pending).rejects.toThrow('snapshot unavailable');
+    expect(onEnqueued).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection('lead').pendingQueue).toMatchObject([{ clientId: 'input-1' }]);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    write.reject(new Error('snapshot unavailable'));
+    await rejected;
+    expect(h.coordinator.getProjection('lead').pendingQueue).toMatchObject([{ clientId: 'input-1' }]);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge a source-owned ephemeral event as a durable queue item', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const scheduler = makeItem('schedule', 'scheduled', {
+      origin: { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'run' },
+    });
+    const background = makeItem('remote-exec-bg:result', 'background completion');
+    const group = makeItem('bot-group:group:turn:bot', 'group message');
+    const app = makeItem('mcp-app-message:card', 'application reply');
+    for (const item of [scheduler, background, group, app]) {
+      await expect(h.coordinator.enqueueDurably('lead', item)).rejects.toThrow('Input source owns recovery');
+    }
+    expect(h.coordinator.getProjection('lead').pendingQueue).toEqual([]);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('restarts a durably admitted ordinary input from its existing queue snapshot without a second source copy', async () => {
+    const sid = 'durable-inbox';
+    const sqlite = new Database(':memory:');
+    sqlite.exec([
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+    ].join('\n'));
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
+    const db = { drizzle: drizzle(sqlite), query: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args) } as unknown as DbClient;
+    setCurrentDbClient(db, 'durable-inbox-test');
+    try {
+      const first = createHarness({ awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence });
+      first.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+      first.setRunning(true);
+      const item = makeItem('retained-input', 'keep this message');
+      await first.coordinator.enqueueDurably(sid, item);
+      expect(first.sendToAgent).not.toHaveBeenCalled();
+      await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([{ clientId: item.clientId, state: 'pending' }]);
+      await expect(loadAgentInputQueueSnapshotCounts([sid])).resolves.toEqual({ [sid]: 1 });
+
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: item.clientId }]);
+      expect(restarted.sendToAgent).not.toHaveBeenCalled();
+      restarted.coordinator.resume(sid);
+      await flush();
+      expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      await awaitAgentInputQueueSnapshotPersistence(sid).catch(() => {});
+      clearCurrentDbClient(db);
+      sqlite.close();
+    }
+  });
+
+  it('retries a failed persisted write before a duplicate receipt', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    await h.coordinator.ensureQueueRestored('task');
+    h.coordinator.setExecutionPaused('task', true);
+    const item = makeItem('retry-write', 'one input');
+    h.persistQueueSnapshot.mockRejectedValueOnce(new Error('disk unavailable'));
+    h.coordinator.enqueue('task', item);
+    await flush();
+    h.persistQueueSnapshot.mockClear();
+    await h.coordinator.enqueueDurably('task', item);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)?.[1]).toMatchObject([{ clientId: 'retry-write' }]);
+    expect(h.coordinator.getProjection('task').pendingQueue).toHaveLength(1);
+  });
+
+  it('keeps concurrent durable receipts for one client locked independently', async () => {
+    const first = deferred<void>(), second = deferred<void>();
+    const write = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue(undefined);
+    const h = createHarness({ awaitQueuePersistence: write });
+    await h.coordinator.ensureQueueRestored('lead');
+    const one = h.coordinator.enqueueDurably('lead', report());
+    await flush();
+    const two = h.coordinator.enqueueDurably('lead', report());
+    await flush();
+    first.resolve();
+    await one;
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection('lead').pendingQueue).toHaveLength(1);
+    second.resolve();
+    await two;
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 
   it('does not roll back an existing report when a duplicate receipt fails', async () => {

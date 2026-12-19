@@ -1,3 +1,4 @@
+import { TaskEventInbox, notifyTaskInboxAvailability } from './task-event-inbox.js';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
@@ -54,7 +55,7 @@ import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
 import { accountProviderId, orderableProviderIds, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
-import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
+import { createSchedulerQueueBridge, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import {
   markCindyOfficialSkills,
   readBuiltInSkillDescriptorsInRequestScope,
@@ -252,7 +253,7 @@ import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandof
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
-import { BackgroundWakeDeferral, canStartBackgroundWake } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { canStartBackgroundWake, DEFAULT_BACKGROUND_WAKE_SETTLE_MS, MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS, type RemoteExecBackgroundDispatchInput } from '../remote-agent/controller/backgroundJobWakeup.js';
 import { cancelPendingRemoteStart, hasPendingRemoteStart, probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
 import { createNativeHistoryRelocator } from '../remote-agent/controller/relocateNativeHistory.js';
 import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHistoryBackup.js';
@@ -346,7 +347,6 @@ import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudMana
 import { configureAdditionalModelRuntime } from '../host-settings/additionalRuntime.js';
 import type { BuiltinApiKeyBridgeDeps } from '../secrets/builtinApiKeyBridge.js';
 import { setBotInvitationRuntimeReady } from './botInvitation.js';
-import { createQueuedDispatchReceipts } from './queuedDispatchReceipts.js';
 import { toGroupTaskFile as toTaskFile } from './groupTaskFiles.js';
 import { discardQueuedInvitationWelcomes } from './queuedInvitationWelcome.js';
 import type { TurnUsageContext } from './turnUsageContext.js';
@@ -1296,7 +1296,7 @@ import { normalizeSessionContextWindowBoundsRoute, type SessionContextWindowBoun
 import {
   readBackgroundTaskSessionRow, readOutputTailForSession, readWorkflowProgressForTask, type BackgroundTaskReadSources,
 } from './backgroundTaskReadsCore.js';
-import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, isRestartRecoverableInput, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
@@ -1933,7 +1933,6 @@ import {
   codexCustomProviderConfigSignature,
   hasCodexAppliedCustomProviderCapability,
 } from '../maker-host/codex-custom-provider-route.js';
-import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   captureSessionRuntimeControlOwnerEpoch,
   clearSessionRuntimeRouteChange,
@@ -7305,12 +7304,6 @@ export function getPendingCredentialSwitchTarget(
 export type { SchedulerQueuedPromptRequest, SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 
 let schedulerQueueBridgeHolder: SchedulerQueueBridge | null = null;
-const schedulerQueuedPromptDiscardWatchers = new Map<string, SchedulerQueuedPromptObserver>();
-const schedulerQueuedPromptPreparations = new Map<string, {
-  onPreparing: () => Promise<void>;
-  onPreparationFailed?: (error: unknown) => void;
-}>();
-
 export async function ensureSchedulerQueueRestored(sessionId: string): Promise<boolean> {
   return schedulerQueueBridgeHolder?.ensureQueueRestored(sessionId) ?? false;
 }
@@ -7682,14 +7675,9 @@ export function setGoalDeferredResumeCancelObserver(
   goalDeferredResumeCancelObserver = observer;
 }
 
-let backgroundWakeIdleObserver: ((sessionId: string) => void) | null = null;
-function notifyBackgroundWakeMaybeIdle(sessionId: string): void {
-  backgroundWakeIdleObserver?.(sessionId);
-}
-
 function notifyGoalIdleAfterTurnSettled(sessionId: string): void {
   goalIdleObserver?.(sessionId);
-  notifyBackgroundWakeMaybeIdle(sessionId);
+  notifyTaskInboxAvailability(sessionId);
 }
 
 let goalStopObserver: ((sessionId: string) => void | Promise<void>) | null = null;
@@ -8385,7 +8373,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get notifyGoalIdleAfterTurnSettled() {
     return notifyGoalIdleAfterTurnSettled;
   },
-  notifyBackgroundTasksChanged: notifyBackgroundWakeMaybeIdle,
+  notifyBackgroundTasksChanged: notifyTaskInboxAvailability,
   get settlePendingCredentialSwitch() {
     return settlePendingCredentialSwitch;
   },
@@ -14280,6 +14268,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   sessionTurnActivityTracker.setSessionTurnChangeListener((sessionId) => leaseReporter.notify(sessionId));
   sessionTurnActivityTracker.addSessionTurnObserver((sessionId) => {
     if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
+    notifyTaskInboxAvailability(sessionId);
     const settle = setTimeout(() => {
       if (!sessionTurnActivityTracker.isSessionInTurn(sessionId)) clearUserBrowserMarksForSession(sessionId);
     }, 1500);
@@ -15412,6 +15401,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     createDefaults?: SendToSessionCreateDefaults;
     inheritSourcePermissionMode?: boolean;
     forceQueue?: boolean;
+    requireQueuePersistence?: boolean;
     inheritTargetPlanMode?: boolean;
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
     resumeWithStoredPermissionMode?: boolean;
@@ -16610,7 +16600,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
       const sharedClaude = targetAgentKind === 'claude-code' && !dbRow.remoteHostId
         && isProviderShareAgentDeviceId(dbRow.agentDeviceId);
-      if (sharedClaude || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      if (sharedClaude || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || params.requireQueuePersistence || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
@@ -16637,7 +16627,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 return { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Scheduled input receipt unavailable.' };
               }
             } else {
-              await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+              await inputCoordinator.flushQueueSnapshot(targetSessionId);
             }
             return { ok: true as const, targetSessionId, agentKind: targetAgentKind,
               wakeKind: 'queued' as const, queuedMessageId: qClientId, targetTitle: dbRow.title,
@@ -16679,8 +16669,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ? { quietArchiveOnSilentComplete: params.quietArchiveOnSilentComplete }
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
+          ...((durableDelivery || params.sourceFiles?.length || params.requireQueuePersistence) ? { requireQueuePersistence: true } : {}),
         });
-        if (durableDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -17039,7 +17029,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   }
 
-  const welcomeDispatchReceipts = createQueuedDispatchReceipts();
   const dispatchBotSessionMessage = async (params: {
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     targetSessionId: string;
@@ -17147,16 +17136,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       if (params.clientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX)) queued.retrySourceClientId = params.clientId;
       await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
-      const enqueue = () => {
-        params.assertDispatchCurrent?.();
-        inputCoordinator.enqueue(params.targetSessionId, queued, { resumeRestorePausedQueue: true });
-      };
+      const enqueueOpts = { resumeRestorePausedQueue: true };
       if (params.toolsDisabled) {
-        if (!await welcomeDispatchReceipts.dispatch(params.targetSessionId, clientId, enqueue, params.invitationWelcome === true)) {
+        if (!await inputCoordinator.enqueueForDispatch(params.targetSessionId, queued, enqueueOpts, params.assertDispatchCurrent, params.invitationWelcome === true)) {
           return { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Welcome turn was not accepted by the runtime.' };
         }
       } else {
-        enqueue();
+        params.assertDispatchCurrent?.();
+        inputCoordinator.enqueue(params.targetSessionId, queued, enqueueOpts);
       }
       await params.onAccepted?.();
       return {
@@ -17246,15 +17233,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!result.ok) throw new Error(`Task move continuation not accepted: ${result.errorCode}`);
     }));
 
-  const remoteExecBackgroundWakes = new BackgroundWakeDeferral({
-    port: {
-      canStartNow: (sessionId) => canStartBackgroundWake(sessionId, {
+  const remoteExecBackgroundWakes = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({
+    policy: {
+      eligible: (sessionId) => canStartBackgroundWake(sessionId, {
         canDispatchImmediately: (id) => inputCoordinator.canDispatchImmediately(id),
         isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
       prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
-      send: (input) =>
+      deliver: (input) =>
         runTaskActionRequest(async () => {
           const { sessionId, clientId, assertDispatchCurrent } = input;
           await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -17274,16 +17261,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
             : { ok: false };
         }),
-      cancelQueued: (sessionId, clientId) => {
+      removeDelivered: (sessionId, clientId) => {
         if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
         inputCoordinator.remove(sessionId, clientId);
         return true;
       },
     },
+    settleMs: DEFAULT_BACKGROUND_WAKE_SETTLE_MS,
+    maxAttempts: MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS,
     log,
   });
-  backgroundWakeIdleObserver = (sessionId) => remoteExecBackgroundWakes.onSessionMaybeIdle(sessionId);
-  setRemoteExecBackgroundContinuation(remoteExecBackgroundWakes);
 
   let handoffSessionControl: SessionHandoffControlDeps | null = null;
   const notReadyControl = {
@@ -17482,11 +17469,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     check();
     const result = await sendToSessionInternal({ targetSessionId, clientId, message, feishuGuestScope, feishuCardReply,
       autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
-      forceQueue: true, resumeWithStoredPermissionMode: true, assertDispatchCurrent: check,
+      forceQueue: true, requireQueuePersistence: true, resumeWithStoredPermissionMode: true, assertDispatchCurrent: check,
       authorizationGuard: { validate: async () => { check(); }, assertCurrent: check },
     });
     if (!result.ok) throw new Error('CARD_INPUT_UNAVAILABLE');
-    await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
     check();
   });
 
@@ -19235,7 +19221,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await validate();
           const outcome = await sendToSessionInternal({ targetSessionId: taskId, clientId,
             message: message.text, pastedTextRanges: message.pastedTextRanges,
-            autoReviewUserText: text, forceQueue: true, files, contextFiles,
+            autoReviewUserText: text, forceQueue: true, requireQueuePersistence: true, files, contextFiles,
             sourcePlugin: { pluginId, ...(pluginName ? { name: pluginName } : {}), ...(sourceRelay ? { relay: sourceRelay } : {}) },
             authorizationGuard: { validate, assertCurrent: assertDispatchCurrent }, onAccepted: validate });
           await awaitAgentInputQueueSnapshotPersistence(taskId);
@@ -19939,7 +19925,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await validate();
         const result = await sendToSessionInternal({ targetSessionId: taskId, clientId, message: message.text,
           pastedTextRanges: message.pastedTextRanges, files,
-          autoReviewUserText: receipt?.delegation ? { kind: 'delegated-continuation' } : text, forceQueue: true,
+          autoReviewUserText: receipt?.delegation ? { kind: 'delegated-continuation' } : text, forceQueue: true, requireQueuePersistence: true,
           resumeWithStoredPermissionMode: true,
           inheritTargetPlanMode: true,
           sourcePlugin,
@@ -19947,7 +19933,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onAccepted: validate,
         });
         if (!result.ok) throw Object.assign(new Error(result.message), { code: result.errorCode });
-        await awaitAgentInputQueueSnapshotPersistence(taskId);
         return 'queue';
       }, { sessionId: taskId });
     },
@@ -20228,6 +20213,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onAcceptedCommit?: () => void | Promise<void>;
     origin?: AgentInputQueuedMessage['origin'];
     manualUiSend?: boolean;
+    requireQueuePersistence?: boolean;
     sharedReconnectTarget?: Session;
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
@@ -20247,7 +20233,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
     await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     await assertTaskActionCurrent();
-    const enqueue = () => {
+    const durable = params.requireQueuePersistence && isRestartRecoverableInput(queued);
+    const owner = durable ? activeOwnerScopeKey() : undefined;
+    const beforeEnqueue = () => {
+      if (durable) params.authorizationGuard?.assertCurrent();
       params.assertDispatchCurrent?.();
       params.onQueuedPermissions?.(enqueuedPermissions);
       if (params.onAccepted) {
@@ -20268,13 +20257,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const content = `${UI_ACTION_TRIGGER_PREFIX}${params.readBackgroundWakeMessage()}`;
         queued.text = queued.persistedContent = queued.chatMessage.content = content;
       }
-      inputCoordinator.enqueue(params.targetSessionId, queued, {
-        manualUiSend: params.manualUiSend,
-        handoffFirstInput: params.handoffFirstInput,
-      }, params.sharedReconnectTarget);
+    };
+    const enqueue = async () => {
+      const opts = params.manualUiSend || params.handoffFirstInput
+        ? { manualUiSend: params.manualUiSend, handoffFirstInput: params.handoffFirstInput }
+        : undefined;
+      if (durable) {
+        await inputCoordinator.enqueueDurably(params.targetSessionId, queued,
+          () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(), undefined,
+          { enqueueOptions: opts, sharedReconnectTarget: params.sharedReconnectTarget, beforeEnqueue });
+        return;
+      }
+      beforeEnqueue();
+      if (params.requireQueuePersistence) {
+        await inputCoordinator.enqueueAndFlushSnapshot(params.targetSessionId, queued, opts, params.sharedReconnectTarget);
+      } else {
+        inputCoordinator.enqueue(params.targetSessionId, queued, opts, params.sharedReconnectTarget);
+      }
     };
     if (params.authorizationGuard) await commitBotAuthorizationInput(params.authorizationGuard, enqueue);
-    else enqueue();
+    else await enqueue();
     log.info('send_to_session queued while target busy', {
       targetSessionId: params.targetSessionId,
       clientId: params.clientId,
@@ -24668,13 +24670,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ?.persistUserMessage?.clientId;
       if (
         queuedClientId &&
-        schedulerQueuedPromptPreparations.has(queuedClientId) &&
+        schedulerQueueBridgeHolder?.hasPendingPreparation(sessionId, queuedClientId) &&
         (isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning())
       ) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
-      const prepared = await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
-        () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
+      const prepared = await schedulerQueueBridgeHolder?.runSchedulerQueuedPreparation(sessionId, queuedClientId) ?? false;
       if (prepared && args[2] && typeof args[2] === 'object') {
         const reconciledCreateOpts = args[2] as MakerSessionCreateOpts;
         await reconcileCreateOptsAgainstDb(sessionId, reconciledCreateOpts);
@@ -25703,6 +25704,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
+    discardTransientInbox: () => remoteExecBackgroundWakes.clear(),
     sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
@@ -25732,7 +25734,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const noRuntimePlugins = () => !Object.values(readTaskRuntimePluginSettings(sessionId) ?? {})
           .some(targets => targets?.length);
         const clientId = sendOpts.persistUserMessage?.clientId;
-        const canRecoverWelcome = () => !!clientId && welcomeDispatchReceipts.hasWelcome(sessionId, clientId)
+        const canRecoverWelcome = () => !!clientId && inputCoordinator.hasWelcomeDispatchReceipt(sessionId, clientId)
           && !runtimePreparationStarted && noRuntimePlugins();
         const recoverWelcome = sendOpts.toolsDisabled === true && canRecoverWelcome();
         const result = recoverWelcome
@@ -26016,8 +26018,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (restoredFromSnapshot && /^bot-delegation-(?:start|resume|unpause|interject):/.test(item.clientId)) {
         throw new AcceptedCallbackDispatchCancelled('Buddy background tasks were retired');
       }
-      schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
-      schedulerQueuedPromptPreparations.delete(item.clientId);
+      schedulerQueueBridgeHolder?.onQueueAccepted(sessionId, item.clientId);
       const liveSessionForSilence = maker.getSession(sessionId);
       const projectMembership = await getSessionRowSnapshot(sessionId);
       const silenceProjectKey = sessionHostProjectKey(projectMembership ?? {
@@ -26064,7 +26065,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (item.autoResume === true && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON) {
         settleProviderGroupContinuation(sessionId, true);
       }
-      welcomeDispatchReceipts.settle(sessionId, item.clientId, true);
       const attemptToken = autoResumeAttemptToken(item);
       const claim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
       if (claim && claim.retryClientId === item.clientId) {
@@ -26173,7 +26173,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'failed', async () => {
         if (inputCoordinator.discardRejectedInput(sessionId, item)) await awaitAgentInputQueueSnapshotPersistence(sessionId);
       }));
-      welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'rejected');
       if (turnNotificationRegistry.getActiveRecord(sessionId)?.clientId === item.clientId) {
         turnNotificationRegistry.clearSession(sessionId);
@@ -26255,7 +26254,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
         });
       }
-      welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'discarded');
       discardQueuedAttachmentOwnership(sessionId, item.clientId);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -26266,18 +26264,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (autoResume) settleUndispatchedInterruptedAutoResume(sessionId, item);
       finalizeUndispatchedClaimedRetry(sessionId, item, 'cancelled');
       if (!autoResume) settleUndispatchedInterruptedAutoResume(sessionId, item);
-      const watcher = schedulerQueuedPromptDiscardWatchers.get(item.clientId);
-      schedulerQueuedPromptPreparations.delete(item.clientId);
-      if (watcher) {
-        schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
-        try {
-          watcher.onDiscarded();
-        } catch (err) {
-          log.warn('scheduler queued prompt discard watcher threw', {
-            clientId: item.clientId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      try {
+        schedulerQueueBridgeHolder?.takeQueueDiscarded(sessionId, item.clientId)?.();
+      } catch (err) {
+        log.warn('scheduler queued prompt discard watcher threw', {
+          clientId: item.clientId,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     },
     hasPendingCredentialSwitch: createDeferredRestartQueueGate({
@@ -26309,7 +26302,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       reconcileHeldTurnEndForAutoResume(projection.sessionId);
       broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);
-      notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
     },
     ...createRuntimePluginInputHooks({
@@ -26327,7 +26319,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await beginTurnChangeSetAtDispatch(liveSession, item.clientId);
       }
       publishUiTurnDispatching(sessionId, item.clientId);
-      await prepareQueuedPromptSnapshot(gitSnapshotCoordinator, schedulerQueuedPromptDiscardWatchers, sessionId, item, signal);
+      if (schedulerQueueBridgeHolder) await schedulerQueueBridgeHolder.prepareSnapshot(gitSnapshotCoordinator, sessionId, item, signal);
+      else if (item.clientId) await gitSnapshotCoordinator?.onTurnStart(sessionId, signal, { anchor: item.clientId });
+      else await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
       const sourceClientId = item.autoResume ? item.retrySourceClientId ?? item.clientId : item.clientId;
       if (sourceClientId.startsWith('plugin-task:')) {
         await pluginTaskServiceForCurrentOwner?.().readDispatchAdmission(
@@ -26340,7 +26334,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
     },
     onUndispatchedUserTurn: (sessionId, item, disposition) => {
-      welcomeDispatchReceipts.settle(sessionId, item.clientId, false);
       publishUiTurnUndispatched(sessionId, item.clientId);
       clearPendingTurnChangeSets(sessionId);
       gitSnapshotCoordinator?.onTurnAbort(sessionId);
@@ -26401,6 +26394,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
+  setRemoteExecBackgroundContinuation(remoteExecBackgroundWakes);
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
@@ -26443,8 +26437,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     orcaTeamServiceForEvents?.hasPendingWorkerReports(sessionId) === true,
   );
 
-  schedulerQueuedPromptDiscardWatchers.clear();
-  schedulerQueuedPromptPreparations.clear();
   schedulerQueueBridgeHolder = createSchedulerQueueBridge({
     coordinator: inputCoordinator,
     isSessionBusy: (sessionId) => inputCoordinator.shouldQueueNewTurn(sessionId) ||
@@ -26452,8 +26444,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSessionMeta: (id) => maker.getSessionMeta(id),
     getSessionRowSnapshot,
     createId,
-    discardWatchers: schedulerQueuedPromptDiscardWatchers,
-    preparations: schedulerQueuedPromptPreparations,
     discardAcceptedCallback: orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback,
     enqueue: enqueueSendToSessionMessage,
   });
@@ -27258,8 +27248,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return { clientId };
             } catch (error) {
               schedulerQueueBridgeHolder!.releasePrompt(sid, clientId);
-              schedulerQueuedPromptDiscardWatchers.delete(clientId);
-              schedulerQueuedPromptPreparations.delete(clientId);
               orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(clientId);
               throw error;
             }
