@@ -64,6 +64,7 @@ import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import Database from 'better-sqlite3';
@@ -321,6 +322,7 @@ function botTaskDispatchHarness(
     assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
     parseSessionCreatedBy,
+    resolveDispatchGroupOrigin,
     readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
