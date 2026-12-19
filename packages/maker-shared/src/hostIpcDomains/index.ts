@@ -1,5 +1,7 @@
+export { families as accountRestoredNotice } from './account-restored-notice.js';
 export { families as accountsCompanions } from './accounts-companions.js';
 export { families as catalogsCredentials } from './catalogs-credentials.js';
+export { families as databaseMaintenance } from './database-maintenance.js';
 export { families as devicesOrca } from './devices-orca.js';
 export { families as imConnections } from './im-connections.js';
 export { families as im } from './im.js';
@@ -18,6 +20,7 @@ export { families as wave4BotRecords } from './wave4-bot-records.js';
 export { families as wave4CloudWindows } from './wave4-cloud-windows.js';
 export { families as wave4Credentials } from './wave4-credentials.js';
 export { families as wave4DeviceOps } from './wave4-device-ops.js';
+export { families as wave4DeviceTraffic } from './wave4-device-traffic.js';
 export { families as wave4GroupRooms } from './wave4-group-rooms.js';
 export { families as wave4ImPairing } from './wave4-im-pairing.js';
 export { families as wave4ImRegional } from './wave4-im-regional.js';

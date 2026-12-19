@@ -33,6 +33,7 @@ import {
   setComposerDraftOwner,
   setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
+  setBotGroupOutboxAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
@@ -296,6 +297,47 @@ describe('owner isolation', () => {
       clearDraft(key);
       clearDraft(remoteKey);
       setComposerDraftOwner(null);
+    }
+  });
+
+  it('reports staged paths only to the attached host and marks overflowing protection as incomplete', () => {
+    const reportDraftUrls = vi.fn();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { electronAPI: { hostClientMode: true, cindyMediaStorage: { reportDraftUrls } } },
+    });
+    const key = 'synthetic-stage';
+    try {
+      setComposerDraftOwner('attached');
+      saveDraft(key, draft({ attachments: [
+        { ...attachment('first'), path: '/cache/file.cmd.bin', remoteStagedPath: '/cache/other.cmd.bin' },
+        { ...attachment('second'), path: '/private/original.png' },
+      ] }));
+      const last = () => reportDraftUrls.mock.calls.at(-1)?.[0] as string[];
+      expect(last()).toEqual(expect.arrayContaining(['/cache/file.cmd.bin', '/cache/other.cmd.bin']));
+      expect(last()).not.toContain('/private/original.png');
+      setBotGroupOutboxAttachmentUrls([], [{ ...attachment('outbox'), path: '/cache/send.bin' }]);
+      setBotGroupThreadAttachmentUrls([], [{ ...attachment('thread'), remoteStagedPath: '/cache/reply.bin' }]);
+      expect(last()).toEqual(expect.arrayContaining(['/cache/send.bin', '/cache/reply.bin']));
+      expect(getAllDraftAttachmentUrls().some(url => url.endsWith('.bin'))).toBe(false);
+      setBotGroupOutboxAttachmentUrls([]);
+      expect(last()).not.toContain('/cache/send.bin');
+      expect(last()).toContain('/cache/reply.bin');
+      setRemoteOptimisticAttachmentUrls(Array.from({ length: 1001 }, (_, i) => 'xdt-image://s/' + i));
+      expect(last()).toEqual(['attachment-inventory:incomplete']);
+      setRemoteOptimisticAttachmentUrls([]);
+      expect(last()).toContain('/cache/file.cmd.bin');
+      clearDraft(key);
+      expect(last()).not.toContain('/cache/file.cmd.bin');
+    } finally {
+      setBotGroupOutboxAttachmentUrls([]);
+      setBotGroupThreadAttachmentUrls([]);
+      setRemoteOptimisticAttachmentUrls([]);
+      clearDraft(key);
+      setComposerDraftOwner(null);
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else Reflect.deleteProperty(globalThis, 'window');
     }
   });
 
