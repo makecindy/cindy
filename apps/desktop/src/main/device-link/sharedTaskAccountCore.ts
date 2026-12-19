@@ -1,6 +1,6 @@
 import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
-import { parseSharedTaskCommand, sharedTaskIdentifier } from './sharedTaskCommandsCore.js';
+import { parseSharedTaskCommand, rejectSharedTaskStandby, sharedTaskIdentifier } from './sharedTaskCommandsCore.js';
 import type { SettingsFileInspection } from '../maker-host/settings-inspection.js';
 
 export function isSharedTaskSettingsCommand(raw: unknown): boolean {
@@ -32,7 +32,7 @@ export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
 }): Promise<unknown> {
   if (ports.isStandby()) {
     if (!isSharedTaskSettingsCommand(raw) || parseSharedTaskCommand(raw).guestDelegation !== undefined) {
-      throwIpcError('DEVICE_LINK_STANDBY', 'Another instance owns the device link');
+      rejectSharedTaskStandby();
     }
     const saved = ports.inspect();
     if (saved.status !== 'ready') throwIpcError('PRECONDITION_FAILED', 'SharedTask settings unavailable');
@@ -41,6 +41,7 @@ export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
   return ports.run(async () => {
     if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, ports.settings);
     await ports.waitForRelay();
+    if (ports.isStandby()) rejectSharedTaskStandby();
     if (!ports.available()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
     if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) ports.forgetList();
     return ports.execute();

@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   list: vi.fn(),
   close: vi.fn(),
   forget: vi.fn(),
-  host: { activeSharedTaskIds: vi.fn(() => []), open: vi.fn(), close: vi.fn() },
+  host: { activeSharedTaskIds: vi.fn(() => []), readState: vi.fn(), open: vi.fn(), close: vi.fn() },
   settings: {} as { sharedTaskGuestDelegation?: boolean },
   inspect: vi.fn(),
   writeSetting: vi.fn(),
@@ -209,4 +209,24 @@ it('validates local callers before standby and leaves tunneled host requests wit
   await expect(read()).resolves.toEqual({ available: true, detail: null });
   expect(writer).toHaveBeenCalledTimes(1);
   expect(h.waitForRelay).toHaveBeenCalledTimes(1);
+});
+
+it.each(commands)('blocks a local %s %j that enters standby before the relay is ready', async (channel, command) => {
+  let standby = false;
+  bindSharedTaskCommands(work => work(), () => standby);
+  registerSharedTaskIpc(() => true, () => true, async () => { standby = true; });
+  await expect(invoke(channel, command)).rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
+  expect(h.host.open).not.toHaveBeenCalled();
+  expect(h.host.readState).not.toHaveBeenCalled();
+  expect(h.list).not.toHaveBeenCalled();
+  expect(h.close).not.toHaveBeenCalled();
+  expect(h.writeSetting).not.toHaveBeenCalled();
+});
+
+it('keeps a relay rejection when the local writer also goes into standby', async () => {
+  let standby = false;
+  const denied = Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' });
+  bindSharedTaskCommands(work => work(), () => standby);
+  registerSharedTaskIpc(() => true, () => true, async () => { standby = true; throw denied; });
+  await expect(invoke(SHARED_TASK_HOST_CHANNEL, { action: 'state', sessionId: 'task' })).rejects.toBe(denied);
 });
