@@ -402,7 +402,14 @@ test('contract registry mounts generate-draft and create:v2 with native connecti
   assert.equal(ordinaryCreate.nativeOnly, undefined);
   assert.equal(ordinaryCreate.documentScope, undefined);
   assert.equal(findHostIpcEntry('local-db:bots:generate-avatar'), undefined);
-  assert.equal(findHostIpcEntry('maker:bot-lifecycle:action'), undefined);
+  const lifecycle = findHostIpcEntry('maker:bot-lifecycle:action');
+  assert.ok(lifecycle);
+  assert.ok(HOST_IPC_FAMILIES['wave4-bot-records'].some(entry => entry.channel === lifecycle.channel));
+  assert.equal(HOST_IPC_FAMILIES['bot-creation-draft'].some(entry => entry.channel === lifecycle.channel), false);
+  assert.equal(lifecycle.access, 'write');
+  assert.deepEqual(lifecycle.audience, ['local']);
+  assert.equal(lifecycle.nativeOnly, true);
+  assert.equal(lifecycle.documentScope, 'connection');
   const groupDetail = findHostIpcEntry('maker:bot-group:get');
   assert.ok(groupDetail);
   assert.ok(HOST_IPC_FAMILIES['wave4-group-rooms'].some(entry => entry.channel === groupDetail.channel));

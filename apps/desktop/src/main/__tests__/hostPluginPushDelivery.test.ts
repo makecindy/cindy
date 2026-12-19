@@ -187,6 +187,23 @@ describe('deliverHostPluginPush', () => {
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
 
+  it.each(['pause', 'resume'])('routes a Host companion %s only to trusted windows of the active owner generation', action => {
+    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
+    const event = { channel: 'maker:bot-lifecycle:changed', payload: { botId: 'cindy-default', action } };
+    const signedOut = { dataOwnerId: null, ownerGeneration: 7 };
+    expect(isHostActiveOwnerPush(event.channel)).toBe(true);
+    expect(isHostActiveOwnerPush(event.channel + ':other')).toBe(false);
+    expect(deliver(windows, { ...event, activeOwner: signedOut, ownerStamp: signedOut })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(2);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[2].webContents.send).not.toHaveBeenCalled();
+  });
+
   it('refreshes a task change card in every trusted window only on the producing owner generation', () => {
     const main = windowFixture(true);
     const secondary = windowFixture(true);
