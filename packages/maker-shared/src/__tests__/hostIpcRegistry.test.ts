@@ -225,11 +225,13 @@ describe('host IPC registry', () => {
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
+      'maker:hook-control:provider-open-action',
       'maker:hook-control:set-provider-companion',
       'maker:hook-control:set-provider-default-workspace',
       'maker:hook-control:set-provider-enabled',
     ]);
     const argsFor = (channel: string, provider: string) => {
+      if (channel.endsWith('provider-open-action')) return [{ provider, action: 'connect' }];
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];
