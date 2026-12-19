@@ -3327,6 +3327,15 @@ export function MessageRenderer({
     }
   }, [reconcileReopeningAnchor, restoreHistoryAnchorOnce, scheduleHistoryAnchorRestore]);
 
+  const releaseDisclosureForNewTail = useCallback(() => {
+    if (!nearBottomRef.current || disclosureResizePendingRef.current.size === 0) return;
+    const previousTail = previousItemKeysRef.current.at(-1);
+    const nextTail = listDataRef.current.at(-1)?.key;
+    if (!previousTail || !nextTail || previousTail === nextTail) return;
+    disclosureResizePendingRef.current.clear();
+    disclosureViewportRef.current = null;
+  }, []);
+
   const handleContentSize = useCallback((_width: number, height: number) => {
     messageListVisibility.viewportChanged();
     reconcileReopeningAnchor();
@@ -3337,7 +3346,8 @@ export function MessageRenderer({
       pendingViewportExpandPreviousHeightRef.current = 0;
     }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
-    if (disclosureResizePendingRef.current.size > 0) {
+    releaseDisclosureForNewTail();
+    if (disclosureResizePendingRef.current.size > 0 || disclosureFollowSuspendedRef.current) {
       const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
       const disclosureContentHeight = disclosureMetrics.contentHeight;
       if (nearBottomRef.current && disclosureContentHeight > 0 && disclosureContentHeight <= previous.viewportHeight) {
@@ -3353,7 +3363,10 @@ export function MessageRenderer({
       }
       if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0
         && !focusedItemKeyRef.current && !readingOlderRef.current) {
-        if (disclosureContentHeight <= previous.viewportHeight && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
+        const collapsedAtEnd = !expanding
+          && mobileMessageListEndOffset(disclosureMetrics) - disclosureMetrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE;
+        if ((disclosureContentHeight <= previous.viewportHeight || collapsedAtEnd)
+          && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
           disclosureFollowSuspendedRef.current = false;
           disclosureViewportRef.current = null;
           nearBottomRef.current = true;
@@ -3405,6 +3418,7 @@ export function MessageRenderer({
     messageListVisibility,
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
+    releaseDisclosureForNewTail,
     clearProgrammaticScroll,
     processViewport.inspecting,
     setIsAwayFromBottom,
@@ -3668,6 +3682,7 @@ export function MessageRenderer({
   ]);
 
   useEffect(() => {
+    releaseDisclosureForNewTail();
     const decision = evaluateMessageWindowUpdate({
       previousKeys: previousItemKeysRef.current,
       nextKeys: itemKeys,
@@ -3701,6 +3716,7 @@ export function MessageRenderer({
   }, [
     focusedItemKey,
     itemKeys,
+    releaseDisclosureForNewTail,
     runStickToLatestVerify,
     setHasNewMessages,
     setIsAwayFromBottom,
