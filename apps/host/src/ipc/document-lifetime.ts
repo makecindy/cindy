@@ -25,6 +25,7 @@ export type CaptureTrafficWindowBinding = Readonly<{
   windowRole: CaptureTrafficWindowRole;
   connectionGeneration: number;
   streams: readonly CaptureTrafficStreamSpec[];
+  windowKey?: string;
 }>;
 type AnyWindowBinding = WindowBinding | CaptureTrafficWindowBinding;
 export function isCaptureTrafficWindowBinding(value: unknown): value is CaptureTrafficWindowBinding {
