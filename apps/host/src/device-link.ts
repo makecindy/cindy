@@ -26,7 +26,7 @@ import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
-  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_ROLES_GET, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
   ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   WOL_WAKE_CHANNEL,
   readWolPeerLinkIdentity,
@@ -217,6 +217,7 @@ import {
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
+import { createDeviceLinkWorkerCollaboration } from './agent/wave4/workerCollaborationCore.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -341,6 +342,7 @@ export interface HostDeviceLinkPorts {
   authRealm?(): 'cn' | 'global';
   receivedCatalogTimeoutMs?: number;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  botProfiles?: ReturnType<typeof import('./ipc-bindings/bot-profiles.js').createBotProfilesDeviceLinkBindings>;
   inboxCompletion?: HostInboxCompletionPorts;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
@@ -1301,6 +1303,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  if (deps.botProfiles) {
+    const profiles = deps.botProfiles;
+    const bindProfile = (channel: keyof typeof profiles, write: boolean) => async (args: unknown[]) => {
+      const { controllerDeviceId } = remoteResourceContext(channel);
+      const check = captureResourceAccess(controllerDeviceId, write);
+      check();
+      const result = await profiles[channel](args, check);
+      check();
+      return result;
+    };
+    registry.register('local-db:bots:get', bindProfile('local-db:bots:get', false));
+    registry.register('local-db:bots:list', bindProfile('local-db:bots:list', false));
+    registry.register('local-db:bots:dm-thread:ensure', bindProfile('local-db:bots:dm-thread:ensure', true));
+    registry.register('local-db:bots:dm-thread:list', bindProfile('local-db:bots:dm-thread:list', false));
+  }
   const groupEntry = deps.groupEntry?.(captureResourceAccess, groupId => {
     const topic = botGroupViewTopic(groupId);
     return getControllersForTopic(topic).some(peer =>
@@ -1368,6 +1385,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       } } : {}),
     });
   }
+  const workerCollaboration = createDeviceLinkWorkerCollaboration({
+    profileDir: deps.profileDir,
+    getOrca: () => deps.getOrca?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    held: () => Boolean(deps.profileHold?.() || deps.businessWriteHold?.()),
+    assertCurrent,
+    refuseWhileHeld,
+    captureControllerAccess: (peer, write) => captureControllerAccess(peer, write),
+  });
+  registry.register(ORCA_WORKER_ROLES_GET, args => workerCollaboration.workerRolesGet(args));
+  registry.register(ORCA_WORKER_ROLES_APPLY, args => workerCollaboration.workerRolesApply(args));
+  registry.register('desktop-cmd:run', ([raw]) => workerCollaboration.desktopCmdRun(raw));
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const project = channel === 'maker:worker:project-context';
@@ -2998,6 +3027,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       !desktopOwnsSettings && current() && deps.canRegister()),
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
+    readRelaySettings() {
+      if (!current()) return null;
+      const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
+      return { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved };
+    },
     async listCompanionDevices() {
       assertCurrent();
       if (!companionControl || !deps.canRegister()) return [];

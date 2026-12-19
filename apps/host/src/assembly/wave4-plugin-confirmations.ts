@@ -8,6 +8,7 @@ type TaskApprovalResult = Awaited<ReturnType<PluginConfirmationsCore['requestTas
 type UiApprovalResult = Awaited<ReturnType<PluginConfirmationsCore['requestUiApproval']>>;
 type FormResolveResult = Awaited<ReturnType<PluginConfirmationsCore['resolveForm']>>;
 type ModelPickerResolveResult = Awaited<ReturnType<PluginConfirmationsCore['resolveModelPicker']>>;
+type ForgeOidcConfirmResolveResult = Awaited<ReturnType<PluginConfirmationsCore['resolveForgeOidcInstallConfirm']>>;
 
 declare module './family-ports.js' {
   interface HostFamilySources {
@@ -23,6 +24,9 @@ export const wave4PluginConfirmations = {
   family: 'wave4-plugin-confirmations',
   ports: { wave4PluginConfirmations: 'lazy' },
   resultFields: {
+    'forge-oidc-install:resolve-confirm': {
+      result: { handled: 'required' } satisfies ResultFields<ForgeOidcConfirmResolveResult>,
+    },
     'ghosts:form:resolve': {
       result: { handled: 'required' } satisfies ResultFields<FormResolveResult>,
     },
@@ -39,6 +43,8 @@ export const wave4PluginConfirmations = {
   bind: ctx => {
     const core = () => ctx.wave4PluginConfirmations?.() ?? unavailable();
     return {
+      'forge-oidc-install:resolve-confirm': (args: readonly unknown[], request: HostIpcHandlerContext) =>
+        core().resolveForgeOidcInstallConfirm(request, args[0]),
       'ghosts:form:resolve': (args: readonly unknown[], request: HostIpcHandlerContext) =>
         core().resolveForm(request, args[0]),
       'ghosts:model-picker:resolve': (args: readonly unknown[], request: HostIpcHandlerContext) =>

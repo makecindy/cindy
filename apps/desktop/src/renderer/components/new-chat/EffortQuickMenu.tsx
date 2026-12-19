@@ -246,10 +246,10 @@ export function EffortQuickMenu({
               className={cn(
                 'inline-flex shrink-0 items-center gap-0.5 rounded font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-                !hint && 'ml-auto',
+                !hint && 'w-full shrink justify-between text-left',
               )}
             >
-              <span>{action.label}</span>
+              <span className="min-w-0">{action.label}</span>
               <ChevronRight size={12} aria-hidden className="shrink-0 opacity-70" />
             </button>
           )}

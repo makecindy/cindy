@@ -5,7 +5,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
-import type { SessionsSetTerminalStatusResult } from '../client/tx/types.js';
+import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { getDbClient } from '../client/current.js';
@@ -192,7 +192,7 @@ export async function setTerminalSessionStatus(
   metadata?: ReturnType<typeof sessionPatchToRow>,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
-    const args = { sessionId, status,
+    const args: SessionsSetTerminalStatusArgs = { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),

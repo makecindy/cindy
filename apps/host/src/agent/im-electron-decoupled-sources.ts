@@ -8,7 +8,7 @@ import { createDomesticWechatOperations, WechatIM, type WechatIMDeps } from '../
 import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
 import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createPersonalReplyTarget, type PersonalReplyTransports, type PersonalReplyPorts } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
-import { clearPersonalChannelChoice, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { clearPersonalChannelChoice, clearPersonalChannelCompanion, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import type { PersonalChannelCoreDeps } from '../../../desktop/src/main/im/shared/personalChannelCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -199,7 +199,6 @@ export function createHostPersonalSources(input: HostPersonalSources) {
     if (connections.isAppSessionBoundaryPending() || connections.activeOwnerScopeKey() !== ownerKey || !transports.isReady())
       throw new Error('Personal IM runtime changed');
   };
-  const clearChoice = (channel: Parameters<typeof clearPersonalChannelChoice>[0]) => clearPersonalChannelChoice(channel, ownerRoot);
   const switchTarget = createPersonalReplyTarget({ ...connections, secrets: input.secrets }, () => transports);
 
   function personalChannel(): PersonalChannelCoreDeps {
@@ -218,8 +217,9 @@ export function createHostPersonalSources(input: HostPersonalSources) {
         if (channel !== 'wechat') connections.assertWritable(channel);
       },
       readChoice(channel) { current(); return readPersonalChannelChoice(channel, ownerRoot); },
-      writeChoice(channel, patch) { check(); writePersonalChannelChoice(channel, patch, ownerRoot); },
-      clearChoice(channel) { check(); return clearChoice(channel); },
+      writeChoice(channel, patch) { check(); writePersonalChannelChoice(channel, patch, ownerRoot, check); },
+      clearChoice(channel) { check(); return clearPersonalChannelChoice(channel, ownerRoot, check); },
+      clearCompanion(channel, botId) { check(); return clearPersonalChannelCompanion(channel, botId, ownerRoot, check); },
       listChannelsForCompanion(id) { current(); return listPersonalChannelsForCompanion(id, ownerRoot); },
       switchReplyTarget(channel, commit, options) {
         check();

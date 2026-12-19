@@ -2063,6 +2063,7 @@ export class DeviceLinkClient {
       onRequestWritten?: () => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
+      playbackDemand?: () => boolean;
       cancelWait?: AbortSignal;
       assertScheduledModelCurrent?: () => void;
       skipScheduledModelRetry?: true;
