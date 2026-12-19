@@ -675,6 +675,7 @@ interface ChatInputProps {
   voiceConversationActive?: boolean;
   pendingQueue?: QueuedMessage[];
   queuePaused?: boolean;
+  queueHoldPerMessage?: boolean;
   queueEditingClientId?: string | null;
   onQueueEditSubmit?: (
     clientId: string,
@@ -999,6 +1000,7 @@ export function ChatInput({
   voiceConversationActive = false,
   pendingQueue,
   queuePaused = false,
+  queueHoldPerMessage = false,
   queueEditingClientId = null,
   onQueueEditSubmit,
   onQueueEditCancel,
@@ -1254,8 +1256,12 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
-  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
+  const visibleQueue = pendingQueue?.filter((item) => !isHiddenPendingQueueClientId(item.clientId)) ?? [];
+  const visibleQueueHead = visibleQueue[0];
+  const visibleQueueHeld = queueHoldPerMessage
+    ? visibleQueue.every((item) => item.held === true)
+    : visibleQueueHead?.held === true;
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHeld));
   const hasPausedQueueRef = useRef(hasPausedQueue);
   hasPausedQueueRef.current = hasPausedQueue;
   const deliveryChoiceContext = showStopButton || hasPausedQueue;

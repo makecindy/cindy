@@ -789,11 +789,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     this.peers.get(resolvedId)?.channel.directStalled?.();
   }
-  replaceRelayConnection(): void {
+  replaceRelayConnection(options?: NetworkChangedOptions): void {
     if (this.closed) return;
     this.retryMs = 500;
     this.options.client.resetMediaRoutes?.();
-    this.transport?.networkChanged?.();
+    this.transport?.networkChanged?.(options);
     const old = this.uplink;
     if (old) {
       this.uplink = null; this.lastRelayConnectMs = null; old.close();
@@ -812,7 +812,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.options.onPathChanged?.(id, null);
       peer.channel.close({ drain: false });
     }
-    this.replaceRelayConnection();
+    this.replaceRelayConnection({ resetWebRtcBackoff: false });
     this.dialRoster();
   }
   private resendWhenRelayBack = false;

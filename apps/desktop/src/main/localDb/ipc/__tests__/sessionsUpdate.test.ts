@@ -3,7 +3,11 @@ import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
 import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
-import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
+import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
+import * as worktreeDirty from '../../../worktree/dirty.js';
+import { queueSessionWorktreeRecycle } from '../../../worktree/recycleQueue.js';
+import * as worktreeManager from '../../../worktree/WorktreeManager.js';
+import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.desktop.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
@@ -97,6 +101,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   ownerCurrent: true,
   ownerGeneration: 1,
+  lastUserActionAt: 0,
   userId: undefined as string | undefined,
   clientEpoch: 1,
   requestRecycle: vi.fn(async () => undefined),
@@ -127,6 +132,7 @@ vi.mock('@cindy/maker-core/pi-subagent-runs', () => ({
 vi.mock('../../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
+  onAppSessionInvalidated: () => () => {},
   getDataOwnerLifetime: () => 1,
   getActiveAppSession: () => ({ mode: 'local', dataOwnerId: 'owner-a', generation: 1 }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
@@ -169,6 +175,10 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
 vi.mock('../../../sessionTaskSummary.js');
 vi.mock('../../../maker-ipc/register.js', () => ({
   getHandoffProvisioningService: () => undefined,
+  getSchedulerTargetLiveSession: () => undefined,
+  getSessionLastUserActionAt: () => h.lastUserActionAt,
+  hasPendingSchedulerTargetInput: () => false,
+  isSchedulerTargetSessionBusy: () => false,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -210,6 +220,8 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
+import { createTurnNotificationRegistry } from '../../../maker-ipc/turnNotificationState.js';
+import { cleanupSessionRuntimeForTerminalStatus } from '../../sessionRuntimeCleanup.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -220,6 +232,7 @@ import {
 import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
+import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
 
 import {
   applyAgentSwitchToSessionRow,
@@ -484,6 +497,7 @@ beforeEach(() => {
   h.captureOwnerScope = false;
   h.ownerCurrent = true;
   h.ownerGeneration = 1;
+  h.lastUserActionAt = 0;
   h.userId = undefined;
   h.requestRecycle.mockResolvedValue(undefined);
   h.handlers.clear();
@@ -777,6 +791,17 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  it('blocks the renderer fallback clear during handover without changing the stored boundary', async () => {
+    const release = tryBeginSessionWrite('codex-local', 'handover');
+    const patch = { clearedAt: new Date(500).toISOString(), sdkSessionId: null };
+    try {
+      await expect(updateSessionInDb('codex-local', patch)).rejects.toThrow('COMPANION_HOME_CHANGING');
+      expect(h.sqlite!.prepare("SELECT cleared_at FROM sessions WHERE id = 'codex-local'").pluck().get()).toBeNull();
+    } finally { release?.(); }
+    await updateSessionInDb('codex-local', patch);
+    expect(h.sqlite!.prepare("SELECT cleared_at FROM sessions WHERE id = 'codex-local'").pluck().get()).toBe(500);
+  });
+
   it.each(['archived', 'deleted'])('commits %s after a clean worktree restore', async (status) => {
     const { set } = await import('../../../worktree/worktreeStore.js');
     const { newRecycleRecord, readRecycleRecord, writeRecycleRecord } = await import('../../../worktree/recycleJournal.js');
@@ -1054,6 +1079,16 @@ describe('local-db:sessions:update handler wiring', () => {
     await rename('Renamed');
     await vi.dynamicImportSettled();
     expect(notifyGhostSessionEvent).toHaveBeenCalledWith('updated', { sessionId: 'codex-local', changes: { title: 'Renamed' } });
+  });
+
+  it('does not notify plugins of a title change after its owner is retired', async () => {
+    h.captureOwnerScope = true;
+    const { captureDataOwnerBroadcastScope } = await import('../../../device-link/broadcast-tap.js');
+    const scope = captureDataOwnerBroadcastScope();
+    broadcastSessionPatched('codex-local', { title: 'Renamed' }, scope);
+    h.ownerGeneration += 1;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(notifyGhostSessionEvent).not.toHaveBeenCalledWith('updated', expect.anything());
   });
 
   it('keeps plugins unaware of patches that leave the title alone', async () => {
@@ -3338,8 +3373,23 @@ describe('terminal intent during session creation', () => {
       expect(f.notifyPluginSessionCreated.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['cc-local', 'codex-local']);
     } finally { oldHold.resolve(); for (const hold of f.holds.values()) hold.resolve(); await Promise.all([old, sibling, terminal]); }
   });
-  it.each(['archived', 'deleted'] as const)('%s retires a deferred credential selection without dispatch', async status => {
+  it.each(['archived', 'deleted'] as const)('%s retires deferred credential selection and quiet archive eligibility without dispatch', async status => {
     const sessionId = 'codex-local';
+    const siblingId = 'cc-local';
+    const registry = createTurnNotificationRegistry();
+    const handoff = {
+      mode: 'silent', presetSilent: true,
+      queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+    } as const;
+    const policy = { startedAtMs: 1000, createdForSilentDispatch: true };
+    const deferQuietArchive = (id: string) => {
+      registry.beginTurn(id, { ...handoff, quietArchive: policy });
+      const attempt = registry.settleTurn(id, 'done').quietArchiveAttempt!;
+      attempt.finish('collaboration');
+      return attempt;
+    };
+    const attempt = deferQuietArchive(sessionId);
+    const siblingAttempt = deferQuietArchive(siblingId);
     const wake = vi.fn();
     const persistRoute = vi.fn(async () => {});
     const credential = new PendingCredentialSwitchService({
@@ -3347,9 +3397,13 @@ describe('terminal intent during session creation', () => {
       onApplied: wake,
       persistRoute,
     });
-    const onAdmission = vi.fn((id: string) => { expect(credential.has(id)).toBe(true); });
+    const onAdmission = vi.fn((id: string) => {
+      expect(credential.has(id)).toBe(true);
+      expect(attempt.isCurrent()).toBe(true);
+    });
     setSessionRuntimeCleanup(createSessionRuntimeCleanup({
-      cancelPendingRemoteStart: () => {},
+      cancelDeferredQuietArchive: id => registry.cancelDeferredQuietArchive(id),
+      cancelPendingRemoteStart: () => { expect(attempt.isCurrent()).toBe(false); },
       discardWorkingDirectoryRecovery: () => {},
       clearDeferredCredentialSelection: id => credential.clearDeferredSelection(id),
       broadcastSessionRuntimeProjection: async () => {},
@@ -3363,11 +3417,101 @@ describe('terminal intent during session creation', () => {
       expect((await patchSessionMetaInDb(sessionId, { status })).status).toBe(status);
       expect(onAdmission).toHaveBeenCalledExactlyOnceWith(sessionId);
       expect(credential.has(sessionId)).toBe(false);
+      cleanupSessionRuntimeForTerminalStatus(sessionId, status);
+      attempt.finish('collaboration');
+      expect(registry.beginTurn(sessionId, handoff).quietArchive).toBeUndefined();
+      expect(siblingAttempt.isCurrent()).toBe(true);
+      expect(registry.beginTurn(siblingId, handoff).quietArchive).toEqual(policy);
       await credential.onTurnSettled(sessionId);
       expect(persistRoute).not.toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
     } finally {
       credential.clear(sessionId);
+    }
+  });
+
+  it.each([
+    { change: 'terminal cleanup', status: 'archived', recycle: true },
+    { change: 'attempt cancelled before commit', status: 'active', recycle: false },
+    { change: 'user input after commit', status: 'archived', recycle: false },
+    { change: 'owner changed after commit', status: 'archived', recycle: false },
+  ])('checks quiet archive and worktree recycling with $change', async ({ change, status, recycle }) => {
+    const sessionId = 'codex-local';
+    const sqlite = h.sqlite!;
+    sqlite.exec(`
+      CREATE TABLE schedules (target_session_id TEXT, status TEXT);
+      CREATE TABLE session_goals (session_id TEXT, status TEXT);
+      CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
+        kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
+        PRIMARY KEY (shared_task_id, kind, revision));
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+    `);
+    const db = drizzle(sqlite, { schema });
+    h.client = { ...createDbClientForHandle({ db: sqlite, drizzle: db }), drizzle: db };
+    h.captureOwnerScope = true;
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    const name = 'quiet-checkout';
+    const checkout = path.join(h.userDataDir!, '.cindy-worktrees', name);
+    await mkdir(checkout, { recursive: true });
+    await setWorktree(sessionId, {
+      sessionId, name, path: checkout, baseRepo: h.userDataDir!, branch: `cindy/${name}`,
+      sourceBranch: 'main', createdAt: new Date().toISOString(),
+    }, undefined, { syncDb: false });
+    sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ?').run(checkout, checkout, sessionId);
+
+    const registry = createTurnNotificationRegistry();
+    registry.beginTurn(sessionId, {
+      mode: 'silent', presetSilent: true,
+      queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+      quietArchive: { startedAtMs: 1000, createdForSilentDispatch: true },
+    });
+    const attempt = registry.settleTurn(sessionId, 'done').quietArchiveAttempt!;
+    expect(attempt.isCurrent()).toBe(true);
+    const cancelDeferredQuietArchive = vi.fn((id: string) => registry.cancelDeferredQuietArchive(id));
+    setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+      cancelDeferredQuietArchive,
+      cancelPendingRemoteStart: () => {},
+      discardWorkingDirectoryRecovery: () => {},
+      clearDeferredCredentialSelection: () => {},
+      broadcastSessionRuntimeProjection: async () => {},
+      log: { debug() {} },
+    }));
+    if (change === 'attempt cancelled before commit') {
+      h.requestRecycle.mockImplementationOnce(async () => {
+        registry.cancelDeferredQuietArchive(sessionId);
+      });
+    }
+
+    const permitRecycle = Promise.withResolvers<void>();
+    const blocked = queueSessionWorktreeRecycle(() => permitRecycle.promise);
+    const isWorktreeDirty = vi.spyOn(worktreeDirty, 'isWorktreeDirty').mockResolvedValue(false);
+    const removeWorktree = vi.spyOn(worktreeManager, 'removeWorktreeForSession').mockResolvedValue(undefined);
+    try {
+      const archive = archiveQuietSilentTask(sessionId, 1000, null, undefined, attempt);
+      if (status === 'active') {
+        await expect(archive).rejects.toThrow('[PRECONDITION_FAILED] Worktree is busy or its recovery record could not be saved');
+      } else {
+        await archive;
+      }
+
+      expect(isWorktreeDirty).toHaveBeenCalledExactlyOnceWith(checkout);
+      expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId)).toEqual({ status });
+      expect(cancelDeferredQuietArchive).toHaveBeenCalledTimes(status === 'archived' ? 1 : 0);
+      expect(attempt.isCurrent()).toBe(false);
+      if (change === 'user input after commit') h.lastUserActionAt = 1001;
+      if (change === 'owner changed after commit') h.ownerGeneration += 1;
+
+      permitRecycle.resolve();
+      await queueSessionWorktreeRecycle(async () => {});
+      expect(h.closeSession.mock.calls).toEqual(recycle ? [[sessionId]] : []);
+      expect(removeWorktree.mock.calls.map(([id]) => id)).toEqual(recycle ? [sessionId] : []);
+    } finally {
+      permitRecycle.resolve();
+      await blocked;
+      await queueSessionWorktreeRecycle(async () => {});
+      isWorktreeDirty.mockRestore();
+      removeWorktree.mockRestore();
     }
   });
 

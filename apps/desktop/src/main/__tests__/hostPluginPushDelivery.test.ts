@@ -34,11 +34,13 @@ function deliver(windows: Fixture[], overrides: Overrides = {}): number {
 }
 
 describe('deliverHostPluginPush', () => {
-  it('routes import progress only to trusted windows in the active account generation', () => {
-    const channel = SESSION_IMPORT_PROGRESS_CHANNEL;
+  const importJob: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
+  it.each([
+    [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
+    ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
+  ])('routes %s only to trusted windows in the active account generation', (channel, payload) => {
     expect(isHostActiveOwnerPush(channel)).toBe(true);
     expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
-    const payload: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
     const main = windowFixture(true);
     const secondary = windowFixture(true);
     const untrusted = windowFixture(false);

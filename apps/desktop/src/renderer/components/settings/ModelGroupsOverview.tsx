@@ -288,7 +288,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   );
 }
 
-function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
   creditsUnapproved: ReadonlySet<string>;
   availability?: RelationGraphInput['availability'];
   userRoutes: readonly ModelGroupRoute[];
@@ -296,6 +296,7 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
   standalone: readonly StandaloneProvider[];
   pools: ReadonlyMap<string, SubscriptionPoolView>;
   remotePools: ReadonlyMap<string, SubscriptionPoolView>;
+  remoteGroupQuotaMembers: RelationGraphInput['remoteGroupQuotaMembers'];
   shareQuota: ReadonlyMap<string, ShareQuotaView>;
   providerGroups: Readonly<Record<string, ProviderGroupConfig>>;
   providerName(id: string): string | null;
@@ -314,9 +315,9 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
 
   const [quotaResetRevision, setQuotaResetRevision] = useState(0);
   const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs, nextQuotaResetAtMs } = useMemo(() => buildRelationGraph({
-    userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
+    userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
     availability, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
-  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
+  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
 
   useEffect(() => {
     if (nextQuotaResetAtMs === null) return;
@@ -679,7 +680,7 @@ export function ModelGroupsOverview({ config, data, availability, onOpenRoute, o
   const { decisions, graph } = data;
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
-    pools, remotePools, shareQuota, standalone, standaloneShown,
+    pools, remotePools, remoteGroupQuotaMembers, shareQuota, standalone, standaloneShown,
   } = graph;
   const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups, pools), [config.routes, providerGroups, pools]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
@@ -700,7 +701,7 @@ export function ModelGroupsOverview({ config, data, availability, onOpenRoute, o
   return (
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={privacy ? undefined : t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
-        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
+        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} remoteGroupQuotaMembers={remoteGroupQuotaMembers} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
           decisions={decisions ?? NO_DECISIONS} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />
