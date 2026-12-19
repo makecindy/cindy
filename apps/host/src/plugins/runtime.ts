@@ -55,7 +55,7 @@ import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
 import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
-import { revokeForgeInstallAutoConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
+import { revokeForgeInstallAutoConsent, revokeForgeInstallAutoConsentForUninstall } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { getDirDepositVault, getSaveDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { PluginDownloadSlot } from '../../../desktop/src/main/cindy-brain/downloadSlot.js';
@@ -1413,16 +1413,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return outcome.pending.length;
     }
   }
-  function uninstallCleanupSteps(
-    id: string, ghostId: string, namespace: string | null, name: string,
-  ): PostUninstallStep[] {
-    const logicalPart = pluginStoragePart({ namespace, ghostId });
+  function uninstallCleanupSteps(id: string, name: string): PostUninstallStep[] {
     return [
       { name: 'deposit-ledger', run: () => ledger.removeRefs({ refKind: 'ghost-deposit', refId: id }) },
-      { name: 'forge-auto-consent', run: async (assertStepCurrent) => {
-          await revokeForgeInstallAutoConsent(id, assertStepCurrent);
-          if (logicalPart !== id) await revokeForgeInstallAutoConsent(logicalPart, assertStepCurrent);
-        } },
       { name: 'recent-usage', run: (assertStepCurrent) => {
           assertStepCurrent();
           const ids = forgetGhostRecentUsage(id);
@@ -1446,9 +1439,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ];
   }
   async function runUninstallCleanup(
-    id: string, ghostId: string, namespace: string | null, name: string, generation: number,
+    id: string, ghostId: string, name: string, generation: number,
   ): Promise<void> {
-    const entry = { ghostId, generation, steps: uninstallCleanupSteps(id, ghostId, namespace, name) };
+    const entry = { ghostId, generation, steps: uninstallCleanupSteps(id, name) };
     deferredUninstallCleanup.set(id, entry);
     const pending = await settleUninstallCleanup(id, entry);
     if (pending) {
@@ -1496,7 +1489,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (requireInstallation(id, approval, fingerprint).dir !== target.dir)
             throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
           const remove = async (commitMarketRemoval?: () => void) => {
-            check();
+            const checkTarget = () => {
+              check();
+              requireInstallation(id, approval, fingerprint, target.dir);
+            };
+            const logicalPart = pluginStoragePart({ namespace: target.namespace ?? null, ghostId: target.manifest.id });
+            await revokeForgeInstallAutoConsentForUninstall(id, logicalPart, checkTarget);
+            checkTarget();
             stopped = true;
             await stopInstallation(id);
             check();
@@ -1537,7 +1536,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         throw removalFailure.error;
       } finally {
         try {
-          if (committed) await runUninstallCleanup(id, target.manifest.id, target.namespace ?? null, target.manifest.name, generation);
+          if (committed) await runUninstallCleanup(id, target.manifest.id, target.manifest.name, generation);
           else if (stopped) await restoreAfterRejectedChange(id);
         } catch (error) {
           if (!removalFailure) throw error;
