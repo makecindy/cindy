@@ -2,6 +2,9 @@ import { EventEmitter } from 'node:events';
 import { SSH_PROJECT_DIRECTORY_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/sshProjectDirectory.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createSshProjectWindowCore, isSshProjectDirectory } from '../../../desktop/src/main/host-window-adapters/sshProjectWindowCore.js';
+import { createSshKeyActionWindowCore, isSshKeyAction } from '../../../desktop/src/main/host-window-adapters/sshKeyActionWindowCore.js';
+import { captureSshAgentSession, captureSshKeySelection, createSshKeyOperations } from '../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.js';
+import net from 'node:net';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -62,7 +65,7 @@ const manager = { hostId: 'isolated', agent: 'pi' };
 
 let migratedDatabase: Buffer | undefined;
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, omit: readonly string[] = []) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-ssh-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
@@ -229,14 +232,15 @@ async function fixture(context: TestContext) {
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 11);
+  assert.equal(entries.length, 13);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
+  const offered = entries.filter(item => !omit.includes(item.channel));
   const token = randomUUID();
   const mismatches: string[] = [];
   t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({
     log(event: { outcome: string }) { if (event.outcome === 'result_mismatch') mismatches.push(event.outcome); },
-    entries, bindings, instanceId, assertWritable: writable.assertWritable, readOwnerStamp: getActiveDataOwnerPushStamp,
+    entries: offered, bindings: Object.fromEntries(Object.entries(bindings).filter(([name]) => !omit.includes(name))), instanceId, assertWritable: writable.assertWritable, readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
   });
   let beforeSend: (() => void | Promise<void>) | undefined;
@@ -284,7 +288,7 @@ async function fixture(context: TestContext) {
       method: 'POST', headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: doc,
         'x-cindy-ipc-contract': hostIpcFingerprint(entries.find(item => item.channel === name) ?? entry), ...extra }, body: JSON.stringify({ ...body, owner }),
     });
-    for (const item of entries) {
+    for (const item of offered) {
       assert.equal(item.documentScope, 'connection');
       assert.equal(item.nativeOnly, true);
       assert.deepEqual(item.audience, ['local']);
@@ -1131,4 +1135,261 @@ test('SSH project blur retires the grant even after refocus and passive probes c
   a.document.abort();
   assert.equal(a.caller.signal.aborted, true);
   assert.equal(a.sender.listenerCount('blur'), 0);
+});
+
+const generateKey = 'maker:remote-ssh:generate-key';
+const loadKey = 'maker:remote-ssh:add-key-to-agent';
+const keyLoaded = { success: true, failureReason: null, errorHint: null, stderr: '' };
+
+async function keyAgent(t: TestContext) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'k-')));
+  const pipe = process.platform === 'win32';
+  const address = pipe ? String.raw`\\.\pipe\cindy-host-key-action-` + randomUUID() : path.join(root, 'a');
+  const received: string[] = [];
+  let generation = 0;
+  let server!: net.Server;
+  const listen = () => new Promise<void>((resolve, reject) => {
+    server = net.createServer(socket => {
+      let text = '';
+      socket.setEncoding('utf8').on('data', chunk => {
+        text += chunk;
+        if (text.endsWith('\n')) {
+          received.push(text.slice(0, -1));
+          socket.end('ok');
+        }
+      });
+    });
+    server.once('error', reject).listen(address, () => resolve());
+  });
+  const close = () => new Promise<void>(resolve => server.close(() => resolve()));
+  await listen();
+  t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
+  return {
+    address, received, pipeIdentity: () => `agent-${generation}`,
+    async replace() {
+      await close();
+      if (!pipe) fs.rmSync(address, { force: true });
+      generation++;
+      await listen();
+    },
+  };
+}
+
+async function keyFixture(context: TestContext, omit: readonly string[] = []) {
+  const f = await fixture(context, omit);
+  const t = lifoCleanup(context);
+  const agent = await keyAgent(context);
+  const directory = path.join(f.root, 'synthetic-home', '.ssh');
+  fs.mkdirSync(directory, { recursive: true });
+  const page = await f.openWindow();
+  const lifetime = new AbortController();
+  const state = {
+    stream: { id: page.connection, instance: f.instanceId, owner: getActiveDataOwnerPushStamp(), signal: lifetime.signal },
+    owner: getActiveDataOwnerPushStamp() as ReturnType<typeof getActiveDataOwnerPushStamp> | null,
+    session: 'login-1', trusted: true, phases: [] as string[], writes: 0, loads: [] as string[],
+    result: keyLoaded as { success: boolean; failureReason: string | null; errorHint: string | null; stderr: string },
+    at: undefined as { phase: string; run: Perturb } | undefined,
+    duringWrite: undefined as Perturb | undefined, gate: undefined as Promise<void> | undefined,
+  };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: f.instanceId,
+    readOwner: () => ({ ...state.owner!, canEnterApp: !!state.owner }), applyAuthState() {},
+    modelConnection: () => state.stream,
+  });
+  const frame = { frameToken: randomUUID(), detached: false };
+  const sender = Object.assign(new EventEmitter(), { id: 3, mainFrame: frame, isDestroyed: () => false });
+  const event = { sender, senderFrame: frame };
+  const navigate = () => sender.emit('did-start-navigation', { isMainFrame: true });
+  let caller!: { id: string; signal: AbortSignal };
+  t.after(() => { navigate(); lifetime.abort(); });
+  const keys = {
+    directory,
+    async list(scan?: { check(): void; selected(key: ReturnType<typeof captureSshKeySelection>): void }) {
+      for (const name of fs.readdirSync(directory).filter(file => file.endsWith('.pub')).sort()) {
+        scan?.check();
+        scan?.selected(captureSshKeySelection(directory, path.join(directory, name)));
+      }
+      return [];
+    },
+    async generate(input: { name?: string }, admitted?: () => void, target = directory) {
+      admitted?.();
+      state.writes++;
+      const file = path.join(target, input.name ?? 'cindy');
+      await fs.promises.writeFile(file, 'inert private fixture', { flag: 'wx' });
+      await fs.promises.writeFile(file + '.pub', 'ssh-ed25519 AAAA fixture', { flag: 'wx' });
+      await state.duringWrite?.();
+      return { privateKeyPath: file, pubkeyPath: file + '.pub', pubkeyContent: 'ssh-ed25519 AAAA fixture', fingerprintSha256: null };
+    },
+    async load(input: { privateKeyPath: string }, dispatch?: () => void) {
+      dispatch?.();
+      state.loads.push(path.basename(input.privateKeyPath));
+      await new Promise<void>((resolve, reject) => {
+        let reply = '';
+        const client = net.connect(agent.address, () => client.write(path.basename(input.privateKeyPath) + '\n'));
+        client.setEncoding('utf8').on('data', chunk => { reply += chunk; });
+        client.once('error', reject).once('close', () => {
+          if (reply === 'ok') resolve();
+          else reject(Error('Missing agent acknowledgement'));
+        });
+      });
+      return { ...state.result };
+    },
+  } as unknown as Parameters<typeof createSshKeyActionWindowCore>[0]['keys'];
+  const invoke = createSshKeyActionWindowCore<typeof event>({
+    trusted: e => state.trusted && e.sender === sender,
+    owner: () => state.owner, session: () => state.session, connection: () => state.stream,
+    captureAgent: () => captureSshAgentSession(() => agent.address, process.platform, agent.pipeIdentity),
+    createOperations: createSshKeyOperations, keys,
+    async invoke(entry, args, original) {
+      const phase = (args[1] as { phase: string }).phase;
+      state.phases.push(phase);
+      if (phase === 'begin') await state.gate;
+      if (state.at?.phase === phase) f.beforeReply(state.at.run);
+      return proxy.invoke(entry, args, original);
+    },
+  });
+  type Registration = Parameters<typeof registerHostIpcProxies>[0];
+  type Listener = Parameters<Registration['ipcMain']['handle']>[1];
+  type Native = Parameters<Listener>[0];
+  const handlers = new Map<string, Listener>();
+  const unexpected = () => assert.fail('unexpected sender');
+  registerHostIpcProxies({
+    entries: entries.filter(entry => isSshKeyAction(entry.channel)), proxy,
+    ipcMain: { removeHandler: name => { handlers.delete(name); }, handle: (name, fn) => { handlers.set(name, fn); } },
+    admit: { 'trusted-app-renderer': e => { assert.equal(e, event); },
+      'trusted-main-shell-renderer': unexpected, 'trusted-main-window-main-frame': unexpected },
+    trackWebContents(track) { caller = track(sender as unknown as Native['sender']); },
+    async invoke(e, entry, args, doc) {
+      assert.equal(doc.id, caller.id);
+      if (!isSshKeyAction(entry.channel)) assert.fail('missing key action diversion');
+      return invoke(e as unknown as typeof event, entry, args, doc);
+    },
+  });
+  assert.equal(handlers.size, 2);
+  const renderer = async (channel: string, ...args: unknown[]): Promise<unknown> => handlers.get(channel)!(event as unknown as Native, ...args);
+  const direct = (channel: string, args: unknown[]) =>
+    proxy.invoke(entries.find(entry => entry.channel === channel)!, args, caller);
+  const files = () => fs.readdirSync(directory).sort();
+  return { ...f, agent, state, renderer, direct, files, navigate, lifetime, directory, page, caller: () => caller };
+}
+
+test('SSH key actions run once through the original window and keep the legacy replies', async t => {
+  const f = await keyFixture(t);
+  assert.deepEqual(await f.renderer(generateKey, { name: 'first', passphrase: 'pp-synthetic' }), {
+    result: { privateKeyPath: path.join(f.directory, 'first'), pubkeyPath: path.join(f.directory, 'first.pub'),
+      pubkeyContent: 'ssh-ed25519 AAAA fixture', fingerprintSha256: null },
+    agentLoaded: true, agentErrorHint: null, agentFailureReason: null,
+  });
+  assert.deepEqual(f.state.phases, ['offer', 'begin', 'settle']);
+  f.state.result = { success: false, failureReason: 'bad-passphrase', errorHint: 'pp-synthetic rejected', stderr: 'noise' };
+  const failed = await f.renderer(generateKey, { name: 'second', passphrase: 'pp-synthetic' }) as Record<string, unknown>;
+  assert.equal(failed.agentLoaded, false);
+  assert.equal(failed.agentFailureReason, 'bad-passphrase');
+  assert.ok(!JSON.stringify(failed).includes('pp-synthetic'));
+  f.state.result = keyLoaded;
+  assert.deepEqual(await f.renderer(loadKey, { privateKeyPath: path.join(f.directory, 'second') }),
+    { result: { ...keyLoaded } });
+  assert.deepEqual(f.files(), ['first', 'first.pub', 'second', 'second.pub']);
+  assert.equal(f.state.writes, 2);
+  assert.deepEqual(f.state.loads, ['first', 'second', 'second']);
+  assert.deepEqual(f.agent.received, ['first', 'second', 'second']);
+  await assert.rejects(f.renderer(loadKey, { privateKeyPath: path.join(f.root, 'outside') }));
+  assert.equal(f.state.loads.length, 3);
+});
+
+test('SSH key steps cannot be forged by the renderer, another document or a replay', async t => {
+  const f = await keyFixture(t);
+  await assert.rejects(f.renderer(generateKey, {}, { phase: 'begin' }));
+  await assert.rejects(f.renderer(generateKey, { name: 'x', extra: true }));
+  for (const args of [[{ name: 'legacy' }], [{}], [{}, { phase: 'begin', requestId: randomUUID() }],
+    [{}, { phase: 'settle', requestId: randomUUID() }], [{ name: 'x' }, { phase: 'offer' }]])
+    await assert.rejects(f.direct(generateKey, args));
+  const offered = await f.direct(generateKey, [{}, { phase: 'offer' }]) as { requestId: string };
+  const other = await f.openWindow();
+  await denied(await other.call(generateKey, [{}, { phase: 'begin', requestId: offered.requestId }]));
+  await denied(await f.page.call(generateKey, [{}, { phase: 'begin', requestId: offered.requestId }], other.ticket));
+  await assert.rejects(f.direct(loadKey, [{}, { phase: 'begin', requestId: offered.requestId }]));
+  assert.deepEqual(await f.direct(generateKey, [{}, { phase: 'begin', requestId: offered.requestId }]),
+    { requestId: offered.requestId, begun: true });
+  await assert.rejects(f.direct(generateKey, [{}, { phase: 'begin', requestId: offered.requestId }]));
+  assert.deepEqual(await f.direct(generateKey, [{}, { phase: 'settle', requestId: offered.requestId }]),
+    { requestId: offered.requestId, settled: true });
+  await assert.rejects(f.direct(generateKey, [{}, { phase: 'settle', requestId: offered.requestId }]));
+  f.state.trusted = false;
+  await assert.rejects(f.renderer(generateKey, { name: 'untrusted' }));
+  f.state.trusted = true;
+  const gate = Promise.withResolvers<void>();
+  f.state.gate = gate.promise;
+  const first = f.renderer(generateKey, { name: 'one' });
+  await assert.rejects(f.renderer(generateKey, { name: 'two' }));
+  gate.resolve();
+  await first;
+  assert.equal(f.state.writes, 1);
+  assert.deepEqual(f.files(), ['one', 'one.pub']);
+});
+
+for (const loss of ['hold', 'release', 'account', 'login', 'agent', 'navigate', 'untrust', 'disconnect'] as const) {
+  for (const phase of ['offer', 'begin'] as const) {
+    if (phase === 'offer' && (loss === 'login' || loss === 'agent')) continue;
+    test('SSH key action stops before the native write on ' + loss + ' at ' + phase, async t => {
+      const f = await keyFixture(t);
+      let reached = false;
+      f.state.at = { phase, async run() {
+        reached = true;
+        switch (loss) {
+          case 'hold': f.hold(); break;
+          case 'release': f.release(); break;
+          case 'account': f.switchOwner('owner-b'); f.switchOwner('owner-a'); break;
+          case 'login': f.state.session = 'login-2'; break;
+          case 'agent': await f.agent.replace(); break;
+          case 'navigate': f.navigate(); break;
+          case 'untrust': f.state.trusted = false; break;
+          case 'disconnect': f.lifetime.abort(); break;
+        }
+      } };
+      await assert.rejects(f.renderer(generateKey, { name: 'late' }));
+      assert.ok(reached);
+      assert.equal(f.state.writes, 0);
+      assert.deepEqual(f.files(), []);
+      assert.deepEqual(f.agent.received, []);
+    });
+  }
+}
+
+for (const loss of ['hold', 'account', 'login', 'agent', 'lost'] as const) {
+  test('SSH key action after the write settles once without repeating it on ' + loss, async t => {
+    const f = await keyFixture(t);
+    f.state.duringWrite = async () => {
+      f.state.duringWrite = undefined;
+      if (loss === 'hold') f.hold();
+      if (loss === 'account') { f.switchOwner('owner-b'); f.switchOwner('owner-a'); }
+      if (loss === 'login') f.state.session = 'login-2';
+      if (loss === 'agent') await f.agent.replace();
+      if (loss === 'lost') { const lose = f.abort(); f.state.at = { phase: 'settle', run: lose }; }
+    };
+    const outcome = await f.renderer(generateKey, { name: 'once' }).then(value => ({ value }), (error: { code?: string }) => ({ error }));
+    assert.equal(f.state.writes, 1);
+    assert.deepEqual(f.files(), ['once', 'once.pub']);
+    assert.deepEqual(f.state.phases, ['offer', 'begin', 'settle']);
+    if (loss === 'login' || loss === 'agent') {
+      assert.deepEqual(f.agent.received, []);
+      if ('value' in outcome) assert.equal((outcome.value as { agentLoaded: boolean }).agentLoaded, false);
+    } else {
+      assert.ok('error' in outcome);
+      assert.equal(outcome.error.code, 'RESULT_UNKNOWN');
+      assert.deepEqual(f.state.loads, ['once']);
+    }
+  });
+}
+
+test('SSH key action refuses a Host without the capability instead of using the Desktop writer', async t => {
+  const f = await keyFixture(t, [generateKey, loadKey]);
+  const unsupported = (error: { code?: string }) => error.code === 'UNSUPPORTED_CAPABILITY';
+  await assert.rejects(f.renderer(generateKey, { name: 'k' }), unsupported);
+  await assert.rejects(f.renderer(loadKey, { privateKeyPath: path.join(f.directory, 'k') }), unsupported);
+  await assert.rejects(f.renderer(generateKey), unsupported);
+  assert.equal(f.state.writes, 0);
+  assert.deepEqual(f.state.loads, []);
+  assert.deepEqual(f.files(), []);
+  assert.deepEqual(f.state.phases, ['offer', 'offer', 'offer']);
 });
