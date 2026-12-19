@@ -1,7 +1,7 @@
 import { Platform, View, ScrollView, ActivityIndicator } from "react-native";
 import { SheetModal } from "./SheetModal";
 import { NewTaskSelectionRow } from "./NewTaskSelectionRow";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TextInput } from "@/components/AppText";
 import { useTheme, typeScale, lineHeight, spacing, radius } from "@/theme";
 import { useTranslation } from "react-i18next";
@@ -25,11 +25,19 @@ export function OrcaWorkerDirectoryPicker({
 }) {
   const sessions = useRemoteSessions();
   const [path, setPath] = useState("");
+  const [editingPath, setEditingPath] = useState(false);
+  const latestEdit = useRef<string | null>(null);
+  const androidInput = directoryOnly && Platform.OS === "android";
+  const keepPath = androidInput && picker.page === "directory" &&
+    (editingPath || picker.loading || !!picker.error);
   const { colors } = useTheme();
   const { t } = useTranslation();
   useEffect(() => {
-    setPath(picker.path);
-  }, [picker.path, picker.page]);
+    if (keepPath) return;
+    latestEdit.current = null;
+    setPath(androidInput && picker.page !== "directory" ? "" : picker.path);
+    setEditingPath(false);
+  }, [androidInput, keepPath, picker.path, picker.page]);
   const workspaces = buildRecentWorkspaceOptions(
     sessions.filter((session) => session.deviceLinkDeviceId === deviceId),
     deviceId ?? "",
@@ -117,22 +125,38 @@ export function OrcaWorkerDirectoryPicker({
       </SheetModal>
     );
   }
+  const changePath = (value: string) => {
+    if (androidInput) {
+      latestEdit.current = value;
+      setEditingPath(true);
+    }
+    setPath(value);
+  };
+  const navigate = (target: string) => {
+    if (androidInput) setEditingPath(false);
+    void picker.load(target);
+  };
+  const submitPath = (value: string) => {
+    if (androidInput) {
+      latestEdit.current = value;
+      setPath(value);
+    }
+    if (value.trim()) navigate(value.trim());
+  };
   return (
     <NewTaskSelectionSheet
       directoryInput={
         directoryOnly ? (
           <TextInput
             value={path}
-            onChangeText={setPath}
+            onChangeText={changePath}
             accessibilityLabel={t("settings.projectInfo.directoryPath")}
             placeholder={t("settings.projectInfo.directoryPath")}
             placeholderTextColor={colors.textPlaceholder}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="go"
-            onSubmitEditing={() => {
-              if (path.trim()) void picker.load(path.trim());
-            }}
+            onSubmitEditing={(event) => submitPath(androidInput ? event.nativeEvent.text : path)}
             style={{
               width: "100%",
               color: colors.textPrimary,
@@ -148,14 +172,8 @@ export function OrcaWorkerDirectoryPicker({
       }
       directoryInputValue={directoryOnly ? path : undefined}
       directoryInputPlaceholder={directoryOnly ? t("settings.projectInfo.directoryPath") : undefined}
-      onDirectoryInputChange={directoryOnly ? setPath : undefined}
-      onDirectoryInputSubmit={
-        directoryOnly
-          ? () => {
-              if (path.trim()) void picker.load(path.trim());
-            }
-          : undefined
-      }
+      onDirectoryInputChange={directoryOnly ? changePath : undefined}
+      onDirectoryInputSubmit={directoryOnly ? () => submitPath(path) : undefined}
       page={picker.page}
       busy={false}
       devices={[]}
@@ -177,10 +195,11 @@ export function OrcaWorkerDirectoryPicker({
       onDialogue={() => picker.choose(null)}
       onProject={picker.choose}
       onBrowse={picker.browse}
-      onEnter={(path) => void picker.load(path)}
+      onEnter={navigate}
       onChoose={(candidate) => {
-        if (directoryOnly && path.trim() !== picker.path) {
-          if (path.trim()) void picker.load(path.trim());
+        const value = latestEdit.current ?? path;
+        if (directoryOnly && value.trim() !== picker.path) {
+          submitPath(value);
           return;
         }
         picker.choose(candidate);

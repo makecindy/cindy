@@ -7,7 +7,11 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const modal = vi.hoisted(() => ({ props: null as any }));
 const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
+const nativePath = vi.hoisted(() => ({ change: (_value: string) => {} }));
+vi.mock("@/session/NewTaskSelectionSheet", () => import("@/session/NewTaskSelectionSheet.android"));
+vi.mock("@/session/remoteSessionStore", () => ({ useRemoteSessions: () => [] }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   View: ({ children }: any) => <div>{children}</div>,
   Pressable: ({ children, onPress, disabled, testID }: any) => (
     <button data-testid={testID} disabled={disabled} onClick={onPress}>
@@ -24,11 +28,23 @@ vi.mock("@/platform/ClassicSwipeable", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 20, bottom: 20 }),
 }));
+vi.mock("@/i18n", () => ({ i18n: { t: (s: string) => s, language: "en" } }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (s: string) => s }),
 }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
+  TextInput: ({ value, onChangeText, onSubmitEditing }: {
+    value: string;
+    onChangeText(value: string): void;
+    onSubmitEditing(event: { nativeEvent: { text: string } }): void;
+  }) => {
+    nativePath.change = onChangeText;
+    return <input value={value} onChange={event => onChangeText(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === "Enter") onSubmitEditing({ nativeEvent: { text: event.currentTarget.value } });
+      }} />;
+  },
 }));
 vi.mock("@/theme", () => ({
   fontWeight: {},
@@ -92,6 +108,10 @@ vi.mock("@/session/ContextSheet", () => ({
 vi.mock("@/session/newSessionMessages", () => ({
   newSessionText: (s: string) => s,
 }));
+import { fireEvent } from "@testing-library/react";
+import type { MobileMakerTransport, RemoteDirectoryListResult } from "@/device-link/mobileMakerTransport";
+import { OrcaWorkerDirectoryPicker } from "@/session/OrcaWorkerDirectoryPicker";
+import { useOrcaWorkerDirectoryPicker } from "@/session/useOrcaWorkerDirectoryPicker";
 import { NewTaskSelectionSheet } from "@/session/NewTaskSelectionSheet.android";
 import type { NewTaskSelectionSheetProps } from "@/session/NewTaskSelectionSheet";
 
@@ -197,6 +217,128 @@ it.each([
   click("remoteBrowseSelectCurrent");
   expect(props.onChoose).not.toHaveBeenCalled();
 });
+function openProjectPath() {
+  const reads: Array<{ resolve(value: RemoteDirectoryListResult): void; reject(error: Error): void }> = [];
+  const listDir = vi.fn((_path: string, _canonical: boolean) =>
+    new Promise<RemoteDirectoryListResult>((resolve, reject) => reads.push({ resolve, reject })),
+  );
+  const maker = { fs: { listDir } } as unknown as MobileMakerTransport;
+  const choose = vi.fn();
+  let picker!: ReturnType<typeof useOrcaWorkerDirectoryPicker>;
+  function ProjectPath() {
+    picker = useOrcaWorkerDirectoryPicker({
+      deviceId: "pc", scope: "project", formEpoch: 0, canonicalDirectory: true,
+      maker, workingDir: "/project", setSheetOpen: vi.fn(), onChoose: choose,
+    });
+    return <OrcaWorkerDirectoryPicker picker={picker} deviceId="pc" directoryOnly />;
+  }
+  act(() => root.render(<ProjectPath />));
+  const open = () => act(() => picker.openDirectoryPicker());
+  open();
+  const field = () => container.querySelector("input")!;
+  return {
+    choose, listDir, open,
+    enter: (value: string) => fireEvent.change(field(), { target: { value } }),
+    go: (finalText?: string) => fireEvent.keyDown(field(), {
+      key: "Enter", ...(finalText !== undefined ? { target: { value: finalText } } : {}),
+    }),
+    value: () => field().value,
+    done: (path: string) => act(async () => {
+      reads.shift()!.resolve({ resolvedPath: path, parent: "/", entries: [] });
+    }),
+    fail: () => act(async () => { reads.shift()!.reject(new Error("no such directory")); }),
+  };
+}
+
+it("lets Android confirm a typed alias resolving to the already displayed project folder", async () => {
+  const form = openProjectPath();
+  await form.done("/project");
+  form.enter("/project/.");
+  form.go();
+  expect(form.listDir).toHaveBeenLastCalledWith("/project/.", true);
+  await form.done("/project");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).toHaveBeenCalledExactlyOnceWith("/project");
+  expect(form.listDir).toHaveBeenCalledTimes(2);
+});
+
+it("does not replace a newer Android path while the initial project directory loads", async () => {
+  const form = openProjectPath();
+  form.enter("/project/报告");
+  await form.done("/project");
+  expect(form.value()).toBe("/project/报告");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).not.toHaveBeenCalled();
+  expect(form.listDir).toHaveBeenLastCalledWith("/project/报告", true);
+  await form.done("/project/报告");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).toHaveBeenCalledExactlyOnceWith("/project/报告");
+});
+
+it("uses the final Android Go event text when the IME commits another character", async () => {
+  const form = openProjectPath();
+  await form.done("/project");
+  form.enter("/project/报");
+  form.go("/project/报告");
+  expect(form.listDir).toHaveBeenLastCalledWith("/project/报告", true);
+  await form.done("/project/报告");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).toHaveBeenCalledExactlyOnceWith("/project/报告");
+});
+
+it("reads the last Android edit when it arrives with the confirmation tap", async () => {
+  const form = openProjectPath();
+  await form.done("/project");
+  act(() => {
+    nativePath.change("/next");
+    surface.props.footer.props.onPress();
+  });
+  expect(form.choose).not.toHaveBeenCalled();
+  expect(form.listDir).toHaveBeenLastCalledWith("/next", true);
+  await form.done("/next");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).toHaveBeenCalledExactlyOnceWith("/next");
+});
+
+it("keeps an Android edit made after Go instead of choosing the previous result", async () => {
+  const form = openProjectPath();
+  await form.done("/project");
+  form.enter("/first");
+  form.go();
+  form.enter("/second");
+  await form.done("/first");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).not.toHaveBeenCalled();
+  expect(form.listDir).toHaveBeenLastCalledWith("/second", true);
+  await form.done("/second");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).toHaveBeenCalledExactlyOnceWith("/second");
+});
+
+it("keeps a failed Android path editable and lets explicit navigation or closing discard it", async () => {
+  const form = openProjectPath();
+  await form.done("/project");
+  form.enter("/missing");
+  form.go();
+  await form.fail();
+  expect(form.value()).toBe("/missing");
+  click("remoteBrowseSelectCurrent");
+  expect(form.choose).not.toHaveBeenCalled();
+  form.enter("/fixed");
+  form.go();
+  await form.done("/fixed");
+  expect(form.value()).toBe("/fixed");
+  form.enter("/draft");
+  click("remoteBrowseParentButton");
+  await form.done("/");
+  expect(form.value()).toBe("/");
+  form.enter("/abandoned");
+  act(() => surface.props.onClose());
+  form.open();
+  await form.done("/project");
+  expect(form.value()).toBe("/project");
+});
+
 it("keeps workspace choices and blocks them while busy", () => {
   render({ page: "workspace" });
   click("workspaceDialogueOption");
