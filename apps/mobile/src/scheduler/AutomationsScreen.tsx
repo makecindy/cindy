@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -206,6 +206,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const selectedDeviceId = rawSelectedItem?.deviceId ?? null;
   const selectedScheduleId = rawSelectedItem?.schedule.id ?? null;
   const selectedOnline = Boolean(rawSelectedItem?.online);
+
+  const editGenerationRef = useRef(0);
+  useLayoutEffect(() => () => {
+    editGenerationRef.current += 1;
+  }, [focused, formState, rawSelectedItem?.key, selectedOnline]);
 
   const selectedDeviceRunsVersion = useSyncExternalStore(
     subscribeScheduleStore,
@@ -419,11 +424,14 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const generation = ++editGenerationRef.current;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (generation !== editGenerationRef.current) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (generation !== editGenerationRef.current) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));

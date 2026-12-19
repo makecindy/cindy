@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
@@ -1056,6 +1056,130 @@ describe('AutomationsScreen', () => {
       'maker:schedule:create',
       [expect.objectContaining({ name: 'Keep My Draft', prompt: 'Run nightly audit' })],
     );
+  });
+
+  describe('pending automation edits', () => {
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    const tap = (id: string) => act(async () => byId(id)!.click());
+    const prompt = () => container.querySelector<HTMLInputElement>('[data-testid="automations.form.prompt"]');
+
+    async function beginRetry(width: number) {
+      const rn = await import('react-native');
+      const platform = vi.spyOn(rn.Platform, 'OS', 'get').mockReturnValue('android');
+      const dimensions = vi.spyOn(rn, 'useWindowDimensions');
+      onTestFinished(() => {
+        dimensions.mockRestore();
+        platform.mockRestore();
+      });
+      const resize = async (nextWidth: number) => {
+        dimensions.mockReturnValue({ width: nextWidth, height: 820, scale: 1, fontScale: 1 });
+        await act(async () => root.render(<AutomationsScreen />));
+      };
+      h.devices = h.devices.slice(0, 1);
+      const a: RemoteSchedule = {
+        id: 'a', name: 'Alpha', status: 'active', prompt: 'Alpha details', updatedAt: 2000,
+        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+      };
+      const b = { ...a, id: 'b', name: 'Beta', prompt: 'Beta details', updatedAt: 1000 };
+      const summaries = [a, b].map((item) => ({ ...item, prompt: undefined, summaryOnly: true }));
+      let finish!: (value: RemoteSchedule | null) => void;
+      const pending = new Promise<RemoteSchedule | null>((resolve) => { finish = resolve; });
+      const readA = vi.fn().mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(pending).mockResolvedValue(a);
+      h.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[] = []) => {
+        if (channel === 'maker:schedule:list') return summaries;
+        if (channel === 'maker:schedule:list-runs') return [];
+        if (channel === 'maker:schedule:get') return args[0] === a.id ? readA() : b;
+        return null;
+      });
+      await resize(width);
+      if (width < 768) await tap('row.a');
+      expect(byId('detail.configError')).not.toBeNull();
+      await tap('detail.edit');
+      expect(byId('detail.configLoading')).not.toBeNull();
+      expect(readA).toHaveBeenCalledTimes(2);
+      return { a, readA, resize, resolve: (value: RemoteSchedule | null) => act(async () => finish(value)) };
+    }
+
+    it('keeps the newer editor after widening a compact automation and selecting another row', async () => {
+      const { a, resize, resolve } = await beginRetry(620);
+      await resize(1100);
+      await tap('row.b');
+      await tap('detail.edit');
+      expect(prompt()?.value).toBe('Beta details');
+      await resolve(a);
+      expect(prompt()?.value).toBe('Beta details');
+    });
+
+    it('keeps a typed create draft when the previous tablet edit finishes', async () => {
+      const { a, resolve } = await beginRetry(1100);
+      await tap('headerCreate');
+      await act(async () => {
+        const input = prompt()!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Unsaved draft');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(prompt()?.value).toBe('Unsaved draft');
+      await resolve(a);
+      expect(prompt()?.value).toBe('Unsaved draft');
+      expect(byId('formSheet')?.textContent).toContain('automations.form.createTitle');
+    });
+
+    it('shares in-flight details but does not revive an edit after switching away and back', async () => {
+      const { a, readA, resolve } = await beginRetry(1100);
+      await tap('row.b');
+      await tap('row.a');
+      await resolve(a);
+      expect(readA).toHaveBeenCalledTimes(2);
+      expect(byId('detail.prompt')?.textContent).toBe(a.prompt);
+      expect(byId('formSheet')).toBeNull();
+      await tap('detail.edit');
+      expect(prompt()?.value).toBe(a.prompt);
+    });
+
+    it.each(['failed', 'stale'])('does not alert or refetch on a %s result for a replaced edit', async (result) => {
+      const { a, readA, resolve } = await beginRetry(1100);
+      await tap('row.b');
+      await resolve(result === 'failed' ? null : { ...a, updatedAt: 1000 });
+      expect(h.alert).not.toHaveBeenCalled();
+      expect(readA).toHaveBeenCalledTimes(2);
+      expect(byId('formSheet')).toBeNull();
+    });
+
+    it('ignores a late forced refresh after leaving the first automation', async () => {
+      const { a, readA, resolve } = await beginRetry(1100);
+      let finishRefresh!: (value: RemoteSchedule) => void;
+      readA.mockReturnValueOnce(new Promise<RemoteSchedule>((done) => { finishRefresh = done; }));
+      await resolve({ ...a, updatedAt: 1000 });
+      expect(readA).toHaveBeenCalledTimes(3);
+      await tap('row.b');
+      await act(async () => finishRefresh(a));
+      expect(byId('formSheet')).toBeNull();
+      expect(byId('detail.prompt')?.textContent).toBe('Beta details');
+    });
+
+    it('does not reopen the editor after leaving and returning to the screen', async () => {
+      const { a, resize, resolve } = await beginRetry(1100);
+      h.focused = false;
+      await resize(1100);
+      h.focused = true;
+      await resize(1100);
+      await resolve(a);
+      expect(byId('formSheet')).toBeNull();
+    });
+
+    it('opens the retried editor on a phone when the selection stays current', async () => {
+      const { a, resolve } = await beginRetry(390);
+      await resolve(a);
+      expect(prompt()?.value).toBe(a.prompt);
+      expect(byId('detailSheet')).toBeNull();
+    });
+
+    it('still reports a failed current edit on the tablet', async () => {
+      const { resolve } = await beginRetry(1100);
+      await resolve(null);
+      expect(h.alert).toHaveBeenCalledWith('automations.title', 'automations.detail.loadConfigError');
+      expect(byId('formSheet')).toBeNull();
+    });
   });
 
   it('blocks opening edit with stale cached config when desktop updatedAt advanced and detail refresh fails', async () => {
