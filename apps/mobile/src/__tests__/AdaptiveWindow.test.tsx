@@ -92,7 +92,8 @@ it('keeps a separating fold fixed and falls back to ordinary panes on a flat And
   emit({ ...fixture.size, regions: [{ kind: 'division', x: 340, y: 0, width: 12, height: 900 }] });
   expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 340, sidebarGap: 12, resizeBounds: null });
   emit({ ...fixture.size, regions: [] });
-  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 300, sidebarGap: 0, resizeBounds: null });
+  expect(sessionPaneLayout(latest)).toMatchObject({ sidebarWidth: 300, sidebarGap: 0, resizeBounds: { min: 240, max: 300 } });
+  expect(sessionPaneLayout(latest, 245)).toMatchObject({ sidebarWidth: 245, detail: { x: 245, width: 455 } });
   expect(sessionPaneLayout({ ...latest, regularWidth: false }).persistent).toBe(false);
   fixture.size = { width: 390, height: 800 };
   render();
