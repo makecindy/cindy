@@ -169,6 +169,19 @@ describe('startRemoteSessionsReconciler', () => {
     stop();
   });
 
+  it('a targeted wake refreshes only the requested devices', () => {
+    vi.useFakeTimers();
+    const refresh = vi.fn(async () => 'ok');
+    const { stop, wake } = startRemoteSessionsReconciler(
+      () => new Map([['dev-a', 'Mac A'], ['dev-b', 'Mac B']]),
+      refresh,
+      60_000,
+    );
+    wake((deviceId) => deviceId === 'dev-b');
+    expect(refresh.mock.calls).toEqual([['dev-b', 'Mac B']]);
+    stop();
+  });
+
   it('pauses hidden window polling without duplicating pending requests on resume', async () => {
     vi.useFakeTimers();
     let visible = false;
