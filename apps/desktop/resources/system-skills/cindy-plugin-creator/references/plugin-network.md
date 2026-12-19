@@ -297,33 +297,30 @@ const r = await cindy.fetch({
 指纹统一"不存在或不属于本插件"。Content-Type(boundary)由主机独占,你写了也
 会被覆盖;单文件 ≤64MB、单次总量 ≤128MB,超限整单拒。
 
-**目录上传(uploadDir,目录过户票据)**:要把用户的一个本地目录整体传给你的
-服务(静态站点部署等),流程是"主 agent 过户 → 你凭票上传"——主 agent 调
-ghost_call 时把目录**绝对路径**放在顶层 `dir` 参数(会话工作目录内直接放行,
-工作目录外若主 agent 是本地 Full Access 会话则自动过户、不弹卡;Auto 交当前会话统一审阅,
-Ask 及远程会话仍由用户确认;自动排除 node_modules/.git/.env 等),主机收集文件后把一次性限时票据注入你的
-`args.dir_deposit`(含 token / file_count / total_bytes / rel_paths 相对路径清单);
-你在工具描述里写清"目录经 ghost_call 顶层 dir 交付",然后:
+**目录上传(uploadDir)**：工具描述注明“用 ghost_call 顶层 dir 交付目录或单文件绝对路径”。
+工作目录内直接放行，工作目录外若主 agent 是本地 Full Access 会话则自动过户、不弹卡；
+Auto 交当前会话统一审阅，Ask 及远程会话仍由用户确认。主机注入
+`args.dir_deposit`（token、file_count、total_bytes、rel_paths），插件只见相对路径清单，
+拿不到绝对路径或文件字节。票据限本插件一次使用，伪造、过期或跨插件均无效，失败须重新交付。
 
 ```js
 const r = await cindy.fetch({
   url: 'https://api.example.com/deploy',
-  method: 'POST',                                   // uploadDir 仅 POST;与 body / upload / as:'media' 互斥
+  method: 'POST', // 仅 POST，与 body、upload、as:'media' 互斥
   uploadDir: {
-    token: args.dir_deposit.token,                  // 一次性票据:用一次即废,失败重试要主 agent 重新过户
-    fields: { name: 'my-site' },                    // 可选 ≤8 条:随行普通表单字段(值里的 "{bytes}" 由主机替换成文件总字节数)
-    fileFieldPrefix: 'file-',                       // 可选:文件字段名前缀(第 N 个文件字段名 file-N,filename=相对路径)
-    // fileField: 'file',                           // 可选(与 fileFieldPrefix 互斥):单文件精确字段名——票据必须恰含
-    //                                              // 1 个文件,filename 只取文件名;"字段名钉死 file"的服务(飞书传文件)用
+    token: args.dir_deposit.token,
+    fields: { name: 'my-site' }, // {bytes} 替换为文件总字节数
+    fileFieldPrefix: 'file-', // 默认 file-N，filename 为相对路径
+    // fileField: 'file', // 仅单文件，filename 只取文件名，与前缀互斥
   },
   callId: msg.callId,
 });
 ```
 
-你从头到尾拿不到绝对路径与文件字节(rel_paths 只是相对路径清单,可用来做
-preset 判定等纯逻辑);伪造/过期/别人的票据统一"票据无效"。单目录 ≤500 个
-文件、单文件 ≤50MB、总量 ≤500MB,超限在过户期就拒。`dir` 也接受**单个
-文件**的绝对路径(传附件等场景):按单文件票据处理,rel_paths 就一条文件名。
+每次最多 5000 个普通文件，单文件 ≤50 MiB、总量 ≤500 MiB，超限整单拒绝。
+递归时不计目录、符号链接及 node_modules、.git、.env 等排除项。
+`fields` 最多 8 项，值禁回车换行，`metadata` 限 1310720 个 UTF-16 代码单元，其他各限 131072。
+转发清单给 Node 时单次 params JSON 仍限 256 KiB（UTF-8），长路径请分批处理。
 
 **文件下载落盘(as:'file' + save 票据,uploadDir 的镜像)**:要把下载的文件
 (邮件附件、云盘文档等任意类型)存到用户本地时,流程同样是"主 agent 过户 →

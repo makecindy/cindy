@@ -12,6 +12,8 @@ import { pickedFileNameBudget } from './pickedFiles.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 
+type PickDepositResult = { ok: true; receipt: DirDepositReceiptShape } | { ok: false; message: string };
+
 export interface PickSlotDeps {
   getGhost(id: string): InstalledGhost | null;
   getMutationTarget(id: string): string | null;
@@ -27,7 +29,7 @@ export interface PickSlotDeps {
   depositDir(
     ghostId: string,
     dirAbs: string,
-  ): { ok: true; receipt: DirDepositReceiptShape } | { ok: false; message: string };
+  ): PickDepositResult | Promise<PickDepositResult>;
   recordPickedDir?(ghostId: string, dirAbs: string): void;
   now?(): number;
   log?: {
@@ -175,7 +177,8 @@ export class GhostPickSlot {
           if (result.ok && result.files) {
             for (let i = 0; i < result.files.length; i++) {
               if (wantDeposit) {
-                const deposited = this.deps.depositDir(ghostId, files[i]!);
+                const deposited = await this.deps.depositDir(ghostId, files[i]!);
+                assertCurrent();
                 if (!deposited.ok) return { ...fail('INTERNAL', '文件过户票据签发失败'), files: result.files };
                 result.files[i]!.deposit = deposited.receipt;
               }
@@ -201,7 +204,12 @@ export class GhostPickSlot {
         } catch { return fail('PERMISSION_DENIED', '所选目录不可授权或授权状态已变化'); }
       }
       if (wantDeposit) {
-        const deposited = this.deps.depositDir(ghostId, picked);
+        const deposited = await this.deps.depositDir(ghostId, picked);
+        const active = this.deps.getGhost(ghostId);
+        if (!stillInstalled() || !active?.enabled || active.manifest.pick !== true ||
+            (fileAccess && !hasPluginHostToolGroupApproval(active, 'files'))) {
+          return fail('PERMISSION_DENIED', '插件安装或账户状态已变化,请重新选择');
+        }
         if (!deposited.ok) {
           return fail('INTERNAL', `目录过户票据签发失败:${deposited.message}`);
         }

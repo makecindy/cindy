@@ -41,6 +41,7 @@ import {
   GHOST_FETCH_DIR_UPLOAD_FIELD_VALUE_MAX_CHARS,
   GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE,
   GHOST_FETCH_DIR_UPLOAD_MAX_FIELDS,
+  GHOST_FETCH_DIR_UPLOAD_METADATA_MAX_CHARS,
   GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES,
   GHOST_MEDIA_HASH_RE,
   GHOST_SECRET_EXCHANGE_TTL_DEFAULT_S,
@@ -991,11 +992,13 @@ export class GhostNetworkSlot {
           if (!GHOST_FETCH_UPLOAD_FIELD_RE.test(name)) {
             return { ok: false, message: `uploadDir.fields 含非法字段名 ${JSON.stringify(name)}` };
           }
-          if (
-            typeof value !== 'string' ||
-            value.length > GHOST_FETCH_DIR_UPLOAD_FIELD_VALUE_MAX_CHARS ||
-            /[\r\n]/.test(value)
-          ) {
+          const maxChars = name === 'metadata'
+            ? GHOST_FETCH_DIR_UPLOAD_METADATA_MAX_CHARS
+            : GHOST_FETCH_DIR_UPLOAD_FIELD_VALUE_MAX_CHARS;
+          if (typeof value === 'string' && value.length > maxChars) {
+            return { ok: false, message: `uploadDir.fields 字段 ${JSON.stringify(name)} 超过 ${maxChars} 字符上限，请缩短内容后重试` };
+          }
+          if (typeof value !== 'string' || /[\r\n]/.test(value)) {
             return { ok: false, message: `uploadDir.fields 字段 ${JSON.stringify(name)} 的值不合法` };
           }
           fields[name] = value;
