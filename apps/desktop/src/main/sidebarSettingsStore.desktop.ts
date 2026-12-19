@@ -1,5 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import {
   configureSidebarSettingsPlatform,
@@ -21,6 +23,7 @@ import {
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
+import { throwIpcError } from './utils/ipcValidate.js';
 import type {
   SidebarPinnedOrderWriteRequest,
   SidebarProjectHiddenWriteRequest,
@@ -38,6 +41,33 @@ export {
   __testing,
 } from './sidebarSettingsStoreCore.js';
 
+type AttachedWindowOwner = DataOwnerPushStamp & { attachment: AbortSignal };
+let readWindowOwner: (() => AttachedWindowOwner | null) | undefined;
+
+function matchesOwner(left: DataOwnerPushStamp, right: DataOwnerPushStamp): boolean {
+  return left.dataOwnerId === right.dataOwnerId && left.ownerGeneration === right.ownerGeneration;
+}
+
+function projectWindowOwner(local: DataOwnerPushStamp): AttachedWindowOwner | null {
+  const window = readWindowOwner?.();
+  return window?.dataOwnerId && !window.attachment.aborted && window.dataOwnerId === local.dataOwnerId &&
+    !isAppSessionBoundaryPending() && matchesOwner(local, getActiveDataOwnerPushStamp()) ? window : null;
+}
+
+async function writeFromWindow<T>(request: DataOwnerPushStamp, write: (request: DataOwnerPushStamp, assertWritable?: () => void) => Promise<T>): Promise<T> {
+  if (!readWindowOwner || !isDataOwnerPushStamp(request)) return write(request);
+  const local = getActiveDataOwnerPushStamp();
+  const initial = projectWindowOwner(local);
+  const assertWritable = () => {
+    const window = projectWindowOwner(local);
+    if (!window || window.attachment !== initial?.attachment || !matchesOwner(request, window)) {
+      throwIpcError('PRECONDITION_FAILED', 'active account changed during sidebar mutation');
+    }
+  };
+  assertWritable();
+  return write({ ...request, ...local }, assertWritable);
+}
+
 configureSidebarSettingsPlatform({
   legacyRoot: () => app.getPath('userData'),
   hasExclusiveSharedLegacyUserDataAccess: () => hasExclusiveSharedLegacyUserDataAccess(),
@@ -47,15 +77,19 @@ configureSidebarSettingsPlatform({
   refreshInputDeviceTaskSlots: () => resumeInputDeviceTaskSlots(),
   projectVisibilityChanged: (owner) => tapWindowBroadcast(RECENT_WORKDIRS_CHANGED_CHANNEL, {}, owner),
   broadcast: (channel, value, owner, target) => {
+    const windowOwner = readWindowOwner ? projectWindowOwner(owner) : owner;
+    if (!windowOwner) return;
+    const { dataOwnerId, ownerGeneration } = windowOwner;
     for (const window of BrowserWindow.getAllWindows()) {
       if (!(target === 'trusted' ? isTrustedAppRendererWindow(window) : isAppContentWindow(window)))
         continue;
-      window.webContents.send(channel, Array.from(value), owner);
+      window.webContents.send(channel, Array.from(value), { dataOwnerId, ownerGeneration });
     }
   },
 });
 
-export function registerSidebarSettingsIpc(): void {
+export function registerSidebarSettingsIpc(windowOwner?: () => AttachedWindowOwner | null): void {
+  readWindowOwner = windowOwner;
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
     if (
       !guardTrustedAppRendererIpcOnEvent(
@@ -73,18 +107,24 @@ export function registerSidebarSettingsIpc(): void {
       event.returnValue = null;
       return;
     }
-    event.returnValue = loadSidebarSettingsSnapshot();
+    if (!readWindowOwner) {
+      event.returnValue = loadSidebarSettingsSnapshot();
+      return;
+    }
+    const owner = projectWindowOwner(getActiveDataOwnerPushStamp());
+    event.returnValue = owner ? { ...loadSidebarSettingsSnapshot(), ownerGeneration: owner.ownerGeneration } : null;
   });
   ipcMain.handle('sidebar-settings:save-pinned-order', (event, request) => {
     assertTrustedAppRendererEvent(event);
-    return savePinnedOrder(request as SidebarPinnedOrderWriteRequest);
+    return writeFromWindow(request as SidebarPinnedOrderWriteRequest, savePinnedOrder);
   });
   ipcMain.handle('sidebar-settings:set-project-hidden', (event, request) => {
     assertTrustedAppRendererEvent(event);
-    return setProjectHidden(request as SidebarProjectHiddenWriteRequest);
+    return writeFromWindow(request as SidebarProjectHiddenWriteRequest, (input, assertWritable) =>
+      setProjectHidden(input, assertWritable && { assertWritable }));
   });
   ipcMain.handle('sidebar-settings:set-main-view-hidden', (event, request) => {
     assertTrustedAppRendererEvent(event);
-    return setMainViewHidden(request as SidebarMainViewHiddenWriteRequest);
+    return writeFromWindow(request as SidebarMainViewHiddenWriteRequest, setMainViewHidden);
   });
 }
