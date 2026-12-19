@@ -7,7 +7,7 @@ const { app, configure, configurePosix } = vi.hoisted(() => ({
   configurePosix: vi.fn(),
 }));
 vi.mock('electron', () => ({ app }));
-vi.mock('../pre-run-hook.js', () => ({ configurePreRunWindowsJobAddon: configure, configurePreRunPosixLauncher: configurePosix }));
+vi.mock('../process-scope-paths.js', () => ({ configurePreRunWindowsJobAddon: configure, configurePreRunPosixLauncher: configurePosix }));
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const resourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
