@@ -1827,10 +1827,14 @@ describe('Telegram provider capability, binding and prefs', () => {
     cleanups.push(() => manager.dispose());
     manager.sync();
     const transport = transports[0]!;
+    expect(transport.buildHello().features).toEqual(expect.arrayContaining([
+      'telegram-local-download-2000000000-v1', 'telegram-task-file-chunks-v1',
+    ]));
     transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
     transport.onStatus('connected', null);
     const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
     const cancel = new AbortController();
+    expect(upload.download).toBeUndefined();
     const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
     const reply = (index: number) => {
       const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
