@@ -369,15 +369,15 @@ export function PreviewHeader({
         <View
           style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]}
         >
-          <Text selectable style={styles.title}>
-            {name}
-          </Text>
-          {detail ? (
-            <Text selectable style={styles.detail}>
-              {detail}
-            </Text>
-          ) : null}
           <ScrollView>
+            <Text selectable style={styles.title}>
+              {name}
+            </Text>
+            {detail ? (
+              <Text selectable style={styles.detail}>
+                {detail}
+              </Text>
+            ) : null}
             {actions.map((action) => (
               <Pressable
                 key={action.key}

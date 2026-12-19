@@ -3,6 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildFileBrowserGalleryImages } from '@/session/fileBrowserGallery';
 import { buildAttachmentPayload } from '@/session/messagePayload';
 import { svgAttachmentForDisplay } from '@/session/messageAttachments';
 import { collectMobileMessageGalleryImages, galleryImageIndexForPayload, lightboxImagesForPayload } from '@/session/messageGallery';
@@ -1797,6 +1798,29 @@ describe("image viewer actions", () => {
     expect(chromeBounds().paddingLeft).toBeLessThan(59);
     expect(chromeBounds().paddingRight).toBeGreaterThanOrEqual(59);
   });
+
+  it.each(["", "12 KB · 2026-01-01"])(
+    "keeps long file names and actions in one scroll area on a short tablet (detail: %s)",
+    (metaLabel) => {
+      runtime.dimensions = { width: 1024, height: 240 };
+      runtime.insets = { top: 24, bottom: 24, left: 0, right: 0 };
+      const name = "landscape-preview-".repeat(12) + "wide.png";
+      const images = buildFileBrowserGalleryImages([{
+        key: "file:" + name, kind: "file", name, relPath: name, thumb: "image",
+        metaLabel, sizeBytes: 12288, mtimeMs: 0,
+      }], (path) => "/docs/" + path);
+      mount({
+        images, initialUrl: images[0]!.url,
+        extraActions: [{ key: "copyPath", label: "Copy path", icon: () => null, onPress: vi.fn() }],
+      });
+      press("preview.more");
+      const menu = container.querySelector('[data-native-name="ScrollView"]');
+      expect(menu?.textContent).toContain("Copy path");
+      expect(menu?.textContent).toContain("message.attachmentPreview.actualSize");
+      expect(menu?.textContent).toContain(name);
+      if (metaLabel) expect(menu?.textContent).toContain(metaLabel);
+    },
+  );
 
   it('includes the visible unfinished stroke and ignores drawing delivered after submit', async () => {
     let complete!: () => void;
