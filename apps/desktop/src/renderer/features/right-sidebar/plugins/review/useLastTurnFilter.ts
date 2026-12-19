@@ -49,6 +49,10 @@ export function useLastTurnFilter(
   const [reloadingHistory, setReloadingHistory] = useState<string | null>(null);
   useEffect(() => {
     if (!historySession) return;
+    return makerChatStore.enterView(historySession);
+  }, [historySession]);
+  useEffect(() => {
+    if (!historySession) return;
     if (
       !makerChatStore.getSnapshot(historySession).historyLoaded
       && !makerChatStore.isInitialHistoryLoading(historySession)
