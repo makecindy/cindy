@@ -10,6 +10,7 @@ import { createLogger } from '@/lib/logger';
 import type { SetupMigrationReloadResume } from '../../../shared/setupMigration';
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
+import { ensureUserPromptReady } from '@/lib/userPromptStore';
 import { startChecklistWalkthrough } from './SetupMigrationChecklist';
 const SetupMigrationDialog = lazy(() =>
   import('./SetupMigrationDialog').then((module) => ({ default: module.SetupMigrationDialog })),
@@ -203,11 +204,10 @@ export function SetupMigrationHost() {
         api.host.reply({ requestId: request.requestId, failed: true });
         return;
       }
-      try {
+      void ensureUserPromptReady().then(() => {
+        if (!isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) throw new Error('OWNER_CHANGED');
         api.host.reply({ requestId: request.requestId, prefs: readPortableRendererPrefs() });
-      } catch {
-        api.host.reply({ requestId: request.requestId, failed: true });
-      }
+      }).catch(() => api.host.reply({ requestId: request.requestId, failed: true }));
     });
     api.host.ready();
     return unsubscribe;

@@ -1,6 +1,10 @@
 vi.mock('../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, work: (status: { held: true }) => unknown) => work({ held: true }),
 }));
+vi.mock('../device-link/deviceAccessFence.js', () => ({
+  withDeviceAccessFence: async (_profile: string, work: () => Promise<unknown>) => work(),
+  advanceDeviceAccessEpoch: vi.fn(),
+}));
 vi.mock('../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
 import path from 'node:path';
 

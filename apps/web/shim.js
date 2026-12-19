@@ -249,6 +249,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   }
 
   const routes = {
+    'personalization.get': async (args) => (await rpc('/personalization/get', { owner: args[0], args })).result,
+    'personalization.migrate': async (args) => (await rpc('/personalization/migrate', { owner: args[0], args })).result,
+    'personalization.save': async (args) => (await rpc('/personalization/save', { owner: args[0], args })).result,
     'getFilePath': () => '',
     'workerPrefsOwnerScopeKey': ([ownerId]) => {
       if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
@@ -945,6 +948,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             reason: parsed.reason,
           });
         } else if (parsed.type === 'plugin_push') {
+          if (parsed.channel === 'personalization:changed') {
+            emit('personalization.onChanged', parsed.ownerStamp);
+          }
           const subscriber = {
             'ghosts:changed': 'ghosts.onChanged',
             'ghosts:runtime-changed': 'ghosts.onRuntimeChanged',

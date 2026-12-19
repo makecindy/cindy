@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const isolated = vi.hoisted(() => ({ root: '', generation: 1 }));
-vi.mock('electron', () => ({ app: { getPath: () => isolated.root }, net: { fetch: vi.fn() } }));
+const isolated = vi.hoisted(() => ({ root: '', generation: 1, accessToken: undefined as string | undefined }));
+vi.mock('electron', () => ({ app: { getPath: () => isolated.root }, net: { fetch: vi.fn() }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../appearance-settings-ipc.js', async () => {
   const store = await vi.importActual<typeof import('../../appearance-settings-store.js')>('../../appearance-settings-store.js');
   return {
@@ -26,16 +26,26 @@ vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => ({ info() {}, warn() {}, error() {}, debug() {} }) } }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => String(isolated.generation), peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: 'fixture-owner', generation: isolated.generation }), isAppSessionBoundaryPending: () => false, dataOwnerStorageKey: () => 'fixture-owner' }));
-vi.mock('../snapshotRuntime.js', () => ({ getCloudSettingsSnapshotContext: () => null }));
+  activeOwnerScopeKey: () => String(isolated.generation), peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: 'fixture-owner', generation: isolated.generation }), getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: isolated.generation }), isAppSessionBoundaryPending: () => false, dataOwnerStorageKey: () => 'fixture-owner', onAppSessionPreInvalidation: () => () => {} }));
+vi.mock('../snapshotRuntime.js', () => ({ getCloudSettingsSnapshotContext: () => isolated.accessToken ? { accessToken: isolated.accessToken } : null }));
 vi.mock('../managementRuntime.js', () => ({
   executeCloudManagement: vi.fn(() => { throw new Error('Unexpected management request'); }),
   startCloudManagementMaintenance: vi.fn(() => () => {}),
 }));
 vi.mock('../../maker-host/model-visibility-mirror.js', () => ({ getModelVisibilityOverride: () => undefined }));
 vi.mock('../catalog.js', () => ({ readSettingsModelCatalog: async () => ({ providers: [], agents: [], assertCurrent() {} }) }));
-import { executeWebSettingsRequest } from '../webRuntime.js';
+import { executeWebSettingsRequest, webAuthorizationDeadline } from '../webRuntime.js';
+
+it('bounds delegated web authorization by the instance token expiry', () => {
+  const token = `header.${Buffer.from(JSON.stringify({ exp: 100 })).toString('base64url')}.signature`;
+  expect(webAuthorizationDeadline(120_000, token)).toBe(100_000);
+  expect(webAuthorizationDeadline(80_000, token)).toBe(80_000);
+  expect(webAuthorizationDeadline(80_000, 'invalid')).toBe(0);
+});
 import { configureHostSettingsApplication } from '../index.js';
+import { personalizationService } from '../personalization-ipc.js';
+import { configureDelegatedPersonalization, type DelegatedPersonalization } from '../personalization.js';
+import { configureUserDataDir } from '../../userDataPath.js';
 import { settingsWebResultSchema, type SettingsWebCommand, type SettingsWebEnvelope } from '../../../shared/settingsWeb.js';
 import { connectInstanceMaintenance, type InstanceMaintenanceGate } from '../../instance-runtime/maintenance.js';
 function maintenanceGate() {
@@ -51,10 +61,11 @@ const noMaintenance: InstanceMaintenanceGate = { admit() {}, run: (_kind, work) 
 const input = (command: SettingsWebCommand, sessionKey = 'a'.repeat(64)): SettingsWebEnvelope => ({ requestId: randomUUID(), runtimeId: randomUUID(), sessionKey, expiresAtMs: Date.now() + 30_000, command });
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-web-settings-')); isolated.generation += 1;
+  configureUserDataDir(isolated.root);
   appWindow.userPrompt = '';
   configureHostSettingsApplication({ databaseWarning() {} });
 });
-afterEach(() => { fs.rmSync(isolated.root, { recursive: true, force: true }); connectInstanceMaintenance(noMaintenance); });
+afterEach(() => { isolated.accessToken = undefined; configureDelegatedPersonalization(null); fs.rmSync(isolated.root, { recursive: true, force: true }); connectInstanceMaintenance(noMaintenance); });
 describe('web adapter uses actual Host settings files', () => {
   it('keeps an accepted save in flight until persisted and refuses new ones during maintenance', async () => {
     const gate = maintenanceGate();
@@ -105,6 +116,8 @@ describe('web adapter uses actual Host settings files', () => {
     ['personalization', { userPrompt: 'fixture custom prompt' }],
     ['appearance', { uiSize: 16 }],
   ] as const)('reads and writes %s with a response accepted by the actual wire schema', async (domain, set) => {
+    const owner = { dataOwnerId: 'fixture-owner', ownerGeneration: isolated.generation };
+    if (domain === 'personalization') await personalizationService.migrate(owner, appWindow.userPrompt, () => {});
     const before = settingsWebResultSchema.parse(await executeWebSettingsRequest(input({ kind: 'read', domain }), () => {}));
     if (!before.ok || !('settings' in before) || before.settings.status !== 'ready') throw new Error('fixture read');
     const receipt = await executeWebSettingsRequest(input({ kind: 'update', change: { domain, operationId: before.settings.operationId, expectedRevision: before.settings.revision, set } } as SettingsWebCommand), () => {});
@@ -113,8 +126,33 @@ describe('web adapter uses actual Host settings files', () => {
     expect(after).toMatchObject({ settings: { customizedKeys: Object.keys(set), isCustomized: true } });
     if (domain === 'personalization') {
       expect(JSON.stringify(after)).not.toContain('fixture custom prompt');
-      expect(appWindow.userPrompt).toBe('fixture custom prompt');
+      expect(personalizationService.inspect(owner, () => {})).toMatchObject({ status: 'ready', value: { userPrompt: 'fixture custom prompt' } });
+      expect(appWindow.userPrompt).toBe('');
     }
+  });
+  it.each([15, 60])('passes delegated personalization the shorter web/token deadline (%is token)', async tokenSeconds => {
+    const tokenExpiry = Math.floor(Date.now() / 1000) + tokenSeconds;
+    isolated.accessToken = `header.${Buffer.from(JSON.stringify({ exp: tokenExpiry })).toString('base64url')}.signature`;
+    const owner = { dataOwnerId: 'fixture-owner', ownerGeneration: isolated.generation };
+    const initial = { initialized: true, userPrompt: 'before', revision: 'initial-revision', acceptsLegacy: false };
+    const updated = { ...initial, userPrompt: 'after', revision: 'saved-revision' };
+    const assertCurrent = vi.fn();
+    const save = vi.fn<DelegatedPersonalization['save']>(async (_owner, _value, _revision, authority) => {
+      expect(authority).toHaveProperty('assertCurrent', assertCurrent);
+      if ('expiresAtMs' in authority) authority.assertCurrent();
+      return updated;
+    });
+    configureDelegatedPersonalization({ inspect: async () => initial, migrate: async () => initial, save });
+    const before = await executeWebSettingsRequest(input({ kind: 'read', domain: 'personalization' }), assertCurrent);
+    if (!before.ok || !('settings' in before) || before.settings.status !== 'ready') throw new Error('fixture read');
+    const request = input({ kind: 'update', change: { domain: 'personalization', operationId: before.settings.operationId,
+      expectedRevision: before.settings.revision, set: { userPrompt: 'after' } } });
+    const result = await executeWebSettingsRequest(request, assertCurrent);
+    expect(result).toMatchObject({ ok: true, receipt: { saved: true, revision: updated.revision } });
+    expect(save).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(owner, 'after', initial.revision, {
+      expiresAtMs: Math.min(request.expiresAtMs, tokenExpiry * 1000), assertCurrent,
+    });
   });
   it('reports new-task defaults as kept by the app window, like any desktop', async () => {
     expect(settingsWebResultSchema.parse(await executeWebSettingsRequest(input({ kind: 'read', domain: 'newTaskDefaults' }), () => {})))
