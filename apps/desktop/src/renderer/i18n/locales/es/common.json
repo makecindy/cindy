@@ -5874,7 +5874,8 @@
         "callbackHint": "Guarda las credenciales del bot, selecciona una conexión persistente en los ajustes de callbacks y añade el callback de interacción con tarjetas.",
         "callback": "Configurar callbacks de tarjetas",
         "version": "Gestionar versiones",
-        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita."
+        "releaseHint": "Sigue las instrucciones de la consola para publicar una versión nueva y espera la aprobación si se solicita.",
+        "permissionStep": null
       }
     },
     "wechatBot": {
@@ -11789,21 +11790,21 @@
     },
     "mcp": {
       "title": "Herramientas externas",
-      "subtitle": "Conecta tus propios servidores MCP remotos. Los servidores HTTP/Streamable HTTP funcionan con Claude y Codex; SSE solo funciona con Claude.",
+      "subtitle": "Conecta herramientas MCP a Claude Code, Codex y Pi en este ordenador.",
       "cancel": "Cancelar",
       "save": "Guardar",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
         "title": "Agregar servidor MCP",
-        "subtitle": "Introduce un endpoint MCP remoto (http/sse)"
+        "subtitle": "Conectar un servicio remoto o un programa local"
       },
       "dialog": {
         "createTitle": "Agregar servidor MCP",
         "editTitle": "Editar servidor MCP",
-        "desc": "Solo MCP remoto http / sse. Al guardar, las nuevas sesiones de Agent lo usan y las sesiones compatibles en ejecución lo sincronizan automáticamente al quedar inactivas o en el siguiente turno.",
+        "desc": "MCP remoto http / sse o programas locales stdio. Al guardar, las nuevas sesiones de Agent los usan y las sesiones compatibles en ejecución los sincronizan automáticamente al quedar inactivas o en el siguiente turno. Las configuraciones nativas de cada motor siguen separadas.",
         "embeddedGuide": "Tu asistente abrió este formulario para configurar MCP en la tarea actual. Sigue las instrucciones del proveedor del servicio para revisar los datos que ya están rellenados, completar los que falten y guardar la configuración.",
-        "teammateDesc": "Solo MCP remoto http / sse. Después de guardar, tu amigo lo añade a sus herramientas y puede usarlo desde el siguiente mensaje de esta conversación, sin necesidad de una nueva tarea."
+        "teammateDesc": "Tras guardar, tu amigo añade estas herramientas y puede usarlas desde el siguiente mensaje de este chat, sin crear otra tarea."
       },
       "fields": {
         "name": "Nombre para mostrar",
@@ -11815,16 +11816,20 @@
         "tokenPlaceholder": "Introduce el token de autenticación",
         "tokenEditPlaceholder": "Déjalo en blanco para quitar el token guardado",
         "tokenSaved": "Guardado",
-        "tokenHelp": "Se usa para la autenticación: Claude lo envía como un encabezado Authorization: Bearer; Codex solo admite autenticación Bearer.",
+        "tokenHelp": "Cindy envía este token al servicio MCP mediante la cabecera Authorization: Bearer.",
         "headers": "Encabezados (opcional)",
         "headerNamePlaceholder": "Nombre del encabezado",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Agregar encabezado",
-        "removeRow": "Quitar fila"
+        "removeRow": "Quitar fila",
+        "localConfig": "Programa local (JSON)",
+        "localHelp": "Guardar autoriza a Cindy a ejecutar este comando en este ordenador con tu cuenta, desde tu carpeta personal. Introduce command, el array args y el objeto env. Introduce secretos solo aquí. Guardar no comprueba la conexión."
       },
       "errors": {
         "nameRequired": "El nombre para mostrar es obligatorio",
-        "urlInvalid": "Introduce una URL http(s) válida"
+        "urlInvalid": "Introduce una URL http(s) válida",
+        "localConfigInvalid": "Introduce JSON válido con command no vacío, args como array de cadenas y env como objeto de claves y valores de texto.",
+        "localUnreadable": "No se pudo leer la configuración y no se ha cargado. Revisa el almacén de claves del sistema o elimínala y vuelve a añadirla."
       },
       "toast": {
         "created": "Servidor MCP agregado",

@@ -35,6 +35,7 @@ import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_HIDDEN_CARD_KEEP_MS, MCP_APP_HIDDEN_
 import { decideMcpAppRetention, decideMcpAppViewSlot, type McpAppRetentionEntry } from '../../shared/mcpAppRetention.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
+import { canonicalStdioEnvironment } from '../../shared/stdioMcp.js';
 import {
   appCsp,
   boundedAppRecord,
@@ -363,10 +364,27 @@ interface View extends McpAppViewSession {
 
 const DESKTOP_RETENTION_LIMIT = 2;
 const transientRevisionKey = randomBytes(32).toString('hex');
+
+function canonicalStdioIdentity(stdio: AppServerConfig['stdio']): unknown {
+  if (!stdio) return stdio;
+  return {
+    command: stdio.command,
+    args: stdio.args,
+    env: Object.fromEntries(
+      Object.entries(canonicalStdioEnvironment(stdio.env)).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+    ),
+  };
+}
+
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
+  const identity = config.plugin
+    ? [config.id, config.transport, config.plugin.instance, config.plugin.revision, config.plugin.packageSha256, config.plugin.directory, config.url]
+    : config.transport === 'stdio'
+      ? [config.id, config.transport, canonicalStdioIdentity(config.stdio)]
+      : [config.id, config.url, config.transport, config.headers];
   return createHmac('sha256', key)
     .update('cindy:mcp-app-server-revision:v1\0')
-    .update(JSON.stringify(config.plugin ? [config.id, config.transport, config.plugin.instance, config.plugin.revision, config.plugin.packageSha256, config.plugin.directory, config.url] : [config.id, config.url, config.transport, config.headers]))
+    .update(JSON.stringify(identity))
     .digest('hex');
 }
 

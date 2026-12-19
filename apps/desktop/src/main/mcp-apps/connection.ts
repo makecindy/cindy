@@ -3,6 +3,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { homedir } from 'node:os';
+import type { StdioMcpConfig } from '../../shared/stdioMcp.js';
 import {
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -19,13 +22,44 @@ import {
 
 type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
+import { createLogger } from '../logger.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
+
+const log = createLogger('mcp-apps');
+const STDIO_START_LOG_INTERVAL_MS = 60_000;
+const stdioStartLogAt = new Map<string, number>();
+
+export function stdioStartDiagnostic(error: unknown, stderr: boolean): { stage: 'connect'; reason: string; stderr: boolean } {
+  const reasons = new Set<string>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    const { code, name, message } = current as { code?: unknown; name?: unknown; message?: unknown };
+    if (typeof code === 'string') reasons.add(code);
+    if (typeof name === 'string') reasons.add(name);
+    if (typeof message === 'string' && /timed?\s*out/i.test(message)) reasons.add('timeout');
+    current = (current as { cause?: unknown }).cause;
+  }
+  const reason = reasons.has('ENOENT') ? 'executable_missing'
+    : reasons.has('EACCES') || reasons.has('EPERM') ? 'permission_denied'
+    : reasons.has('timeout') || reasons.has('TimeoutError') || reasons.has('AbortError') || reasons.has('ETIMEDOUT') ? 'init_timeout'
+    : reasons.has('ConnectionClosed') ? 'connection_closed'
+    : 'start_failed';
+  return { stage: 'connect', reason, stderr };
+}
+
+export function localMcpEnvironment(overrides: Record<string, string>, platform = process.platform): Record<string, string> {
+  const defaults = getDefaultEnvironment();
+  if (platform !== 'win32') return { ...defaults, ...overrides };
+  return Object.fromEntries([...Object.entries(defaults), ...Object.entries(overrides)]
+    .map(([name, value]) => [name.toUpperCase(), value]));
+}
 
 export interface AppServerConfig {
   id: string;
   name?: string;
   url: string;
-  transport: 'http' | 'sse' | 'in-process';
+  transport: 'http' | 'sse' | 'in-process' | 'stdio';
+  stdio?: StdioMcpConfig;
   plugin?: {
     ghostId?: string;
     namespace?: string | null;
@@ -147,9 +181,18 @@ export class AppConnection {
       const client = this.createClient();
       this.client = client;
       const requestInit = { headers: this.config.headers };
-      const url = this.config.plugin ? undefined : new URL(this.config.url);
+      const local = this.config.transport === 'stdio';
+      if (local && !this.config.stdio) throw new Error('MCP_STDIO_CONFIG_MISSING');
+      const url = this.config.plugin || local ? undefined : new URL(this.config.url);
       const transport =
-        this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
+        this.config.plugin ? this.config.plugin.createTransport() : local
+          ? new StdioClientTransport({
+              ...this.config.stdio!,
+              env: localMcpEnvironment(this.config.stdio!.env),
+              cwd: homedir(),
+              stderr: 'pipe',
+            })
+          : this.config.transport === 'sse'
           ? new SSEClientTransport(url!, {
               requestInit,
               eventSourceInit: {
@@ -158,6 +201,10 @@ export class AppConnection {
               },
             })
           : new StreamableHTTPClientTransport(url!, { requestInit });
+      let stdioStderr = false;
+      if (local && transport instanceof StdioClientTransport) {
+        transport.stderr?.on('data', () => { stdioStderr = true; });
+      }
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
@@ -165,7 +212,7 @@ export class AppConnection {
         this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
       };
       client.onclose = retire;
-      this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
+      this.connecting = client.connect(transport, { timeout: local ? 60_000 : 30_000 }).then(() => {
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
         for (const schema of [
           ToolListChangedNotificationSchema,
@@ -189,6 +236,15 @@ export class AppConnection {
       }).catch(async (error) => {
         retire();
         await client.close().catch(() => {});
+        if (local) {
+          const now = Date.now();
+          const last = stdioStartLogAt.get(this.config.id) ?? 0;
+          if (now - last >= STDIO_START_LOG_INTERVAL_MS) {
+            stdioStartLogAt.set(this.config.id, now);
+            log.warn('stdio mcp start failed', stdioStartDiagnostic(error, stdioStderr));
+          }
+          throw new Error('MCP_STDIO_START_FAILED');
+        }
         throw error;
       });
     }

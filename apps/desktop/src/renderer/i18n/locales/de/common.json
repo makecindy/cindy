@@ -5797,7 +5797,8 @@
         "callbackHint": "Speichere die Bot-Zugangsdaten, wähle in den Callback-Einstellungen eine dauerhafte Verbindung und füge den Karten-Callback hinzu.",
         "callback": "Karten-Callbacks einrichten",
         "version": "Versionen verwalten",
-        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe."
+        "releaseHint": "Veröffentliche nach Anleitung der Konsole eine neue Version und warte bei Bedarf auf die Freigabe.",
+        "permissionStep": null
       }
     },
     "wechatBot": {
@@ -11687,21 +11688,21 @@
     },
     "mcp": {
       "title": "Externe Tools",
-      "subtitle": "Verbinde deine eigenen Remote-MCP-Server. HTTP/Streamable HTTP-Server funktionieren mit Claude und Codex; SSE nur mit Claude.",
+      "subtitle": "MCP-Werkzeuge für Claude Code, Codex und Pi auf diesem Computer verbinden.",
       "cancel": "Abbrechen",
       "save": "Speichern",
       "editAria": "Bearbeiten",
       "deleteAria": "Löschen",
       "addCustom": {
         "title": "MCP-Server hinzufügen",
-        "subtitle": "Remote-MCP-Endpunkt eingeben (http/sse)"
+        "subtitle": "Remotedienst oder lokales Programm verbinden"
       },
       "dialog": {
         "createTitle": "MCP-Server hinzufügen",
         "editTitle": "MCP-Server bearbeiten",
-        "desc": "Nur Remote-MCP über http / sse. Nach dem Speichern nutzen neue Agent-Sitzungen ihn, und unterstützte laufende Sitzungen synchronisieren ihn automatisch im Leerlauf oder in der nächsten Runde.",
+        "desc": "Remote-MCP über http / sse oder lokale stdio-Programme. Nach dem Speichern nutzen neue Agent-Sitzungen sie, und unterstützte laufende Sitzungen synchronisieren sie automatisch im Leerlauf oder in der nächsten Runde. Native Engine-Konfigurationen bleiben getrennt.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
-        "teammateDesc": "Nur Remote-MCP über http / sse. Nach dem Speichern fügt dein Freund ihn seinen Werkzeugen hinzu und kann ihn ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
+        "teammateDesc": "Nach dem Speichern fügt dein Freund diese Werkzeuge hinzu und kann sie ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
       "fields": {
         "name": "Anzeigename",
@@ -11713,16 +11714,20 @@
         "tokenPlaceholder": "Authentifizierungstoken eingeben",
         "tokenEditPlaceholder": "Leer lassen, um das gespeicherte Token zu entfernen",
         "tokenSaved": "Gespeichert",
-        "tokenHelp": "Zur Authentifizierung: Claude sendet es als Authorization: Bearer-Header; Codex unterstützt nur Bearer-Authentifizierung.",
+        "tokenHelp": "Cindy sendet dieses Token mit dem Header Authorization: Bearer an den MCP-Dienst.",
         "headers": "Header (optional)",
         "headerNamePlaceholder": "Header-Name",
         "headerValuePlaceholder": "Wert",
         "addHeader": "Header hinzufügen",
-        "removeRow": "Zeile entfernen"
+        "removeRow": "Zeile entfernen",
+        "localConfig": "Lokales Programm (JSON)",
+        "localHelp": "Speichern erlaubt Cindy, diesen Befehl auf diesem Computer unter deinem Konto aus deinem Benutzerordner auszuführen. Gib command, das Array args und das Objekt env ein. Geheimnisse nur hier eingeben. Speichern testet die Verbindung nicht."
       },
       "errors": {
         "nameRequired": "Anzeigename ist erforderlich",
-        "urlInvalid": "Gib eine gültige http(s)-URL ein"
+        "urlInvalid": "Gib eine gültige http(s)-URL ein",
+        "localConfigInvalid": "Gib gültiges JSON mit nicht leerem command, einem Zeichenfolgen-Array args und einem env-Objekt mit Zeichenfolgen als Schlüssel und Werten ein.",
+        "localUnreadable": "Die Konfiguration konnte nicht gelesen werden und wurde nicht geladen. Prüfe den Systemschlüsselspeicher oder lösche sie und füge sie erneut hinzu."
       },
       "toast": {
         "created": "MCP-Server hinzugefügt",

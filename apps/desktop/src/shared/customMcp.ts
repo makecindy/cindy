@@ -1,7 +1,11 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
+import type { StdioMcpConfig } from './stdioMcp.js';
 
-export const MCP_TRANSPORTS = ['http', 'sse'] as const;
+export { isStdioMcpConfig } from './stdioMcp.js';
+export type { StdioMcpConfig } from './stdioMcp.js';
+
+export const MCP_TRANSPORTS = ['http', 'sse', 'stdio'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
 export interface CustomMcpConfig {
@@ -10,6 +14,8 @@ export interface CustomMcpConfig {
   transport: McpTransport;
   url: string;
   headers: Record<string, string>;
+  stdio?: StdioMcpConfig;
+  readError?: 'stdio-unreadable';
 }
 
 export interface CustomMcpListContext {
