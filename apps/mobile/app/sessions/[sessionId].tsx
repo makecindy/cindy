@@ -62,7 +62,8 @@ import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitl
 import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
 import { useDoubleTap } from '@/session/useDoubleTap';
-import { useSessionPaneLayout, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggleControl, useSessionSidebarWidthPreference } from '@/session/ResidentHomeList';
+import { SessionSidebarToggleButton, type SessionSidebarToggleState } from '@/session/SessionSidebarToggleButton';
 import { nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
@@ -3409,6 +3410,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return name && name !== deviceId ? name : null;
   })();
   const paneLayout = useSessionPaneLayout();
+  const sidebarToggle = useSessionSidebarToggleControl();
   const { selected: wallpaper } = useWallpaper();
   const blurOutsets = !paneLayout.persistent && wallpaper !== 'none' ? insets : undefined;
   const horizontalSystemHeader = Platform.OS === 'ios' && adaptiveWindow.barEdge === 'none'
@@ -13342,12 +13344,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <Stack.Screen options={COMPANION_NATIVE_HEADER_OPTIONS} />
           )}
       {companionEntry.threadRootSessionId ? (
-            <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader}
+            <ChatIdentityHeader routeOwnsBackdrop nativeHeader={horizontalSystemHeader} sidebarToggle={sidebarToggle}
         testIDPrefix="companion.thread" mark={companionPortrait(32)} title={t('groupChat.thread.title')}
         subtitle={companionName} identityLabel={t('groupChat.thread.title')} onBack={deferredGoBackToHome} />
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
+        sidebarToggle={sidebarToggle}
         resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline} avatarOnline={companionAvatarOnline}
         topicsEnabled={companionThreadOptions.enabled}
         beginDeletion={companionEntry.beginDeletion}
@@ -13380,6 +13383,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               noticeOverride={currentSession?.source === 'side-chat'
                 ? t('session.sideChat.fromMain', { title: sideChatParent?.title || t('session.sideChat.mainTask') }) : undefined}
               onOpenSessionList={!paneLayout.persistent && wideSessionNav.enabled ? openSessionListDrawer : undefined}
+              sidebarToggle={sidebarToggle}
               onNewSession={paneLayout.persistent ? handleDrawerNewSession : undefined}
               shortcuts={taskTools.header}
               onOpenSettings={() => openSessionMenu('menu')}
@@ -15415,6 +15419,7 @@ function SessionHeaderBar({
   onBack,
   onNewSession,
   onOpenSessionList,
+  sidebarToggle,
   onOpenSettings,
   shortcuts,
   automation,
@@ -15439,6 +15444,7 @@ function SessionHeaderBar({
   onBack(): void;
   onNewSession?: () => void;
   onOpenSessionList?: () => void;
+  sidebarToggle?: SessionSidebarToggleState;
   onOpenSettings(): void;
   shortcuts: TaskShortcut[];
   automation?: { label: string; onPress(): void };
@@ -15551,7 +15557,7 @@ function SessionHeaderBar({
   return (
     <View style={[styles.sessionHeaderBar, nativeHeader && styles.sessionHeaderBarNative]} testID="session.summary">
       {projectSettings}
-      <SystemNavigationBack label={t('shared.back')} onPress={onBack} hideBackButton={listOnly} />
+      <SystemNavigationBack label={t('shared.back')} onPress={onBack} hideBackButton={listOnly} sidebarToggle={sidebarToggle} />
       {sessionListButton}
       {systemBack ? (
         <SessionStackActions available={!!currentSession} detailsOnly={workerHeader}
@@ -15567,6 +15573,13 @@ function SessionHeaderBar({
           testID="session.backButton"
         />
       )}
+      {!systemBack && sidebarToggle ? (
+        <SessionSidebarToggleButton
+          collapsed={sidebarToggle.collapsed}
+          onPress={sidebarToggle.onToggle}
+          testID="session.sidebarToggle"
+        />
+      ) : null}
 
       {nativeHeader ? <SessionHeaderNativeTitle
         title={sharedTaskEnded ? t('sharedTask.ended') : title}
