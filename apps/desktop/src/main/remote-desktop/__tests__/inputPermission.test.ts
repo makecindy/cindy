@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readDesktopInputAccess, readDesktopInputPermission, requestDesktopInputPermission, resolveDesktopInputBinary } from '../inputHost';
+import { forgetDesktopInputChecks, readDesktopInputAccess, readDesktopInputPermission, requestDesktopInputPermission, resolveDesktopInputBinary } from '../inputHost';
 import { readLinuxDesktopInputSupport } from '../linuxInput';
 
 const mocks = vi.hoisted(() => ({
@@ -146,6 +146,22 @@ describe('desktop input permission detection', () => {
     second.resolve({ stdout: 'ready' });
     expect(await Promise.all([fresh, concurrent])).toEqual(['granted', 'granted']);
     expect(mocks.exec).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not let a check started before an external permission prompt serve later reads', async () => {
+    const stale = Promise.withResolvers<{ stdout: string }>();
+    const started = Promise.withResolvers<void>();
+    mocks.exec.mockImplementationOnce(() => {
+      started.resolve();
+      return stale.promise;
+    }).mockResolvedValueOnce({ stdout: 'ready' });
+    const pending = readDesktopInputPermission();
+    await started.promise;
+    forgetDesktopInputChecks();
+    expect(await readDesktopInputPermission()).toBe('granted');
+    stale.resolve({ stdout: 'permission' });
+    expect(await pending).toBe('missing');
+    expect(mocks.exec).toHaveBeenCalledTimes(2);
   });
 
   it('checks event posting passively for remote control and requests it only on explicit action', async () => {

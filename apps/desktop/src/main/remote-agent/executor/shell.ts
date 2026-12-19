@@ -85,6 +85,13 @@ export function resolveExecutorShell(): ExecutorShell {
   return { file, dialect: 'bash', scriptName: 'script.sh', args: ['script.sh'] };
 }
 
+function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+  }
+}
+
 function isProcessGroupAlive(pid: number): boolean {
   try {
     process.kill(-pid, 0);
@@ -114,14 +121,15 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-const terminating = new WeakSet<ChildProcess>();
-
 function terminate(child: ChildProcess): void {
-  if (terminating.has(child)) return;
-  terminating.add(child);
   const pid = child.pid;
   killTree(child, 'SIGTERM');
-  const timer = setTimeout(() => killTree(child, 'SIGKILL'), KILL_GRACE_MS);
+  const timer = setTimeout(() => {
+    if (process.platform !== 'win32' && pid !== undefined) {
+      killProcessGroup(pid, 'SIGKILL');
+    }
+    killTree(child, 'SIGKILL');
+  }, KILL_GRACE_MS);
   timer.unref?.();
   child.once('exit', () => {
     if (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid)) {

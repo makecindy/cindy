@@ -244,6 +244,10 @@ type InputOperation = 'accessibility' | 'postEvents';
 type InputAccess = { status: DesktopPermissionStatus; chosenAppsOnly?: true };
 const inputChecks = new Map<InputOperation, Promise<InputAccess>>();
 
+export function forgetDesktopInputChecks(): void {
+  inputChecks.clear();
+}
+
 export async function readDesktopInputPermission(
   operation: InputOperation = 'accessibility',
 ): Promise<DesktopPermissionStatus> {
@@ -342,12 +346,12 @@ export async function requestDesktopInputPermission(
   if (!isCurrent()) return false;
   const args = ['--request-permission'];
   if (operation === 'postEvents') args.push('--post-events');
-  inputChecks.clear();
+  forgetDesktopInputChecks();
   try {
     const { stdout } = await exec(binary, args, { timeout: 5000, maxBuffer: 1024, signal });
     return stdout.trim() === 'ready';
   } finally {
-    inputChecks.clear();
+    forgetDesktopInputChecks();
   }
 }
 
