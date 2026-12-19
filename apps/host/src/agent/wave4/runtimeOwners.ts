@@ -204,7 +204,8 @@ type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' |
   'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
 type RoomGrantPrefetch = ReturnType<typeof createRoomGrantSource>;
 type RoomGrantPrepared = Awaited<ReturnType<RoomGrantPrefetch>>;
-type RoomGrantMinimal = Pick<RoomGrantPrepared, 'capture' | 'run'> & Partial<Omit<RoomGrantPrepared, 'capture' | 'run'>>;
+type RoomGrantCloud = Extract<RoomGrantPrepared, { onDispatch: unknown }>;
+type RoomGrantMinimal = Pick<RoomGrantPrepared, 'capture' | 'run'> & Partial<Omit<RoomGrantCloud, 'capture' | 'run'>>;
 interface WindowBinding {
   send?(channel: string, payload: unknown): void;
   captureRoom?: (...args: Parameters<RoomGrantPrefetch>) => Promise<RoomGrantMinimal>;
