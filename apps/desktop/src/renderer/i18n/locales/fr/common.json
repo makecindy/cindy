@@ -14216,6 +14216,7 @@
         "cancel": "Annuler",
         "dismissFailed": "Fermer",
         "scheduledToast": "Déplacement programmé pour le prochain redémarrage de Cindy",
+        "restartRefused": "Cindy n’a pas pu redémarrer cette fois. Le déplacement reste prévu. Réessayez de redémarrer plus tard",
         "cancelledToast": "Déplacement annulé",
         "previewTitle": "Prêt à déplacer l'espace de travail",
         "previewSummary": "Taille des fichiers : {{size}}",

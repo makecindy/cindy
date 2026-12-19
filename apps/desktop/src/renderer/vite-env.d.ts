@@ -5970,7 +5970,12 @@ interface ElectronAPI {
         cancel: (
           botId: string,
         ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus>;
-        restart: (botId: string) => Promise<{ relaunching: boolean }>;
+        restart: (
+          botId: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult>;
+        restartOutcome: (
+          attempt: string,
+        ) => Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult>;
         getStartupProgress: () => Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         >;

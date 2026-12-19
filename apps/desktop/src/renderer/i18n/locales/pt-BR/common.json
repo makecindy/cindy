@@ -14216,6 +14216,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar de novo mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos arquivos: {{size}}",

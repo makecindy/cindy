@@ -14097,6 +14097,7 @@
         "cancel": "Cancel",
         "dismissFailed": "Dismiss",
         "scheduledToast": "Workspace move scheduled for the next restart",
+        "restartRefused": "Cindy could not restart this time. The move is still scheduled. Try restarting again later",
         "cancelledToast": "Workspace move cancelled",
         "previewTitle": "Ready to move workspace",
         "previewSummary": "File size: {{size}}",

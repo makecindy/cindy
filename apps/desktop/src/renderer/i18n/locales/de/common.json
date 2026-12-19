@@ -14098,6 +14098,7 @@
         "cancel": "Abbrechen",
         "dismissFailed": "Schließen",
         "scheduledToast": "Verschiebung für den nächsten Cindy-Neustart vorgemerkt",
+        "restartRefused": "Cindy konnte diesmal nicht neu starten. Der Umzug bleibt geplant. Versuche den Neustart später erneut",
         "cancelledToast": "Verschiebung abgebrochen",
         "previewTitle": "Bereit zum Verschieben",
         "previewSummary": "Dateigröße: {{size}}",

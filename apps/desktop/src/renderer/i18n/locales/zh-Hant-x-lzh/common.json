@@ -14029,6 +14029,7 @@
         "cancel": "罷之",
         "dismissFailed": "闔舊錄",
         "scheduledToast": "已登遷徙之約，俟下次重啟 Cindy 行之",
+        "restartRefused": "此番未能重啟 Cindy，遷移仍存，可稍後再試",
         "cancelledToast": "已罷工坊遷徙",
         "previewTitle": "工坊遷徙已備",
         "previewSummary": "檔案大小：{{size}}",

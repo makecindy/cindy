@@ -27,7 +27,8 @@ function installApi(overrides: {
   chooseTarget?: () => Promise<WorkspaceMigrationChooseTargetResult>;
   schedule?: () => Promise<WorkspaceMigrationScheduleResult>;
   cancel?: () => Promise<WorkspaceMigrationStatus>;
-  restart?: () => Promise<{ relaunching: boolean }>;
+  restart?: () => Promise<{ relaunching: boolean; restartAttempt?: string }>;
+  restartOutcome?: (attempt: string) => Promise<{ outcome: 'accepted' | 'refused' }>;
 } = {}) {
   const defaultStatus: WorkspaceMigrationStatus = {
     botId: 'bot-1',
@@ -71,7 +72,8 @@ function installApi(overrides: {
           phase: 'cancelled' as const,
         })),
     ),
-    restart: vi.fn(overrides.restart ?? (async () => ({ relaunching: true }))),
+    restart: vi.fn(overrides.restart ?? (async (): Promise<{ relaunching: boolean; restartAttempt?: string }> => ({ relaunching: true }))),
+    restartOutcome: vi.fn(overrides.restartOutcome ?? (async (): Promise<{ outcome: 'accepted' | 'refused' }> => ({ outcome: 'accepted' }))),
     getStartupProgress: vi.fn(async () => null),
     onStartupProgress: vi.fn(() => vi.fn()),
   };
@@ -197,6 +199,160 @@ describe('BotWorkspaceLocationSettings', () => {
       }),
     );
     await waitFor(() => expect(api.restart).toHaveBeenCalledWith('bot-1'));
+  });
+
+  describe('a restart whose stop the Host refuses', () => {
+    const pendingStatus: WorkspaceMigrationStatus = {
+      botId: 'bot-1',
+      source: 'C:\\Cindy\\bots\\bot-1\\workspace',
+      workspaceAvailable: true,
+      phase: 'pending',
+      target: 'D:\\CindyWorkspaces\\bot-1-workspace',
+      canSchedule: true,
+    };
+    const restartButton = () =>
+      screen.getByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }) as HTMLButtonElement;
+
+    it('stops waiting only after an explicit refusal, keeps the move pending and lets the user retry once', async () => {
+      const refusal = Promise.withResolvers<{ outcome: 'accepted' | 'refused' }>();
+      const { api } = installApi({ status: pendingStatus });
+      api.restart
+        .mockResolvedValueOnce({ relaunching: true, restartAttempt: 'attempt-1' })
+        .mockResolvedValueOnce({ relaunching: true, restartAttempt: 'attempt-2' });
+      api.restartOutcome
+        .mockRejectedValueOnce(new Error('Error invoking remote method: Error: [RESULT_UNKNOWN] answer never arrived'))
+        .mockImplementationOnce(() => refusal.promise)
+        .mockResolvedValueOnce({ outcome: 'accepted' });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }));
+
+      await waitFor(() => expect(api.restartOutcome).toHaveBeenCalledTimes(2));
+      expect(api.restartOutcome.mock.calls).toEqual([['attempt-1'], ['attempt-1']]);
+      expect(restartButton().disabled).toBe(true);
+      fireEvent.click(restartButton());
+      expect(api.restart).toHaveBeenCalledTimes(1);
+      expect(toastMocks.error).not.toHaveBeenCalled();
+
+      const statusReads = api.getStatus.mock.calls.length;
+      refusal.resolve({ outcome: 'refused' });
+      await waitFor(() =>
+        expect(toastMocks.error).toHaveBeenCalledWith('bots.homeFolder.workspaceLocation.restartRefused'),
+      );
+      await waitFor(() => expect(restartButton().disabled).toBe(false));
+      expect(api.getStatus.mock.calls.length).toBeGreaterThan(statusReads);
+      expect(screen.getByTestId('workspace-migration-pending')).toBeTruthy();
+      expect(api.cancel).not.toHaveBeenCalled();
+
+      fireEvent.click(restartButton());
+      await waitFor(() => expect(api.restartOutcome).toHaveBeenLastCalledWith('attempt-2'));
+      expect(api.restart).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(restartButton().disabled).toBe(true));
+      expect(toastMocks.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a refused stop after scheduling with restart now and keeps the move pending', async () => {
+      const { api } = installApi({
+        schedule: async () => ({
+          relaunching: true,
+          restartAttempt: 'attempt-1',
+          status: { ...pendingStatus },
+        }),
+        restartOutcome: async () => ({ outcome: 'refused' }),
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(
+        await screen.findByRole('button', { name: /bots\.homeFolder\.workspaceLocation\.moveAction/ }),
+      );
+      await screen.findByTestId('workspace-migration-preview');
+      api.getStatus.mockResolvedValue({ ...pendingStatus });
+      fireEvent.click(screen.getByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartAndMove' }));
+
+      await waitFor(() =>
+        expect(toastMocks.error).toHaveBeenCalledWith('bots.homeFolder.workspaceLocation.restartRefused'),
+      );
+      expect(api.schedule).toHaveBeenCalledTimes(1);
+      expect(api.restartOutcome).toHaveBeenCalledWith('attempt-1');
+      expect(await screen.findByTestId('workspace-migration-pending')).toBeTruthy();
+      await waitFor(() => expect(restartButton().disabled).toBe(false));
+      expect(toastMocks.success).not.toHaveBeenCalled();
+    });
+
+    it('stays busy without asking again when the outcome cannot be confirmed', async () => {
+      const { api } = installApi({
+        status: pendingStatus,
+        restart: async () => ({ relaunching: true, restartAttempt: 'attempt-1' }),
+        restartOutcome: async () => {
+          throw new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] Workspace maintenance context changed or unavailable');
+        },
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }));
+
+      await waitFor(() => expect(api.restartOutcome).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      expect(restartButton().disabled).toBe(true);
+      fireEvent.click(restartButton());
+      expect(api.restart).toHaveBeenCalledTimes(1);
+      expect(api.restartOutcome).toHaveBeenCalledTimes(1);
+      expect(toastMocks.error).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting and rereads the move when the account generation changes under the query, without claiming a refusal', async () => {
+      const { api } = installApi({
+        status: pendingStatus,
+        restart: async () => ({ relaunching: true, restartAttempt: 'attempt-1' }),
+        restartOutcome: async () => {
+          throw new Error('Error invoking remote method: Error: [OWNER_CHANGED] The active account changed; try again');
+        },
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }));
+      const statusReads = api.getStatus.mock.calls.length;
+
+      await waitFor(() => expect(api.restartOutcome).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(restartButton().disabled).toBe(false));
+      expect(api.getStatus.mock.calls.length).toBeGreaterThan(statusReads);
+      expect(screen.getByTestId('workspace-migration-pending')).toBeTruthy();
+      expect(api.restartOutcome).toHaveBeenCalledTimes(1);
+      expect(toastMocks.error).not.toHaveBeenCalled();
+      expect(api.cancel).not.toHaveBeenCalled();
+    });
+
+    it('treats a lost schedule reply as a plain failure that never waits on a restart', async () => {
+      const { api } = installApi({
+        schedule: async () => {
+          throw new Error('Error invoking remote method: Error: [RESULT_UNKNOWN] The Host took the request; its answer never arrived');
+        },
+      });
+      render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(
+        await screen.findByRole('button', { name: /bots\.homeFolder\.workspaceLocation\.moveAction/ }),
+      );
+      await screen.findByTestId('workspace-migration-preview');
+      const restartAndMove = screen.getByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartAndMove' }) as HTMLButtonElement;
+      fireEvent.click(restartAndMove);
+      await waitFor(() => expect(api.schedule).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(restartAndMove.disabled).toBe(false));
+      expect(api.restartOutcome).not.toHaveBeenCalled();
+      expect(api.restart).not.toHaveBeenCalled();
+    });
+
+    it('drops a late refusal after the page moves to another teammate', async () => {
+      const refusal = Promise.withResolvers<{ outcome: 'accepted' | 'refused' }>();
+      const { api } = installApi({
+        status: pendingStatus,
+        restart: async () => ({ relaunching: true, restartAttempt: 'attempt-1' }),
+        restartOutcome: () => refusal.promise,
+      });
+      const view = render(<BotWorkspaceLocationSettings botId="bot-1" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'bots.homeFolder.workspaceLocation.restartNow' }));
+      await waitFor(() => expect(api.restartOutcome).toHaveBeenCalledTimes(1));
+      view.rerender(<BotWorkspaceLocationSettings botId="bot-2" />);
+      refusal.resolve({ outcome: 'refused' });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(toastMocks.error).not.toHaveBeenCalled();
+    });
   });
 
   describe('cancelling a pending migration', () => {

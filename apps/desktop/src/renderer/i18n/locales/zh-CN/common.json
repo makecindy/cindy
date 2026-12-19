@@ -14029,6 +14029,7 @@
         "cancel": "取消",
         "dismissFailed": "关闭记录",
         "scheduledToast": "已登记迁移，将在下次重启 Cindy 时执行",
+        "restartRefused": "这次没能重启 Cindy，迁移仍保留，可以稍后点「立即重启」再试",
         "cancelledToast": "已取消工作区迁移",
         "previewTitle": "准备迁移工作区",
         "previewSummary": "文件大小：{{size}}",

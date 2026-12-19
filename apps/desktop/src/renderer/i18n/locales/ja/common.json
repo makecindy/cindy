@@ -14029,6 +14029,7 @@
         "cancel": "キャンセル",
         "dismissFailed": "閉じる",
         "scheduledToast": "次回の Cindy 再起動時に移動を実行するよう予約しました",
+        "restartRefused": "今回は Cindy を再起動できませんでした。移動の予定はそのままです。しばらくしてから再起動してください",
         "cancelledToast": "ワークスペースの移動をキャンセルしました",
         "previewTitle": "ワークスペースの移動準備完了",
         "previewSummary": "ファイルサイズ：{{size}}",

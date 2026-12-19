@@ -14082,6 +14082,7 @@
         "cancel": "Batal",
         "dismissFailed": "Tutup",
         "scheduledToast": "Pemindahan ruang kerja dijadwalkan saat mulai ulang berikutnya",
+        "restartRefused": "Cindy tidak dapat dimulai ulang kali ini. Pemindahan tetap dijadwalkan. Coba mulai ulang lagi nanti",
         "cancelledToast": "Pemindahan ruang kerja dibatalkan",
         "previewTitle": "Siap memindahkan ruang kerja",
         "previewSummary": "Ukuran berkas: {{size}}",
