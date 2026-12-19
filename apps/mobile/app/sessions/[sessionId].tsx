@@ -674,6 +674,7 @@ import {
   drainComposerAttachments,
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
+import { useRemoteDesktopHandBackConsumer } from '@/session/useRemoteDesktopHandBackConsumer';
 import {
   isHiddenPendingQueueClientId,
   isExecutionPausedLocks,
@@ -3518,7 +3519,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     {
       id: 'remoteDesktop', label: t('remoteDesktop.title'), icon: 'desktop',
       onPress: () => {
-        if (deviceId) guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
+        if (deviceId) guardedPush({
+          pathname: '/devices/desktop/[deviceId]',
+          params: { deviceId, deviceName, ...(sessionId ? { sessionId } : {}) },
+        });
       },
     },
     ...taskPlugins.shortcuts.map(entry => ({ ...entry, id: 'plugin-' + entry.id })),
@@ -3527,7 +3531,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onPress: () => {
         if (deviceId) guardedPush({
           pathname: '/devices/desktop/[deviceId]',
-          params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
+          params: {
+            deviceId,
+            deviceName,
+            ...(sessionId ? { sessionId } : {}),
+            liveScreen: liveScreenParam(screen),
+          },
         });
       },
     })),
@@ -5022,9 +5031,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           setAttachmentError(t('session.common.maxAttachments', { max: MOBILE_MAX_ATTACHMENTS }));
         }
       }
+      const currentAccountKey = auth.user?.id
+        ? `${auth.user.id}:${auth.accountGeneration}`
+        : undefined;
       const annotationsApi = composerAnnotationsRef.current;
       if (annotationsApi) {
-        const submissions = drainComposerAnnotationSubmissions(sessionId);
+        const submissions = drainComposerAnnotationSubmissions(sessionId, currentAccountKey);
         if (submissions.length > 0) {
           void (async () => {
             for (const submission of submissions) {
@@ -5056,8 +5068,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return () => {
         if (composerFocusFrame !== null) cancelAnimationFrame(composerFocusFrame);
       };
-    }, [canUseComposer, routeFocusComposerRequestKey, sessionId]),
+    }, [auth.accountGeneration, auth.user?.id, canUseComposer, routeFocusComposerRequestKey, sessionId]),
   );
+
+  useRemoteDesktopHandBackConsumer({
+    sessionId,
+    accountKey: auth.user?.id ? `${auth.user.id}:${auth.accountGeneration}` : null,
+    focused: liveScreensFocused,
+    canUseComposer,
+    composerDraftHydrated,
+    hasDevice: Boolean(deviceId),
+    hasSession: Boolean(currentSession),
+    sending,
+    messageEditSubmitting,
+    modelSheetOpen,
+    sendHandBack: (text, callbacks) => send({
+      independentText: text,
+      clientIdOverride: callbacks.clientId,
+      onMessageEntered: callbacks.onEntered,
+      onMessageAccepted: callbacks.onAccepted,
+    }),
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -7419,8 +7450,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     independentText?: string;
+    clientIdOverride?: string;
     messageEditResend?: boolean;
     voiceDictation?: boolean;
+    onMessageEntered?: () => void;
+    onMessageAccepted?: () => void;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -7452,6 +7486,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (sendInFlightRef.current || sending) return;
     sendInFlightRef.current = true;
+    options.onMessageEntered?.();
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
@@ -7709,7 +7744,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const outboxClientId = useDurableOutbox ? reservedClientId ?? createOutboxClientId() : undefined;
+    const outboxClientId = useDurableOutbox ? (options.clientIdOverride ?? reservedClientId ?? createOutboxClientId()) : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
       : undefined;
@@ -8091,6 +8126,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           committed = true;
           messageAccepted = true;
+          options.onMessageAccepted?.();
           mobileDebugLog('debug', 'device-link', 'send saved on phone', {
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
@@ -8474,6 +8510,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
       }
       messageAccepted = enqueueAccepted;
+      if (enqueueAccepted) options.onMessageAccepted?.();
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
       if (sessionAtSend.permissionMode === 'plan') {

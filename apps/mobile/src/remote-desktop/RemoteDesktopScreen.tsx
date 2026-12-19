@@ -192,6 +192,7 @@ import {
   RemoteDesktopPanel,
   RemoteDesktopToolbar,
 } from "./RemoteDesktopChrome";
+import { RemoteDesktopAiActionBar } from "./RemoteDesktopAiActionBar";
 import type { RemoteDesktopDeviceButton } from "./RemoteDesktopChrome";
 import {
   LIVE_SCREEN_ICONS,
@@ -247,11 +248,13 @@ export default function RemoteDesktopScreen() {
   const {
     deviceId: rawId,
     deviceName: rawName,
+    sessionId: rawSessionId,
     handoff: rawHandoff,
     liveScreen: rawScreen,
   } = useLocalSearchParams<{
     deviceId: string;
     deviceName?: string;
+    sessionId?: string;
     handoff?: string;
     liveScreen?: string;
   }>();
@@ -260,6 +263,8 @@ export default function RemoteDesktopScreen() {
     deviceId,
     typeof rawName === "string" ? rawName : undefined,
   );
+  const sessionId =
+    typeof rawSessionId === "string" && rawSessionId ? rawSessionId : undefined;
   const handoff =
     typeof rawHandoff === "string" && rawHandoff ? rawHandoff : undefined;
   const router = useRouter();
@@ -277,6 +282,7 @@ export default function RemoteDesktopScreen() {
         key={JSON.stringify([deviceId, handoff, rawScreen])}
         deviceId={deviceId}
         deviceName={deviceName}
+        sessionId={sessionId}
         handoff={handoff}
         screen={typeof rawScreen === "string" ? rawScreen : undefined}
         focused={focused}
@@ -289,6 +295,7 @@ export default function RemoteDesktopScreen() {
 export function RemoteDesktopSession({
   deviceId,
   deviceName,
+  sessionId,
   handoff,
   screen: screenParam,
   focused,
@@ -299,6 +306,7 @@ export function RemoteDesktopSession({
 }: {
   deviceId: string;
   deviceName: string;
+  sessionId?: string;
   handoff?: string;
   screen?: string;
   focused: boolean;
@@ -4988,6 +4996,27 @@ export function RemoteDesktopSession({
               },
             ]}
           >
+            {sessionId && frameReady && auth.user?.id ? (
+              <View style={{ marginBottom: spacing.xs, alignItems: "center" }}>
+                <RemoteDesktopAiActionBar
+                  deviceId={deviceId}
+                  sessionId={sessionId}
+                  accountKey={`${auth.user.id}:${auth.accountGeneration}`}
+                  ready={frameReady}
+                  active={focused}
+                  displayId={
+                    lease?.screen || screenTarget
+                      ? undefined
+                      : lease?.display.id || recovery.current.displayId || undefined
+                  }
+                  frameCaptureSupported={!lease?.screen && !screenTarget}
+                  sensitiveHandoffActive={Boolean(handoff)}
+                  invoke={link.invoke}
+                  onReturnToTask={onBack}
+                  onNotice={(message) => Alert.alert(message)}
+                />
+              </View>
+            ) : null}
             <RemoteDesktopToolbar
               landscape={landscape || systemSideRail}
               windowOnly={windowView}
@@ -5242,6 +5271,33 @@ export function RemoteDesktopSession({
           }}
         />
       )}
+      {screenPlugin &&
+      sessionId &&
+      frameReady &&
+      auth.user?.id &&
+      !keyboard &&
+      !operations ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.liveScreenAiBar,
+            { bottom: Math.max(spacing.md, insets.bottom + spacing.sm) },
+          ]}
+        >
+          <RemoteDesktopAiActionBar
+            deviceId={deviceId}
+            sessionId={sessionId}
+            accountKey={`${auth.user.id}:${auth.accountGeneration}`}
+            ready={frameReady}
+            active={focused}
+            frameCaptureSupported={false}
+            sensitiveHandoffActive={Boolean(handoff)}
+            invoke={link.invoke}
+            onReturnToTask={onBack}
+            onNotice={(message) => Alert.alert(message)}
+          />
+        </View>
+      ) : null}
     </RemoteKeyboardLayout>
   );
 }
@@ -5258,6 +5314,12 @@ const makeStyles = (colors: ThemeColors) =>
     },
     back: {
       position: "absolute",
+    },
+    liveScreenAiBar: {
+      position: "absolute",
+      left: spacing.md,
+      right: spacing.md,
+      alignItems: "center",
     },
     connectionStatus: {
       position: "absolute",

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type DeviceStatusModalTab = 'devices' | 'this-device' | 'topology' | 'activity';
+export type DeviceStatusModalTab = 'devices' | 'monitor-wall' | 'this-device' | 'topology' | 'activity';
 
 export interface DeviceStatusModalState {
   open: boolean;

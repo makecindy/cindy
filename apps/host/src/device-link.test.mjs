@@ -3806,7 +3806,7 @@ const PINNED_DISPATCH_PORTS = {
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
-    'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
+    'remoteDesktop', 'requestRemoteDesktop', 'requestRemoteDesktopThumbnail', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };

@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
-import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from '../remoteDesktopThumbnail.js';
+import {
+  PROTOCOL_VERSION,
+  PROVIDER_SHARE_RELAY_CAPABILITY,
+  SHARED_TASK_RELAY_CAPABILITY,
+  providerShareGuestPeer,
+  sharedTaskHostPeer,
+  type Envelope,
+} from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
 import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
 
@@ -758,6 +766,170 @@ describe('RoutedDeviceLinkClient', () => {
     });
     await expect(opening).resolves.toMatchObject({ capabilities: ['agent-net-v2'] });
     client.stop();
+  });
+
+  it('enforces ephemeral pixel send capability across RoutedDeviceLinkClient primary async-queued and supported direct sockets', async () => {
+    const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_PIXELS_ROUTED_BASE64';
+    const pixelPayload = {
+      ok: true as const,
+      result: { version: 1, status: 'ok', mimeType: 'image/jpeg', dataBase64: SYNTHETIC_JPEG, width: 320, height: 180, capturedAt: '2026-12-03T00:00:00.000Z' },
+    };
+    const fallbackPayload = {
+      ok: true as const,
+      result: { version: 1, status: 'unavailable', capturedAt: '2026-12-03T00:00:00.000Z' },
+    };
+
+    const onlyEncryptedSockets: FakeWs[] = [];
+    let legacyCreateCalls = 0;
+    const onlyEncryptedClient = new RoutedDeviceLinkClient(
+      {
+        getWsUrl: () => 'ws://agent-net-primary',
+        getToken: async () => 'agent-net-local-node',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (url, headers) => {
+          const ws = Object.assign(new FakeWs(url, headers as Record<string, string>), { asyncQueuedSend: true as const });
+          onlyEncryptedSockets.push(ws);
+          return ws;
+        },
+      },
+      undefined,
+      {
+        active: () => false,
+        useForPeer: () => false,
+        options: {
+          getWsUrl: () => 'ws://legacy-must-stay-off',
+          getToken: async () => 'account-token',
+          getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+          createWebSocket: (url, headers) => {
+            legacyCreateCalls += 1;
+            return new FakeWs(url, headers as Record<string, string>);
+          },
+        },
+      },
+    );
+    onlyEncryptedClient.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primaryAsync = onlyEncryptedSockets[0]!;
+    primaryAsync.ack();
+    await vi.advanceTimersByTimeAsync(1);
+    primaryAsync.sent.length = 0;
+
+    onlyEncryptedClient.sendInvokeResult('peer-agent-net', 'req-async-1', pixelPayload, {
+      authorizeSend: () => true,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(legacyCreateCalls).toBe(0);
+    expect(primaryAsync.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const asyncFallback = primaryAsync.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-async-1');
+    expect(asyncFallback?.payload).toEqual(fallbackPayload);
+    onlyEncryptedClient.stop();
+
+    const hybridSockets: FakeWs[] = [];
+    const hybridClient = new RoutedDeviceLinkClient(
+      {
+        getWsUrl: () => 'ws://agent-net-primary',
+        getToken: async () => 'agent-net-local-node',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (url, headers) => {
+          const ws = Object.assign(new FakeWs(url, headers as Record<string, string>), { asyncQueuedSend: true as const });
+          hybridSockets.push(ws);
+          return ws;
+        },
+      },
+      undefined,
+      {
+        active: () => true,
+        useForPeer: (peer) => peer === 'legacy-peer',
+        options: {
+          getWsUrl: () => 'ws://legacy-direct',
+          getToken: async () => 'account-token',
+          getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+          createWebSocket: (url, headers) => {
+            const ws = new FakeWs(url, headers as Record<string, string>);
+            hybridSockets.push(ws);
+            return ws;
+          },
+        },
+      },
+    );
+    const inboundRequests: Envelope[] = [];
+    hybridClient.onFrame((frame) => { if (frame.kind === 'invoke') inboundRequests.push(frame); });
+    hybridClient.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const hybridPrimary = hybridSockets.find((s) => s.url === 'ws://agent-net-primary')!;
+    const legacyDirect = hybridSockets.find((s) => s.url === 'ws://legacy-direct')!;
+    hybridPrimary.ack();
+    legacyDirect.ack();
+    await vi.advanceTimersByTimeAsync(1);
+    legacyDirect.sent.length = 0;
+
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-ok', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    expect(inboundRequests.some((f) => f.id === 'req-direct-ok')).toBe(true);
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-ok', pixelPayload, {
+      authorizeSend: () => true,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    const okFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-ok');
+    expect(okFrame?.payload).toEqual(pixelPayload);
+
+    legacyDirect.sent.length = 0;
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-revoked', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    let authorized = true;
+    authorized = false;
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-revoked', pixelPayload, {
+      authorizeSend: () => authorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(legacyDirect.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const revokedFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-revoked');
+    expect(revokedFrame?.payload).toEqual(fallbackPayload);
+
+    const legacyConn = hybridClient.legacyConnection()!;
+    const legacyPeerMap = (legacyConn as unknown as {
+      peerTransport: Map<string, { reliable: boolean; sendPhase: string; streamId: string; nextSeq: number; pending: Map<number, { envelope: Envelope }> }>;
+    }).peerTransport;
+    legacyDirect.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-1',
+      src: 'legacy-peer',
+      dst: 'dev-self',
+      payload: {
+        controllerName: 'Legacy',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        transportStreamId: 'stream-legacy-1',
+        transportBaseSeq: 1,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    hybridClient.sendLinkAccept('legacy-peer', 'open-1', { appVersion: '1', allowlistHash: 'unit' });
+    const legacyPeerState = legacyPeerMap.get('legacy-peer')!;
+    expect(legacyPeerState.reliable).toBe(true);
+    legacyPeerState.sendPhase = 'down';
+    legacyDirect.sent.length = 0;
+
+    let waitAuthorized = true;
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-wait', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    await vi.advanceTimersByTimeAsync(1);
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-wait', pixelPayload, {
+      authorizeSend: () => waitAuthorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(
+      Array.from(legacyPeerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+    ).toBe(false);
+    waitAuthorized = false;
+    expect(legacyDirect.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const waitFallback = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-wait');
+    expect(waitFallback?.payload).toEqual(fallbackPayload);
+
+    hybridClient.stop();
   });
 
   it.each([

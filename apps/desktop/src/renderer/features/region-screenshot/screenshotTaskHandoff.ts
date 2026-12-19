@@ -2,6 +2,7 @@ import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   NEW_TASK_ROUTE,
   resolveGenericNewTaskNavigation,
+  resolveLocalDialogueTarget,
   type NewTaskNavigate,
 } from '@/features/cc-agent/lib/newTaskEntry';
 import { isComposerDraftLocked, resolveVisibleComposerDraftKey } from './composerScreenshot';
@@ -18,6 +19,7 @@ import {
   captureDraftRecoveryScope,
   flushDraft,
   getDraft,
+  hasComposerVoiceDictation,
   plainTextToTiptapDoc,
   saveDraft,
   type ComposerDraft,
@@ -49,7 +51,12 @@ function screenshotAttachment(request: RegionScreenshotComposeRequest): Attached
 const hasAttachment = (draft: ComposerDraft | undefined, url: string) =>
   !!draft?.attachments.some((file) => file.url === url);
 
-function restoreAfterSend(previous: ComposerDraft, url: string, draftKey: string): void {
+function restoreAfterSend(
+  previous: ComposerDraft,
+  url: string,
+  draftKey: string,
+  previousVoiceDictation = false,
+): void {
   const startedAt = Date.now();
   const owner = getDataOwnerGeneration();
   const scope = captureDraftRecoveryScope(draftKey);
@@ -60,26 +67,29 @@ function restoreAfterSend(previous: ComposerDraft, url: string, draftKey: string
     if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(draftKey);
     const current = scope.get();
     if (!draftHasContent(current)) {
-      scope.save(previous);
+      scope.save(previous, { voiceDictation: previousVoiceDictation });
       return;
     }
-    scope.save({
-      ...previous,
-      text: {
-        type: 'doc',
-        content: [...(previous.text?.content ?? []), ...(current?.text?.content ?? [])],
+    scope.save(
+      {
+        ...previous,
+        text: {
+          type: 'doc',
+          content: [...(previous.text?.content ?? []), ...(current?.text?.content ?? [])],
+        },
+        attachments: [
+          ...new Map(
+            [...previous.attachments, ...(current?.attachments ?? [])].map((file) => [
+              file.url ?? file.path,
+              file,
+            ]),
+          ).values(),
+        ],
+        quotes: [...(previous.quotes ?? []), ...(current?.quotes ?? [])],
+        browserComments: [...(previous.browserComments ?? []), ...(current?.browserComments ?? [])],
       },
-      attachments: [
-        ...new Map(
-          [...previous.attachments, ...(current?.attachments ?? [])].map((file) => [
-            file.url ?? file.path,
-            file,
-          ]),
-        ).values(),
-      ],
-      quotes: [...(previous.quotes ?? []), ...(current?.quotes ?? [])],
-      browserComments: [...(previous.browserComments ?? []), ...(current?.browserComments ?? [])],
-    });
+      { voiceDictation: previousVoiceDictation },
+    );
   };
   finishPendingRestore = restore;
   const check = () => {
@@ -99,6 +109,30 @@ function restoreAfterSend(previous: ComposerDraft, url: string, draftKey: string
     restore();
   };
   timer = setTimeout(check, RESTORE_POLL_MS);
+}
+
+function resolveRemoteTargetDraftKey(
+  request: RegionScreenshotComposeRequest,
+  currentPathname?: string,
+): {
+  storageKey: string;
+  targetPath: string;
+  routeState?: ReturnType<typeof resolveLocalDialogueTarget>['routeState'];
+} {
+  if (request.targetSessionId && request.targetSessionId.trim()) {
+    const id = request.targetSessionId.trim();
+    return { storageKey: id, targetPath: `/cc-agent/${encodeURIComponent(id)}` };
+  }
+  const match = currentPathname?.match(/^\/cc-agent\/([^/?#]+)/);
+  const routeSessionId = match?.[1] ? decodeURIComponent(match[1]) : null;
+  if (routeSessionId && routeSessionId !== 'new') {
+    return {
+      storageKey: routeSessionId,
+      targetPath: `/cc-agent/${encodeURIComponent(routeSessionId)}`,
+    };
+  }
+  const target = resolveLocalDialogueTarget();
+  return { storageKey: target.draftKey, targetPath: NEW_TASK_ROUTE, routeState: target.routeState };
 }
 
 function appendScreenshotToDraft(draftKey: string, attachment: AttachedFile): void {
@@ -172,19 +206,41 @@ function attachScreenshot(
 export function applyScreenshotComposeRequest(
   request: RegionScreenshotComposeRequest,
   navigate: NewTaskNavigate,
-  pathname: string,
+  pathname = '',
 ): void {
   if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
   if (request.action === 'attach') {
     attachScreenshot(request, navigate, pathname);
     return;
   }
+  finishPendingRestore?.();
+
+  if (request.action === 'remote-frame') {
+    const { storageKey, targetPath, routeState } = resolveRemoteTargetDraftKey(request, pathname);
+    takeComposerSubmitRequest(storageKey);
+    const attachment = screenshotAttachment(request);
+    appendScreenshotToDraft(storageKey, attachment);
+    if (routeState) navigate(targetPath, { state: routeState });
+    else navigate(targetPath);
+    return;
+  }
+
+  if (request.action === 'remote-hand-back') {
+    const { storageKey, targetPath, routeState } = resolveRemoteTargetDraftKey(request, pathname);
+    takeComposerSubmitRequest(storageKey);
+    const prompt = i18n.t('remoteDesktop.aiBar.handBackPrompt');
+    if (routeState) navigate(targetPath, { state: routeState });
+    else navigate(targetPath);
+    requestComposerSubmit({ storageKey, independentText: prompt });
+    return;
+  }
+
   const target = resolveGenericNewTaskNavigation(pathname);
   const draftKey = target.draftKey;
-  finishPendingRestore?.();
   takeComposerSubmitRequest(draftKey);
   const attachment = screenshotAttachment(request);
   const existing = getDraft(draftKey);
+  const existingVoiceDictation = hasComposerVoiceDictation(draftKey);
   if (request.action === 'ask') {
     saveDraft(
       draftKey,
@@ -214,6 +270,8 @@ export function applyScreenshotComposeRequest(
     attachments: [attachment],
   });
   navigate(NEW_TASK_ROUTE, { state: target.routeState });
+  if (existing && draftHasContent(existing)) {
+    restoreAfterSend(existing, request.url, draftKey, existingVoiceDictation);
+  }
   requestComposerSubmit({ storageKey: draftKey, attachmentUrl: request.url });
-  if (existing && draftHasContent(existing)) restoreAfterSend(existing, request.url, draftKey);
 }

@@ -675,6 +675,141 @@ it('caches and freezes verified delegations in scopedPeerTarget across guest and
   expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
 });
 
+it('blocks ephemeral thumbnail pixels before AgentNetWorkerSocket postMessage while preserving Agent-Net-only policy', async () => {
+  const { PROTOCOL_VERSION, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, RoutedDeviceLinkClient } = await import('@cindy/device-link');
+  const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_WORKER_BOUNDARY_BASE64';
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ready' });
+    return;
+  }
+  if (m.type === 'frame') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'worker-frame:' + m.frame });
+    const env = JSON.parse(m.frame);
+    if (env.kind === 'hello') {
+      parentPort.postMessage({
+        type: 'frame-in',
+        frame: JSON.stringify({
+          v: 1,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: 1, deviceId: 'host-device', userId: 'unit-user', capabilities: [] },
+        }),
+      });
+      parentPort.postMessage({
+        type: 'frame-in',
+        frame: JSON.stringify({
+          v: 1,
+          kind: 'invoke',
+          id: 'req-worker-thumb-1',
+          src: 'peer-same-account',
+          dst: 'host-device',
+          payload: { channel: ${JSON.stringify(REMOTE_DESKTOP_THUMBNAIL_CHANNEL)}, args: [{ version: 1, maxWidth: 640 }] },
+        }),
+      });
+    }
+    parentPort.postMessage({ type: 'ack', bytes: m.bytes });
+  }
+});
+`));
+  const workerFrames: string[] = [];
+  const agentNetClient = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'host-device' },
+    certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+
+  let workerSocket!: AgentNetWorkerSocket;
+  let legacyOpened = 0;
+  const routed = new RoutedDeviceLinkClient(
+    {
+      getWsUrl: () => 'ws://agent-net-worker.invalid',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: async () => {
+        workerSocket = await AgentNetWorkerSocket.open({
+          workerFile,
+          client: agentNetClient,
+          userId: 'unit-user',
+          uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+          log: {
+            info: (line) => { if (line.startsWith('worker-frame:')) workerFrames.push(line.slice('worker-frame:'.length)); },
+            warn: () => undefined,
+          },
+        });
+        return workerSocket;
+      },
+    },
+    undefined,
+    {
+      active: () => false,
+      useForPeer: () => false,
+      options: {
+        getWsUrl: () => 'ws://legacy.invalid',
+        getToken: async () => 'account-token',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: () => {
+          legacyOpened += 1;
+          throw new Error('LEGACY_MUST_NOT_OPEN_IN_AGENT_NET_ONLY_MODE');
+        },
+      },
+    },
+  );
+  cleanup.push(() => { routed.stop(); workerSocket?.terminate(); });
+
+  const pixelPayload = {
+    ok: true as const,
+    result: {
+      version: 1,
+      status: 'ok',
+      mimeType: 'image/jpeg',
+      dataBase64: SYNTHETIC_JPEG,
+      width: 320,
+      height: 180,
+      capturedAt: '2026-12-03T00:00:00.000Z',
+    },
+  };
+  const fallbackPayload = {
+    ok: true as const,
+    result: { version: 1, status: 'unavailable', capturedAt: '2026-12-03T00:00:00.000Z' },
+  };
+
+  let handledInvoke = false;
+  routed.onFrame((frame) => {
+    if (frame.kind === 'invoke' && frame.id === 'req-worker-thumb-1' && frame.src) {
+      const payload = frame.payload as { channel?: string };
+      expect(payload.channel).toBe(REMOTE_DESKTOP_THUMBNAIL_CHANNEL);
+      handledInvoke = true;
+      routed.sendInvokeResult(frame.src, frame.id, pixelPayload, {
+        authorizeSend: () => true,
+        ephemeral: true,
+        fallbackPayload,
+      });
+    }
+  });
+
+  routed.start();
+  await vi.waitFor(() => {
+    expect(handledInvoke).toBe(true);
+    expect(workerFrames.some((raw) => raw.includes('req-worker-thumb-1'))).toBe(true);
+  });
+
+  expect(workerSocket.asyncQueuedSend).toBe(true);
+  expect(legacyOpened).toBe(0);
+  expect(workerFrames.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+  const replyRaw = workerFrames.find((raw) => raw.includes('req-worker-thumb-1'))!;
+  const replyEnv = JSON.parse(replyRaw) as { v: number; kind: string; id: string; payload: unknown };
+  expect(replyEnv.v).toBe(PROTOCOL_VERSION);
+  expect(replyEnv.kind).toBe('invoke-result');
+  expect(replyEnv.payload).toEqual(fallbackPayload);
+
+});
+
 it('forwards SharedArrayBuffer wireGuard across AgentNetWorkerSocket worker boundary and observes main-thread atomic revocation', async () => {
   const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
     import { parentPort } from 'node:worker_threads';

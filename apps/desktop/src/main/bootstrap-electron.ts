@@ -1174,6 +1174,7 @@ import {
   setGoalAskAnswerObserver,
   withSendToSessionLock,
   pendingRequestForAlert,
+  getPendingInteractionCount,
   tryGetBotGroupChatService,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
@@ -11516,6 +11517,7 @@ async function initializeReadyDesktop(): Promise<void> {
       },
     },
     getLiveScreenHost,
+    getPendingInteractionCount,
   );
   registerAiVirtualDisplayIpc();
   void startupPurgeDrain

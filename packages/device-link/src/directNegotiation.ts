@@ -52,6 +52,7 @@ export interface DirectRuntimeSession {
   answer(sdp: string): Promise<void>;
   send(text: string): void;
   readonly bufferedAmount: number;
+  readonly asyncQueuedSend?: boolean;
   close(): void;
 }
 export interface DirectRuntime {
@@ -403,6 +404,7 @@ export class DirectLinkNegotiator {
           const channel: DeviceLinkDirectChannel = {
             send: (text) => { if (this.touchOnFrame(peerId)) peer.touched = Date.now(); session.send(text); },
             get bufferedAmount() { return session.bufferedAmount; },
+            ...(session.asyncQueuedSend ? { asyncQueuedSend: true } : {}),
             close: (reason) => this.fail(peerId, peer, attempt, true,
               reason === 'send-failed' || reason === 'ack-timeout' || reason === 'buffer-timeout' ? reason : 'channel-closed'),
           };

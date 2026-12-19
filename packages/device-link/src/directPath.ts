@@ -1,6 +1,7 @@
 export interface DeviceLinkDirectChannel {
   send(text: string): void;
   readonly bufferedAmount?: number;
+  readonly asyncQueuedSend?: boolean;
   close(reason: DeviceLinkDirectCloseReason): void;
 }
 

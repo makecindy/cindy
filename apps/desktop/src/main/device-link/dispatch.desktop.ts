@@ -10,7 +10,7 @@ import { requestFilePeer, stopFilePeers } from './filePeer';
 import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
-import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop, requestRemoteDesktopThumbnail } from '../remote-desktop';
 import { requestAiVirtualDisplay } from '../ai-virtual-display';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
@@ -178,6 +178,7 @@ export const {
     },
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
+  requestRemoteDesktopThumbnail: (...args) => requestRemoteDesktopThumbnail(...args),
   requestAiVirtualDisplay: (...args) => requestAiVirtualDisplay(...args),
   remoteCredentialHost: {
     close: (...args) => remoteCredentialHost.close(...args),

@@ -417,7 +417,8 @@ test('the final transport guard blocks content after retirement but delivers a c
   ) {
     if (args[0] === 'phone' && JSON.stringify(args[2]).includes('marker-d6-private')) {
       change();
-      admitted.push(args[3]?.isAuthorized() ?? true);
+      const guard = args[3];
+      admitted.push(guard ? ('isAuthorized' in guard ? guard.isAuthorized() : !guard.authorizeSend || guard.authorizeSend()) : true);
     }
     return send.apply(this, args);
   });
@@ -522,9 +523,10 @@ function routed(f: Fixture) {
       return entries.at(-1)!;
     };
     const first = send();
-    assert.ok(first[3]);
-    assert.ok(first[2].ok && first[3].isAuthorized());
-    return { result, send, guard: first[3] };
+    const guard = first[3];
+    if (!guard || !('isAuthorized' in guard)) throw new Error('expected outbound guard');
+    assert.ok(first[2].ok && guard.isAuthorized());
+    return { result, send, guard };
   };
   return { peer, request, registry, state, revisions,
     retire: (src: string) => release(src), revoke: (id: string) => access({ deviceId: id }),

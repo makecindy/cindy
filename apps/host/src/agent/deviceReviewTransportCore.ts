@@ -138,7 +138,7 @@ export function deviceReviewTransport<T extends Transport>(
     if (same && !frame.entry?.claimed) frame.entry?.cancel();
     if (!payload.ok) return client.sendInvokeResult(peer, id, payload, guard, legacy);
     const isAuthorized = () => !!receipt && receipt.request.peer === peer && receipt.request.id === id &&
-      receipt.valid() && (!guard || guard.isAuthorized());
+      receipt.valid() && (!guard || ('isAuthorized' in guard ? guard.isAuthorized() : !guard.authorizeSend || guard.authorizeSend()));
     if (!isAuthorized()) return client.sendInvokeResult(peer, id, denied, undefined, legacy);
     return client.sendInvokeResult(peer, id, payload, { isAuthorized, revokedPayload: denied }, legacy);
   };
