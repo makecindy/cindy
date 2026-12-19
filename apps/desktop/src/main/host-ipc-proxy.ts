@@ -122,6 +122,11 @@ export interface HostIpcProxy {
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
+  nativeAuthorization?(document: CallerDocument): Promise<{
+    signal: AbortSignal;
+    check(): void;
+    approve(channel: string, request: string, step: string): Promise<void>;
+  }>;
   openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
@@ -379,18 +384,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (lease.stream && (!lease.ticket || lease.stream.signal.aborted)) return;
     void control(lease.wireId, lease.instance, lease.owner, { operation, ticket: lease.ticket }, undefined, lease.stream).catch(() => undefined);
   }
-  function requireQuotaLease(lease: DocumentLease | undefined, signal: AbortSignal) {
+  function requireOriginalLease(lease: DocumentLease | undefined, signal: AbortSignal) {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
-      throw createIpcError('PERMISSION_DENIED', 'Original quota window expired');
+      throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, quota = false) {
+  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
     signal.throwIfAborted();
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
-    if (quota && old) {
-      requireQuotaLease(old, signal);
+    if (original && old) {
+      requireOriginalLease(old, signal);
       if (old.isCaptureTraffic || old.instance !== instance || old.stream !== stream || !matchesHostIpcOwnerStamp(old.owner, owner))
-        throw createIpcError('PERMISSION_DENIED', 'Quota window changed');
+        throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       return acquireDocument(old);
@@ -418,7 +423,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (rotateCaptureWire && !isCaptureTraffic) {
       throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
     }
-    if (quota && (!binding || isCaptureTraffic)) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
+    if (original && (!binding || isCaptureTraffic)) throw createIpcError('PERMISSION_DENIED', 'Original window required');
     if (isCaptureTraffic) captureWireOpened.add(signal);
     const opened = control(wireId, instance, owner, { operation: 'open', born, windowBinding: binding?.metadata }, signal, stream);
     const openedTicket = isCaptureTraffic
@@ -1044,6 +1049,41 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
     },
+    async nativeAuthorization(document) {
+      const owner = { ...deps.readOwner() };
+      const instance = instanceId ?? await attach();
+      const stream = deps.modelConnection?.();
+      if (!owner.canEnterApp || !owner.dataOwnerId || !instance || !stream || stream.signal.aborted ||
+          stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
+        throw createIpcError('PERMISSION_DENIED', 'Original authorization window required');
+      const { binding, ticket } = await openDocument(document.id, document.signal, instance, owner, stream, true);
+      if (!binding || !('signNativeOAuth' in binding) || !binding.signal)
+        throw createIpcError('PERMISSION_DENIED', 'Signed authorization window required');
+      const { signal } = binding;
+      const check = () => {
+        binding.check();
+        const lease = connectedLeases.get(document.id);
+        requireOriginalLease(lease, document.signal);
+        if (!lease || lease.binding !== binding || lease.ticket !== ticket || Date.now() >= (lease.validUntil ?? 0))
+          throw createIpcError('CONNECTION_CANCELLED', 'Authorization window expired');
+      };
+      check();
+      return {
+        signal,
+        check,
+        async approve(channel, request, step) {
+          check();
+          const entry = findHostIpcEntry(channel);
+          if (!entry) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Unknown authorization action');
+          const signed = binding.signNativeOAuth(ticket, channel, request, step);
+          const reply = await attempt(entry, [signed], owner, document, instance);
+          check();
+          if (!reply || typeof reply !== 'object' || !('request' in reply) || reply.request !== request ||
+              !('accepted' in reply) || reply.accepted !== true || Date.now() >= signed.expires)
+            throw createIpcError('PERMISSION_DENIED', 'Authorization was not accepted');
+        },
+      };
+    },
     async openLocalModeWindow(document) {
       const owner = deps.readOwner();
       if (!owner.dataOwnerId) return null;
@@ -1088,7 +1128,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const { binding } = await openDocument(id, signal, stream.instance, before.owner, stream, true);
         if (!binding?.signal || binding.senderId === undefined) throw createIpcError('PERMISSION_DENIED', 'Original quota window required');
         const check = () => {
-          requireQuotaLease(connectedLeases.get(id), signal);
+          requireOriginalLease(connectedLeases.get(id), signal);
           binding.check();
         };
         return invokeQuotaProxy({
