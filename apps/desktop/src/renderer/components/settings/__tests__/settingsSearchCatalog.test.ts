@@ -90,6 +90,16 @@ describe('settings discoverability regressions', () => {
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
     }
   });
+  it('advertises the task editor only on local macOS', () => {
+    const idsFor = (platform: string, hostClientMode?: boolean) => new Set(
+      buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, hostClientMode })
+        .map(({ entry }) => entry.id),
+    );
+
+    expect(idsFor('darwin').has('general.taskEditor')).toBe(true);
+    expect(idsFor('darwin', true).has('general.taskEditor')).toBe(false);
+    expect(idsFor('win32').has('general.taskEditor')).toBe(false);
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
