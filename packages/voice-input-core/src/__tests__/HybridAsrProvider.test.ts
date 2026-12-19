@@ -254,6 +254,28 @@ describe('HybridAsrProvider', () => {
     expect(submitted).toEqual([complete]);
   });
 
+  it('keeps an equal confirmed cloud final without waiting for a later local revision', async () => {
+    const cloud = new FakeAsrProvider();
+    const local = new FakeAsrProvider();
+    const text = '明天上午开会记得带电脑。';
+    local.flushImpl = async () => { local.emit({ type: 'stable', text: '明天上午开会，记得带电脑。', at: 70 }); };
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    const submitted: string[] = [];
+    const controller = new VoiceInputController({
+      asr: hybrid,
+      logger: new VoiceTimelineLogger(() => undefined),
+      callbacks: {
+        onDraftChanged: () => undefined,
+        onSubmitted: value => { submitted.push(value); return undefined; },
+      },
+    });
+    await controller.start();
+    local.emit({ type: 'partial', text: '明天上午开会记得带电脑', at: 10 });
+    cloud.emit({ type: 'stable', text, at: 20 });
+    await controller.stop();
+    expect(submitted).toEqual([text]);
+  });
+
   it.each(['partial', 'stable'] as const)('waits for the longer local final if cloud leaves a pre-stop %s prefix', async type => {
     vi.useFakeTimers();
     const cloud = new FakeAsrProvider();

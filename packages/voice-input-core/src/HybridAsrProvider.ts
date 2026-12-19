@@ -230,7 +230,7 @@ export class HybridAsrProvider implements AsrProvider {
     const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
     let localConfirmedAtStop = false;
     if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest
-      || (cloudMayBeBehind && isTranscriptPrefixOrEqual(this.cloudLatest, this.localLatest))) {
+      || (cloudMayBeBehind && cloudBehindLocal(this.cloudLatest, this.localLatest))) {
       const localOutcome = await localFlush;
       if (token !== this.runToken || this.stopped) return;
       localConfirmedAtStop = localOutcome === 'ok' && this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
@@ -240,7 +240,7 @@ export class HybridAsrProvider implements AsrProvider {
     const localText = !this.localFailed && this.localLatest?.text.trim();
     const incompleteCloud = localText && this.localLatest?.type === 'stable'
       && (this.cloudLatest?.type === 'partial' || (this.cloudLatest === priorCloud && localConfirmedAtStop))
-      && isTranscriptPrefixOrEqual(this.cloudLatest, this.localLatest);
+      && cloudBehindLocal(this.cloudLatest, this.localLatest);
     if (cloudText && (
       (!this.cloudFailed && cloudOutcome === 'ok' && !incompleteCloud)
       || !localText || (this.localLatest?.type === 'partial' && this.cloudLatest?.type === 'stable'
@@ -518,6 +518,12 @@ export class HybridAsrProvider implements AsrProvider {
 
 function transcriptContent(text: string): string {
   return text.replace(/[\s\p{P}]/gu, '');
+}
+
+// An unfinished cloud partial may equal the local text (only the sentence ending is missing); a stable cloud
+// result is confirmed, so only a strictly shorter one counts as behind.
+function cloudBehindLocal(cloud: TranscriptEvent | null, local: TranscriptEvent | null): boolean {
+  return cloud?.type === 'partial' ? isTranscriptPrefixOrEqual(cloud, local) : isTranscriptPrefix(cloud, local);
 }
 
 function isTranscriptPrefixOrEqual(shorter: TranscriptEvent | null, longer: TranscriptEvent | null): boolean {
