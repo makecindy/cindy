@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
 const projectMove = vi.hoisted(() => ({ allowed: false, open: vi.fn(), parentClosed: vi.fn() }));
+const nativeRename = vi.hoisted(() => ({
+  platform: 'android',
+  size: { height: 800, width: 400 },
+  input: null as {
+    value: string;
+    onChangeText(value: string): void;
+    onSubmitEditing(event: { nativeEvent: { text?: string } }): void;
+  } | null,
+}));
 vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
@@ -38,11 +47,14 @@ vi.mock("react-native", async () => {
   }) =>
     createElement("div", { onClick: onPress, "data-testid": testID }, children);
   return {
-    Platform: { OS: 'android' },
+    Platform: { get OS() { return nativeRename.platform; } },
     View: view,
     Pressable: view,
     Text: view,
-    TextInput: view,
+    TextInput: (props: Parameters<typeof view>[0] & NonNullable<typeof nativeRename.input>) => {
+      if (props.testID === 'session.renameInput') nativeRename.input = props;
+      return view(props);
+    },
     FlatList: ({ data, renderItem }: any) => createElement("div", null, data.map((item: any, index: number) => createElement("div", { key: index }, renderItem({ item, index })))),
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },
@@ -59,7 +71,7 @@ vi.mock("react-native", async () => {
       isReduceMotionEnabled: () => Promise.resolve(false),
       addEventListener: () => ({ remove() {} }),
     },
-    useWindowDimensions: () => ({ height: 800, width: 400 }),
+    useWindowDimensions: () => nativeRename.size,
   };
 });
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({
@@ -129,6 +141,11 @@ vi.mock("@/session/SheetModal", () => ({
 }));
 vi.mock("@/session/SheetSurface", () => ({
   SheetSurface: ({ children, footer, pinnedTop, renderScrollContent, onBack }: { children: ReactNode; footer?: ReactNode; pinnedTop?: ReactNode; renderScrollContent?: (p: {}) => ReactNode; onBack?: () => void }) => <>{onBack && <button data-testid="test.back" onClick={onBack} />}{pinnedTop}{renderScrollContent ? renderScrollContent({}) : children}{footer}</>,
+}));
+vi.mock('@/session/SessionDetailsNative', () => ({
+  SessionDetailsNative: ({ children, footer }: { children: ReactNode; footer?: ReactNode }) => <>{children}{footer}</>,
+  SessionDetailsNativeActions: ({ actions }: { actions: Array<{ testID: string; onPress(): void }> }) =>
+    <>{actions.map(action => <button key={action.testID} data-testid={action.testID} onClick={action.onPress} />)}</>,
 }));
 vi.mock("@/theme/userBubblePreference", () => ({ useUserBubbleAppearance: () => ({ colors: undefined }) }));
 vi.mock("@/session/messageActions", () => ({ writeClipboardText: vi.fn(), formatModelShortLabel: (id: string) => id }));
@@ -251,6 +268,71 @@ it("renaming from the menu returns to the menu instead of closing", async () => 
     expect(host.querySelector('[data-testid="session.renameBlock"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+
+it.each([
+  ['rename', 'stationary window', 'Task', '新任务名称', '新任务名称'],
+  ['menu', 'resized split window', '部分输入', '完整标题', '完整标题'],
+  ['menu', 'resized split window', '未提交旧标题', '  ', null],
+] as const)('uses Android native Done text from %s in a %s', async (entry, resize, rendered, finalText, expected) => {
+  nativeRename.input = null;
+  nativeRename.size = { width: 940, height: 680 };
+  const props = baseProps({ initialView: entry });
+  const { root, click } = await renderSheet(props);
+  try {
+    if (entry === 'menu') await click('session.renameAction');
+    await act(async () => nativeRename.input!.onChangeText(rendered));
+    if (resize === 'resized split window') {
+      nativeRename.size = { width: 420, height: 320 };
+      await act(async () => root.render(<SessionMenuSheet {...props} />));
+    }
+    expect(nativeRename.input!.value).toBe(rendered);
+    await act(async () => nativeRename.input!.onSubmitEditing({ nativeEvent: { text: finalText } }));
+    if (expected === null) expect(props.onRename).not.toHaveBeenCalled();
+    else expect(props.onRename).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(props.onClose).toHaveBeenCalledTimes(entry === 'rename' ? 1 : 0);
+  } finally {
+    await act(async () => root.unmount());
+    nativeRename.size = { width: 400, height: 800 };
+  }
+});
+
+it('submits the final Android name even when Change and Done arrive in the same React batch', async () => {
+  const props = baseProps();
+  const { root } = await renderSheet(props);
+  try {
+    const input = nativeRename.input!;
+    await act(async () => {
+      input.onChangeText('确认名称');
+      input.onSubmitEditing({ nativeEvent: { text: '确认名称' } });
+    });
+    expect(props.onRename).toHaveBeenCalledExactlyOnceWith('确认名称');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each(['ios', 'android'] as const)('keeps Save and missing-native-text fallback on %s', async (platform) => {
+  nativeRename.platform = platform;
+  const props = baseProps({ initialView: 'menu' });
+  const { root, click } = await renderSheet(props);
+  try {
+    await click('session.renameAction');
+    await act(async () => nativeRename.input!.onChangeText('Continue editing'));
+    await act(async () => nativeRename.input!.onSubmitEditing({
+      nativeEvent: platform === 'ios' ? { text: 'Platform value' } : {},
+    }));
+    expect(props.onRename).toHaveBeenCalledExactlyOnceWith('Continue editing');
+    await click('session.renameAction');
+    await act(async () => nativeRename.input!.onChangeText('Button title'));
+    await click('session.renameButton');
+    expect(props.onRename).toHaveBeenLastCalledWith('Button title');
+    expect(props.onRename).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    nativeRename.platform = 'android';
   }
 });
 
