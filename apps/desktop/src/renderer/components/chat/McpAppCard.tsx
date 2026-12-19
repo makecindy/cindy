@@ -36,7 +36,7 @@ import {
   type McpAppSandboxNotification,
 } from '../../../shared/mcpAppSandboxNotifications';
 import { getDraft } from '@/lib/composerDraftStore';
-import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const appFailureCodes = new Set([
@@ -266,6 +266,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const [attempt, setAttempt] = useState(0);
   const navigationRecovery = useRef<{ key: string; at: number; stopped?: true; reopenFullscreen?: boolean } | undefined>(undefined);
   const navigationRecoveryKey = JSON.stringify([sessionId, clientId, deviceId, declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
+  const mountedNavigationKey = useRef<string | undefined>(undefined);
+  const pendingNavigationClose = useRef<{ key: string; controller: McpAppController } | undefined>(undefined);
   const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
@@ -370,9 +372,19 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   }, [deviceId, retentionKey, composerActionId, petSurface, localPlugin, !!source, retentionV2]);
 
   useLayoutEffect(() => {
+    if (!retentionV2) return;
+    mountedNavigationKey.current = navigationRecoveryKey;
+    return () => {
+      mountedNavigationKey.current = undefined;
+      pendingNavigationClose.current = undefined;
+    };
+  }, [navigationRecoveryKey, retentionV2]);
+
+  useLayoutEffect(() => {
     const element = root.current;
     if (!element || !enabled ||
         (navigationRecovery.current?.key === navigationRecoveryKey && navigationRecovery.current.stopped)) return;
+    if (retentionV2 && pendingNavigationClose.current?.key === navigationRecoveryKey) return;
     if (!visibleRef.current) { setRetained(false); return; }
     const recovery = navigationRecovery.current;
     const restoreFullscreen = recovery?.key === navigationRecoveryKey && recovery.reopenFullscreen && mode === 'fullscreen';
@@ -477,6 +489,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const fail = (error: unknown) => {
       if (!disposed && !composerActionId && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
         if (retentionV2) {
+          if (pendingNavigationClose.current?.controller === controller) return;
+          pendingNavigationClose.current = { key: navigationRecoveryKey, controller };
           displayRetention?.dispose();
           if (retentionDisplay.current === displayRetention) retentionDisplay.current = undefined;
         }
@@ -484,7 +498,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         const previous = navigationRecovery.current;
         const available = previous?.key !== navigationRecoveryKey || now - previous.at >= 30_000;
         void controller.close().then(() => true, confirmsMcpAppViewGone).then(released => {
-          if (disposed || !isDataOwnerIdCurrent(draftOwner)) return;
+          if (retentionV2) {
+            if (pendingNavigationClose.current?.controller !== controller) return;
+            pendingNavigationClose.current = undefined;
+            if (mountedNavigationKey.current !== navigationRecoveryKey || !isDataOwnerGenerationCurrent(draftOwner)) return;
+          } else if (disposed || !isDataOwnerIdCurrent(draftOwner)) return;
           if (released && available && visibleRef.current) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, reopenFullscreen: modeRef.current === 'fullscreen' };
             dispose();
@@ -494,7 +512,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           }
           if (!released || !available) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, stopped: true };
-            failView(error);
+            failView(error, retentionV2);
           } else {
             dispose();
           }
@@ -504,8 +522,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       failView(error);
     };
-    const failView = (error: unknown) => {
-      if (!disposed) {
+    const failView = (error: unknown, confirmedNavigationFailure = false) => {
+      if (!disposed || confirmedNavigationFailure) {
         logAppFailure(error, phase, sessionId, clientId);
         setLoading(false);
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
@@ -869,6 +887,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
   };
   const retry = () => {
+    if (retentionV2) pendingNavigationClose.current = undefined;
     navigationRecovery.current = undefined;
     setAttempt(value => value + 1);
   };
