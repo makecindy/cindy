@@ -158,6 +158,11 @@ export function subscribeQuotes(sessionId: string, listener: () => void): () => 
   };
 }
 
+export function hasQuoteDraftForFork(sessionId: string, keys: readonly string[]): boolean {
+  const id = normalizeSessionId(sessionId);
+  return !id || quotesBySession.has(id) || clearedSessions.has(id) || keys.includes(storageKeyForSession(id));
+}
+
 export async function hydrateQuotes(sessionId: string): Promise<void> {
   const normalized = normalizeSessionId(sessionId);
   if (!normalized || hydratedSessions.has(normalized)) return;

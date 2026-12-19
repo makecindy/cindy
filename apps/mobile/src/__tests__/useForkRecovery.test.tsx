@@ -7,6 +7,7 @@ import { useForkRecovery } from '@/session/useForkRecovery';
 
 const { alert, storage } = vi.hoisted(() => ({ alert: vi.fn(), storage: new Map<string, string>() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  getAllKeys: async () => [...storage.keys()],
   getItem: async (key: string) => storage.get(key) ?? null,
   setItem: async (key: string, value: string) => { storage.set(key, value); },
   removeItem: async (key: string) => { storage.delete(key); },
@@ -226,6 +227,67 @@ describe('phone fork recovery', () => {
     await press('session.forkRecovery.check');
     expect(requestFork.mock.calls[1]![0]).toEqual({ ...requestFork.mock.calls[0]![0], action: 'status' });
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+  it.each(['fresh', 'document', 'text', 'quote', 'editing', 'cleared', 'typing'])(
+    'recovers the same fork without replacing its own draft (%s)',
+    async state => {
+      const store = await import('@/session/composerDraftStore');
+      const quotes = await import('@/session/chatQuoteStore');
+      const { textComposerDocument } = await import('@/session/composerDocument');
+      const id = 'child-' + state;
+      const source = { text: 'old prompt', document: textComposerDocument('old prompt'), quotes: [] };
+      const child = textComposerDocument('new prompt');
+      requestFork.mockResolvedValueOnce({ state: 'unknown' })
+        .mockResolvedValueOnce({ state: 'complete', session: { id }, outcome: 'native' });
+      const first = renderHook(() => useForkRecovery(input()));
+      await act(async () => first.result.current.run('anchor', source));
+      const initial = requestFork.mock.calls[0]![0];
+      first.unmount();
+      if (state === 'document') storage.set(store.__testing.documentStorageKeyForSession(id), JSON.stringify(child));
+      if (state === 'text') storage.set(store.__testing.storageKeyForSession(id), 'new prompt');
+      if (state === 'quote') storage.set(quotes.__testing.storageKeyForSession(id), JSON.stringify([{ text: 'excerpt' }]));
+      if (state === 'editing') store.saveComposerDocumentDraft(id, child);
+      if (state === 'cleared') store.saveComposerDraft(id, '');
+      if (state === 'typing') store.saveComposerDraft(id, 'not yet on disk');
+      const reopened = renderHook(() => useForkRecovery(input()));
+      alert.mockClear();
+      await act(async () => reopened.result.current.run('anchor', source));
+      expect(requestFork).toHaveBeenCalledTimes(2);
+      expect(requestFork.mock.calls[1]![0]).toEqual({ ...initial, action: 'status' });
+      if (state === 'fresh') {
+        expect(complete).toHaveBeenCalledExactlyOnceWith({ id }, source, 'native');
+      } else {
+        expect(complete).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledExactlyOnceWith('session.menu.fork', 'session.forkRecovery.nativeSuccess');
+      }
+      expect([...storage.keys()].some(key => key.startsWith('cindy.fork-request'))).toBe(false);
+      await store.flushComposerDraftWrites(id);
+    },
+  );
+  it('checks only keys and keeps the status check retryable if the draft index cannot be read', async () => {
+    const { default: disk } = await import('@react-native-async-storage/async-storage');
+    const { __testing } = await import('@/session/composerDraftStore');
+    const id = 'same-id';
+    const key = __testing.documentStorageKeyForSession(id);
+    const response = { state: 'complete', session: { id }, outcome: 'history-handoff' };
+    requestFork.mockResolvedValueOnce(response).mockResolvedValueOnce(response);
+    const { result } = renderHook(() => useForkRecovery(input()));
+    const index = vi.spyOn(disk, 'getAllKeys').mockRejectedValueOnce(new Error('disk unavailable'));
+    const read = vi.spyOn(disk, 'getItem');
+    try {
+      await act(async () => result.current.run('anchor'));
+      expect(complete).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledWith('Error: disk unavailable');
+      storage.set(key, 'independent draft');
+      await act(async () => result.current.run('anchor'));
+      expect(requestFork.mock.calls[1]![0]).toEqual({ ...requestFork.mock.calls[0]![0], action: 'status' });
+      expect(complete).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalledWith(key);
+      expect(alert).toHaveBeenCalledExactlyOnceWith('session.menu.fork', 'session.forkRecovery.handoffSuccess');
+    } finally {
+      index.mockRestore();
+      read.mockRestore();
+    }
   });
   it('keeps the request ID after reopening the source task', async () => {
     requestFork.mockResolvedValueOnce({ state: 'unknown' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'found' } });
