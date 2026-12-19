@@ -124,7 +124,15 @@ export class DesktopFileHost {
     if (session.stream) session.receiver = new DesktopFileReceiver(sink);
   }
 
-  async handle(request: DesktopFileRequest, current: () => boolean, input: Input, peer = '', display = '', directPath: () => boolean = () => false) {
+  async handle(
+    request: DesktopFileRequest,
+    current: () => boolean,
+    input: Input,
+    peer = '',
+    display = '',
+    directPath: () => boolean = () => false,
+    onActivity?: () => void,
+  ) {
     const direct = request.direct === true;
     const cleanup = request.action === 'pause' || request.action === 'cancel';
     const revision = this.revision;
@@ -154,6 +162,7 @@ export class DesktopFileHost {
       }
       if (saved.direct !== direct || saved.manifest) throw new Error('CLIPBOARD_EXPIRED');
       if (session && saved !== session) throw new Error('DESKTOP_CLIPBOARD_BUSY');
+      onActivity?.();
       this.busy = true;
       try {
         await saved.receiver?.idle();
@@ -177,8 +186,10 @@ export class DesktopFileHost {
           session.peer !== peer || stream !== session.stream || (!cleanup && session.direct !== direct)) throw new Error('CLIPBOARD_EXPIRED');
     } else if (session) throw new Error('DESKTOP_CLIPBOARD_BUSY');
     if (session && action === 'list' && session.source && direct) {
+      const page = desktopFilePage(session.source.entries, request.index);
+      onActivity?.();
       this.arm(session);
-      return desktopFilePage(session.source.entries, request.index);
+      return page;
     }
     if (session && (action === 'read' || action === 'write')) {
       this.arm(session);
@@ -186,14 +197,16 @@ export class DesktopFileHost {
       session.inflight++;
       try {
         if (action === 'read' && session.source) {
-          const data = await session.source.read(request.offset, check, stream ? DESKTOP_FILE_STREAM_CHUNK : DESKTOP_FILE_CHUNK);
+          const data = await session.source.read(request.offset, check, stream ? DESKTOP_FILE_STREAM_CHUNK : DESKTOP_FILE_CHUNK, onActivity);
           check();
           return { data };
         }
         if (action === 'write' && session.sink) {
-          if (session.receiver) return { offset: await session.receiver.write(request.offset, request.data, check) };
+          if (session.receiver) {
+            return { offset: await session.receiver.write(request.offset, request.data, check, onActivity) };
+          }
           if (session.inflight !== 1) throw new Error('DESKTOP_CLIPBOARD_BUSY');
-          await session.sink.write(request.offset, request.data, check);
+          await session.sink.write(request.offset, request.data, check, onActivity);
           return { offset: session.sink.offset };
         }
         throw new Error('INVALID_REQUEST');
@@ -210,6 +223,7 @@ export class DesktopFileHost {
       if (action === 'begin') {
         const point = request.point;
         if (point && !this.dropTarget) throw new Error('DESKTOP_DROP_TARGET');
+        onActivity?.();
         const version = point ? undefined : (await this.board({}, check)).version;
         check();
         const explorer = point ? undefined : await this.explorer?.(display, 'paste') ?? undefined;
@@ -226,6 +240,7 @@ export class DesktopFileHost {
       if (action === 'append' && session?.manifest && direct) {
         const { entries, target } = session.manifest;
         if (entries.length !== request.index) throw new Error('INVALID_REQUEST');
+        onActivity?.();
         entries.push(...request.entries);
         if (!request.more) {
           await this.openSink(session, entries, target, check);
@@ -234,6 +249,7 @@ export class DesktopFileHost {
         return { index: entries.length };
       }
       if (action === 'offer') {
+        onActivity?.();
         if (request.drag) {
           await send([{ kind: 'key', code: 'Escape', down: true },
             { kind: 'key', code: 'Escape', down: false }, { kind: 'release' }]);
@@ -277,6 +293,7 @@ export class DesktopFileHost {
       }
       if (action !== 'commit' || !session?.sink || session.inflight) throw new Error('INVALID_REQUEST');
       const paths = session.sink.complete();
+      onActivity?.();
       session.committing = true;
       if (session.explorer) {
         await this.verifyExplorer(session.explorer, display, 'paste', check);

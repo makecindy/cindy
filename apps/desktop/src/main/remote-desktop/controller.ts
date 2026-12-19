@@ -1863,16 +1863,27 @@ export class RemoteDesktopController {
           return this.active === active && active.controlling && generation === this.controlGeneration &&
             !active.backgroundViewing && !this.locking && this.deps.authorized(peer);
         };
+        const touch = () => {
+          if (current()) active.lastInputAt = this.idleNow();
+        };
         const files = this.deps.files;
         const handle = () => files.handle(request, current, events => this.deps.input(events),
-          JSON.stringify([peer, active.authenticationSession]), active.display.id, () => this.deps.directFiles?.(peer) === true);
-        if (request.action === 'read' || request.action === 'write') return handle();
-        if (request.action === 'begin' || request.action === 'offer' || request.action === 'resume')
+          JSON.stringify([peer, active.authenticationSession]), active.display.id, () => this.deps.directFiles?.(peer) === true, touch);
+        if (request.action === 'read' || request.action === 'write') {
+          const result = await handle();
+          if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
           active.lastInputAt = this.idleNow();
+          return result;
+        }
         if (this.clipboardPending) throw new Error('DESKTOP_CLIPBOARD_BUSY');
         this.clipboardPending = true;
         try {
-          return await handle();
+          const result = await handle();
+          if (request.action !== 'cancel' && request.action !== 'pause') {
+            if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+            active.lastInputAt = this.idleNow();
+          }
+          return result;
         } finally {
           this.clipboardPending = false;
         }
