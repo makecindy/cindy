@@ -1,4 +1,6 @@
 {
+  "maker:provider:account-usage": "b7507b29a81e940a",
+  "maker:provider:bailian-quota-connection": "b93c8bb7ef7303af",
   "maker:provider:detect": "282be22d1bff5296",
   "maker:provider:import:cancel": "b350f6bbbf5b3cf2",
   "maker:provider:import:local-edit": "3d827e30a33b961c",
@@ -8,6 +10,7 @@
   "maker:provider:models-fetch": "b797afc1e61c3898",
   "maker:provider:models-rediscover": "c62cb04926d82555",
   "maker:provider:models-refresh": "097fb0c6c9f5818c",
+  "maker:provider:qianfan-quota-connection": "93ab3c5fad4de4a6",
   "maker:provider:test-connection": "5c2a62a8b3dc4768",
   "maker:sync-provider-model-memory": "5efd50137481bc5d",
   "model-access:rotate": "bd9bfc67ade3d936",

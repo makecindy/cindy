@@ -135,7 +135,13 @@ describe('createComputerMcpServer', () => {
       const listed = textPayload(await h.client.callTool({ name: 'list_tools', arguments: {} })) as {
         tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> } }>;
       };
-      expect(listed.tools.find((tool) => tool.name === 'list_windows')?.inputSchema.properties).toHaveProperty('session_goal');
+      const schemaFor = (name: string) => listed.tools.find((tool) => tool.name === name)?.inputSchema.properties;
+      expect(schemaFor('list_windows')?.session_goal).toMatchObject({
+        maxLength: 80, description: expect.stringContaining('first call that accepts session_goal'),
+      });
+      for (const name of ['status', 'check_permissions', 'replay_trajectory']) {
+        expect(schemaFor(name)).not.toHaveProperty('session_goal');
+      }
       await h.client.callTool({ name: 'call_tool', arguments: {
         name: 'list_windows', args: { session_goal: '提交报销申请' },
       } });
@@ -144,6 +150,23 @@ describe('createComputerMcpServer', () => {
       }, { sessionId: 'stable-task', signal: expect.any(AbortSignal) });
     } finally { await h.cleanup(); }
   });
+  it('rejects conflicting capture flags before replaying the first action', async () => {
+    const root = await makeWorkingDir();
+    const dispatch = vi.fn();
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, {
+      sessionId: 'replay-capture', getSessionContext: () => ({ sessionId: 'replay-capture', agentKind: 'test', workingDir: root }),
+    });
+    try {
+      const dir = await writeTrajectory(root, [
+        { tool: 'click', arguments: { pid: 1, window_id: 2, x: 1, y: 2 } },
+        { tool: 'click', arguments: { pid: 1, window_id: 2, x: 3, y: 4, observe: { include_accessibility_tree: false, include_screenshot: false } } },
+      ]);
+      const payload = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'replay_trajectory', args: { dir } } }));
+      expect(payload).toMatchObject({ errorCode: 'TRAJECTORY_VALIDATION_FAILED' });
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await h.cleanup(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('halts replay after an unknown action effect even with stop_on_error false', async () => {
     const root = await makeWorkingDir();
     const h = await makeHarness({ getStatus: vi.fn(), callTool: vi.fn(async () => ({ effect: 'unverifiable' })) }, {
@@ -188,6 +211,11 @@ describe('createComputerMcpServer', () => {
     expect(listWindows?.inputSchema?.properties).toHaveProperty('workspace_root');
     expect(listWindows?.inputSchema?.properties).toHaveProperty('process_name');
     expect(payload.workflow).toContain('query/workspace_root/process_name');
+    expect(payload.workflow).toContain('invoke_menu with pid, window_id');
+    expect(payload.tools.find((tool) => tool.name === 'zoom')?.description).toContain('include_screenshot:true');
+    for (const name of ['move_cursor', 'get_agent_cursor_state']) {
+      expect(payload.tools.find((tool) => tool.name === name)?.description).toContain('Omit cursor_id');
+    }
     expect(listWindows?.description).toContain('{"process_name":"Simulator"}');
     expect(payload.workflow).toContain('{"process_name":"Simulator"}');
     expect(payload.tools.find((tool) => tool.name === 'get_window_state')?.description)
@@ -563,6 +591,7 @@ describe('createComputerMcpServer', () => {
           data: { outcome_unknown: true, input_progress: progress } });
         expect(payload.data.message).toContain('get_window_state');
         expect(payload.data.message).toContain(code === 'background_unavailable' ? 'set_value' : 'Do not resend');
+        if (code === 'type_text_incomplete') expect(payload.data.message).toContain('even when the delivered count is zero');
         expect(JSON.stringify(payload)).not.toContain(rawMessage);
         expect(payload.data).not.toHaveProperty('next_call');
         if (mode === 'return') expect(payload.data).toMatchObject({ lastResult: { code, outcome_unknown: true, input_progress: progress } });
@@ -625,7 +654,7 @@ describe('createComputerMcpServer', () => {
       getStatus: vi.fn(),
       callTool: vi.fn(async () => ({ ok: true })),
     };
-    const h = await makeHarness(deps);
+    const h = await makeHarness(deps, { sessionId: 'zoom-task' });
 
     const payload = textPayload(await h.client.callTool({
       name: 'call_tool',
@@ -637,12 +666,13 @@ describe('createComputerMcpServer', () => {
 
     expect(payload.ok).toBe(true);
     expect(deps.callTool).toHaveBeenCalledWith('zoom', {
+      session: 'zoom-task',
       window_id: 7,
       x1: 10,
       y1: 20,
       x2: 110,
       y2: 120,
-    }, { signal: expect.any(AbortSignal) });
+    }, { sessionId: 'zoom-task', signal: expect.any(AbortSignal) });
     await h.cleanup();
   });
 
@@ -2473,6 +2503,18 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
   });
 
   it.each([
+    {
+      label: 'missing zoom context',
+      tool: 'zoom', args: { pid: 7, window_id: 9, x1: 0, y1: 0, x2: 50, y2: 50 },
+      driver: () => { throw Object.assign(new Error('No screenshot'), { code: 'screenshot_context_missing' }); },
+      hint: 'include_screenshot:true',
+    },
+    {
+      label: 'unknown native option',
+      tool: 'set_value', args: { pid: 7, window_id: 9, element_token: 'v:0', value: 'unknown' },
+      driver: () => { throw Object.assign(new Error('set_value failed: No option matching value'), { code: 'tool_invocation_failed' }); },
+      hint: 'exact option text',
+    },
     {
       label: 'thrown dropdown refusal',
       tool: 'click', args: { pid: 7, window_id: 9, element_token: 'v:0' },

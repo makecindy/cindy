@@ -123,7 +123,7 @@ export function createHostIpcRoute(deps) {
           (body.operation === 'retire' || body.operation === 'release') && !ownerIsCurrent(body.owner);
         if (!revokeOnly) assertCallerAuthorized?.();
         const result = documents.control({ instance, stream, document: documentId, owner: body.owner },
-          body.operation, body.born, body.ticket, body.sent, revokeOnly);
+          body.operation, body.born, body.ticket, body.sent, revokeOnly, body.captureRetireProof);
         return { status: 200, body: { ok: true, result } };
       } catch (error) { return handlerFailure(error, callerSignal); }
     }
@@ -171,7 +171,10 @@ export function createHostIpcRoute(deps) {
       ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
-      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+      ...(trustedNativeClient && callerDocument
+        && ((channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1])
+          || (channel === 'maker:worker:create' && body.args[0] && typeof body.args[0] === 'object'
+            && body.pickedProject?.path === (body.args[0].workingDir ?? body.args[0].projectPath)))
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
       ...(trustedNativeClient === true && stream && validDocument &&
@@ -223,6 +226,7 @@ export function createHostIpcRoute(deps) {
             next: () => deps.instanceId === instance && ownerIsCurrent({ dataOwnerId: null,
               ownerGeneration: ctx.owner.ownerGeneration + 1 }) && deletionTransport.next(),
           } : undefined);
+        documents.assertChannelAllowed(ctx, channel);
         if (stream) {
           const signal = getHostDocumentLifetime(ctx);
           let handle = handles.get(signal);

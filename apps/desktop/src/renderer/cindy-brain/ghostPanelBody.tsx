@@ -16,6 +16,7 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
+import { pickGhostPanelMediaUri } from '../../shared/ghostPanelMedia';
 import {
   appendGhostPanelSlotToken,
   ghostPanelSlotScopeFromUrl,
@@ -151,17 +152,6 @@ export function GhostPanelMediaMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-export function pickGhostPanelMediaUri(
-  params: { srcURL?: string; linkURL?: string },
-  ghostId: string,
-): string | null {
-  const re = new RegExp(`^${GHOST_SCHEME}://${ghostId}/(media|preview)/[^/?#]+$`);
-  for (const candidate of [params.srcURL, params.linkURL]) {
-    if (candidate && re.test(candidate)) return candidate;
-  }
-  return null;
 }
 
 export function GhostWebviewBody({

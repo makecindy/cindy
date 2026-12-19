@@ -1,8 +1,18 @@
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 import { openMaintenanceDirectory, type MaintenanceDirectory } from '../utils/maintenanceDirectory.js';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  formatDbstatDiagnosticSummary,
+  inspectDatabaseFragmentation,
+  type DbstatDiagnosticSummary,
+} from './dbFragmentationDiagnostics.js';
+import { DB_SLIMMING_TOOL_RESULT_MIN_BYTES } from './dbSlimmingScan.js';
+import { clearAllChatCacheTables } from './worker/opHandlers/chatCacheTx.js';
+import { compactOfflineBotHistoryAndTranscripts } from './worker/opHandlers/toolResultCompactionTx.js';
 
 import type {
   DbSlimmingFailureReason,
@@ -682,6 +692,14 @@ async function createAndInstallCustomBackup(
   }
 }
 
+function captureStorageDiagnostics(dbFilePath: string): DbstatDiagnosticSummary | null {
+  try {
+    return formatDbstatDiagnosticSummary(inspectDatabaseFragmentation(dbFilePath, { topLimit: 8 }));
+  } catch {
+    return null;
+  }
+}
+
 function compactWorkingCopy(
   workPath: string,
   request: DbSlimmingRequestRecord,
@@ -689,6 +707,7 @@ function compactWorkingCopy(
 ): TargetCounts {
   const vacuumPath = `${workPath}.vacuum`;
   removeDatabaseFamily(vacuumPath);
+  const beforeDiagnostics = captureStorageDiagnostics(workPath);
   let db: Database.Database | null = createBetterSqliteDatabase(workPath, { fileMustExist: true });
   try {
     db.pragma('journal_mode = OFF');
@@ -766,6 +785,10 @@ function compactWorkingCopy(
       'list_preview_role',
       'list_message_count',
     ].filter((column) => sessionColumns.has(column));
+    let clearedChatCacheRows = 0;
+    let compactedToolResultRows = 0;
+    let compactedToolResultOriginalBytes = 0;
+    let prunedSubagentTranscriptRows = 0;
     reportProgress(options, 'cleaning', 44, true);
     const cleanup = activeDb.transaction(() => {
       if (messagesFtsDeleteTriggerSql) {
@@ -922,6 +945,17 @@ function compactWorkingCopy(
           }
         }
       }
+      clearedChatCacheRows = clearAllChatCacheTables(activeDb);
+      const botSlimming = compactOfflineBotHistoryAndTranscripts(activeDb, {
+        compactedAt: Math.floor(request.scannedAt),
+        toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
+        includeTempTargets: true,
+        extractDiagnostics: extractToolResultDiagnostics,
+        compactCardResult: compactToolCardResult,
+      });
+      compactedToolResultRows = botSlimming.compactedToolResultRows;
+      compactedToolResultOriginalBytes = botSlimming.compactedToolResultOriginalBytes;
+      prunedSubagentTranscriptRows = botSlimming.prunedSubagentTranscriptRows;
       if (messagesFtsDeleteTriggerSql) activeDb.exec(messagesFtsDeleteTriggerSql);
     });
     cleanup();
@@ -943,6 +977,16 @@ function compactWorkingCopy(
     removeDatabaseFamily(workPath);
     renameWithRetry(vacuumPath, workPath);
     restrictDbFilePermissions(workPath);
+    const afterDiagnostics = captureStorageDiagnostics(workPath);
+    options.log.info('database slimming storage diagnostics', {
+      requestId: request.id,
+      clearedChatCacheRows,
+      compactedToolResultRows,
+      compactedToolResultOriginalBytes,
+      prunedSubagentTranscriptRows,
+      before: beforeDiagnostics,
+      after: afterDiagnostics,
+    });
     return targetCounts;
   } catch (error) {
     if (error instanceof DbSlimmingMaintenanceError) throw error;

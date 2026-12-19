@@ -63,6 +63,25 @@ function dialogState(): string | null {
 }
 
 describe('ProviderShareApplyDialog', () => {
+  it('joins directly and shows done immediately when send-request returns approved', async () => {
+    state.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'preview') return preview;
+      if (command.action === 'send-request') {
+        return { requestId: 'req-direct', status: 'approved', pairingCode: '0000', shareId: 'share-1', memberId: 'mem-1', expiresAt: '2026-10-08T10:00:00Z' };
+      }
+      throw new Error('unexpected');
+    });
+    const { onNewTask } = renderDialog();
+
+    await waitFor(() => expect(dialogState()).toBe('ask'));
+    fireEvent.click(screen.getByRole('button', { name: 'providerShare.apply.send' }));
+    await waitFor(() => expect(dialogState()).toBe('done'));
+    expect(screen.queryByTestId('provider-share-pairing-code')).toBeNull();
+    expect(isProviderShareRequestTrackedByDialog('req-direct')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'providerShare.apply.newTask' }));
+    expect(onNewTask).toHaveBeenCalledTimes(1);
+  });
+
   it('asks first, sends only on confirm, then shows the pairing code and the approval', async () => {
     state.command.mockImplementation(async (command: { action: string }) => {
       if (command.action === 'preview') return preview;

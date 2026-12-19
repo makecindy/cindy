@@ -235,7 +235,8 @@ test('completed companion, review and draft device invokes require a bound provi
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
   const review = 'git-review:remote-op';
-  const rows = [...companion, draft, review].map(channel => {
+  const live = 'maker:companion-live:read';
+  const rows = [live, ...companion, draft, review].map(channel => {
     const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
@@ -251,6 +252,10 @@ test('completed companion, review and draft device invokes require a bound provi
   assert.notEqual(owner({ channel: review + '-next', file: main('git-review/device-op.ts') }), 'C:device-link');
   assert.deepEqual(verifyDeviceInvokes(rows), []);
   for (const [file, before, after, affected] of [
+    ['main.ts', 'entry: companionEntry, pending: interactions.pending', 'entry: companionEntry, pending: other', [live]],
+    ['device-link.ts', 'companionLive?.sendGuard(peer, result)', 'undefined', [live]],
+    ['assembly/companion-live.ts', 'scope.read(args[0])', 'scope.read(undefined)', [live]],
+    ['agent/companionLiveCore.ts', 'inputQueue.drainHistories()', 'Promise.resolve()', [live]],
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],

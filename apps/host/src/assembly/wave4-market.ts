@@ -27,7 +27,7 @@ type MarketCommand = typeof commands[number];
 const item = {
   ratingStatistics: 'optional', reviewSource: 'optional', usageStatistics: 'optional', downloadStatistics: 'optional',
   sortValue: 'optional', pluginId: 'required', ghostId: 'required', namespace: 'optional', name: 'required',
-  description: 'required', author: 'required', marketCategory: 'optional', publisherKind: 'optional', installedAuthor: 'optional',
+  description: 'required', whenToUse: 'optional', author: 'required', marketCategory: 'optional', publisherKind: 'optional', installedAuthor: 'optional',
   scope: 'required', organizationId: 'required', defaultInstall: 'required', organizationAdopted: 'optional',
   releaseId: 'required', version: 'required', sizeBytes: 'optional', publishedAt: 'required', icon: 'required',
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
