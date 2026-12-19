@@ -3847,6 +3847,18 @@
     {
       "name": "off",
       "value": "オフ"
+    },
+    {
+      "name": "settings_chat_snow",
+      "value": "チャットの雪エフェクト"
+    },
+    {
+      "name": "settings_chat_snow_save_failed",
+      "value": "雪エフェクトの設定を保存できませんでした。もう一度お試しください。"
+    },
+    {
+      "name": "winter_cat_label",
+      "value": "黒猫"
     }
   ]
 }

@@ -2,6 +2,7 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   changeBooleanPreference,
+  changeChatSnowEnabled,
   changeDisplayMode,
   changeInterfaceLanguage,
   changeStringPreference,
@@ -34,6 +35,8 @@ export struct SettingsPage {
   settingsService?: SettingsService;
   dictionary: () => Promise<DictionaryView> = async () => ({ rows: [], available: false });
   @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
+  @StorageProp('chatSnowEnabled') private chatSnowEnabled: boolean = true;
+  @State private snowToggleRevision: number = 0;
   @StorageProp('appWallpaper') private wallpaper: WallpaperChoice = 'none';
   @StorageProp('classicalStyle') private classicalStyle: ClassicalStyle = 'traditional';
   @State private terms: VoiceTerm[] = [];
@@ -312,6 +315,18 @@ export struct SettingsPage {
     await changeBooleanPreference(ctx, 'colorBlindFriendly', enabled);
   }
 
+  private async toggleChatSnow(enabled: boolean): Promise<void> {
+    if (enabled === this.chatSnowEnabled) return;
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await changeChatSnowEnabled(ctx, enabled);
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_chat_snow_save_failed') });
+    } finally {
+      this.snowToggleRevision++;
+    }
+  }
+
   private async pickClassicalStyle(style: ClassicalStyle): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await changeStringPreference(ctx, 'classicalStyle', 'traditional', style);
@@ -399,6 +414,14 @@ export struct SettingsPage {
             Text($r('app.string.settings_status_colors')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.colorBlind }).id('settings-colorblind-switch').selectedColor($r('app.color.action'))
               .accessibilityText($r('app.string.settings_status_colors')).onChange((v: boolean) => { this.toggleColorBlind(v); })
+          }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+          this.separator()
+          Row({ space: 12 }) {
+            Text($r('app.string.settings_chat_snow')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+            ForEach([this.snowToggleRevision], (_rev: number) => {
+              Toggle({ type: ToggleType.Switch, isOn: this.chatSnowEnabled }).id('settings-chat-snow-switch').selectedColor($r('app.color.action'))
+                .accessibilityText($r('app.string.settings_chat_snow')).onChange((v: boolean) => { this.toggleChatSnow(v); })
+            }, (rev: number) => rev.toString())
           }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         }
       }
