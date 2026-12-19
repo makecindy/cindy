@@ -4,6 +4,7 @@ import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.j
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { type ScriptStateStoreShape } from './script-state-store';
+import type { ResidentLeaseStore } from './resident-lease-store';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
 import { desktopScriptGhostResolverRuntime } from './script-capability-ghosts.desktop';
 import { readSubscriptionUsage } from '../subscription-accounts/runtime.js';
@@ -20,10 +21,11 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
     deps: ConstructorParameters<typeof SharedBroker>[0] & {
       scriptStateStore?: ScriptStateStoreShape;
       scriptStateStoreFactory?: () => ScriptStateStoreShape;
+      residentLeaseStore?: ResidentLeaseStore;
       notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void;
     } = {},
   ) {
-    const { scriptStateStore, scriptStateStoreFactory, notifyUser, ...rest } = deps;
+    const { scriptStateStore, scriptStateStoreFactory, residentLeaseStore, notifyUser, ...rest } = deps;
     let lazyStore: ScriptStateStoreShape | undefined;
     const resolveStore = (): ScriptStateStoreShape | undefined => {
       if (scriptStateStore !== undefined) return scriptStateStore;
@@ -51,6 +53,7 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
       scriptStateStore: resolveStore,
+      residentLeaseStore,
       notifyUser,
     });
   }

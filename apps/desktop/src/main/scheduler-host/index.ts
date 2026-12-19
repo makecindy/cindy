@@ -60,6 +60,9 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   dialogueWorkspaceRoots(): string[];
   onStarted(scheduler: Scheduler, deps: Deps, passive: boolean): void;
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
+  ensureResidentExecutor?: ScheduleRunner['ensureResidentExecutor'];
+  releaseResidentExecutor?: ScheduleRunner['releaseResidentExecutor'];
+  refreshResidentSchedule?: ScheduleRunner['refreshResidentSchedule'];
   wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
@@ -251,7 +254,13 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         }));
       },
     };
-    const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
+    const hookedBase: ScheduleRunner = {
+      ...baseRunner,
+      ...(runtime.ensureResidentExecutor ? { ensureResidentExecutor: runtime.ensureResidentExecutor } : {}),
+      ...(runtime.releaseResidentExecutor ? { releaseResidentExecutor: runtime.releaseResidentExecutor } : {}),
+      ...(runtime.refreshResidentSchedule ? { refreshResidentSchedule: runtime.refreshResidentSchedule } : {}),
+    };
+    const primaryGuard = withPluginAutomationHost(hookedBase, runtime.automationAccount);
     const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
 
     const passive = runtime.isPassive();
@@ -259,6 +268,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const scheduler = new Scheduler({
       storage,
       runner,
+      residentDeliveryOwner: 'runner',
       getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,
@@ -267,6 +277,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       didSystemSuspendSince: runtime.didSystemSuspendSince,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,
+      releaseScheduleProcesses: (id, exempt) => runScopes.release(id, exempt),
       noteMutationCommitted: runtime.noteMutationCommitted,
       beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,

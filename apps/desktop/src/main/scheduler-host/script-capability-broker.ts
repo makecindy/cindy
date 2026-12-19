@@ -1,4 +1,5 @@
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
+import type { ResidentLeaseStore } from './resident-lease-store.js';
 import { readGithub } from '../git-context/githubReadRuntime';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -35,6 +36,7 @@ export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   scriptStateStore?: ScriptStateStoreShape | (() => ScriptStateStoreShape | undefined);
+  residentLeaseStore?: ResidentLeaseStore | (() => ResidentLeaseStore | undefined);
   notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void | Promise<void>;
   settings?: {
     captureScope(): () => void;
@@ -262,6 +264,15 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     };
   }
 
+  private async assertResidentGeneration(scheduleId: string, generation: number): Promise<void> {
+    const raw = this.runtime.residentLeaseStore;
+    const store = typeof raw === 'function' ? raw() : raw;
+    const lease = await store?.read(scheduleId);
+    if (!lease || lease.generation !== generation) {
+      fail('STALE_GENERATION', `resident generation ${generation} cannot be verified as current`);
+    }
+  }
+
   finalizeActiveCalls(runId: string): void {
     const bucket = this.activeScriptCallIds.get(runId);
     if (!bucket || bucket.size === 0) return;
@@ -273,9 +284,10 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   async call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown> {
     const params = request.params;
+    if (context.generation !== undefined) await this.assertResidentGeneration(context.schedule.id, context.generation);
     const runId = context.runId ?? '';
     switch (request.method) {
       case 'host.capabilities':
@@ -569,7 +581,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         const title = requireString(params, 'title').trim();
         const body = requireString(params, 'body');
         if (!title) fail('INVALID_ARGS', 'title must not be empty');
-        const bucket = `${context.schedule.id}:${context.runId ?? 'shared'}`;
+        const bucket = `${context.schedule.id}:${context.generation !== undefined ? `g${context.generation}` : context.runId ?? 'shared'}`;
         const now = Date.now();
         const recent = (this.notifyTimestamps.get(bucket) ?? []).filter((at) => now - at < 3_600_000);
         if (recent.length >= 10) {

@@ -200,6 +200,75 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it.each(['deleted', 'missing', 'moving', 'moved', 'archived'] as const)('checks warm resident admission for a %s owner', async (status) => {
+    const pause = vi.fn();
+    const owner = { status: status === 'archived' ? 'archived' : status === 'deleted' ? 'deleted' : 'active' };
+    const db = { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => status === 'missing' ? [] : [owner],
+    }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause } as never });
+    if (status === 'moving' || status === 'moved') {
+      readTaskMoveStateSafely.mockReturnValue({ state: status, deviceId: 'other', sessionId: 'target' });
+    }
+    restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
+    getSessionRowSnapshotStrict.mockImplementation(async () => ({ ...owner }));
+    try {
+      const outcome = await runner.admitResidentExecutor({ ...schedule(), lifecycle: 'resident', targetSessionId: 'owner' }, {
+        signal: new AbortController().signal,
+      });
+      if (status === 'archived') {
+        expect(outcome).toBeNull();
+        expect(owner.status).toBe('active');
+      } else {
+        expect(outcome).toMatchObject(status === 'moving' ? { deferred: true, deferReason: 'task-moving' } : { skipped: true });
+        expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
+      }
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(pause).not.toHaveBeenCalled();
+    expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it('notifies once for a delivered resident event and stays silent for quiet, deferred or skipped results', async () => {
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const deliver = vi.fn(async (): Promise<{
+      sessionId: string;
+      resultText: string;
+      quiet?: boolean;
+      deferred?: boolean;
+      skipped?: boolean;
+    }> => ({ sessionId: 'sess-1', resultText: 'delivered' }));
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier,
+      residentSupervisor: { deliver } });
+    const fire = (runId: string) => runner.fire({ ...schedule(), lifecycle: 'resident' as const }, {
+      runId, firedAt: 1, signal: new AbortController().signal,
+    });
+    await expect(fire('run-delivered')).resolves.toMatchObject({ sessionId: 'sess-1' });
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'script-schedule' }),
+      expect.objectContaining({
+        id: 'run-delivered',
+        status: 'success',
+        sessionId: 'sess-1',
+        resultText: 'delivered',
+      }),
+    );
+    for (const [runId, outcome] of [
+      ['run-quiet', { sessionId: 'sess-1', resultText: 'delivered', quiet: true }],
+      ['run-deferred', { sessionId: '', resultText: '', deferred: true }],
+      ['run-skipped', { sessionId: '', resultText: '', skipped: true }],
+    ] as const) {
+      deliver.mockResolvedValueOnce(outcome);
+      await expect(fire(runId)).resolves.toMatchObject(outcome);
+    }
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['moved at fire', 'moved', 'fire', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: .*other::moved-copy/) }],
     ['moving at fire', 'moving', 'fire', { deferred: true, deferReason: 'task-moving' }],
@@ -224,6 +293,35 @@ describe('ScriptScheduleRunner', () => {
       readTaskMoveStateSafely.mockReturnValue(null);
     }
     expect(executePreRunHookMock).toHaveBeenCalledTimes(when === 'hook' ? 1 : 0);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['moving', { deferred: true, deferReason: 'task-moving' }],
+    ['moved', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('hands no resident event to the executor for a bound task that turns %s during the hook', async (state, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = false;
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: 'delivered' }));
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never,
+      residentSupervisor: { deliver } });
+    try {
+      await expect(runner.fire({ ...schedule(), lifecycle: 'resident' as const, targetSessionId: 'owner',
+        preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+    expect(deliver).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 

@@ -41,6 +41,7 @@ import { ScriptLineBuffer, trackCall, callFailure } from './script-io';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
+import type { ResidentSupervisor } from './resident-supervisor';
 
 const OUTPUT_CAP = 64 * 1024;
 const POST_EXIT_CALL_SETTLE_TIMEOUT_MS = 30_000;
@@ -93,7 +94,7 @@ export interface ScriptCapabilityBroker {
   call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown>;
   finalizeActiveCalls?(runId: string): void;
 }
@@ -109,6 +110,7 @@ export interface ScriptScheduleRunnerDeps {
   hookEnv?: () => NodeJS.ProcessEnv;
   windowsProcessJobAddon?: string;
   posixScopeLauncher?: string;
+  residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
   onPreRunHookReport?: OnPreRunHookReport;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
@@ -209,6 +211,11 @@ export class ScriptScheduleRunner {
     }
 
     return null;
+  }
+
+  async admitResidentExecutor(schedule: Schedule, ctx: Pick<FireContext, 'signal'>): Promise<FireResult | null> {
+    this.validateScriptConfig(schedule);
+    return this.admitScriptTarget(schedule, ctx);
   }
 
   private async admitScriptTarget(schedule: Schedule, ctx: ScriptTargetContext): Promise<FireResult | null> {
@@ -321,6 +328,17 @@ export class ScriptScheduleRunner {
     }
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    if (schedule.lifecycle === 'resident') {
+      ctx.assertFireContext?.();
+      ctx.signal.throwIfAborted();
+      const supervisor = this.deps.residentSupervisor;
+      if (!supervisor) throw new Error('resident executor supervisor is not wired');
+      const result = await supervisor.deliver(schedule, ctx);
+      if (!result.quiet && !result.deferred && !result.skipped) {
+        await this.notifySuccess(schedule, ctx, result);
+      }
+      return result;
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let owner: ReturnType<typeof ownProcess>;

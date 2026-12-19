@@ -1774,7 +1774,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
+            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined, ctx.runId);
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -2079,7 +2079,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (schedule.workspaceKind !== 'dialogue' && this.scheduler) {
         try {
-          await this.scheduler.update(schedule.id, { workspaceKind: 'dialogue' });
+          await this.scheduler.updateFromCurrent(schedule.id, async current =>
+            current.workspaceKind !== 'dialogue' && !current.useWorktree && !(current.workingDir ?? '').trim()
+              ? { workspaceKind: 'dialogue' } : {}, undefined, { exemptRunId: ctx.runId });
         } catch (err) {
           this.deps.logger.warn?.('[runner] persist dialogue workspaceKind failed', err);
         }
@@ -2762,7 +2764,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     if (!isHeartbeat && schedule.persistentSession && this.scheduler) {
       try {
-        await this.updatePersistentBinding(schedule.id, holder, undefined, session.id);
+        await this.updatePersistentBinding(schedule.id, holder, undefined, session.id, ctx.runId);
       } catch (err) {
         this.deps.logger.warn?.('[runner] persistentSession bind failed (non-fatal)', err);
       }
@@ -4622,13 +4624,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     holder: EphemeralSessionHolder,
     oldTarget: string | undefined,
     newTarget: string | undefined,
+    runId: string,
   ): Promise<void> {
     let previous: Schedule | undefined;
     const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
       if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
       previous = current;
       return { targetSessionId: newTarget };
-    });
+    }, undefined, { exemptRunId: runId });
     if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
   }
 

@@ -1609,6 +1609,65 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
   });
 
+  it("desktop constructor passes the lease store so stale generations are rejected", async () => {
+    const broker = new SchedulerScriptCapabilityBroker({
+      scriptStateStore: new ScriptStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      } as never,
+    });
+    await expect(broker.call(
+      { method: "state.get", params: { key: "k" } },
+      new Set(["state.get"]),
+      { schedule: schedule({ id: "sched-1" }), generation: 1 },
+    )).rejects.toMatchObject({ code: "STALE_GENERATION" });
+  });
+
+  it.each([
+    ["missing store", undefined],
+    ["missing lease", { read: async () => null }],
+  ] as const)("rejects resident calls with a %s without affecting oneshot calls", async (_label, residentLeaseStore) => {
+    const broker = new SharedBroker({} as never, {
+      scriptStateStore: new ScriptStateStore(dir),
+      residentLeaseStore,
+    } as never);
+    const request = { method: "state.set", params: { key: "k", value: 1 } };
+    const grants = new Set(["state.set"] as const);
+    const context = { schedule: schedule() };
+    await expect(broker.call(request, grants, { ...context, generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), context))
+      .resolves.toMatchObject({ found: false });
+    await broker.call(request, grants, context);
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), context))
+      .resolves.toMatchObject({ found: true, value: 1 });
+  });
+
+  it("stale resident generations cannot read or write state", async () => {
+    const broker = new SharedBroker({} as never, {
+      scriptStateStore: new ScriptStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await expect(broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "host.capabilities", params: {} }, new Set([]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    const fresh = new SharedBroker({} as never, {
+      scriptStateStore: new ScriptStateStore(dir),
+      residentLeaseStore: {
+        read: async () => ({ scheduleId: "sched-1", generation: 2 }),
+      },
+    } as never);
+    await fresh.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule({ id: "sched-1" }), generation: 2 });
+    expect(((await fresh.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 2 })) as { value: unknown }).value).toBe(1);
+  });
+
   it("notify sends through the host channel and identifies the automation", async () => {
     const sent: Array<{ title: string; body: string }> = [];
     const broker = new SchedulerScriptCapabilityBroker({
@@ -1627,18 +1686,21 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
 
   it("notify is limited to 10 per executor per hour and denies without the grant", async () => {
     const notifyUser = vi.fn();
+    let generation = 2;
     const broker = new SchedulerScriptCapabilityBroker({
       notifyUser,
+      residentLeaseStore: { read: async () => ({ generation }) },
     } as never);
     for (let i = 0; i < 10; i += 1) {
-      await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r2" });
+      await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 });
     }
     await expect(
-      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r2" }),
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 }),
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(notifyUser).toHaveBeenCalledTimes(10);
+    generation = 3;
     await expect(
-      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r3" }),
+      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 3 }),
     ).resolves.toBeTruthy();
     await expect(
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set([]), { schedule: schedule() }),
