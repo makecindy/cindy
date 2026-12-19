@@ -1,5 +1,5 @@
+import { createContributionExecutionBridge, isContributionExecutionChannel, type ContributionExecutionSource } from './plugin43/contributionExecutionCore.js';
 import { createPluginReviewSource } from './plugin43/reviews.js';
-import { captureContributionScope } from './pluginContributionScopeCore.js';
 import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
   type PluginPublisherTransferSource } from './pluginPublisherExecutionCore.js';
 import { z } from 'zod';
@@ -1038,6 +1038,7 @@ export interface BatchThreePorts {
   ssh: Params<typeof createSshPendingRuntime>;
   plugin: (life: AbortSignal) => HostPluginContribPorts;
   publisherTransfers?: PluginPublisherTransferSource;
+  contributionExecution?: ContributionExecutionSource;
   groupEntry: Rooms['groupEntry'];
   groupReads?: Pick<HostBotGroupReadPorts, 'endpoint' | 'chatHistoryStore'>;
   reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
@@ -1060,39 +1061,11 @@ const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createPro
 ]);
 
 const id = z.string().min(1).max(256);
-const installed = z.object({ instanceId: id, expected: z.object({
-  directory: z.string().min(1).max(4096), approvalToken: id,
-}).strict().optional() }).strict();
 const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
 
-function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
-  prepared: Map<string, DocumentRegistration>,
-  transferScope: () => ReturnType<typeof captureContributionScope>): RequestOperation | null {
-  const scope = name === 'plugin-contributions:prepare' || name === 'plugin-contributions:submit'
-    ? transferScope() : { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
-  function owned(value: unknown) {
-    const key = id.parse(value);
-    if (prepared.get(key) !== grant.registration) retired();
-    return key;
-  }
+function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope): RequestOperation | null {
+  const scope = { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
   switch (name) {
-    case 'plugin-contributions:prepare': return async raw => {
-      const { instanceId, expected } = installed.parse(raw);
-      const result = await get().contributions.prepareContribution(instanceId, 'manual', expected, scope);
-      grant.assertCurrent();
-      const { registration } = grant;
-      prepared.set(result.preparedId, registration);
-      registration.signal.addEventListener('abort', () => {
-        if (prepared.get(result.preparedId) === registration) prepared.delete(result.preparedId);
-      }, { once: true });
-      return result;
-    };
-    case 'plugin-contributions:submit': return raw => get().contributions.submitContribution(owned(raw), undefined, scope);
-    case 'plugin-contributions:discard': return async raw => {
-      const key = owned(raw);
-      await get().contributions.discardContribution(key, scope);
-      prepared.delete(key);
-    };
     case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
       query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']),
       cursor: z.string().max(4096).optional(),
@@ -1131,9 +1104,25 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   const pluginSource = () => pluginPorts ??= input.plugin(life);
   const publisher = () => plugin ??= createHostPluginContribRuntime(pluginSource());
   const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
+  const executionLease = { ...lease, profile: lease.profile,
+    assertCurrent() { verify(); lease.assertCurrent(); }, assertDeliveryCurrent: verify };
+  const contributionExecution = createContributionExecutionBridge({
+    source: input.contributionExecution,
+    authority: ports,
+    admission: () => (life.aborted ? null : executionLease),
+    captureDocument: ports.captureDocument,
+    runtime: publisher,
+    pluginSource,
+    life,
+    sendWindow(registration, channel, payload) {
+      const send = roles.get(registration)?.send;
+      if (!send) return false;
+      send(channel, payload);
+      return true;
+    },
+  });
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
-  const prepared = new Map<string, DocumentRegistration>();
   type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture']; snapshot?: Snapshot };
   const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
@@ -1161,8 +1150,6 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
-  const executionLease = { ...lease, profile: lease.profile,
-    assertCurrent() { verify(); lease.assertCurrent(); }, assertDeliveryCurrent: verify };
   const publisherExecution = createPluginPublisherExecutionCore({
     runtime: publisher,
     pluginSource,
@@ -1361,8 +1348,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         return raw => (review(name, req, grant) ?? retired())(raw);
       }
       if (isPluginPublisherExecutionChannel(name)) return publisherExecution.bind(name, req, grant);
-      return bindContribution(publisher, name, grant, prepared,
-        () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
+      if (isContributionExecutionChannel(name)) return contributionExecution.bind(name, req, grant);
+      return bindContribution(publisher, name, grant);
     }
     if (area === 'sessionTools') {
       const action = projectActions.get(name);
@@ -1470,7 +1457,14 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   return { bind: originalDocument, schedule, async close() {
     maintenance?.retire();
     publisherExecution.retire();
-    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
+    const done = await Promise.allSettled([
+      project?.retire(),
+      imports?.drain(),
+      (async () => {
+        try { await contributionExecution.retire(); }
+        finally { await plugin?.dispose(); }
+      })(),
+    ]);
     for (const result of done) if (result.status === 'rejected') throw result.reason;
   } };
 }
