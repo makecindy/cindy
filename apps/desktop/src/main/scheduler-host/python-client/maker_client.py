@@ -111,6 +111,24 @@ def feishu_recent_messages(chat_id: str, count: int = 20, start_time: str | None
     return call_rpc("feishu.recent_messages", params)
 
 
+def state_read(key: str) -> dict:
+    """读本自动化状态文件里的一处键值。
+
+    返回 {"found": bool, "value": ...};键不存在时 found=False、value=None。
+    状态文件按自动化隔离(自动化乙读不到自动化甲的值),宿主侧单文件上限
+    256KB(超限返回 STATE_TOO_LARGE)。需在能力清单里声明 state.get/state.set 并由宿主授予；适合游标/去重集合。
+    """
+    return call_rpc("state.get", {"key": key})
+
+
+def state_write(key: str, value: Any) -> dict:
+    """把一处键值写进本自动化的状态文件(原子写,成功即落盘)。
+
+    value 必须是 JSON 可序列化对象;写后自动化的所有脚本立即可读。
+    """
+    return call_rpc("state.set", {"key": key, "value": value})
+
+
 def sessions_dispatch(
     message: str,
     title: str = "",
