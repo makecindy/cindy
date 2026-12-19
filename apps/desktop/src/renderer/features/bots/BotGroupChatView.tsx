@@ -51,11 +51,8 @@ import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
-import {
-  classifyUnclassifiedDroppedItems,
-  getDroppedFileItems,
-  type DroppedFileItems,
-} from '@/lib/fileDrop';
+import { useClassifyDroppedItems } from '@/hooks/useClassifyDroppedItems';
+import { getDroppedFileItems, type DroppedFileItems } from '@/lib/fileDrop';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { toast } from '@/lib/toast';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -414,6 +411,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const attachmentScope = botGroupAttachmentScope(groupId);
   const attachmentState = useAttachments(attachmentScope, attachmentScope);
+  const classifyDrop = useClassifyDroppedItems({ draftKey: attachmentScope });
   const [dragOver, setDragOver] = useState(false);
   const dragCounterRef = useRef(0);
   const composerRef = useRef<BotGroupComposerHandle>(null);
@@ -2048,10 +2046,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (dropped.files.length > 0 || dropped.unclassified.length > 0) pauseMentionReading();
     attach(dropped);
     if (dropped.unclassified.length > 0) {
-      void classifyUnclassifiedDroppedItems(dropped.unclassified, {
-        getFilePath: (file) => window.electronAPI.getFilePath(file),
-        classifyPath: (path) => window.electronAPI.localDb.sessionShare.classifyPath({ path }),
-      }).then(attach);
+      void classifyDrop(dropped.unclassified, attach);
     }
   };
 
