@@ -1,5 +1,6 @@
 import { mountPage, AppFrame, ctx } from '../../ui-page/harness';
 import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
+import { SessionNotificationProvider } from '../../../src/renderer/features/cc-agent/SessionNotificationProvider';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ConversationSearchProvider } from '../../../src/renderer/features/cc-agent/sidebar/conversationSearchContext';
@@ -61,10 +62,11 @@ void mountPage({ route: '/cc-agent', host: () => {
         Object.assign(row, { model: modelId, providerId });
         return { switched: false };
       },
-      setPermissionMode: async (id: string, mode: string) => {
+      setPermissionMode: async (id: string, mode: string, expected: { permissionMode: string }) => {
         const row = read(id);
-        if (!row || id === 'review') throw new Error('unavailable');
+        if (!row || row.permissionMode !== expected.permissionMode) throw new Error('unavailable');
         row.permissionMode = mode;
+        if (id === 'review') throw new Error('confirmation unavailable');
       },
     },
     deviceLink: { getState: async () => ({ enabled: false, devices: [], connected: false }), listDevices: empty, onStateChanged: sub },
@@ -73,5 +75,7 @@ void mountPage({ route: '/cc-agent', host: () => {
     agentIsland: { onChanged: sub, getState: async () => ({ activities: [] }) }, logToMain: noop,
   };
 }, render: () => <WorktreeProvider><ConversationSearchProvider>
-  <AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={320}><div /></AppFrame>
+  <SessionNotificationProvider>
+    <AppFrame sidebar={<CCAgentSidebarUpper />} sidebarWidth={320}><div /></AppFrame>
+  </SessionNotificationProvider>
 </ConversationSearchProvider></WorktreeProvider> });

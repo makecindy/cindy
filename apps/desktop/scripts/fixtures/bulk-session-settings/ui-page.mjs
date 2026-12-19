@@ -58,6 +58,9 @@ export default {
     await page.getByText('成功 1 · 待生效 0 · 未完成 1 · 跳过 1').waitFor();
     await ui.capture('results');
     await button('重新预览失败项').click();
+    await page.getByText('已选 1 个', { exact: true }).waitFor();
+    await page.getByText('无需修改', { exact: true }).waitFor();
+    if (await button('应用变更').isEnabled()) throw new Error('A verified change must not be repeated');
     await button('返回').click();
     await button('预览变更').click();
     await page.getByText('已选 1 个', { exact: true }).waitFor();

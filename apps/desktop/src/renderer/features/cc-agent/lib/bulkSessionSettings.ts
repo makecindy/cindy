@@ -1,5 +1,6 @@
 import { matchSupportedPermissionMode, requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import type { AgentKind, Session } from '@/lib/ccAgent.types';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { get as readSession } from '@/lib/sessionService';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { readBindingActionState } from './sessionBindingAction';
@@ -23,10 +24,11 @@ export function runtimeAgent(agent: AgentKind) {
 }
 
 function blocked(session: Session, running: ReadonlySet<string>) {
-  if (running.has(session.id) || session.activeTurnStartedAt || session.autoContinuePending) return 'running';
+  if (running.has(session.id) || (session.activeTurnStartedAt ?? 0) > (session.lastTurnEndedAt ?? 0) ||
+    session.autoContinuePending) return 'running';
   if (session.status !== 'active' || session.deviceLinkDeviceId || session.remoteHostId ||
     session.agentDeviceId || session.localAppToolPolicy || session.pluginSession || session.taskMove ||
-    session.orcaRole === 'worker' || session.imAttached || session.runtimePending ||
+    session.orcaRole === 'worker' || session.source === 'bot' || session.imAttached || session.runtimePending ||
     !['cc', 'codex', 'pi'].includes(session.agentKind)) return 'unavailable';
   return undefined;
 }
@@ -54,6 +56,21 @@ export function planSettings(session: Session, settings: BulkSettings, modes: Mo
 export type SettingsPlan = ReturnType<typeof planSettings>;
 export type SettingsOutcome = 'success' | 'changed' | 'unavailable' | 'partial' | 'pending' | 'failed' | 'running';
 
+export async function refreshFailedSessions(plans: readonly SettingsPlan[], owner: DataOwnerGeneration) {
+  const fresh: Session[] = [];
+  for (const { session } of plans) {
+    if (!isDataOwnerGenerationCurrent(owner)) return null;
+    try {
+      const current = await readSession(session.id, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+      if (current.id !== session.id || current.userId !== session.userId) return null;
+      fresh.push(current);
+    } catch {
+      return null;
+    }
+  }
+  return isDataOwnerGenerationCurrent(owner) ? fresh : null;
+}
+
 function sameModelSource(session: Session, target: ModelTarget | Session) {
   return session.agentKind === target.agentKind && session.model === target.model &&
     (session.providerId ?? null) === (target.providerId ?? null);
@@ -67,37 +84,51 @@ function matchesModel(session: Session, target: ModelTarget | Session) {
 export async function applySettings(
   plan: SettingsPlan,
   running: () => ReadonlySet<string>,
+  owner = getDataOwnerGeneration(),
 ): Promise<SettingsOutcome> {
   const { session, changeModel, changeMode } = plan;
   const { id } = session;
   if (plan.reason) return 'unavailable';
   let modelApplied = false;
   try {
-    if (getSessionDeviceId(id)) return 'unavailable';
+    if (!isDataOwnerGenerationCurrent(owner) || getSessionDeviceId(id)) return 'unavailable';
     const maker = window.electronAPI.maker;
     if (await readBindingActionState(id, session) !== 'unbound') return 'unavailable';
     if (await maker.getSessionAgentSwitchIntent(id)) return 'pending';
-    const current = await readSession(id);
+    const stamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+    const current = await readSession(id, stamp);
     const reason = blocked(current, running());
     if (reason) return reason;
-    if (current.id !== id || current.userId !== session.userId || !matchesModel(current, session) ||
+    if (!isDataOwnerGenerationCurrent(owner) || current.id !== id || current.userId !== session.userId || !matchesModel(current, session) ||
       current.permissionMode !== session.permissionMode || (changeModel &&
         (current.modelGroupBinding || current.modelGroupCurrentBinding))) return 'changed';
+    let beforePermission = current;
     if (changeModel) {
       const fastMode = sameModelSource(current, changeModel) ? current.fastMode : undefined;
       const result = await maker.switchSessionAgent(id, runtimeAgent(changeModel.agentKind),
         changeModel.model, changeModel.providerId, changeModel.effort, fastMode);
       if (result.deferred) return 'pending';
       if (result.sameEngineSuperseded) return 'changed';
-      const updated = await readSession(id);
+      const updated = await readSession(id, stamp);
       if (updated.id !== id || updated.userId !== session.userId || !matchesModel(updated, changeModel)) return 'failed';
       if (fastMode !== undefined && updated.fastMode !== fastMode) return 'failed';
       modelApplied = true;
+      beforePermission = updated;
       if (updated.permissionMode !== session.permissionMode || blocked(updated, running()) || getSessionDeviceId(id)) return 'partial';
     }
     if (changeMode) {
-      await maker.setPermissionMode(id, changeMode);
-      const updated = await readSession(id);
+      if (!isDataOwnerGenerationCurrent(owner)) return modelApplied ? 'partial' : 'changed';
+      await maker.setPermissionMode(id, changeMode, {
+        ...stamp,
+        agentKind: beforePermission.agentKind,
+        model: beforePermission.model,
+        providerId: beforePermission.providerId ?? null,
+        effort: beforePermission.effort,
+        fastMode: beforePermission.fastMode,
+        permissionMode: beforePermission.permissionMode,
+        activeTurnStartedAt: beforePermission.activeTurnStartedAt ?? null,
+      });
+      const updated = await readSession(id, stamp);
       if (updated.id !== id || updated.userId !== session.userId || !matchesModel(updated, changeModel ?? session) ||
         !matchSupportedPermissionMode(updated.permissionMode, [changeMode])) return modelApplied ? 'partial' : 'failed';
     }

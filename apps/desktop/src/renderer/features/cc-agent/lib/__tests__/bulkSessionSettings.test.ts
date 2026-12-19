@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
-import { applySettings, planSettings } from '../bulkSessionSettings';
+import { getDataOwnerGeneration, setDataOwnerGeneration, __testing } from '@/contexts/dataOwnerGeneration';
+import { applySettings, planSettings, refreshFailedSessions } from '../bulkSessionSettings';
 
 const api = vi.hoisted(() => ({
   get: vi.fn(),
@@ -15,12 +16,16 @@ vi.mock('../sessionBindingAction', () => ({ readBindingActionState: async () => 
 const modes = ['ask', 'auto', 'bypassPermissions'];
 const catalog = { cc: ['default', 'acceptEdits', 'auto', 'bypassPermissions'], pi: modes, codex: modes };
 const idle = () => new Set<string>();
-const session = { id: 'one', status: 'active', agentKind: 'codex', permissionMode: 'ask', model: 'before' } as Session;
+const session = { id: 'one', status: 'active', agentKind: 'codex', permissionMode: 'ask', model: 'before', effort: 'high', fastMode: false } as Session;
 const target = { agentKind: 'pi', model: 'after', providerId: 'local' } as const;
 
 describe('sidebar session settings', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    __testing.reset();
+  });
   beforeEach(() => {
+    setDataOwnerGeneration('owner', 2);
     vi.resetAllMocks();
     vi.stubGlobal('window', { electronAPI: { maker: api } });
     api.get.mockResolvedValue(session);
@@ -39,8 +44,37 @@ describe('sidebar session settings', () => {
     const plan = planSettings(session, { permission: 'auto' }, catalog, idle());
     expect(plan.elevated).toBe(true);
     expect(await applySettings(plan, idle)).toBe('success');
-    expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto');
+    expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto', {
+      dataOwnerId: 'owner', ownerGeneration: 2, agentKind: 'codex', model: 'before', providerId: null,
+      effort: 'high', fastMode: false, permissionMode: 'ask', activeTurnStartedAt: null,
+    });
     expect(api.switchSessionAgent).not.toHaveBeenCalled();
+  });
+  it('replans a failed verification from the persisted state instead of writing twice', async () => {
+    const settings = { permission: 'auto' };
+    const plan = planSettings(session, settings, catalog, idle());
+    api.get.mockResolvedValueOnce(session).mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValueOnce({ ...session, permissionMode: 'auto' });
+    expect(await applySettings(plan, idle)).toBe('failed');
+    const fresh = await refreshFailedSessions([plan], getDataOwnerGeneration());
+    const retry = planSettings(fresh![0]!, settings, catalog, idle());
+    expect(retry.reason).toBe('unchanged');
+    expect(api.setPermissionMode).toHaveBeenCalledTimes(1);
+  });
+  it('does not reuse a stale snapshot after a failed reload or account change', async () => {
+    const plan = planSettings(session, { permission: 'auto' }, catalog, idle());
+    const owner = getDataOwnerGeneration();
+    api.get.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await refreshFailedSessions([plan], owner)).toBeNull();
+    setDataOwnerGeneration('other', 3);
+    expect(await refreshFailedSessions([plan], owner)).toBeNull();
+    expect(await applySettings(plan, idle, owner)).toBe('unavailable');
+    expect(api.setPermissionMode).not.toHaveBeenCalled();
+  });
+  it('allows completed turns but blocks unfinished ones', () => {
+    const ended = { ...session, activeTurnStartedAt: 10, lastTurnEndedAt: 11 };
+    expect(planSettings(ended, { permission: 'auto' }, catalog, idle()).reason).toBeUndefined();
+    expect(planSettings({ ...ended, activeTurnStartedAt: 12 }, { permission: 'auto' }, catalog, idle()).reason).toBe('running');
   });
   it('verifies a same-engine model change even when switched is false', async () => {
     const next = { ...target, agentKind: 'codex' } as const;
@@ -108,7 +142,9 @@ describe('sidebar session settings', () => {
     const plan = planSettings(session, { permission: 'auto', target: claude }, catalog, idle());
     expect(await applySettings(plan, idle)).toBe('success');
     expect(api.switchSessionAgent).toHaveBeenCalledWith('one', 'claude-code', 'after', 'local', undefined, undefined);
-    expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto');
+    expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto', expect.objectContaining({
+      agentKind: 'cc', model: 'after', providerId: 'local', permissionMode: 'ask',
+    }));
   });
   it('does not grant permissions after a rejected model switch', async () => {
     api.switchSessionAgent.mockRejectedValueOnce(new Error('unsupported'));

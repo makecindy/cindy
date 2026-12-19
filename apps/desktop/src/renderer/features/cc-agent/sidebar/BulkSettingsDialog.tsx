@@ -4,13 +4,15 @@ import { TriangleAlert } from 'lucide-react';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { FullAccessConfirmContent } from '@/components/new-chat/FullAccessConfirmContent';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import type { Session } from '@/lib/ccAgent.types';
 import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
-import { applySettings, planSettings, runtimeAgent, type ModelTarget, type SettingsOutcome, type SettingsPlan } from '../lib/bulkSessionSettings';
+import { applySettings, planSettings, refreshFailedSessions, runtimeAgent, type ModelTarget, type SettingsOutcome, type SettingsPlan } from '../lib/bulkSessionSettings';
 
 interface Props {
   sessions: readonly Session[];
@@ -26,6 +28,9 @@ function modelLabel(target: ModelTarget | Session) {
 
 export default function BulkSettingsDialog({ sessions: initialSessions, running, refresh, onClose }: Props) {
   const { t } = useTranslation();
+  const [owner] = useState(getDataOwnerGeneration);
+  const preferences = useTransientModelPickerPreferences();
+  const [retryError, setRetryError] = useState(false);
   const [sessions, setSessions] = useState(initialSessions);
   const [editMode, setEditMode] = useState(false);
   const [editModel, setEditModel] = useState(false);
@@ -54,11 +59,11 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
     pi: capabilities.pi?.permissionModes.map(option => option.id) ?? [],
   };
   const permission = resolvePermissionModeForOptions(requestedPermission, modes[vendor] ?? []);
-  const preview = () => {
-    setPlans(sessions.map(session => planSettings(session, {
+  const preview = (selection: readonly Session[] = sessions) => {
+    setPlans(selection.map(session => planSettings(session, {
       permission: editMode ? permission : undefined,
       target: editModel ? target : undefined,
-    }, modes, running)));
+    }, modes, runningRef.current)));
   };
   const eligible = plans?.filter(plan => !plan.reason) ?? [];
   const elevated = eligible.filter(plan => plan.elevated).length;
@@ -74,7 +79,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
     setBusy(true);
     const results = new Map<string, SettingsOutcome>();
     for (const plan of eligible) {
-      results.set(plan.session.id, await applySettings(plan, () => runningRef.current));
+      results.set(plan.session.id, await applySettings(plan, () => runningRef.current, owner));
     }
     await refresh().catch(() => undefined);
     setOutcomes(results);
@@ -82,6 +87,18 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
     setBusy(false);
   };
   const retryable = eligible.filter(plan => outcomes?.get(plan.session.id) === 'failed');
+  const retry = async () => {
+    if (busy) return;
+    setBusy(true);
+    const fresh = await refreshFailedSessions(retryable, owner);
+    setBusy(false);
+    setRetryError(!fresh);
+    if (!fresh) return;
+    locked.current = false;
+    setSessions(fresh);
+    preview(fresh);
+    setOutcomes(undefined);
+  };
   const selection = t('ccAgent.sidebar.bulkSelection.selected', { count: plans?.length ?? sessions.length });
   const editing = !plans;
   const close = () => { if (!busy) onClose(!!outcomes); };
@@ -119,12 +136,8 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
       tertiaryText={retryable.length ? t('ccAgent.sidebar.bulkSettings.retry') :
         plans && !outcomes ? t('ccAgent.sidebar.bulkSettings.back') : undefined}
       onTertiary={() => {
-        if (retryable.length) {
-          locked.current = false;
-          setSessions(retryable.map(plan => plan.session));
-          setPlans(retryable);
-          setOutcomes(undefined);
-        } else if (showWarning) setShowWarning(false);
+        if (retryable.length) void retry();
+        else if (showWarning) setShowWarning(false);
         else setPlans(undefined);
       }}
       content={showWarning ? <FullAccessConfirmContent /> : !plans ? (
@@ -152,6 +165,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
               <ModelSelector
                 purpose="task-config"
                 localOnlyReason="local-session-batch"
+                preferenceStore={preferences}
                 triggerVariant="field"
                 unifiedAgents={agents}
                 vendorKey={vendor}
@@ -174,6 +188,7 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
         </div>
       ) : (
         <div className="space-y-2 text-sm">
+          {retryError && <div role="alert">{t('ccAgent.sidebar.bulkSettings.failed')}</div>}
           {!outcomes && elevated > 0 && (
             <div className="flex items-center gap-2 text-[var(--warning-fg)]" role="alert">
               <TriangleAlert size={15} />

@@ -2078,6 +2078,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const reply = await clients[0].invoke('host', { channel, args });
     assert.equal(reply.ok, true, `${channel}: ${JSON.stringify(reply)}`);
   }
+  const remoteBatch = await clients[0].invoke('host', {
+    channel: 'maker:set-permission-mode', args: ['task', { mode: 'auto', expected: { permissionMode: 'ask' } }],
+  });
+  assert.equal(remoteBatch.ok, false, JSON.stringify(remoteBatch));
   const extraDirs = await clients[0].invoke('host', { channel: 'maker:set-extra-dirs', args: ['task', ['/project/library']] });
   assert.equal(extraDirs.ok, true, JSON.stringify(extraDirs));
   assert.deepEqual(extraDirs.result, ['/project/library']);

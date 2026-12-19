@@ -3,9 +3,10 @@ import { createId } from '@paralleldrive/cuid2';
 import { readReviewRunOwner, type ReviewRunOwner } from '../../shared/reviewRun.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
+import { SESSION_TURN_LEASE_CLIENT_ID_PREFIX } from '../localDb/sessionTurnLeaseKey.js';
 import { hasReviewOwnerProcessEnded } from '../reviewer/reviewRunRecovery.js';
 
-export const SESSION_TURN_LEASE_CLIENT_ID_PREFIX = 'session:turn-lease:v1:';
+export { SESSION_TURN_LEASE_CLIENT_ID_PREFIX };
 
 export interface SessionTurnLease {
   version: 1;
