@@ -896,6 +896,7 @@ import {
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
   getControllerName,
+  hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
   notifyRemoteDesktopSessionChanged,
   onRemotePushChannel,
@@ -11502,6 +11503,7 @@ async function initializeReadyDesktop(): Promise<void> {
     isGlobalVoiceInputOverlaySender,
     {
       name: getControllerName,
+      directFiles: hasDirectDesktopFilePath,
       revoke: revokeFromRemoteDesktop,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
       notifyRemoteDesktopSessionChanged,

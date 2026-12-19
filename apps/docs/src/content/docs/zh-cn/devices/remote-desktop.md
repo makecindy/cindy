@@ -23,6 +23,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
+  - "apps/desktop/src/main/remote-desktop/fileClipboardCore.ts"
+  - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
@@ -55,6 +60,22 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
 状态暂时无法确认时，点 **重新检测**。不再需要时点 **移除服务**，确认状态已恢复为未开启。
+
+## 在两台电脑之间传文件
+
+两台电脑都使用支持文件传输的 Windows 或 macOS 版 Cindy 时，打开远程桌面并取得控制权。
+
+- **拖到远端**。把本机文件或文件夹拖到远程画面里的文件夹图标、访达或文件资源管理器的空白处，或者远端桌面。Cindy 会识别保存位置，同名项会自动加编号。无法识别时，请打开目标文件夹再拖到空白处。Mac 可能提示允许访问访达。
+- **拖回本机**。在远程画面中拖动选中的文件，移到画面下方的下载区后松开。文件保存在本机「下载」中的独立文件夹里。
+- **复制粘贴**。从本机发送时，先复制文件，再在远程文件夹里按粘贴快捷键。从远端取回时，在远程画面中选中文件并按复制快捷键，等到「已复制到本机」的提示出现，再到本机文件夹粘贴。Windows 使用 Ctrl+C 和 Ctrl+V，Mac 使用 ⌘C 和 ⌘V。
+
+粘贴到 Windows 文件资源管理器时，请先点一下目标文件夹中列表的空白处。Cindy 确认位置后会直接保存文件，已有同名文件会保留，新文件自动加编号。传输完成前请保持该窗口在前台，避免切换目录或复制其他内容。
+
+**中断后继续拖放传输**。短暂超时会自动重试。断线时请保留原窗口，10 分钟内重新连接同一台电脑，取得控制权后点 **继续传输**。源文件被修改、目标目录被替换、进程重启或任务过期后，需要重新拖放。复制粘贴不支持续传。
+
+**传输大小和数量**。两端均支持新版传输且文件通道直连时，可以一次传输超过 1 GiB 或超过 2048 项的文件和文件夹。中转、线路未确认或旧版连接每批最多 1 GiB、2048 项，路径较长时可能需要再分批。超出这些限制的拖放在传输数据时失去直连会暂停，请在 10 分钟内恢复直连后继续。
+
+新版传输会并行分块发送，接收盘需有足够空间并额外预留 32 MiB。可以在进度条旁取消。符号链接和两端系统无法通用的文件名暂不支持。文件剪贴板使用临时副本，请及时粘贴保存。
 
 ## 在手机上展开需要悬停的子菜单
 
