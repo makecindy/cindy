@@ -39,7 +39,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, companionCallAvailable: false, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
@@ -173,6 +173,7 @@ export class Workspace {
     patch.live = this.textStream.live;
     if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
     Object.assign(this.state, patch);
+    this.state.companionCallAvailable = this.canCompanionCall();
     if ('devices' in patch || 'relay' in patch || 'account' in patch || 'networkUnavailable' in patch || 'connectionSignal' in patch) {
       const devices = this.directoryReady ? this.state.devices : [];
       const issueKind = this.client?.getConnectionIssue?.()?.kind || '';
@@ -1075,10 +1076,13 @@ export class Workspace {
     this.suppressedPeers?.clear();
     await this.recover();
   }
+  canCompanionCall() {
+    return !!(this.ready && this.state.linked && this.state.taskCompanion?.id && this.state.device && this.state.task && !isSharedTaskPeer(this.state.device));
+  }
   async beginCompanionCall() {
     const buddy=this.state.taskCompanion, client=this.client, owner=this.session?.id, version=this.version;
     const deviceId=this.state.device, sessionId=this.state.task;
-    if(!buddy?.id || !deviceId || !sessionId || !this.ready || !this.state.linked || isSharedTaskPeer(deviceId) || this.recording || this.callController || this.backgrounded)
+    if(!this.canCompanionCall() || this.recording || this.callController || this.backgrounded)
       throw feedbackError('action_unavailable');
     const controller=new MobileVoiceCallController({
       deviceId, botId:buddy.id, sessionId, locale:this.locale, createCallId:()=>util.generateRandomUUID(true),
@@ -1444,8 +1448,8 @@ export class Workspace {
     const cached = await this.loadLocalTask(version);
     this.guard(version);
     if (this.state.linked) return this.attachTask(version, true, !!companion);
-    this.show({ messages: cached?.messages || [], hasOlder: !!cached?.hasOlder });
     this.ready = true;
+    this.show({ messages: cached?.messages || [], hasOlder: !!cached?.hasOlder });
   }
   async loadLocalTask(version) {
     const [draft, pending, cached, attachments] = await Promise.all(['draft','outbox','history','attachments'].map(name => this.cache.read(this.key(name))));
