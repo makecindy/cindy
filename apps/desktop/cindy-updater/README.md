@@ -80,6 +80,13 @@ The Electron main process owns argument construction; see
 5. `done`       — `pgrep`-style verification passed; updater self-cleans.
 6. `failed`     — any step bubbled an error; lock file dropped, UI sticks.
 
+### Window behavior
+
+Other apps can cover the updater. The title bar's Minimize button calls
+Tauri's `minimize()` on the main window. Installation continues in the
+background and the user can restore the window from the Windows taskbar.
+Closing the window remains blocked during installation.
+
 ### Manual retry after failure
 
 The failure window offers Retry when the install was not modified or rollback
@@ -107,7 +114,7 @@ The original permission probe, UAC handoff, temporary staging location and
 privileges after an elevated update. No token switching or ACL classification is
 performed. The existing seven-day temporary-directory cleanup still applies.
 
-Retry controls retain the five-language WebView catalog and existing theme styles.
+Retry and Minimize use the WebView's locale and theme.
 
 A release uses the updater bundled with the currently installed Cindy. Shipping
 a new updater does not change the process already performing that update.

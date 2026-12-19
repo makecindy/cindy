@@ -17,7 +17,7 @@
         "resizable": false,
         "fullscreen": false,
         "decorations": false,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "center": true,
         "skipTaskbar": false,
         "transparent": false,

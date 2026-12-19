@@ -12,6 +12,7 @@ const els = {
   detailsLabel: document.getElementById("error-details-label"),
   diagnostic: document.getElementById("error-diagnostic"),
   chip: document.getElementById("phase-chip"),
+  btnMinimize: document.getElementById("btn-minimize"),
   message: document.getElementById("message"),
   fill: document.getElementById("progress-fill"),
   track: document.getElementById("progress-track"),
@@ -27,6 +28,8 @@ document.title = copy.title;
 document.documentElement.lang = copy.locale;
 els.title.textContent = copy.title;
 els.chip.textContent = copy.waiting;
+els.btnMinimize.title = copy.minimize;
+els.btnMinimize.ariaLabel = copy.minimize;
 els.message.textContent = copy.waitingMessage;
 els.btnLog.textContent = copy.log;
 els.btnQuit.textContent = copy.close;
@@ -77,6 +80,14 @@ function applyStatus(payload) {
   els.btnRetry.hidden = !canRetry;
   els.btnRetry.disabled = false;
 }
+
+els.btnMinimize.addEventListener("click", async () => {
+  try {
+    await window.__TAURI__.window.getCurrentWindow().minimize();
+  } catch {
+    console.error("minimize failed");
+  }
+});
 
 els.btnRetry.addEventListener("click", async () => {
   if (retrying || !canRetry) return;
