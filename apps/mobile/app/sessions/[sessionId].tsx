@@ -15989,6 +15989,7 @@ function SessionComposerPalette({
               onRetry={() => setAtRetry(value => value + 1)}
               loading={atPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
+              scrollable
               testID="session.atPalette"
             >
               {visibleAtResources.map((item) => (
