@@ -91,6 +91,12 @@ describe('remote invoke policy boundaries', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:create-session', [{}], 'mobile')).toBe(120_000);
     expect(isPeerResetRetryableReadChannel('maker:create-session')).toBe(false);
   });
+  it('waits for slow Orca team enable and worker creation on desktop while mobile keeps its 65s budget', () => {
+    for (const channel of ['maker:session:enable-orca', 'maker:worker:create']) {
+      expect(resolveRemoteInvokeTimeoutMs(channel, [], 'desktop')).toBe(120_000);
+      expect(resolveRemoteInvokeTimeoutMs(channel, [], 'mobile')).toBe(65_000);
+    }
+  });
   it.each(['local-db:sessions:list', 'local-db:sessions:get', 'local-db:sessions:get-many', 'local-db:sessions:interrupted-pending', 'maker:list-active'])(
     'explicitly permits retrying completed %s reads', (channel) => {
       expect(isCompletedInvokeRetryableReadChannel(channel)).toBe(true);
