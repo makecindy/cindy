@@ -840,6 +840,7 @@ function MainLayoutContent() {
     consumeAlert: requestIslandEntryAlertDisposal,
     openOrdinary: (sessionId, messageClientId, isLatest, deviceId) =>
       sessionEntryDepsRef.current.navigateToOrdinarySession(sessionId, messageClientId, isLatest, deviceId),
+    locateOrdinarySession: (sessionId) => requestProjectFocus('', { sessionId }),
   }));
   navigateToSessionRef.current = navigateToSession;
   useSessionEntryLocationCommits(navigateToSession);

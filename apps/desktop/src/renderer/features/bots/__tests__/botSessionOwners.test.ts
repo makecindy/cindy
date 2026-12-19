@@ -170,6 +170,34 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(openBotRoute).not.toHaveBeenCalled();
   });
 
+  it('locates an ordinary session on every entry, including re-entry with the same id', () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: vi.fn(() => new Promise<BotSessionEntryTarget | null>(() => undefined)),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open('same', 'message-1');
+    open('same');
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(2);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('same');
+  });
+
+  it('does not locate when the entry resolves to a bot route', () => {
+    const locateOrdinarySession = vi.fn();
+    const openBotRoute = vi.fn();
+    const openOrdinary = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => ({ route: '/bots/b/session/bot-1', consumesAlert: false }),
+      resolveBotRoute: vi.fn(),
+      openBotRoute, consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('bot-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    expect(openBotRoute).toHaveBeenCalled();
+    expect(openOrdinary).not.toHaveBeenCalled();
+  });
+
   it('drops a delayed device lookup after a newer entry has opened', async () => {
     let resolveDevice!: (remote: boolean) => void;
     const openOrdinary = vi.fn();

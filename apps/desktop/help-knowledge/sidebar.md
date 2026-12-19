@@ -61,6 +61,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 **Collapse / expand all groups:**
 
 - The fold button in the list header (shown on hover) collapses or expands groups. With both device and project grouping on, it steps through: collapse project groups → collapse device groups → expand all. The tooltip names the next step.
+- The chevron in the **All sessions** list header actions collapses or expands the whole main session list, leaving only the header row. The choice is remembered across restarts. Opening a session from a link or notification expands the list again so the row is visible (the remembered choice is unchanged); switching tasks inside the sidebar does not expand it.
 
 **Searching:**
 

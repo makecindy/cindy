@@ -20771,6 +20771,8 @@
       "pinned": "置頂",
       "pinnedToggleExpand": "展開置頂",
       "pinnedToggleCollapse": "收起置頂",
+      "mainListToggleExpand": "展開任務列表",
+      "mainListToggleCollapse": "收起任務列表",
       "pinnedShowMore": "更多",
       "viewStyle": "切換顯示樣式",
       "viewStyleList": "文字",

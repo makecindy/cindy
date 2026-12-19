@@ -3844,6 +3844,7 @@ function ExpandedView({
                 <PinnedSection
                   scrollAnchor={sidebarScrollAnchor}
                   projectKeyScope={projectKeyScope}
+                  locateLoaded={!isLoadingSidebarSessions}
                   inboxMode={taskListMode === 'inbox'}
                   sortBy={filter.pinnedSortBy}
                   onSortByChange={filter.setPinnedSortBy}
@@ -3910,6 +3911,7 @@ function ExpandedView({
                 />
                 <ProjectsSection
                   scrollAnchor={sidebarScrollAnchor}
+                  locateLoaded={!isLoadingSidebarSessions}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}

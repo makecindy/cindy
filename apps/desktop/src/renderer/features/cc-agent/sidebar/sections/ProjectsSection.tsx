@@ -82,6 +82,9 @@ import {
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
+  loadMainListSectionCollapsed,
+  persistMainListSectionCollapsed,
+  shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
   type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
@@ -110,6 +113,7 @@ import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { useSectionLocateReveal } from '../useSectionLocateReveal';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -221,6 +225,7 @@ export interface ProjectsSectionProps {
   activeSessionId?: string;
   viewedSessionId?: string;
   viewedSessionDeviceId?: string;
+  locateLoaded?: boolean;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
   runningSessionIds: ReadonlySet<string>;
@@ -281,6 +286,7 @@ export function ProjectsSection({
   activeSessionId,
   viewedSessionId,
   viewedSessionDeviceId,
+  locateLoaded = true,
   priorityContext: suppliedPriorityContext,
   priorityHold,
   runningSessionIds,
@@ -368,6 +374,21 @@ export function ProjectsSection({
   const projectDragEnabled = customProjectOrder;
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
+  const [mainListCollapsed, setMainListCollapsed] = useState(loadMainListSectionCollapsed);
+  useEffect(() => {
+    persistMainListSectionCollapsed(mainListCollapsed);
+  }, [mainListCollapsed]);
+  const [locateReveal, setLocateReveal] = useState(false);
+  const [instantReveal, setInstantReveal] = useState(false);
+  const mainListEffectiveCollapsed = mainListCollapsed && !locateReveal;
+  const toggleMainListCollapsed = useCallback(() => {
+    setInstantReveal(false);
+    if (locateReveal) {
+      setLocateReveal(false);
+      return;
+    }
+    setMainListCollapsed((value) => !value);
+  }, [locateReveal]);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
   const [expandedDeviceSections, setExpandedDeviceSections] = useState<ReadonlySet<string>>(
     new Set(),
@@ -615,6 +636,10 @@ export function ProjectsSection({
           : unclassified.filter((session) => isCindyMakeFamilySource(session.source)),
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
+  const renderedOrdinaryUnclassified =
+    deviceGroupingActive || unclassifiedHidden
+      ? []
+      : unclassified.filter((session) => !isCindyMakeFamilySource(session.source));
   const sortedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
@@ -675,6 +700,31 @@ export function ProjectsSection({
     revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
       ? revealedProject.comparisonKey
       : null;
+  const locateHasTarget = (() => {
+    if (!pendingFocus) return false;
+    if (pendingFocus.sessionId) {
+      return mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId))
+        || renderedOrdinaryUnclassified.some((session) => session.id === pendingFocus.sessionId);
+    }
+    const target = pendingFocus.workingDir;
+    const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
+    return mixedEntries.some((entry) => entry.kind === 'project'
+      && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
+  })();
+  useSectionLocateReveal({
+    loaded: locateLoaded,
+    hasTarget: locateHasTarget,
+    shouldExpand: shouldLocateRevealMainList({
+      collapsed: mainListCollapsed,
+      locateRevealed: locateReveal,
+      inboxMode: taskListMode === 'inbox',
+      hasTarget: locateHasTarget,
+    }),
+    onExpand: () => {
+      setInstantReveal(true);
+      setLocateReveal(true);
+    },
+  });
   const collapseEntries = useCallback(
     (entries: readonly MainListEntry[], showAll: boolean) =>
       getSessionListCollapseView({
@@ -1270,7 +1320,21 @@ export function ProjectsSection({
               }
             : null
         }
+        sectionToggle={
+          taskListMode === 'tasks' && hasMainListContent
+            ? {
+                collapsed: mainListEffectiveCollapsed,
+                label: t(mainListEffectiveCollapsed ? 'ccAgent.sidebar.mainListToggleExpand' : 'ccAgent.sidebar.mainListToggleCollapse'),
+                onClick: toggleMainListCollapsed,
+              }
+            : null
+        }
       />
+      <SectionCollapse
+        collapsed={mainListEffectiveCollapsed}
+        className={instantReveal ? 'duration-0' : undefined}
+        innerClassName={instantReveal ? 'duration-0' : undefined}
+      >
       {taskListMode === 'tasks' && hasMainListContent ? (
         <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&
@@ -1279,7 +1343,7 @@ export function ProjectsSection({
               .map((entry) => renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY))}
           {!deviceGroupingActive ? (
             <UnclassifiedSection
-              sessions={unclassified.filter((session) => !isCindyMakeFamilySource(session.source))}
+              sessions={renderedOrdinaryUnclassified}
               hidden={unclassifiedHidden}
               activeSessionId={activeSessionId}
               runningSessionIds={runningSessionIds}
@@ -1544,6 +1608,7 @@ export function ProjectsSection({
           )}
         </div>
       ) : null}
+      </SectionCollapse>
       {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
         <div className="px-3 pt-1 pb-1">
           {renderProjectImportRows(visibleProjectImports, false)}

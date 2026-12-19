@@ -21105,6 +21105,8 @@
       "pinned": "Fixadas",
       "pinnedToggleExpand": "Expandir sessões fixadas",
       "pinnedToggleCollapse": "Recolher sessões fixadas",
+      "mainListToggleExpand": "Expandir a lista de tarefas",
+      "mainListToggleCollapse": "Recolher a lista de tarefas",
       "pinnedShowMore": "Mais",
       "viewStyle": "Alterar estilo de visualização",
       "viewStyleList": "Texto",

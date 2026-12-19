@@ -7,8 +7,54 @@ const projectsSectionSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectsSection.tsx'),
   'utf8',
 );
+const mainLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'layout', 'MainLayout.tsx'),
+  'utf8',
+);
+const sidebarUpperSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
+  'utf8',
+);
 
 describe('Projects sidebar section', () => {
+  it('locate-reveals transiently without writing the collapsed preference', () => {
+    expect(projectsSectionSource).toContain('useSectionLocateReveal');
+    expect(projectsSectionSource).toContain('locateReveal');
+    expect(projectsSectionSource).toContain('mainListEffectiveCollapsed');
+    expect(projectsSectionSource).not.toContain('useMainListExpandNonce');
+    const blockStart = projectsSectionSource.indexOf('const target = pendingFocus.workingDir');
+    const blockEnd = projectsSectionSource.indexOf('setRevealedProject({', blockStart);
+    expect(blockStart).toBeGreaterThanOrEqual(0);
+    expect(projectsSectionSource.slice(blockStart, blockEnd)).not.toContain('setMainListCollapsed(false)');
+    expect(projectsSectionSource).toContain("className={instantReveal ? 'duration-0' : undefined}");
+    const locateBlock = projectsSectionSource.slice(
+      projectsSectionSource.indexOf('const locateHasTarget'),
+      projectsSectionSource.indexOf('useSectionLocateReveal({'),
+    );
+    expect(locateBlock).toContain('renderedOrdinaryUnclassified.some');
+  });
+
+  it('leaves session-only requests for the section locate hook', () => {
+    const projectFocusHookSource = readFileSync(
+      resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useSidebarProjectFocus.ts'),
+      'utf8',
+    );
+    expect(projectsSectionSource).toContain('useSectionLocateReveal({');
+    expect(projectFocusHookSource).toContain('if (!targetDir && opensSession) return;');
+    expect(sidebarUpperSource).toContain('useSidebarProjectFocus({');
+    expect(projectsSectionSource).not.toContain('locateRevealNonce');
+  });
+
+  it('locates the ordinary session from the navigator used by deep links and notifications', () => {
+    expect(mainLayoutSource).toContain('useSessionEntryLocationCommits(navigateToSession)');
+    expect(mainLayoutSource).toContain('onNotificationFocusSession((sessionId)');
+    expect(mainLayoutSource).toContain('navigateToSession(sessionId)');
+    expect(mainLayoutSource).toContain(
+      "locateOrdinarySession: (sessionId) => requestProjectFocus('', { sessionId })",
+    );
+    expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
+  });
+
   it('keeps the group fold state machine (section collapse itself is gone)', () => {
     expect(projectsSectionSource).toContain('ChevronDown');
     expect(projectsSectionSource).toContain('ChevronRight');
@@ -48,8 +94,6 @@ describe('Projects sidebar section', () => {
       '[...projects.flatMap((project) => project.sessions), ...dialogues, ...unclassified]',
     );
   });
-
-
 
   it('only shows project header actions while hovering or focusing the Projects header row', () => {
     const headerSource = readFileSync(

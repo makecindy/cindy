@@ -131,7 +131,7 @@ import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
-import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesShowAllChats, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
 
@@ -741,6 +741,29 @@ describe('TeammatesSection header', () => {
     expect(screen.queryByText('Idle')).toBeNull();
     expect(screen.getByText('Unread')).toBeTruthy();
     expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(false);
+  });
+
+  it('remembers showing all chats beyond the preview limit across remounts', async () => {
+    mocks.profiles = Array.from({ length: 7 }, (_, index) => bot({ id: `mate-${index}`, name: `Mate${index}` }));
+    await renderSidebar();
+    expect(screen.getByText('Mate0')).toBeTruthy();
+    expect(screen.getByText('Mate4')).toBeTruthy();
+    expect(screen.queryByText('Mate5')).toBeNull();
+    expect(screen.queryByText('Mate6')).toBeNull();
+    const showAll = screen.getByRole('button', { name: /showAllSessions/ });
+    expect(showAll.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(showAll);
+    expect(screen.getByText('Mate5')).toBeTruthy();
+    expect(screen.getByText('Mate6')).toBeTruthy();
+    expect(readTeammatesShowAllChats('fixture-owner')).toBe(true);
+    cleanup();
+    await renderSidebar();
+    expect(screen.getByText('Mate6')).toBeTruthy();
+    const showLess = screen.getByRole('button', { name: 'bots.list.showLess' });
+    expect(showLess.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(showLess);
+    expect(screen.queryByText('Mate6')).toBeNull();
+    expect(readTeammatesShowAllChats('fixture-owner')).toBe(false);
   });
 
   it('collapses fully while retaining unread and pending feedback across remounts', async () => {

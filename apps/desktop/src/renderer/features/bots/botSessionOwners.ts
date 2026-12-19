@@ -115,6 +115,7 @@ export interface SessionEntryNavigatorDeps {
   captureOwner?: () => () => boolean;
   consumeAlert: (sessionId: string, islandEntryId: string) => void;
   openOrdinary: (sessionId: string, messageClientId: string | undefined, isLatest: () => boolean, deviceId?: string) => void;
+  locateOrdinarySession?: (sessionId: string) => void;
 }
 
 export interface SessionEntryNavigator {
@@ -144,6 +145,11 @@ export function createSessionEntryNavigator(
       throw error;
     }
   };
+  const openOrdinaryLocated = (sessionId: string, messageClientId: string | undefined, isLatest: () => boolean, deviceId?: string) => {
+    deps.locateOrdinarySession?.(sessionId);
+    if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, isLatest);
+    else deps.openOrdinary(sessionId, messageClientId, isLatest, deviceId);
+  };
   const open = (sessionId: string, messageClientId?: string, islandEntryId?: string, deviceId?: string) => {
     const entry = ++sequence;
     pending = null;
@@ -151,13 +157,13 @@ export function createSessionEntryNavigator(
     const ownerCurrent = deps.captureOwner?.() ?? (() => true);
     const isLatest = () => sequence === entry && ownerCurrent();
     if (deviceId === 'local') {
-      deps.openOrdinary(sessionId, messageClientId, isLatest, deviceId);
+      openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
       return;
     }
     if (deviceId && deps.isRemoteDevice) {
       void deps.isRemoteDevice(deviceId).then((remote) => {
         if (!isLatest() || committedSinceOpen.size > 0) return;
-        if (remote) deps.openOrdinary(sessionId, messageClientId, isLatest, deviceId);
+        if (remote) openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
         else openLocal();
       }).catch(() => undefined);
       return;
@@ -170,7 +176,7 @@ export function createSessionEntryNavigator(
         return;
       }
       let movedToBotPage = false;
-      deps.openOrdinary(sessionId, messageClientId, () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0);
+      openOrdinaryLocated(sessionId, messageClientId, () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0);
       if (known) return;
       const ordinaryRoute = `/cc-agent/${encodeURIComponent(sessionId)}`;
       void deps.resolveBotRoute(sessionId).then((target) => {

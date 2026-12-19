@@ -40,6 +40,7 @@ export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
+export const MAIN_LIST_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.mainListSectionCollapsed';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
@@ -743,6 +744,37 @@ export function persistPinnedSectionCollapsed(collapsed: boolean): void {
     else storage.removeItem(PINNED_SECTION_COLLAPSED_KEY);
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist pinnedSectionCollapsed:', err);
+  }
+}
+
+export function shouldLocateRevealMainList(args: {
+  collapsed: boolean;
+  locateRevealed: boolean;
+  inboxMode: boolean;
+  hasTarget: boolean;
+}): boolean {
+  return args.collapsed && !args.locateRevealed && !args.inboxMode && args.hasTarget;
+}
+
+export function loadMainListSectionCollapsed(): boolean {
+  const storage = safeStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(MAIN_LIST_SECTION_COLLAPSED_KEY) === 'true';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read mainListSectionCollapsed:', err);
+    return false;
+  }
+}
+
+export function persistMainListSectionCollapsed(collapsed: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    if (collapsed) storage.setItem(MAIN_LIST_SECTION_COLLAPSED_KEY, 'true');
+    else storage.removeItem(MAIN_LIST_SECTION_COLLAPSED_KEY);
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist mainListSectionCollapsed:', err);
   }
 }
 

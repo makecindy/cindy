@@ -20771,6 +20771,8 @@
       "pinned": "置首",
       "pinnedToggleExpand": "展置顶",
       "pinnedToggleCollapse": "收置顶",
+      "mainListToggleExpand": "展差事之列",
+      "mainListToggleCollapse": "收差事之列",
       "pinnedShowMore": "余者",
       "viewStyle": "易显示之式",
       "viewStyleList": "文",

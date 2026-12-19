@@ -20885,6 +20885,8 @@
       "pinned": "Angeheftet",
       "pinnedToggleExpand": "Angeheftete ausklappen",
       "pinnedToggleCollapse": "Angeheftete einklappen",
+      "mainListToggleExpand": "Aufgabenliste ausklappen",
+      "mainListToggleCollapse": "Aufgabenliste einklappen",
       "pinnedShowMore": "Mehr",
       "viewStyle": "Ansicht wechseln",
       "viewStyleList": "Text",

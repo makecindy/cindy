@@ -21105,6 +21105,8 @@
       "pinned": "Épinglées",
       "pinnedToggleExpand": "Développer les éléments épinglés",
       "pinnedToggleCollapse": "Réduire les éléments épinglés",
+      "mainListToggleExpand": "Développer la liste des tâches",
+      "mainListToggleCollapse": "Réduire la liste des tâches",
       "pinnedShowMore": "Plus",
       "viewStyle": "Changer le style d'affichage",
       "viewStyleList": "Texte",

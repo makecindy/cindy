@@ -20771,6 +20771,8 @@
       "pinned": "고정됨",
       "pinnedToggleExpand": "고정 펼치기",
       "pinnedToggleCollapse": "고정 접기",
+      "mainListToggleExpand": "작업 목록 펼치기",
+      "mainListToggleCollapse": "작업 목록 접기",
       "pinnedShowMore": "더 보기",
       "viewStyle": "표시 스타일 전환",
       "viewStyleList": "텍스트",

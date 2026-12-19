@@ -18,7 +18,7 @@ function emit(): void {
 }
 
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
-  if (!workingDir) return;
+  if (!workingDir && !options?.sessionId) return;
   pending = { ...options, workingDir, nonce: nextNonce++ };
   emit();
 }
@@ -71,3 +71,4 @@ export function useProjectLocated(projectKey: string): boolean {
   const getSnapshot = () => locatedProjectKey === projectKey;
   return useSyncExternalStore(subscribeLocated, getSnapshot, getSnapshot);
 }
+

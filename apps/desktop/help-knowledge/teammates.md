@@ -7,7 +7,7 @@ A **buddy** is a long-lived AI companion with its own name, avatar, personality,
 
 **Where buddies are:**
 
-- The **Buddies** section sits at the top of the left sidebar, above **Pinned** and your session list. It mixes private chats and group chats, newest activity first; pinned ones stay on top. The first 5 show, then **Show all N**.
+- The **Buddies** section sits at the top of the left sidebar, above **Pinned** and your session list. It mixes private chats and group chats, newest activity first; pinned ones stay on top. The first 5 show, then **Show all N**. Choosing **Show all N** is remembered across restarts, so the full list stays expanded until you choose **Show less**. Collapsing the whole Buddies section resets it back to **Show less**.
 - Click **Buddies** (the section title) or its arrow to collapse the section into one row of avatars (overflow goes into **+N**). An unread dot marks new replies.
 - Hover the section header for the **+** menu: **Discover Buddies**, **New buddy**, **New Group Chat**, and **Enter Invite Link…**. If you have hidden buddies, an eye button there shows or collapses them.
 - Right-click a buddy row: **Pin to top** / **Unpin**, **Hide**, **Duplicate buddy** (not for Cindy), **Delete permanently**. Hidden buddies move to **Hidden (N)** at the bottom of the section; click the eye on a row to unhide it.

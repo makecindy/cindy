@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { LucideIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, type LucideIcon } from 'lucide-react';
 
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { cn } from '@/lib/utils';
@@ -27,6 +27,7 @@ export function MainListScopeHeader({
   pluginHarnesses,
   hasRemoteDevices,
   fold = null,
+  sectionToggle = null,
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
@@ -38,6 +39,11 @@ export function MainListScopeHeader({
     Icon: LucideIcon;
     onClick: () => void;
     disabled: boolean;
+  } | null;
+  sectionToggle?: {
+    collapsed: boolean;
+    label: string;
+    onClick: () => void;
   } | null;
 }): ReactNode {
   const { mode } = useTaskListMode();
@@ -53,6 +59,19 @@ export function MainListScopeHeader({
         </div>
         <div className="flex shrink-0 items-center gap-0.5 -mt-px">
           <div className="flex items-center gap-0.5 -mt-px">
+            {sectionToggle ? (
+              <Tip text={sectionToggle.label} side="bottom">
+                <button
+                  type="button"
+                  onClick={sectionToggle.onClick}
+                  aria-label={sectionToggle.label}
+                  aria-expanded={!sectionToggle.collapsed}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]"
+                >
+                  {sectionToggle.collapsed ? <ChevronRight size={13} strokeWidth={2} /> : <ChevronDown size={13} strokeWidth={2} />}
+                </button>
+              </Tip>
+            ) : null}
             {fold ? (
               <div className={HEADER_HOVER_ACTION_CLASS}>
                 <Tip text={fold.label} side="bottom">
