@@ -1,6 +1,6 @@
 import {
   parseSharedTaskSnapshot, parseSharedTaskPeer, type SharedTaskApi, type SharedTaskCaller,
-  type SharedTaskDetail, type SharedTaskIdentity, type SharedTaskQueueItem,
+  type SharedTaskDetail, type SharedTaskIdentity, type SharedTaskQueueItem, type SharedTaskOfflineRetention,
 } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { SharedTaskJournal } from '../localDb/sharedTasks.js';
@@ -337,6 +337,19 @@ export class SharedTaskHost {
     return this.entries.get(sharedTaskId)?.access.authorize(caller, sessionId, operation, queueItem) ?? { allowed: false as const, reason: 'sharedTask-unavailable' as const };
   }
 
+  setOfflineRetention(sharedTaskId: string, retention: SharedTaskOfflineRetention) {
+    return this.serial(sharedTaskId, async () => {
+      if (!this.requireEntry(sharedTaskId).detail?.offlineRetention) throw new Error('Offline retention is unavailable');
+      const saved = await this.options.api.setOfflineRetention(sharedTaskId, retention);
+      this.assertCurrent();
+      this.requireEntry(sharedTaskId);
+      await this.refreshNow(sharedTaskId);
+      const detail = this.requireEntry(sharedTaskId).detail;
+      if (!detail || detail.revision < saved.revision || detail.offlineRetention?.minutes !== saved.offlineRetention.minutes
+          || detail.offlineRetention.permanent !== saved.offlineRetention.permanent) throw new Error('Offline retention changed');
+      return detail;
+    });
+  }
   invite(sharedTaskId: string) {
     return this.serial(sharedTaskId, async () => {
       this.requireEntry(sharedTaskId);

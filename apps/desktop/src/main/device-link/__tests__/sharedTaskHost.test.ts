@@ -26,7 +26,7 @@ const detail = (revision = 1): SharedTaskDetail => ({
   memberLabels: [],
 });
 const api = {
-  create: vi.fn(), list: vi.fn(), get: vi.fn(), invite: vi.fn(), join: vi.fn(),
+  create: vi.fn(), list: vi.fn(), get: vi.fn(), setOfflineRetention: vi.fn(), invite: vi.fn(), join: vi.fn(),
   remove: vi.fn(), leave: vi.fn(), close: vi.fn(),
 };
 let records: Map<string, SharedTaskJournalEntry>;
@@ -1347,4 +1347,21 @@ describe('task host sharedTask lifecycle', () => {
     expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
     expect(host.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'second-phone'))?.isCurrent()).toBe(true);
   });
+});
+
+it('requires retention support and a verified read after saving a permanent setting', async () => {
+  await host.open('session');
+  const retention = { minutes: 30, permanent: true };
+  const command = { action: 'offlineRetention', sharedTaskId: 'sharedTask', retention };
+  const deps = { available: () => true, host: () => host };
+  await expect(executeSharedTaskHostCommand(command, deps)).rejects.toThrow('unavailable');
+  expect(api.setOfflineRetention).not.toHaveBeenCalled();
+  serverDetail = { ...detail(2), offlineRetention: { minutes: 30, permanent: false } };
+  await host.refresh('sharedTask');
+  await expect(executeSharedTaskHostCommand({ ...command, retention: { minutes: 0, permanent: 'true' } }, deps)).rejects.toThrow();
+  expect(api.setOfflineRetention).not.toHaveBeenCalled();
+  api.setOfflineRetention.mockResolvedValue({ sharedTaskId: 'sharedTask', revision: 3, offlineRetention: retention });
+  await expect(executeSharedTaskHostCommand(command, deps)).rejects.toThrow('changed');
+  serverDetail = { ...detail(3), offlineRetention: retention };
+  expect(await executeSharedTaskHostCommand(command, deps)).toEqual(serverDetail);
 });

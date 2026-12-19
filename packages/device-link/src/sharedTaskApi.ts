@@ -3,8 +3,19 @@ import { sharedTaskDeviceId } from './protocol.js';
 
 export const SHARED_TASK_HOST_CHANNEL = 'maker:shared-task';
 export const SHARED_TASK_ACCOUNT_CHANNEL = 'shared-task:account';
+export interface SharedTaskOfflineRetention {
+  readonly minutes: number;
+  readonly permanent: boolean;
+}
+export function parseSharedTaskOfflineRetention(value: unknown): SharedTaskOfflineRetention | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { minutes, permanent } = value as Record<string, unknown>;
+  if (typeof permanent !== 'boolean' || typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 0 || minutes > 1440) return undefined;
+  return Object.freeze({ minutes, permanent });
+}
 export type SharedTaskHostCommand =
   | { action: 'state' | 'open'; sessionId: string }
+  | { action: 'offlineRetention'; sharedTaskId: string; retention: SharedTaskOfflineRetention }
   | { action: 'invite' | 'close'; sharedTaskId: string }
   | { action: 'remove'; sharedTaskId: string; memberId: string };
 export type SharedTaskAccountCommand =
@@ -36,6 +47,7 @@ export type SharedTaskGuestList = { sharedTasks: SharedTaskListItem[]; pendingGu
 export type SharedTaskOwnedItem = SharedTaskListItem & { local: boolean };
 export interface SharedTaskCloseResult { closed: string[]; failed: { sharedTaskId: string }[] }
 export interface SharedTaskDetail extends SharedTaskSnapshot {
+  readonly offlineRetention?: SharedTaskOfflineRetention;
   readonly title: string;
   readonly sessionSource?: string | null;
   readonly memberLabels: readonly { memberId: string; displayName: string; joinedAt: number | null }[];
@@ -186,12 +198,23 @@ export function createSharedTaskApi(options: SharedTaskApiOptions) {
           joinedAt: member.joinedAt === null ? null : integer(member.joinedAt, 0) });
       });
       const sessionSource = optionalSessionSource(value.sessionSource);
+      const offlineRetention = parseSharedTaskOfflineRetention(value.offlineRetention);
       return Object.freeze({
         ...snapshot,
+        ...(offlineRetention ? { offlineRetention } : {}),
         title: label(value.title),
         ...(sessionSource !== undefined ? { sessionSource } : {}),
         memberLabels: Object.freeze(memberLabels),
       });
+    },
+    async setOfflineRetention(sharedTaskId: string, retention: SharedTaskOfflineRetention) {
+      const body = parseSharedTaskOfflineRetention(retention);
+      if (!body) throw new Error('Invalid offline retention');
+      const value = await request(`${route(sharedTaskId)}/offline-retention`, 'POST', body);
+      matching(value.sharedTaskId, sharedTaskId);
+      const saved = parseSharedTaskOfflineRetention(value.offlineRetention);
+      if (!saved || saved.minutes !== body.minutes || saved.permanent !== body.permanent) throw new Error('Offline retention was not saved');
+      return { sharedTaskId, revision: integer(value.revision), offlineRetention: saved };
     },
     async invite(sharedTaskId: string) {
       const value = await request(`${route(sharedTaskId)}/invites`, 'POST', {});

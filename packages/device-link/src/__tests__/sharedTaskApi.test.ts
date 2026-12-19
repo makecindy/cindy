@@ -199,3 +199,19 @@ describe('sharedTask management client', () => {
     await expect(api.get('sharedTask')).rejects.toThrow('Invalid sharedTask guests');
   });
 });
+
+it('requires explicit, valid retention support and verifies the saved duration and checkbox', async () => {
+  const { api, request } = setup();
+  const retention = { minutes: 45, permanent: true };
+  request.mockResolvedValueOnce(snapshot()).mockResolvedValueOnce({ ...snapshot(), offlineRetention: { minutes: 0, permanent: 'false' } });
+  expect((await api.get('sharedTask')).offlineRetention).toBeUndefined();
+  expect((await api.get('sharedTask')).offlineRetention).toBeUndefined();
+  request.mockResolvedValue({ ...snapshot(), offlineRetention: retention });
+  expect((await api.get('sharedTask')).offlineRetention).toEqual(retention);
+  expect(await api.setOfflineRetention('sharedTask', retention)).toMatchObject({ offlineRetention: retention });
+  expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks/sharedTask/offline-retention',
+    expect.objectContaining({ method: 'POST', body: retention }));
+  await expect(api.setOfflineRetention('sharedTask', { ...retention, permanent: false })).rejects.toThrow('not saved');
+  await expect(api.setOfflineRetention('sharedTask', { ...retention, minutes: -1 })).rejects.toThrow('Invalid');
+  expect(request).toHaveBeenCalledTimes(5);
+});
