@@ -12,9 +12,11 @@ import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
 import { resolveUdpHost, resolveUdpHosts, splitHostPort } from './stun.js';
 import { createPortMapSession } from './portMap.js';
+import { SingleHopControl, type SingleHopGrant } from './singleHopControl.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
   client: AgentNetClient;
+  singleHopControl?: SingleHopGrant;
   module?: WebAssembly.Module;
   udp?: boolean;
   bindAddress?: string;
@@ -82,6 +84,9 @@ export class AgentNetSocket extends PortableSocket {
     const bindings: PortableSocketOptions['bindings'] = {
       verifyCertificate,
       verifyDelegation,
+      createSingleHop: options.singleHopControl
+        ? ports => SingleHopControl.create(options.singleHopControl!, ports, options.client.identity.transportPrivateKey, options.module)
+        : undefined,
       async notify(recipient, input, signal, activeClient) {
         const client = activeClient as AgentNetClient;
         options.assertCurrent?.();
@@ -129,6 +134,9 @@ export class AgentNetSocket extends PortableSocket {
     }
     return this.openWithBindings({ ...options, bindings }) as Promise<AgentNetSocket>;
   }
+
+  async measureSingleHopControl() { return this.singleHop ? this.singleHop.measure() : null; }
+  async readControlStatus() { return this.singleHop ? this.singleHop.read() : null; }
 }
 
 async function interfaceAddresses(): Promise<string[]> {

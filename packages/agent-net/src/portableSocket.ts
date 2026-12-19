@@ -1,4 +1,5 @@
 import { SocketEvents } from './socketEvents.js';
+import type { ControlFrame, ControlMember, SingleHopControl } from './singleHopControl.js';
 import { concatBytes, decodeUtf8, keyHex, utf8 } from './portableBytes.js';
 import type { PeerRule, PortableSocketOptions, SocketClient, SocketDiscovery, SocketUplink } from './socketPorts.js';
 import {
@@ -44,7 +45,7 @@ class Frames {
   private chunks: Uint8Array[] = [];
   private bytes = 0;
   private expected: number | null = null;
-  push(input: Uint8Array, consume: (frame: Envelope) => void): void {
+  push(input: Uint8Array, consume: (frame: Envelope | ControlFrame) => void): void {
     this.chunks.push(input.slice()); this.bytes += input.length;
     for (;;) {
       if (this.expected === null) {
@@ -57,7 +58,7 @@ class Frames {
       const value: unknown = JSON.parse(decodeUtf8(this.take(this.expected)));
       this.expected = null;
       if (!value || typeof value !== 'object' || (value as Envelope).v !== PROTOCOL_VERSION || typeof (value as Envelope).kind !== 'string') throw new Error('INVALID_FRAME');
-      consume(value as Envelope);
+      consume(value as Envelope | ControlFrame);
     }
   }
   private take(size: number): Uint8Array {
@@ -102,6 +103,7 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
 }
 
 export class AgentNetSocket extends SocketEvents implements WsLike {
+  protected singleHop?: SingleHopControl;
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;
@@ -222,6 +224,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         await relayDone;
         throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
       }
+      if (!options.scoped && options.bindings.createSingleHop) {
+        const control = await options.bindings.createSingleHop({
+          local: socket.deviceId, member: id => socket.controlMember(id), targetStatus: () => socket.controlStatus(),
+        });
+        if (socket.closed) {
+          control?.close();
+          throw relayError ?? new Error('AGENT_NET_SOCKET_CLOSED');
+        }
+        socket.singleHop = control;
+      }
       socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
       const early = socket.early ?? []; socket.early = null;
       for (const { id, data } of early) socket.receiveDatagram?.(id, data);
@@ -307,7 +319,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private attachSession(deviceId: string, peer: Peer): void {
     const scope = this.sessionConfig ? this.sessionScope(deviceId) : null;
     if (!scope) return;
-    peer.channel.declareSessions?.([...(scope.role === 'both' ? [SESSION_PRESENCE_FEATURE] : []), ...(peer.channel.sessionBodies ? [AGENT_NET_SESSION_V2] : [])]);
+    peer.channel.declareSessions?.([...(scope.role === 'both' ? [SESSION_PRESENCE_FEATURE, ...(this.singleHop?.featuresFor(deviceId) ?? [])] : []),
+      ...(peer.channel.sessionBodies ? [AGENT_NET_SESSION_V2] : [])]);
     peer.channel.onSessionCapable?.(() => {
       const config = this.sessionConfig, wire = peer.channel.sessionWire?.();
       if (!config || !wire || this.closed || this.peers.get(deviceId) !== peer || this.sessions.has(scope.key)
@@ -366,6 +379,24 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
   }
   get deviceId(): string { return this.options.client.identity.deviceId; }
+  private controlMember(id: string): ControlMember | undefined {
+    const { client, bindings } = this.options;
+    if (this.closed || this.options.scoped || client.delegation || this.delegations.has(id) || id.startsWith('guest:')) return;
+    try { this.options.assertCurrent?.(); } catch { return; }
+    if (id === this.deviceId) {
+      const c = client.certificate;
+      if (c.deviceId !== id || c.signingKey !== client.identity.signingKey || c.transportKey !== client.identity.transportKey ||
+          !bindings.verifyCertificate(client.rootPublicKey, c)) return;
+      return { certificate: c, automatic: true };
+    }
+    if (!this.authorized(id)) return;
+    const certificate = this.roster.get(id)?.certificate, channel = this.peers.get(id)?.channel;
+    if (!certificate || (channel && (channel.remoteId !== keyHex(certificate.transportKey) || this.deviceForKey(channel.remoteId) !== id))) return;
+    return { certificate, channel, automatic: !this.peerPathPreferences.has(id) };
+  }
+  private controlStatus(): boolean | null {
+    return this.ready && this.localHello?.remoteControlEnabled === true ? this.localHello.busy === true : null;
+  }
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
@@ -445,6 +476,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     };
   }
   setPeerPathPreference(deviceId: string, preference: PathPreference): void {
+    if ((this.peerPathPreferences.get(deviceId) ?? 'auto') !== preference) this.singleHop?.invalidatePath(deviceId);
     if (preference === 'auto') this.peerPathPreferences.delete(deviceId);
     else this.peerPathPreferences.set(deviceId, preference);
     this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
@@ -713,6 +745,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     return a.issuedAt !== b.issuedAt ? a.issuedAt > b.issuedAt : a.deviceId > b.deviceId;
   }
   private dropUnauthorizedPeers(): void {
+    if (this.ready) this.singleHop?.revalidate();
     for (const id of this.lanCandidates.keys()) if (!this.authorized(id)) {
       this.lanCandidates.delete(id);
       this.rememberedCandidates.delete(id);
@@ -1019,6 +1052,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!this.ready) {
       if (frame.kind !== 'hello') return;
       this.localHello = frame.payload as HelloPayload; this.ready = true;
+      this.singleHop?.revalidate();
       if (!this.options.client.delegation) this.uplink?.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       this.acknowledgeHello();
       for (const [id, view] of this.roster) if (!this.isSelfPeer(id)) {
@@ -1040,6 +1074,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (frame.kind === 'ping') { this.deliver({ v: PROTOCOL_VERSION, kind: 'pong' }); return; }
     if (frame.kind === 'presence-set') {
       this.localHello = { ...this.localHello!, ...(frame.payload as object) };
+      this.singleHop?.revalidate();
       if (!this.options.client.delegation) this.uplink?.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       for (const peer of this.peers.values()) this.sendPresence(peer);
       return;
@@ -1160,7 +1195,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         if (item.bytes.length <= 4) continue;
         try {
           const raw = decodeUtf8(item.bytes.subarray(4));
-          const frame = JSON.parse(raw) as Envelope;
+          const frame = JSON.parse(raw) as Envelope | ControlFrame;
+          if (frame.kind === 'single-hop-control-v1') continue;
           recovered.push({
             frame,
             bytes: item.bytes.length - 4,
@@ -1244,6 +1280,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
     });
     channel.onClose(() => {
+      this.singleHop?.disconnected(channel);
       closed = true;
       this.trackDrainingChannel(channel);
       const key = this.sessionKeys.get(deviceId), attached = key === undefined ? undefined : this.sessions.get(key);
@@ -1282,6 +1319,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         framesByStream.set(streamId, frames);
       }
       try { frames.push(bytes, (frame) => {
+        if (frame.kind === 'single-hop-control-v1') {
+          if (this.ready && this.peers.get(deviceId) === peer) this.singleHop?.receive(deviceId, channel, frame);
+          return;
+        }
         if (this.peers.get(deviceId) !== peer && frame.kind === 'presence-changed') return;
         this.fromPeer(peer, frame);
       }); } catch { channel.close(); }
@@ -1321,6 +1362,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);
     channel.onPathChange?.((path) => {
       if (this.peers.get(deviceId) !== peer) return;
+      this.singleHop?.invalidatePath(deviceId);
       const updated = channel.directAddress?.();
       if (updated) this.options.onDirectAddress?.(deviceId, updated);
       this.options.onPathChanged?.(deviceId, path);
@@ -1506,6 +1548,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     clearTimeout(this.openTimer);
     for (const timer of this.drainingChannels.values()) clearTimeout(timer);
     this.notificationAbort.abort(); this.notifyQueue = [];
+    this.singleHop?.close();
     for (const timer of this.redials.values()) clearTimeout(timer);
     this.redials.clear();
     this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null; this.connectingRelay = null;

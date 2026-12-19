@@ -1,4 +1,5 @@
 export { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
+export type { SingleHopGrant } from './singleHopControl.js';
 export { AgentNetWorkerSocket, type AgentNetAppSocket } from './workerSocket.js';
 export type { PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
