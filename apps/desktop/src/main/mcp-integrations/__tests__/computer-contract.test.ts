@@ -10,6 +10,17 @@ const schemas = new Map(
   fixture.tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]),
 );
 describe('installed Computer Use contract', () => {
+  it('requests screenshot-only capture only on drivers that advertise it', () => {
+    const input = { pid: 1, window_id: 2, include_screenshot: true, include_accessibility_tree: false };
+    const current = new Map([['get_window_state', {
+      properties: { pid: {}, window_id: {}, include_screenshot: {}, include_accessibility_tree: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('get_window_state', input, current)).toEqual(input);
+    const legacy = adaptComputerDriverArgs('get_window_state', input, schemas);
+    expect(legacy).not.toHaveProperty('include_accessibility_tree');
+    expect(legacy).toMatchObject({ include_screenshot: true });
+  });
   it('passes an exact protocol-tag suffix only when the installed schema accepts literal', () => {
     const modern = new Map<string, ComputerDriverToolSchema>([['type_text', {
       properties: { pid: {}, window_id: {}, text: {}, literal: { type: 'boolean' } },

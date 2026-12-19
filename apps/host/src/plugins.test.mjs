@@ -14,6 +14,7 @@ import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
@@ -94,6 +95,7 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
     createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
     createHostPluginPipeCore, createHostPluginSessionStateReader,
     PluginRetirement: class { admit() { return null; } },
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHeadlessPluginSandbox: options => {
@@ -139,6 +141,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
@@ -239,6 +242,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),

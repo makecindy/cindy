@@ -308,7 +308,6 @@ async function renderNativeUpdateSection(
         value: '2.3.1',
         eligible: true,
         entry,
-        onCheckAgain,
         onRequestUpdate: vi.fn(),
       },
       fields: [],

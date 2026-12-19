@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "Unbeaufsichtigter Start",
+    "hint": "Nach einem Neustart schon vor der Desktop-Anmeldung von anderen Geräten aus arbeiten.",
+    "setup": "Einrichten…",
+    "disable": "Deaktivieren…",
+    "online": "Aktiv · Fernzugriff bereit. Aufgaben laufen nach dem Beenden weiter.",
+    "remoteOff": "Aktiv · Fernsteuerung aus.",
+    "offline": "Aktiv · Fernzugriff noch nicht bereit.",
+    "startTitle": "Unbeaufsichtigten Start einrichten",
+    "stopTitle": "Unbeaufsichtigten Start deaktivieren?",
+    "shared": "Nach der Anmeldung verbindet sich Cindy automatisch. Smartphone und Desktop zeigen dieselben Aufgaben.",
+    "history": "Beim ersten Start entsteht ein eigenes Profil. Die bisherigen Aufgaben, Modelle und Anmeldungen bleiben erhalten. Deaktiviere den Dienst und öffne Cindy erneut, um sie zu sehen.",
+    "disk": "Das Startvolume muss entsperrt und das Netzwerk verfügbar sein. Aufgaben und Dateien sind verfügbar, Remotedesktop und interaktive Terminals noch nicht.",
+    "startStep": "Erfordert denselben Stand des Cindy-Hintergrunddienstes. Warte, bis alle Aufgaben beendet sind, öffne das Terminal und beende Cindy vollständig. Melde dich dann wie angegeben an und erlaube die Fernsteuerung.",
+    "stopInfo": "Die Fernsteuerung wird deaktiviert und laufende Aufgaben werden unterbrochen. Der Verlauf bleibt erhalten. Öffne Cindy erneut für das ursprüngliche Profil.",
+    "stopStep": "Warte auf das Ende der Aufgaben, öffne das Terminal, beende Cindy vollständig und bestätige die Deaktivierung dort.",
+    "open": "Terminal öffnen",
+    "opened": "Schließe die Einrichtung im Terminal ab und öffne Cindy erneut.",
+    "unavailable": "Assistent nicht verfügbar",
+    "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Stand des Cindy-Hintergrunddienstes unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
+    "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",
+    "SERVICE_UPDATE": "Desktop und Hintergrunddienst verwenden unterschiedliche Builds. Installieren Sie für beide denselben Build für dieselbe Region und öffnen Sie Cindy erneut.",
     "WRITER_RESTART_REQUIRED": "Die Übergabe wurde erfasst. Starte den Computer einmal neu und starte dann den Cindy-Hintergrunddienst. Falls du schon neu gestartet hast, sende den Code unten an den Support.",
     "WRITER_UPGRADE_REQUIRED": "Aktualisiere Cindy und öffne dieses Profil danach erneut.",
     "HOST_PROFILE_ADOPTED": "Dieses Profil nutzt jetzt den Cindy-Hintergrunddienst. Schließe die ältere App und öffne den aktualisierten Cindy-Client.",
@@ -663,7 +687,7 @@
         "removeAria": "Freigabe für {{name}} entfernen",
         "expandAria": "Modellnutzung von {{name}} aufklappen",
         "collapseAria": "Modellnutzung von {{name}} einklappen",
-        "empty": "Du hast noch mit niemandem geteilt. Erstelle einen Freigabelink und versende ihn. Sobald jemand Zugriff anfragt und du zustimmst, erscheint die Person hier.",
+        "empty": "Noch mit niemandem geteilt. Erstelle einen Freigabelink und sende ihn weiter; sobald die Person ihn öffnet, erscheint sie hier und du kannst den Zugriff jederzeit pausieren oder entfernen.",
         "table": {
           "turns": "Nachrichten",
           "input": "Eingabe",
@@ -709,6 +733,11 @@
         "save": "Notiz speichern",
         "saving": "Notiz wird gespeichert…",
         "saveFailed": "Notiz konnte nicht gespeichert werden"
+      },
+      "unusedLinks": {
+        "title": "Ungenutzte Freigabelinks",
+        "createdAt": "Erstellt {{time}}",
+        "revoke": "Widerrufen"
       }
     },
     "toast": {
@@ -716,11 +745,12 @@
       "rejected": "Anfrage von {{name}} abgelehnt; der Link funktioniert nicht mehr",
       "paused": "Freigabe für {{name}} pausiert; laufende Aufgaben wurden gestoppt",
       "resumed": "Freigabe für {{name}} fortgesetzt",
-      "removed": "Freigabe für {{name}} entfernt"
+      "removed": "Freigabe für {{name}} entfernt",
+      "linkRevoked": "Freigabelink widerrufen; er funktioniert nicht mehr"
     },
     "link": {
       "title": "Freigabelink für {{provider}} erstellt",
-      "description": "Sende den Link. Die Freigabe beginnt, sobald du die Anfrage erhalten und genehmigt hast.",
+      "description": "Sende den Link und schließe dieses Fenster jederzeit – die Person kann ihn öffnen und direkt beitreten. Mitglieder lassen sich jederzeit unter Freigabe pausieren oder entfernen.",
       "fieldLabel": "Freigabelink",
       "copy": "Link kopieren",
       "copied": "Kopiert",
@@ -729,10 +759,15 @@
       "expired": "Abgelaufen",
       "regenerateHint": "Nach Ablauf kannst du einen neuen erstellen.",
       "generating": "Link wird erstellt…",
-      "back": "Zurück zur Freigabe",
+      "back": "Fertig",
       "regenerate": "Neuen Link erstellen",
       "regenerated": "Neuer Link erstellt",
-      "copyFailed": "Der Link konnte nicht kopiert werden. Markiere ihn und kopiere ihn manuell."
+      "copyFailed": "Der Link konnte nicht kopiert werden. Markiere ihn und kopiere ihn manuell.",
+      "validFor24Hours": "24 Stunden gültig",
+      "expiresInHours": "Läuft in {{hours}} Std. ab",
+      "expiresInHoursMinutes": "Läuft in {{hours}} Std. {{minutes}} Min. ab",
+      "revokedStatus": "Widerrufen · nicht mehr gültig",
+      "currentBadge": "Aktuell"
     },
     "pairing": {
       "label": "Kopplungscode",
@@ -761,9 +796,9 @@
       "factFilesDetail": "Deine Aufgabenberechtigungen gelten weiterhin",
       "factPrivacy": "Chatinhalte und Dateien, die der Agent liest, werden über den Computer von {{name}} übertragen und auf dem Computer gespeichert, auf dem die Aufgabe läuft",
       "factPrivacyDetail": "{{name}} und die Eigentümer anderer Computer, die zustimmen müssen, sehen nur deinen Spitznamen und Avatar",
-      "factApproval": "Nachdem du die Anfrage gesendet hast, wird sie erst mit der Zustimmung von {{name}} wirksam",
+      "factApproval": "Mit dem Annehmen trittst du direkt bei – ohne Warten auf Bestätigung",
       "factApprovalDetail": "{{name}} kann diese Freigabe jederzeit pausieren oder entfernen",
-      "send": "Anfrage senden",
+      "send": "Freigabe annehmen",
       "cancel": "Abbrechen",
       "waitTitle": "Warten auf Genehmigung von {{name}}…",
       "waitTitleGeneric": "Warten auf Genehmigung…",
@@ -772,15 +807,15 @@
       "close": "Fenster schließen",
       "withdraw": "Anfrage zurückziehen",
       "withdrawn": "Anfrage zurückgezogen; der Link funktioniert nicht mehr",
-      "doneTitle": "{{name}} hat {{provider}} mit dir geteilt",
-      "doneTitleGeneric": "Deine Anfrage wurde genehmigt",
+      "doneTitle": "{{provider}} von {{name}} beigetreten",
+      "doneTitleGeneric": "Freigabe hinzugefügt",
       "doneDescription": "Du findest „{{label}}“ unter den Remote-Anbietern in der Modellliste.",
       "doneDescriptionGeneric": "Du findest den Anbieter unter den Remote-Anbietern in der Modellliste.",
       "newTask": "Neue Aufgabe",
       "later": "Vielleicht später",
       "usedTitle": "Dieser Freigabelink funktioniert nicht mehr",
-      "usedDescription": "Freigabelinks funktionieren nur einmal und verfallen 5 Minuten nach ihrer Erstellung. Dieser Link wurde bereits verwendet oder ist abgelaufen. Bitte {{name}} um einen neuen Link.",
-      "usedDescriptionGeneric": "Freigabelinks funktionieren nur einmal und verfallen 5 Minuten nach ihrer Erstellung. Dieser Link wurde bereits verwendet oder ist abgelaufen. Bitte die Person, die ihn geteilt hat, um einen neuen Link.",
+      "usedDescription": "Freigabelinks funktionieren einmal und sind 24 Stunden gültig. Dieser wurde möglicherweise bereits genutzt, widerrufen oder ist abgelaufen; bitte {{name}} um einen neuen Link.",
+      "usedDescriptionGeneric": "Freigabelinks funktionieren einmal und sind 24 Stunden gültig. Dieser wurde möglicherweise bereits genutzt, widerrufen oder ist abgelaufen; bitte die Person um einen neuen Link.",
       "selfTitle": "Das ist dein eigener Anbieter",
       "selfDescription": "Deine anderen Computer können ihn direkt nutzen. Eine Anfrage ist nicht nötig.",
       "memberTitle": "Du hast diese Freigabe bereits",
@@ -821,7 +856,7 @@
       "left": "Freigabe von {{provider}} durch {{name}} verlassen",
       "pasteDialog": {
         "title": "Freigabelink eingeben",
-        "description": "Füge den Freigabelink für den Anbieter ein, den du erhalten hast. Du siehst die Details, bevor du entscheidest, ob du eine Anfrage senden möchtest.",
+        "description": "Füge den erhaltenen Anbieter-Freigabelink hier ein. Du siehst zuerst die Details, bevor du entscheidest, ob du annimmst.",
         "label": "Freigabelink",
         "placeholder": "Link hier einfügen",
         "empty": "Zuerst einen Freigabelink einfügen",
@@ -1329,12 +1364,14 @@
   "remoteDesktop": {
     "windowsTitle": "Steuerung des Sperrbildschirms",
     "windowsready": "Für diesen Cindy-Prozess aktiviert. Für den Neustart von Cindy ist erneut eine Administratorberechtigung erforderlich.",
-    "windowsmissing": "Steuerung des Sperrbildschirms und von Administratorabfragen erlauben. Eine Administratorautorisierung ist erforderlich.",
+    "windowsmissing": "Der normale Desktop benötigt keine weitere Freigabe. Für Sperrbildschirm und Administratorabfragen ist auf diesem PC eine Administratorfreigabe nötig. Nach einem Neustart oder Update von Cindy ist sie erneut erforderlich.",
     "windowsinstallRequired": "Cindy konnte sein Installationsverzeichnis nicht finden. Starte Cindy neu und versuche es erneut.",
-    "windowsunavailable": "Der Systemdienst ist nicht verfügbar. Installiere Cindy neu und versuche es erneut.",
+    "windowsunavailable": "Der Zugriff auf den Sperrbildschirm konnte nicht geprüft werden. Erneut prüfen.",
     "windowsEnable": "Autorisieren",
     "windowsDisable": "Dienst entfernen",
     "windowsError": "Die Autorisierung wurde nicht abgeschlossen. Versuche es auf diesem Computer erneut.",
+    "windowsSettingsError": "Die Remotedesktopeinstellung konnte nicht bestätigt werden. Bitte erneut versuchen.",
+    "windowsRemovalError": "Das Entfernen des Dienstes zur Sperrbildschirmsteuerung konnte nicht bestätigt werden.",
     "windowsErrorDetail": "Fehlercode {{code}}",
     "permissionsTitle": "Remotedesktop-Berechtigungen",
     "permissionsIntro": "Erlaube auf dem gesteuerten Mac die Bildschirmaufnahme, um den Schreibtisch zu sehen. Für Tastatur und Maus muss {{app}} auch Apps steuern dürfen. Cindy prüft die Freigaben automatisch.",
@@ -1395,6 +1432,7 @@
     "zoomOut": "Verkleinern",
     "fit": "An Fenster anpassen",
     "display": "Anzeige",
+    "displayNumber": "Bildschirm {{number}}",
     "followWindow": "Aktivem Fenster folgen",
     "moveWindowHere": "Aktives Fenster hierher verschieben",
     "windowOnDisplay": "Fenster auf {{display}} · Wechseln",
@@ -1496,6 +1534,8 @@
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
+    "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
+    "privacyConnectWithoutHint": "Trenne die Verbindung, wenn der Bildschirm vor Ort verdeckt bleiben soll. Ohne Sichtschutz bleibt der Bildschirm des entfernten Computers vor Ort sichtbar.",
     "privacyStartTimeout": "Zeitüberschreitung beim Bestätigen des Sichtschutzes. Die Verbindung wurde beendet.",
     "connectWithoutPrivacy": "Sichtschutz ausschalten und verbinden",
     "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
@@ -1562,6 +1602,7 @@
     },
     "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
+    "standbyDragHint": "Fehlt {{app}}? Ziehe die App aus dem Hinweisfenster oder dem Finder in die Berechtigungsliste der Systemeinstellungen und aktiviere sie.",
     "revealCurrentApp": "{{app}} im Finder zeigen",
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
@@ -1616,7 +1657,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modell nicht geändert: Der Computer, auf dem der Agent laufen würde, ist nicht erreichbar. Stelle sicher, dass er online ist und Fernsteuerung zulässt, und versuch es dann erneut.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modell nicht geändert: Auf diesem Computer ist dieses Modell nicht verfügbar oder „Remote-Nutzung erlauben“ ist für diesen Anbieter nicht aktiviert. Wähle ein anderes Modell.",
     "PROVIDER_SHARE_LINK_USED": "Dieser Freigabelink wurde bereits verwendet. Links funktionieren nur einmal. Bitte die Person, die ihn geteilt hat, um einen neuen.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Dieser Freigabelink ist abgelaufen. Links sind 5 Minuten gültig. Bitte die Person, die ihn geteilt hat, um einen neuen.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Dieser Freigabelink ist abgelaufen. Links sind 24 Stunden gültig. Bitte die Person, die ihn geteilt hat, um einen neuen.",
     "PROVIDER_SHARE_SELF": "Das ist dein eigener Anbieter. Deine anderen Computer können ihn direkt nutzen.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Du hast diese Freigabe bereits und musst sie nicht erneut anfordern.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Dein Konto konnte nicht überprüft werden. Melde dich erneut an und versuch es dann noch einmal.",
@@ -2625,6 +2666,10 @@
           "mark": "Cindy-Symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream-Fenster",
+        "hint": "Ein schreibgeschütztes Fenster zeigt die aktuelle Ansicht samt Seitenleiste und ungesendeten Entwürfen. Prüfe vor dem Stream, ob private Informationen sichtbar sind."
+      },
       "sidebarAndPanels": "Seitenleiste und Bereiche",
       "themeLabel": "Design",
       "createTheme": {
@@ -3262,6 +3307,18 @@
       "description": "Laufzeitversionen der App und der integrierten Agents.",
       "appVersionLabel": "App-Version",
       "desktopClientVersionLabel": "Version des Desktop-Clients",
+      "checkForUpdates": {
+        "button": "Nach Updates suchen",
+        "checking": "Wird geprüft…",
+        "downloading": "Wird heruntergeladen",
+        "downloadingProgress": "Download {{progress}}%",
+        "ready": "Update bereit",
+        "tooltip": "Jetzt nach einer neueren Version suchen",
+        "downloadingTooltip": "Wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "downloadingTooltipVersion": "Version {{version}} wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "readyTooltip": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden",
+        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden"
+      },
       "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
       "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
       "claudeCodeVersionLabel": "Claude Code-Version",
@@ -4929,7 +4986,6 @@
         "disableModel": "Dieses Modell deaktivieren",
         "paymentRequired": "Kostenpflichtig",
         "paymentUnlock": "Kostenpflichtig freischalten",
-        "upstreamApplicationRequired": "Antrag nötig",
         "enableModel": "Dieses Modell aktivieren",
         "capabilityGroupHint": "Wird in der Modellauswahl nicht angezeigt. Der Schalter legt fest, ob die entsprechende Funktion das Modell verwenden kann.",
         "accessWriteFailed": "Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",
@@ -7699,7 +7755,7 @@
           "defaultWorkspaceChip": "Standard: {{name}}",
           "defaultWorkspaceAria": "Wähle das Standardprojekt für übermittelte Aufgaben",
           "defaultWorkspaceRadioAria": "„{{name}}“ als Standardprojekt festlegen",
-          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X, Discord und WeCom ohne eigenes Projekt führen ihre Aufgaben dort aus.",
+          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X, Discord, WeCom und DingTalk ohne eigenes Projekt führen ihre Aufgaben dort aus.",
           "defaultProjectTag": "Standard",
           "defaultProjectFullAccessWarning": "Das Standardprojekt „{{name}}“ hat Vollzugriff: Eine @Erwähnung aus jeder beliebigen Gruppe wird darin mit vollem Zugriff ausgeführt.",
           "sharedSettingsPointer": "Projekte, Modelle und Berechtigungen gelten für alle offiziellen Bots gemeinsam.",
@@ -8009,6 +8065,41 @@
             "copy": "Code kopieren",
             "copied": "Verknüpfungscode kopiert",
             "hint": "Sende diesen Code per Direktnachricht in WeCom an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
+          }
+        },
+        "dingtalk": {
+          "description": "Verknüpfe dein DingTalk-Konto und weise {{appName}} über den DingTalk-Bot deiner Organisation Aufgaben zu – per Direktnachricht oder in Gruppenchats.",
+          "disabledHint": "Aktiviere den Schalter, um einen Verknüpfungscode zu erhalten, und sende ihn in DingTalk an den {{appName}}-Bot deiner Organisation.",
+          "toggleAria": "DingTalk-Verbindung (Organisation) umschalten",
+          "connect": "DingTalk verknüpfen",
+          "cancel": "Verknüpfung abbrechen",
+          "retry": "Verknüpfung erneut versuchen",
+          "unlink": "DingTalk-Verknüpfung aufheben",
+          "unlinkConfirmTitle": "DingTalk-Verknüpfung (Organisation) aufheben?",
+          "unlinkConfirmDescription": "DingTalk leitet keine Nachrichten mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "pluginLabel": "Meine Dokumente und Termine · DingTalk-Plugin",
+          "pluginOpen": "Öffnen",
+          "status": {
+            "checking": "Serverunterstützung wird geprüft…",
+            "unavailable": "Auf diesem Server nicht verfügbar",
+            "disabled": "Deaktiviert",
+            "none": "Nicht verknüpft",
+            "pending": "Code an den {{appName}}-Bot senden",
+            "awaiting_confirmation": "Verknüpfung in DingTalk bestätigen",
+            "confirmed": "Verknüpft als {{user}}",
+            "denied": "Verknüpfung wurde abgelehnt",
+            "expired": "Verknüpfungscode abgelaufen",
+            "failed": "Verknüpfung fehlgeschlagen",
+            "revoked": "Verknüpfung entfernt",
+            "superseded": "Mit einem anderen Gerät verknüpft",
+            "botNotConfigured": "Deine Organisation hat noch keinen DingTalk-Bot eingerichtet. Wende dich an die Verwaltung deiner Organisation.",
+            "personalAccount": "Nur für Organisationskonten verfügbar. Melde dich mit einem Organisationskonto an, um es zu nutzen."
+          },
+          "bindCode": {
+            "label": "Verknüpfungscode",
+            "copy": "Code kopieren",
+            "copied": "Verknüpfungscode kopiert",
+            "hint": "Sende diesen Code per Direktnachricht in DingTalk an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
           }
         }
       },
@@ -8496,6 +8587,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisation)",
+        "providerDingtalk": "DingTalk (Organisation)",
         "requireConnected": "Bearbeitbar, sobald {{provider}} verbunden ist (aktiviere den Schalter oben und warte auf die Verbindung).",
         "offlineLocal": "{{provider}} ist offline. Änderungen werden auf diesem Computer gespeichert und bei erneuter Verbindung mit der Chat-Modellkarte synchronisiert.",
         "requireBinding": "Schließe zuerst die Kontoverknüpfung mit {{provider}} ab.",
@@ -10484,7 +10576,7 @@
         "hostTools_terminal": "Terminal und Befehle",
         "codeDetailFiles": "Die Plugin-Seite bleibt isoliert. Cindy führt genehmigte Dateiaktionen in den von dir ausgewählten Verzeichnissen aus.",
         "hostTools_discovery": "Host-Fähigkeiten anzeigen",
-        "hostTools_discoveryDetail": "Dienste des ausführenden Computers sowie deklarierte und genehmigte Werkzeuggruppen dieses Plugins lesen. Andere Plugins werden damit weder installiert noch deaktiviert oder widerrufen.",
+        "hostTools_discoveryDetail": "Dienste des ausführenden Computers, Namen, IDs, Online- und Fernsteuerungsstatus von Computern im selben Konto sowie deklarierte und genehmigte Werkzeuggruppen dieses Plugins lesen. Andere Plugins werden damit weder installiert noch deaktiviert oder widerrufen.",
         "hostTools_browser": "Browser bedienen",
         "hostTools_browserDetail": "Seiten im von Cindy gewählten Browser lesen und bedienen. Kann zu Mein Browser wechseln, Webseiten mit deinen angemeldeten Konten bedienen und Dateien hochladen.",
         "hostTools_computer": "Computer bedienen",
@@ -12811,8 +12903,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Du verwendest die neueste Version",
-      "downloading": "Neue Version wird heruntergeladen, bitte warten…",
-      "ready": "Neue Version bereit — zum Anwenden auf die Seitenleiste klicken",
+      "downloading": "Neue Version gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "downloadingVersion": "Version {{version}} gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "ready": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
+      "readyVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
       "manifestFailed": "Update-Prüfung fehlgeschlagen. Prüfe deine Netzwerkverbindung",
       "downloadFailed": "Download der neuen Version fehlgeschlagen. Versuche es später erneut",
       "manualDownload": "Lade das Update in der App herunter und wähle selbst, wann du neu startest. Nur systemweite .deb-Installationen erfordern ein Systempasswort."
@@ -15447,6 +15541,7 @@
       "loadFailed": "Das Cloud-Gespräch konnte nicht geladen werden",
       "reload": "Gespräch neu laden",
       "loadOlder": "Frühere Nachrichten laden",
+      "earlierOfflineNote": "Ältere Nachrichten sind in der Cloud gespeichert. Zum Anzeigen verbinden.",
       "unknownDevice": "ein anderer Computer",
       "loadingDevices": "Deine Computer werden geladen…",
       "devicesFailed": "Deine Computer konnten nicht geladen werden",
@@ -16389,6 +16484,10 @@
           "filePreparing": "[📎 {{name}} · Wird zum Senden vorbereitet…]"
         },
         "dingtalk": {
+          "choiceHint": "Antworte mit der Nummer oder dem Text einer Option, um sie zu wählen.",
+          "formDone": "Erledigt",
+          "formSubmit": "Antwort senden",
+          "thinking": "Denke nach…",
           "uploadedImageAlt": "Bild"
         },
         "common": {
@@ -17605,13 +17704,27 @@
         "description": "Schließe ein kostenpflichtiges Abo ab oder lade dein Guthaben auf, um dieses Modell zu nutzen.",
         "action": "Abrechnungsoptionen ansehen"
       },
+      "groupQuota": {
+        "short": "Noch {{amount}}",
+        "exhausted": "Monatskontingent aufgebraucht",
+        "details": "Details zum Gruppenkontingent",
+        "remainingAmount": "{{amount}} verbleibend",
+        "remainingPercent": "{{percent}} verbleibend",
+        "usedTotal": "Diesen Monat verbraucht / gesamt",
+        "models": "Modelle in dieser Gruppe",
+        "reset": "Wird am {{at}} zurückgesetzt",
+        "shared": "Die Modelle dieser Gruppe teilen sich das Monatskontingent.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
-        "badge": "Antrag nötig",
-        "unlock": "Zugriff anfragen",
-        "title": "Zuerst Zugriff anfragen",
-        "description": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
-        "descriptionNoLink": "Dieser Anbieter verlangt, dass du den Zugriff selbst beantragst. Dein Admin kann das nicht für dich übernehmen. Frag deinen Admin, wie du ihn beantragst. Sobald dein Antrag genehmigt ist, kannst du dieses Modell nutzen.",
-        "action": "Zugriff beantragen",
+        "group": "Bevor du {{provider}} nutzen kannst, richten wir ein Konto für dich ein. Beantrage es vorab.",
+        "groupNoLink": "Bevor du {{provider}} nutzen kannst, richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",
+        "row": "Vor der Nutzung richten wir ein Konto für dich ein. Beantrage es vorab.",
+        "rowNoLink": "Vor der Nutzung richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",
+        "action": "Beantragen",
+        "title": "Ein Konto muss eingerichtet werden",
+        "description": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Beantrage es vorab.",
+        "descriptionNoLink": "Bevor du {{model}} nutzen kannst, richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",
         "dismiss": "Verstanden"
       },
       "hidden": "Ausgeblendet",
@@ -17995,7 +18108,9 @@
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
-      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt.",
+      "heldStatus": "Pausiert",
+      "heldMessageHint": "Nur diese Nachricht wird vorerst nicht gesendet; die übrigen werden weiter der Reihe nach gesendet."
     },
     "newChatView": {
       "missing": {
@@ -18928,11 +19043,7 @@
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
-      "attachmentOnly_other": "{{count}} Anhänge",
-      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
-      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
-      "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
-      "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
+      "attachmentOnly_other": "{{count}} Anhänge"
     },
     "messageActionBar": {
       "copy": "Nachricht kopieren",
@@ -19112,6 +19223,7 @@
       "gatewayProxyTokenInvalid": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Klicke auf „Erneut versuchen“. Falls es erneut passiert, melde dich ab und wieder an",
       "gatewayProxyTokenInvalidNoRetry": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Falls es erneut passiert, melde dich ab und wieder an",
       "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+      "claudeRefusalFallbackUnavailable": "Eine Sicherheitsrichtlinie hat die Antwort des ursprünglichen Modells blockiert. Beim erneuten Versuch mit Claude Code war das Ersatzmodell bei diesem Anbieter nicht verfügbar.",
       "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "switchModelAndRetry": "Modell wechseln & wiederholen",
       "switchModelAndRetryTitle": "Anderes Modell wählen und diesen Zug wiederholen",
@@ -19687,6 +19799,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} hat das Nutzungslimit erreicht; mit {{to}} fortgesetzt",
           "auth": "{{from}} ist abgemeldet; mit {{to}} fortgesetzt",
+          "source-unavailable": "{{from}} ist nicht verfügbar; mit {{to}} fortgesetzt",
           "unavailable": "{{from}} nicht erreichbar; mit {{to}} fortgesetzt",
           "overload": "{{from}} war überlastet; mit {{to}} fortgesetzt",
           "failed": "Bei {{from}} ist ein Problem aufgetreten; mit {{to}} fortgesetzt"
@@ -20096,6 +20209,7 @@
       "actionFailed": "Die Änderungen konnten nicht angewendet werden. Versuch es erneut",
       "partial": "Es werden nur exakt erfasste Änderungen angezeigt",
       "partialNone": "Dateien wurden geändert, aber ihre Inhalte konnten nicht erfasst werden. Daher können sie hier weder geprüft noch rückgängig gemacht werden",
+      "outsideWorkingDirectory": "Änderungen außerhalb des aktuellen Arbeitsverzeichnisses wurden hier nicht erfasst. Prüfen Sie sie in dem Verzeichnis, in dem sie vorgenommen wurden",
       "partialReversible": "Nur exakt erfasste Änderungen können rückgängig gemacht oder erneut angewendet werden; nicht erfasste Änderungen werden nicht berücksichtigt",
       "partialActionHint": "Nur exakt erfasste Dateiänderungen rückgängig machen oder erneut anwenden",
       "showMore": "{{count}} weitere Dateien anzeigen",
@@ -24658,8 +24772,44 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "contextConfirmationRequired": "Das neue Modell hat ein kleineres Kontextfenster. Öffne die Aufgabe dieses Mitglieds, um das Modell zu wechseln. Deine Änderungen bleiben erhalten.",
+        "runtime": "Laufzeitkonfiguration",
+        "saveRuntime": "Laufzeitkonfiguration speichern",
+        "savePermission": "Berechtigungen speichern",
+        "effective": "Angewendet",
+        "deferred": "Gilt beim nächsten Senden",
+        "leadReadOnly": "Die Identität kann nicht bearbeitet werden, weil der Computer des Lead nicht erreichbar ist.",
+        "leadUnsupported": "Die Cindy-Version auf dem Computer des Lead unterstützt keine Identitätsänderungen.",
+        "loading": "Aufgabeneinstellungen des Mitglieds werden gelesen…",
+        "unknownDevice": "Der Computer des Mitglieds konnte nicht identifiziert werden.",
+        "offline": "Der Computer des Mitglieds ist nicht erreichbar.",
+        "scope": "Die Aufgabenzugehörigkeit ist unklar, oder die Aufgabe wurde archiviert, geteilt oder läuft über SSH.",
+        "unsupported": "Der Computer des Mitglieds unterstützt das Bearbeiten dieser Einstellungen nicht.",
+        "loadFailed": "Die Aufgabeneinstellungen konnten nicht gelesen werden.",
+        "switchUnsupported": "Der Computer des Mitglieds unterstützt keinen Engine-Wechsel.",
+        "engineHint": "Ein Wechsel kann die Engine neu starten. Aufgabe, Nachrichten und Ordner bleiben bestehen. Hintergrundprozesse und der bisherige Engine-Kontext können verloren gehen.",
+        "partial": "Nur ein Teil der Konfiguration wurde gespeichert. Prüfe die aktuellen Einstellungen und versuche es erneut.",
+        "fullAccessInlineHint": "Nach dem Speichern lassen laufende Codex- oder Claude-Instanzen Anfragen, die auf Genehmigung warten, sofort zu.",
+        "title": "Vorhandenes Mitglied bearbeiten",
+        "details": "Mitgliedsdetails",
+        "unsaved": "Ungespeichert",
+        "readOnly": "Schreibgeschützt",
+        "companionHint": "Die Änderungen gelten für den Teameintrag. Profilname und Hauptunterhaltung des Freundes bleiben unverändert.",
+        "unsavedMember": "Die Änderungen an „{{name}}“ sind noch nicht gespeichert.",
+        "finishBeforeAdding": "Speichere oder verwirf die Änderungen an {{name}}, bevor du Mitglieder hinzufügst.",
+        "leaveHint": "Was soll mit den ungespeicherten Änderungen an {{name}} geschehen?",
+        "leaveSettingsHint": "„{{name}}“ hat ungespeicherte Änderungen. Speichere sie zuerst im jeweiligen Abschnitt oder verwirf sie.",
+        "continue": "Weiter bearbeiten",
+        "discard": "Änderungen verwerfen",
+        "saveIdentity": "Identität speichern",
+        "fixed": "Nach Erstellung unveränderlich",
+        "worktree": "Worktree",
+        "pending": "Hinzuzufügen",
+        "editAction": "Mitglied bearbeiten"
+      },
       "returnToCanvas": "Zurück zur Teamübersicht",
-      "appendTitle": "Mitglieder hinzufügen",
+      "appendTitle": "Mitglieder des Teams",
       "alreadyOnTeam": "Bereits im Team",
       "existingCount_one": "{{count}} im Team",
       "appendCount_one": "{{count}} hinzuzufügen",
@@ -24855,6 +25005,8 @@
       "remoteCompanionHint": "Läuft als dieser Freund auf „{{device}}“ und nutzt dort Speicher, Skills und Modelleinstellungen."
     },
     "rolePill": {
+      "focusSyncPending": "Wird synchronisiert",
+      "focusSyncFailed": "Das entfernte Gerät hat noch nicht geantwortet. Ob „{{name}}“ aufgeweckt wurde, lässt sich noch nicht bestätigen.",
       "unread": "Ungelesenes Update",
       "identifier": "Worker-ID",
       "copyIdentifier": "Worker-ID kopieren",
@@ -27774,6 +27926,9 @@
     "verifyAccountAria": "{{name}} im Browser bestätigen",
     "verifyAccountDetail": "Der Dienst verlangt, dieses Konto im Browser zu bestätigen, bevor es genutzt werden kann. Das Kontingent erscheint, sobald du fertig bist und zurückkehrst.",
     "loginIdentityMismatch": "Du hast dich mit einem anderen Konto angemeldet. Melde dich erneut mit dem Konto in dieser Zeile an.",
+    "switchAccount": "Konto wechseln",
+    "switchAccountDetail": "Von {{previous}} zum angemeldeten Konto {{current}} wechseln? Alle mit dem bisherigen Konto verknüpften Aufgaben nutzen ab der nächsten Ausführung das neue Konto und dessen Kontingent.",
+    "useSignedIn": "Angemeldetes Konto nutzen",
     "loginSignedInAs": "Angemeldetes Konto stimmt nicht überein · aktuell {{identity}}",
     "loginSignedInElsewhere": "Die Befehlszeile ist noch mit einem anderen Konto angemeldet, daher wechselt eine erneute Anmeldung das Konto nicht. Melde dich zuerst in der Befehlszeile ab und wähle dann „Erneut anmelden“. Ein separat hinzugefügtes Konto entfernst du und fügst es erneut hinzu.",
     "unassigned": "Konto nicht zugewiesen",

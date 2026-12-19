@@ -11,7 +11,7 @@ import { createPluginWindowReplies, resolvePluginWindowReply, type WindowReplyTa
 import type { RuntimePluginHostPorts } from '../../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { PLUGIN_PUBLISHER_CONFIRM_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { PLUGIN_PUBLISHER_CONFIRM_CHANNEL, PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { GHOST_CONFIRM_TIMEOUT_MS, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
@@ -92,7 +92,7 @@ export function createPluginConfirmationWindowCapabilities(
 ) {
   return (registration: DocumentRegistration) => ({
     send(channel: string, payload: unknown) {
-      if (channel !== PLUGIN_PUBLISHER_CONFIRM_CHANNEL) {
+      if (channel !== PLUGIN_PUBLISHER_CONFIRM_CHANNEL && channel !== PLUGIN_PUBLISHER_PROGRESS_CHANNEL) {
         throwIpcError('PERMISSION_DENIED', 'Unsupported Host plugin confirmation push channel');
       }
       const confirmations = readConfirmations();

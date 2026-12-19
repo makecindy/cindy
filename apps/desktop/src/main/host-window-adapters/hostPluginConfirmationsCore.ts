@@ -52,6 +52,8 @@ export interface HostPluginConfirmationsBridgeDeps<TWindow, TSender> {
   cancelHostPrompt(path: string, body: Record<string, unknown>, headers?: Record<string, string>): void;
 }
 
+const PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
+
 const REQUEST_TO_DISMISS: Readonly<Record<HostPluginConfirmPromptChannel, { channel: string; payload(id: string): unknown }>> = {
   'ghosts:confirm-request': { channel: 'ghosts:confirm-dismissed', payload: requestId => ({ requestId }) },
   'ghosts:install-consent:request': { channel: 'ghosts:install-consent:dismissed', payload: requestId => ({ requestId }) },
@@ -186,6 +188,13 @@ export function createHostPluginConfirmationsBridge<TWindow extends object, TSen
   function handleHostPrompt(channel: string, rawPayload: unknown): boolean {
     if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
     const payload = rawPayload as Record<string, unknown>;
+    if (channel === PUBLISHER_PROGRESS_CHANNEL) {
+      const original = resolveOriginalDocument(payload);
+      if (!original || deps.isWindowDestroyed(original.window)) return false;
+      const { document: _document, streamId: _streamId, ownerStamp: _ownerStamp, ...progress } = payload;
+      deps.sendToWindow(original.window, channel, progress);
+      return true;
+    }
     const hasDocument = 'document' in payload;
     const isPublisherDismiss = channel === 'plugin-publisher:confirm'
       && typeof payload.dismissed === 'string'

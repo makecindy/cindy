@@ -73,6 +73,23 @@ describe('Host event transport', () => {
     expect(h.events).toHaveLength(9);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
+  it('forwards document-bound publisher progress prompts and rejects progress without a transfer stage', async () => {
+    const h = harness(true);
+    h.control('run-a', 10, 'initial'); h.ready('run-a', 10, 'initial');
+    const progress = { transferId: 'transfer-1', uploadId: null, stage: 'confirming', document: 'doc-1' };
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:progress', payload: progress });
+    h.frame({ seq: 11, type: 'done' });
+    await tick();
+    expect(h.events).toEqual([
+      { type: 'plugin_push', channel: 'plugin-publisher:progress', payload: progress },
+      { seq: 11, type: 'done' },
+    ]);
+    h.frame({ type: 'host_prompt', channel: 'plugin-publisher:progress', payload: { transferId: 'transfer-1', document: 'doc-1' } });
+    await tick();
+    expect(h.events).toHaveLength(2);
+    expect(h.states.at(-1)?.status).toBe('disconnected');
+  });
+
   it('decodes split UTF-8, CRLF and multiline SSE data', () => {
     const got: unknown[] = [];
     const decode = createHostFrameDecoder(frame => got.push(frame));

@@ -151,6 +151,17 @@ describe('Feishu parent-chat file reuse', () => {
     );
   });
 
+  it('routes only images within the file limit to attachment fallback when too large for a preview', async () => {
+    const image = await fileFixture('large.png', '');
+    await fs.truncate(image, 10 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024);
+    await expect(outbound.uploadImage(image)).resolves.toEqual({ asFile: true });
+    await fs.truncate(image, 30 * 1024 * 1024 + 1);
+    await expect(outbound.uploadImage(image)).resolves.toBeNull();
+    expect(mocks.createImage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['report.txt', undefined],
     ['image.png', undefined],

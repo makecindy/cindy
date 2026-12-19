@@ -13,6 +13,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
+  - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
@@ -22,8 +24,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-16
-verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
+verified: 2026-12-18
+verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -34,6 +36,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Antigravity account temporarily unavailable after a disconnection
+
+On the computer running the task, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
+
+If the task is already waiting for the network to return, Cindy rechecks any unconfirmed account identity during recovery. The task can continue once Cindy confirms the original account. If the task stopped, return to it and select **Retry**. If you see a different email address, check the account assigned to the task before deciding whether to switch.
 
 ## Troubleshoot a local OpenAI subscription connection
 

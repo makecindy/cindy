@@ -47,6 +47,7 @@ import {
 import { openUrlInSidebarBrowser } from '../../lib/openInSidebarBrowser';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import type { SessionTaskItem } from './listSessionTasks';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const DETAIL_OUTPUT_MAX_LINES = 500;
 const LOCAL_POLL_MS = 2_000;
@@ -250,7 +251,7 @@ export function BashCommandDetail({
               </div>
             </div>
             {!remote && (
-              <Button variant="cta" size="sm" compact onClick={() => void openUrlInSidebarBrowser(sessionId, serviceUrl)}>
+              <Button variant="cta" size="sm" compact onClick={() => void settleUserSidebarOpen(openUrlInSidebarBrowser(sessionId, serviceUrl))}>
                 <ExternalLink size={12} aria-hidden="true" />
                 {t('rightSidebar.backgroundTasks.openInSidebar')}
               </Button>

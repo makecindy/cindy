@@ -26,6 +26,8 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -42,6 +44,7 @@ interface SubstitutePage {
 
 function installSandboxSubstitute(t: TestContext) {
   const pages: SubstitutePage[] = [];
+  const delivered: Array<{ type?: string; callId?: string }> = [];
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   let contexts = 0;
   let contextsClosed = 0;
@@ -84,7 +87,10 @@ function installSandboxSubstitute(t: TestContext) {
                 if (scriptCalls === 2) notifyLoaded(page);
               },
               async evaluateHandle() {
-                return { async evaluate() { return true; } };
+                return { async evaluate(_deliver: unknown, envelope: { type?: string; callId?: string }) {
+                  if (envelope && typeof envelope === 'object') delivered.push(envelope);
+                  return true;
+                } };
               },
               send(kind: 'ping' | 'send', payload?: unknown) {
                 assert.ok(binding, 'binding must be exposed');
@@ -101,6 +107,7 @@ function installSandboxSubstitute(t: TestContext) {
   });
   return {
     pages,
+    delivered,
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -395,6 +402,40 @@ test('Host pauseForDesktop drains in-flight pipe requests, blocks stale pages, a
   await assert.rejects(page.send('ping'), /PLUGIN_PAGE_UNAVAILABLE/);
   assert.deepEqual(await nextPage.send('ping'), { ok: true, id: f.id });
   assertSlowFsObserved(t);
+});
+
+test('Host runtime serves context usage for a pending tool call', async t => {
+  const browser = installSandboxSubstitute(t);
+  const maintenance = { closed: false, assertAccepting() {} };
+  const f = await createRuntimeFixture(t, {
+    maintenance,
+    sessionContext: {
+      routeGeneration: 'route-4',
+      sample: { usedTokens: 2500, sampledAt: 1_700_000_000_000, contextWindow: 10_000 },
+    },
+  });
+  const pageLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await pageLoaded;
+  const call = f.runtime.callTool({ ghostId: f.id, tool: 'echo', args: {}, sessionId: 'sess-active', timeoutMs: 2_500 } as never);
+  while (!browser.delivered.some(item => item.type === 'tool-call' && item.callId)) {
+    t.signal.throwIfAborted();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const callId = browser.delivered.find(item => item.type === 'tool-call')!.callId!;
+  assert.deepEqual(await page.send('send', { type: 'context-usage-request', callId }), {
+    ok: true,
+    status: 'available',
+    source: 'codex-last-input',
+    routeGeneration: 'route-4',
+    usedTokens: 2500,
+    sampledAt: 1_700_000_000_000,
+    windowTrusted: true,
+    contextWindow: 10_000,
+    percentage: 25,
+  });
+  await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+  assert.deepEqual(await call, { ok: true, result: 'done' });
 });
 
 test('Host runtime.close aborts delivery, drains in-flight pipe calls, and refuses post-close writes', async t => {
@@ -1018,4 +1059,93 @@ test('mounted delivery distinguishes old-request card-action-ack settlement from
   await stopping;
   assert.equal((await getGhostCard('distinguish-call'))?.html, '<p>admitted-before-stop</p>');
   assertSlowFsObserved(t);
+});
+
+test('pending origin belongs to one endorsed call and is retired with the dispatcher or document', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const { dispatcher, taskOrigins } = f.runtime;
+  const broker = createHostConfirmations({ current: () => true, onRegistered() {} });
+  t.after(() => broker.close());
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 2 };
+  const connection = broker.connect('local', () => false);
+  const lease = { assertCurrent() {} };
+  for (const path of ['background', 'unendorsed', 'claimed', 'finished', 'reloaded', 'revoked', 'paused']) {
+    const request = {
+      caller: 'local' as const, callerDocument: path, nativeHostInstance: 'instance', owner,
+      signal: t.signal, assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
+    };
+    const sender = Object.assign(() => true, {
+      bindWindow: () => ({ windowRole: 'main' as const, connectionGeneration: 1 }),
+    });
+    const registration = connection.registerDocument(path, owner, path === 'unendorsed' ? () => true : sender);
+    assert.ok(registration);
+    assert.ok(registration.bindAuthenticatedRequest(request));
+    const scope = broker.captureDocument(request, () => owner, lease);
+    assert.ok(scope);
+    const call = { ghostId: f.id, sessionId: 'sess-active', tool: 'echo', args: {}, callId: path };
+    const dispatch = () => dispatchPluginTaskOrigin({
+      request, scope, dispatcher, sessionId: call.sessionId, plugin: f.id, revision: 'original',
+      lease, check: () => broker.assertEndorsed(scope.registration),
+    }, dispatcher, call, input => dispatcher.callGhostTool(input));
+    if (path === 'unendorsed') {
+      assert.throws(dispatch, /PERMISSION_DENIED/);
+      assert.equal(browser.delivered.some(item => item.callId === path), false);
+      continue;
+    }
+    const result = path === 'background' ? dispatcher.callGhostTool(call) : dispatch();
+    if (path !== 'background') assert.throws(dispatch, /ANSWER_CALL_CHANGED/);
+    while (!browser.delivered.some(item => item.type === 'tool-call' && item.callId === path)) {
+      t.signal.throwIfAborted();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const finish = async () => {
+      await page.send('send', { type: 'tool-result', callId: path, ok: true, result: 'done' });
+      assert.deepEqual(await result, { ok: true, result: 'done' });
+    };
+    let revision = 'original';
+    const begin = () => taskOrigins.begin(f.id, path, 'request', captured => assert.equal(captured, revision));
+    assert.equal(taskOrigins.begin('other', path, 'request', assert.fail), undefined);
+    if (path === 'background') {
+      assert.equal(begin(), undefined);
+      await finish();
+      continue;
+    }
+    const capture = begin();
+    assert.ok(capture);
+    assert.equal(begin(), undefined);
+    const receipt = { id: 'target', pluginId: f.id, operation: 'create' as const, targetId: '',
+      requestKey: 'request', fingerprint: 'input', payload: '{}', revision: 1, createdAt: 2 };
+    capture(receipt);
+    receipt.fingerprint = 'changed';
+    assert.equal(taskOrigins.claimOrigin('other', 'target'), null);
+    if (path === 'paused') {
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+      assert.equal(taskOrigins.claimOrigin(f.id, 'target'), null);
+      assert.equal((await result).ok, false);
+      continue;
+    }
+    if (path === 'finished') await finish();
+    if (path === 'reloaded') registration.retire();
+    if (path === 'revoked') {
+      revision = 'replacement';
+      assert.throws(() => taskOrigins.claimOrigin(f.id, 'target'), /original/);
+      revision = 'original';
+    }
+    const claim = () => taskOrigins.claimOrigin(f.id, 'target');
+    const [first, second] = await Promise.all([Promise.resolve().then(claim), Promise.resolve().then(claim)]);
+    assert.equal(second, null);
+    if (path === 'claimed') {
+      assert.ok(first);
+      assert.equal(first.receipt.fingerprint, 'input');
+      first.check();
+    } else assert.equal(first, null);
+    capture(receipt);
+    assert.equal(claim(), null);
+    if (path !== 'finished') await finish();
+    if (first) assert.throws(first.check);
+  }
 });
