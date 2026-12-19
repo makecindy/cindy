@@ -11,11 +11,12 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { LOCAL_AGENT_CLIENT, type Session } from '@cindy/maker-core';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { LOCAL_AGENT_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/localAgent.js';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { HOST_PLUGIN_UI_ALIAS } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../desktop/src/main/hostWindowRoleCore.js';
 import { localAgentRegistration } from '../../../desktop/src/main/local-agent/attachedCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -302,7 +303,8 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
   const adapter = localAgentRegistration(LOCAL_AGENT_IPC, true);
   assert.equal(adapter.control, control);
   registerHostIpcProxies({
-    proxy, entries: LOCAL_AGENT_IPC, nativeControls: [adapter.control!],
+    proxy, entries: [...LOCAL_AGENT_IPC, ...HOST_IPC_FAMILIES['plugin-ui']!], nativeControls: [adapter.control!],
+    aliases: [HOST_PLUGIN_UI_ALIAS],
     invoke(event, entry, args, doc) {
       docs.set(event.sender, doc);
       return proxy.invoke(entry, args, doc);
@@ -318,6 +320,7 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
     },
   });
   assert.equal(handlers.has(control.channel), false);
+  assert.equal(handlers.has(HOST_PLUGIN_UI_ALIAS.channel), true);
   function openWindow(kind: 'main' | 'secondary') {
     const isDestroyed = () => false;
     const frame: MockFrame = { parent: null, isDestroyed,
