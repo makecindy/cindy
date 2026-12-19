@@ -85,7 +85,7 @@ function Cover({
   }, [theme, data]);
   if (unavailable) return null;
   return (
-    <button
+    <button data-settings-search-action="Choose a recap visual theme"
       type="button"
       title={t('usageHistory.recap.' + theme)}
       aria-pressed={selected}
@@ -574,7 +574,7 @@ export default function RecapStudio({
                   flexBasis: 0,
                 }}
               >
-                <button
+                <button data-settings-search-action="Jump to the selected recap chapter"
                   type="button"
                   aria-label={label}
                   title={label}
@@ -592,7 +592,7 @@ export default function RecapStudio({
                 </button>
                 {active && seekTimes && (
                   <div onKeyDown={(e) => e.stopPropagation()} className="recap-scrubber">
-                    <Slider
+                    <Slider data-settings-search-action="Seek the recap playback position"
                       aria-label={scene.title}
                       aria-valuetext={positionLabel}
                       min={0}
@@ -609,7 +609,7 @@ export default function RecapStudio({
         </div>
         <div className="flex items-center justify-between gap-1">
           <div className="recap-buttons flex flex-1 items-center gap-1">
-            <Button
+            <Button data-settings-search-action="Go to the previous recap chapter"
               tone="quiet"
               className="size-8 p-0"
               aria-label={t(recapKey + 'prev')}
@@ -619,7 +619,7 @@ export default function RecapStudio({
             >
               <ChevronLeft size={17} />
             </Button>
-            <Button
+            <Button data-settings-search-action="Play or pause the year recap"
               autoFocus
               variant="cta"
               className="size-9 p-0"
@@ -630,7 +630,7 @@ export default function RecapStudio({
             >
               <Icon size={15} />
             </Button>
-            <Button
+            <Button data-settings-search-action="Go to the next recap chapter"
               tone="quiet"
               className="size-8 p-0"
               aria-label={t(recapKey + 'next')}
@@ -652,7 +652,7 @@ export default function RecapStudio({
                   : '#' + (first + 1) + '–' + (first + (visibleModels?.length ?? 0))}
               </span>
             )}
-            <Button
+            <Button data-settings-search-action="Expand or collapse the recap player"
               className="size-8 p-0"
               tone="quiet"
               aria-label={expandLabel}
@@ -691,7 +691,7 @@ export default function RecapStudio({
             {[true, false].map((portrait) => {
               const Label = portrait ? Smartphone : Monitor;
               return (
-                <Button
+                <Button data-settings-search-action="Switch the recap between portrait and landscape"
                   key={String(portrait)}
                   className="min-w-0 flex-1 px-2"
                   size="md"
@@ -709,7 +709,7 @@ export default function RecapStudio({
               );
             })}
           </div>
-          <Button
+          <Button data-settings-search-action="Turn recap background music on or off"
             className="recap-music w-full min-w-0 justify-start px-2.5"
             title={t(recapKey + 'music')}
             aria-label={t(recapKey + 'music')}
@@ -725,7 +725,7 @@ export default function RecapStudio({
             <span className="recap-audio-check">{music && <Check size={12} />}</span>
           </Button>
           <div className="recap-exports flex items-center gap-2 pt-1">
-            <Button
+            <Button data-settings-search-action="Copy the recap poster image"
               className="min-w-0 flex-1 px-2"
               size="lg"
               disabled={busy || !movie}
@@ -744,14 +744,14 @@ export default function RecapStudio({
               </span>
             </Button>
             {busy ? (
-              <Button className="min-w-0 flex-1 px-3" size="lg" onClick={() => job.current?.abort()}>
+              <Button data-settings-search-action="Cancel the recap video export" className="min-w-0 flex-1 px-3" size="lg" onClick={() => job.current?.abort()}>
                 <X size={14} />
                 <span className="tabular-nums">
                   {t(recapKey + 'cancel')} {progress}%
                 </span>
               </Button>
             ) : (
-              <Button
+              <Button data-settings-search-action="Save the recap video file"
                 className="min-w-0 flex-1 px-3"
                 variant="cta"
                 size="lg"

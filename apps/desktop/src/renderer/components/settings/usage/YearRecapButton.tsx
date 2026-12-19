@@ -92,7 +92,7 @@ export function YearRecapButton({
         <Dialog.Trigger asChild>
           <Button
             tone="quiet"
-            data-settings-search-action={gift ? undefined : 'Play a year in review for the selected devices'}
+            data-settings-search-action="Play a year in review for the selected devices"
             className="group h-auto min-w-0 shrink gap-2 whitespace-normal rounded-2xl pl-1 pr-3 text-left text-[var(--text-primary)]"
           >
             <RecapCat compact={!gift} />
@@ -123,7 +123,7 @@ export function YearRecapButton({
           </Button>
         </Dialog.Trigger>
         {gift && (
-          <Button
+          <Button data-settings-search-action="Dismiss the year recap invitation"
             size="sm"
             tone="quiet"
             className="w-7 px-0"
@@ -165,7 +165,7 @@ export function YearRecapButton({
                 </Dialog.Description>
               </div>
               {snapshot && snapshot.years.length > 1 && (
-                <Select
+                <Select data-settings-search-action="Choose the recap year to play"
                   label={t('usageHistory.recap.year')}
                   disabled={busy}
                   width="xs"
@@ -179,7 +179,7 @@ export function YearRecapButton({
                 />
               )}
               <Dialog.Close asChild>
-                <Button tone="quiet" aria-label={t('titleBar.close')}>
+                <Button data-settings-search-action="Close the year recap player" tone="quiet" aria-label={t('titleBar.close')}>
                   <X size={16} />
                 </Button>
               </Dialog.Close>

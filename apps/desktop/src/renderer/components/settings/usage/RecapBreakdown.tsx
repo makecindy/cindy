@@ -43,7 +43,7 @@ export function RecapBreakdown({
       }}
     >
       <PopoverTrigger asChild>
-        <Button size="sm" tone="quiet" className="h-6 gap-1 px-1.5 text-12">
+        <Button data-settings-search-action="Open the list of recap sections" size="sm" tone="quiet" className="h-6 gap-1 px-1.5 text-12">
           <ListOrdered size={14} />
           {label}
         </Button>
@@ -77,7 +77,7 @@ export function RecapBreakdown({
               </div>
             )}
           </div>
-          <Button
+          <Button data-settings-search-action="Close the recap section list"
             tone="quiet"
             className="size-7 p-0"
             onClick={() => setOpen(false)}
@@ -110,7 +110,7 @@ export function RecapBreakdown({
             return (
               <li key={i}>
                 {jump ? (
-                  <button
+                  <button data-settings-search-action="Jump to the selected recap section"
                     type="button"
                     ref={i === first ? current : undefined}
                     className={
