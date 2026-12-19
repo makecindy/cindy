@@ -2722,6 +2722,54 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
   });
 
+  it.each(['restart', 'slot write failure'])('reuses a first-message upload after %s before atomic creation', async interruption => {
+    const { store, deps, storage } = await setup();
+    const record = message();
+    record.creation = {
+      draft: { workspaceKind: 'project', workingDir: '/repo', firstMessage: record.item.text } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+      deviceName: 'PC', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+    };
+    record.item.attachmentSlots = [null];
+    record.item.waitingIds = ['file'];
+    record.item.slotByLocalId = { file: 0 };
+    record.uploads = [{ slot: 0, fileName: 'slot-0.jpg', name: 'photo.jpg', kind: 'image', size: 100 }];
+    await store.add(record);
+    const pending = { kind: 'oss' as const, transferId: 'first', key: 'uploads/photo', sha256: 'b'.repeat(64), mimeType: 'image/jpeg' };
+    const attachment = { id: 'photo', name: 'photo.jpg', ext: '.jpg', size: 100, category: 'image' as const,
+      mimeType: pending.mimeType, path: buildAttachmentOssRef({ ossKey: pending.key }) };
+    const create = vi.fn(async () => ({ kind: 'accepted' as const }));
+    const committed = vi.fn();
+    let starts = 0;
+    let active = true;
+    const run = (target: typeof store) => createDurableOutboxDelivery({
+      ...deps, store: target, isCurrent: () => active, createSessionAndEnqueue: create, onUploadCommitted: committed,
+      upload: async (_row, source, options) => {
+        if (!source.pendingTransfer) {
+          starts++;
+          await options?.onPendingTransfer?.(pending);
+          if (interruption === 'restart') active = false;
+          else vi.spyOn(storage, 'setItem').mockRejectedValueOnce(new Error('disk full'));
+        }
+        return attachment;
+      },
+    }).run();
+
+    await run(store);
+    expect(deps.discardUploads).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(committed).not.toHaveBeenCalled();
+    const cold = createDurableOutbox(storage);
+    await cold.activate(record.accountId);
+    expect(cold.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toEqual(pending);
+    active = true;
+    await run(cold);
+    expect(starts).toBe(1);
+    expect(committed).toHaveBeenCalledExactlyOnceWith(pending, attachment);
+    expect(create).toHaveBeenCalledOnce();
+    expect(cold.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toBeUndefined();
+    expect(cold.getSnapshot()[0]).toMatchObject({ state: 'host-owned', item: { attachmentSlots: [attachment], waitingIds: [] } });
+  });
+
   it('retains the OSS receipt and object across a failed slot write and acknowledges after retry commits', async () => {
     const storage = disk();
     const { store, deps } = await setup(storage);

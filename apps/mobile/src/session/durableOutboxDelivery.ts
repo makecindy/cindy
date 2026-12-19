@@ -211,6 +211,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       record = await deps.store.update(record, patch);
       attempted.add(record);
     };
+    const savePendingTransfer = (slot: number, transfer: DurableUploadPendingTransfer | null) =>
+      update({
+        uploads: record.uploads.map((entry) =>
+          entry.slot === slot ? { ...entry, pendingTransfer: transfer ?? undefined } : entry,
+        ),
+      });
     const finish = async (cancelled = false) => {
       if (!current(record)) return;
       if (!isDurableOutboxSettled(record)) {
@@ -368,29 +374,20 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         for (const upload of record.uploads) {
           if (record.item.attachmentSlots[upload.slot]) continue;
           uploadingSlot = upload.slot;
-          const attachment = await deps.upload(record, upload);
+          const attachment = await deps.upload(record, upload, {
+            onPendingTransfer: (transfer) => savePendingTransfer(upload.slot, transfer),
+          });
           uploadingSlot = undefined;
+          const pending = record.uploads.find(entry => entry.slot === upload.slot)?.pendingTransfer;
           let retained = false;
           try {
             if (!current(record)) return;
-            await update({
-              item: {
-                ...record.item,
-                attachmentSlots: record.item.attachmentSlots.map((old, slot) =>
-                  slot === upload.slot ? attachment : old,
-                ),
-                waitingIds: record.item.waitingIds.filter(
-                  (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                ),
-                failedIds: record.item.failedIds.filter(
-                  (localId) => record.item.slotByLocalId[localId] !== upload.slot,
-                ),
-              },
-              failedUploadSlot: undefined,
-            });
+            await persistDurableUploadResult(record, upload.slot, attachment, patch => update({
+              ...patch, failedUploadSlot: undefined,
+            }), deps.onUploadCommitted);
             retained = true;
           } finally {
-            if (!retained) deps.discardUploads(record, [attachment]);
+            if (!retained && !matchesPendingOssUpload(pending, attachment)) deps.discardUploads(record, [attachment]);
           }
         }
         if (!current(record) || !deps.canRun(record)) return;
@@ -790,13 +787,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                   if (!current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
                   updatingRecord = true;
                   try {
-                    await update({
-                      uploads: record.uploads.map((entry) =>
-                        entry.slot === upload.slot
-                          ? { ...entry, ...(transfer ? { pendingTransfer: transfer } : { pendingTransfer: undefined }) }
-                          : entry,
-                      ),
-                    });
+                    await savePendingTransfer(upload.slot, transfer);
                   } finally {
                     updatingRecord = false;
                   }
