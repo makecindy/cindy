@@ -8,6 +8,7 @@ export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
+export { WALLPAPER_IMAGE_MAX_BYTES, WALLPAPER_VIDEO_MAX_BYTES, WALLPAPER_IMPORT_BODY_LIMIT, WALLPAPER_UPLOAD_CHANNELS } from './hostIpcEntries/wave4Media.js';
 export {
   createHostIpcDocumentPolicy, LEGACY_DOCUMENT_CONNECTION_CHANNELS, LEGACY_DOCUMENT_LIFETIME_CHANNELS,
   type HostIpcDocumentPolicy, type HostIpcDocumentScope,
@@ -192,33 +193,12 @@ function fnv1a64(text: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 
-function scheduleBaseSchema(schema: HostIpcSchema): HostIpcSchema {
-  if (schema.type === 'array') return { ...schema, items: scheduleBaseSchema(schema.items) };
-  if (schema.type !== 'object') return schema;
-  const { lifecycle, residentConfig, ...properties } = schema.properties;
-  if (lifecycle && canonical(lifecycle) !== canonical({ type: 'string', enum: ['oneshot', 'resident'], optional: true })) return schema;
-  if (residentConfig && ![
-    canonical({ type: 'json', optional: true, nullable: true }),
-    canonical({ type: 'json', optional: true, nullable: true, encodeUndefinedAsNull: true }),
-  ].includes(canonical(residentConfig))) return schema;
-  return { ...schema, properties };
-}
-
-const SCHEDULE_LIFECYCLE_EXTENSION_CHANNELS = new Set([
-  'maker:schedule:create', 'maker:schedule:create-from-template', 'maker:schedule:create:v2',
-  'maker:schedule:get', 'maker:schedule:get:v2',
-  'maker:schedule:list', 'maker:schedule:list:v2',
-  'maker:schedule:pause', 'maker:schedule:resume',
-  'maker:schedule:update', 'maker:schedule:update:v2',
-]);
-
 export function hostIpcFingerprint(entry: HostIpcEntry): string {
-  const scheduleExtension = SCHEDULE_LIFECYCLE_EXTENSION_CHANNELS.has(entry.channel) && entry.contractVersion === 1;
   return fnv1a64(canonical({
     channel: entry.channel,
     contractVersion: entry.contractVersion,
-    params: scheduleExtension ? entry.params.map(scheduleBaseSchema) : entry.params,
-    result: scheduleExtension ? scheduleBaseSchema(entry.result) : entry.result,
+    params: entry.params,
+    result: entry.result,
   }));
 }
 

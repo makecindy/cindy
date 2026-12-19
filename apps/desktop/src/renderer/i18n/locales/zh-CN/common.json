@@ -1459,11 +1459,24 @@
       "checkFailed": "未能确认电脑状态，请检查这台电脑的网络连接。",
       "checkInterrupted": "暂时没能确认电脑状态，再次查看时会自动重新检查。",
       "unresponsive": "这台电脑暂时没有响应，恢复后会自动重新检查。",
-      "screenRecordingRequired": "请在远程 Mac 的系统设置 → 隐私与安全性中，为 Cindy 开启屏幕录制权限。如果系统要求，请重新打开 Cindy。",
+      "screenRecordingRequired": "在被控 Mac 上，给远程桌面引导中显示的 App 开启屏幕录制。如果系统提示，请重新打开该 App。",
       "noDisplay": "这台电脑没有可用的显示器。"
     },
     "viewer": {
       "displayPanel": "影音",
+      "fileDropHere": "拖到这里，保存到本机下载文件夹",
+      "fileTransfer": "正在传输文件…",
+      "fileCopied": "已复制到本机，可在文件夹中粘贴",
+      "filePasted": "已发送到远端，请检查粘贴位置",
+      "fileDownloaded": "已保存到本机下载文件夹",
+      "fileFailed": "文件传输失败，请检查选择和权限后重试",
+      "filePausedDirect": "传输已暂停，请在 10 分钟内恢复直连并继续",
+      "filePaused": "传输已暂停，可在 10 分钟内继续",
+      "fileResume": "继续传输",
+      "fileDropSaved": "已保存到远端目标文件夹",
+      "fileTargetFailed": "请拖到访达或文件资源管理器中的文件夹、空白处或桌面",
+      "fileSpace": "接收端磁盘空间不足",
+      "fileTooLarge": "中转或旧版每批最多 1 GiB、2048 项。请分批传输或让两端升级后直连。",
       "clipboardPanel": "剪贴板",
       "securityPanel": "安全",
       "controlGroup": "远程操作",
@@ -1556,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上的开发版缺少签名配置。请在 Mac 上配置签名并重新启动 Cindy，然后重试。",
     "credentialPasswordRejected": "Mac 登录密码验证失败，请重新输入。",
     "credentialIdentityChanged": "无法确认电脑身份，不会向未经验证的设备发送密码。",
-    "credentialAccessibilityRequired": "请在被控 Mac 上检查正在运行的这份 Cindy 的控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "暂时无法安全解锁这台 Mac。请在锁屏界面选中你的账户后重连；若仍失败，请在电脑上手动解锁。",
     "disconnecting": "正在断开…",
     "loadingDisplayModes": "正在读取分辨率…",
@@ -1589,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后盖上隐私屏，AI 可以继续工作；有人碰电脑就会锁屏。",
     "lockedEnablePrivacyHint": "想让 AI 在你离开时继续用这台电脑，可以在它的「设置 → 通用 → 离开电脑时」里开启隐私屏。",
-    "standbyDragHint": "列表里没有「{{app}}」？点「去授权」，将浮窗里的应用拖入系统权限列表，再打开开关。也可以从访达拖入。",
+    "standbyIntro": "远程桌面是独立 App，与 Cindy 不共用权限。请在这台 Mac 上授权。",
+    "standbyScreenPurpose": "用于远程查看这台 Mac 的画面。",
+    "standbyControlPurpose": "在「辅助功能」中允许远程操作键盘和鼠标。",
+    "standbyFullControl": "需要整机控制。只允许部分 App 时无法操作。",
+    "standbyDragHint": "在系统设置中为「{{app}}」授权。列表里没有？按住浮窗里的应用图标，拖入列表后再授权。",
+    "standbyAutoCheck": "授权后会自动检测。",
+    "standbySteps": "查看详细步骤",
     "revealCurrentApp": "在访达中显示 {{app}}",
+    "listedAs": "在系统设置里找",
+    "revealInFinder": "在访达中显示",
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
@@ -8699,6 +8720,7 @@
           "reasonExpired": "云主机已到期，续费后才能更新。",
           "reasonReleaseUnavailable": "暂时取不到新版本，请稍后再试。",
           "reasonUnsupported": "这台云主机暂不支持在这里更新。",
+          "reasonHostOutdated": "这台云主机上的 Cindy 后台服务版本过旧，不能在线更新。在网页控制台重装一次系统后即可在线更新；重装会清空系统盘中的环境与文件。",
           "outcomeUpdated": "已更新到 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，无需更新。",
           "outcomeBusy": "有任务正在运行，这次没有更新。",
@@ -20441,6 +20463,10 @@
       "providerGroupMemberPaused": "此任务分配的电脑已在所属电脑组中暂停分配，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
       "providerGroupMemberRemoved": "此任务分配的电脑已从所属电脑组中移出，且当前没有可用替补。请检查对应电脑组设置，或选择其他模型来源。",
       "providerGroupMemberUnavailable": "此任务分配的电脑在所属电脑组中已暂停分配或不再可用。请检查对应电脑组设置，或选择其他模型来源。",
+      "providerGroupModelCoolingUntil": "电脑组中模型 {{model}} 正在冷却，预计于 {{resetAt}} 结束。可先切换模型，或等冷却结束后重试。",
+      "providerGroupModelCooling": "电脑组中模型 {{model}} 正在冷却。可先切换模型，或等冷却结束后重试。",
+      "providerGroupCoolingUntil": "电脑组中的电脑正在冷却，预计于 {{resetAt}} 结束。可先切换模型，或等冷却结束后重试。",
+      "providerGroupCooling": "电脑组中的电脑正在冷却。可先切换模型，或等冷却结束后重试。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
     },
     "forkRecovery": {
@@ -25312,6 +25338,7 @@
       "doneOrca": "已一并导入 {{count}} 个协同 Worker",
       "conflictTitle": "该任务已存在",
       "conflictBody": "本机已存在相同标识的任务（此前导入过，或原任务就在本机）。重新导入将覆盖已有任务，替换为此分享包中的内容。",
+      "conflictBodyReplaceUnavailable": "本机已存在相同标识的任务。当前设备暂不支持覆盖已有任务，已有任务保持不变。",
       "conflictOverwrite": "覆盖导入",
       "conflictCancel": "取消",
       "failed": "导入失败"
@@ -27527,6 +27554,37 @@
       },
       "start": "开始",
       "next": "接下来"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "把另一台电脑上的 Cindy 搬过来",

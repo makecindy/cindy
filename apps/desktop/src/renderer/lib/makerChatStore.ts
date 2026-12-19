@@ -16516,7 +16516,7 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
-async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear): Promise<void> {
+async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
   const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
   const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
   const result = await awaitClearOperation(write);
@@ -16527,12 +16527,16 @@ async function persistLocalHistoryClear(sessionId: string, clearedAt: string, cl
     localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
+    if (onConflict(result.error)) return;
     log.error('clearSession failed:', result.error);
   } else {
     log.warn('local history clear write timed out');
     void write.then(() => {
       if (currentLocalHistoryClear(sessionId) === clear) notify();
-    }, err => log.error('clearSession failed:', err));
+    }, err => {
+      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      log.error('clearSession failed:', err);
+    });
   }
   if (!sessions.has(sessionId) || remoteHistoryViews.get(sessionId)?.mirrorPaused) return;
   getRemoteHistoryView(sessionId)?.setActive(true);
@@ -16558,6 +16562,7 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  const previousBoundary = rendererClearBoundaryBySession.get(sessionId);
   windowSystemCards.delete(sessionId);
   noteRendererClearBoundary(sessionId, clearedAt);
   const localClear = remoteDeviceId ? undefined : {
@@ -16573,6 +16578,23 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
   if (remoteDeviceId) {
     armRemoteClearFence(sessionId, remoteDeviceId, clearedAt);
   }
+  const onHomeConflict = (error: unknown) => {
+    if (!formatRemoteError(error).includes('COMPANION_HOME_CHANGING')) return false;
+    if (localClear && currentLocalHistoryClear(sessionId) !== localClear) return true;
+    if (remoteDeviceId && remoteClearFences.get(sessionId)?.clearedAt !== clearedAt) return true;
+    if (rendererClearBoundaryBySession.get(sessionId) === Date.parse(clearedAt)) {
+      if (previousBoundary === undefined) rendererClearBoundaryBySession.delete(sessionId);
+      else rendererClearBoundaryBySession.set(sessionId, previousBoundary);
+    }
+    if (localClear) localHistoryClears.delete(sessionId);
+    if (remoteDeviceId) clearRemoteClearFence(sessionId);
+    if (sessions.has(sessionId) && !remoteHistoryViews.get(sessionId)?.mirrorPaused) {
+      getRemoteHistoryView(sessionId)?.setActive(true);
+      ensureInitialMessages(sessionId);
+    }
+    toast.warning(i18n.t('ipcError.INTERNAL'));
+    return true;
+  };
   clearRemoteOptimisticMaterializationRecoveriesForSession(sessionId, {
     preserveComposerTransitions: true,
     markComposerTransitionsPurged: true,
@@ -16627,6 +16649,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     }
   } else if (guardResult.kind === 'error') {
     const err = guardResult.err;
+    if (onHomeConflict(err)) return;
     log.warn('maker.input.clearSession failed:', err);
     if (remoteDeviceId) {
       noteRemoteClearDispatchError(sessionId, remoteDeviceId, clearedAt, err);
@@ -16727,7 +16750,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear);
+  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
   await closePromise;
 }
 

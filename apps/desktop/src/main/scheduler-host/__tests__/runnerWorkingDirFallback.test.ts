@@ -158,11 +158,9 @@ function createRunnerHarness(
     resolveModelSelection: async selection => selection,
     projectForNewTask: opts.projectForNewTask,
   });
-  const schedulerUpdate = vi.fn(async (_id: string, update: (current: Schedule) => Promise<Partial<Schedule>>) =>
-    update(baseSchedule()),
-  );
+  const schedulerUpdate = vi.fn(async () => ({}) as never);
   runner.attachScheduler({
-    updateFromCurrent: schedulerUpdate,
+    update: schedulerUpdate,
     isRunSilenced: () => false,
     isRunAbandoned: () => false,
   } as unknown as Scheduler);
@@ -198,12 +196,9 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
 
     await fireToCompletion(runner, baseSchedule({ workingDir: undefined }), h);
 
-    expect(schedulerUpdate).toHaveBeenCalledWith('schedule-1', expect.any(Function), undefined, { exemptRunId: 'run-1' });
-    const update = schedulerUpdate.mock.calls[0][1];
-    await expect(update(baseSchedule())).resolves.toEqual({ workspaceKind: 'dialogue' });
-    await expect(update(baseSchedule({ workingDir: '/project' }))).resolves.toEqual({});
-    await expect(update(baseSchedule({ useWorktree: true }))).resolves.toEqual({});
-    await expect(update(baseSchedule({ workspaceKind: 'dialogue' }))).resolves.toEqual({});
+    expect(schedulerUpdate).toHaveBeenCalledWith('schedule-1', {
+      workspaceKind: 'dialogue',
+    });
 
     expect(mocks.ensureDialogueWorkspaceDir).toHaveBeenCalledTimes(1);
     expect(createSession).toHaveBeenCalledWith(

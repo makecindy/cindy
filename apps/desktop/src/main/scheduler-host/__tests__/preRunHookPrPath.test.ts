@@ -2,11 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configurePreRunPosixLauncher, executePreRunHook } from '../pre-run-hook.js';
-
-if (process.platform !== 'win32') {
-  configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
-}
+import { executePreRunHook } from '../pre-run-hook.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -58,7 +54,7 @@ describe('PR gate tool lookup', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it.skipIf(process.platform === 'win32')('preserves an existing Node and the skip protocol', async () => {
+  it('preserves an existing Node and the skip protocol', async () => {
     env.PATH = path.dirname(process.execPath);
     const result = await run();
     expect(result).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });

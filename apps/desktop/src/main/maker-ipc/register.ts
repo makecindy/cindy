@@ -1271,6 +1271,7 @@ import {
 } from '../maker-host/pi-package-mutation-grant.js';
 import { onCodexAutoResetRestored, readXaiSubscriptionUsageSnapshotForDeviceLink, readClaudeSubscriptionUsageSnapshotForDeviceLink, readCodexAccountUsageSnapshotWithWebRefresh, readCodexRateLimitsForHost } from './usage.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
+import { prepareMoveContinuation } from '../task-migration/arrivalDispatchCore.js';
 import { assertTaskAcceptsInput, movedTaskRejection } from '../task-migration/moveFence.js';
 import { applyPersistedCindyMakeMarker } from './cindyMakeSessionStart.js';
 import { createLocalRouteAdmission } from './localRouteAdmission.js';
@@ -1317,6 +1318,7 @@ import {
   AcceptedCallbackDispatchCancelled,
   runAcceptedCallback,
 } from './acceptedCallbackRunner.js';
+import { desktopCompanionReceiver } from './companionLiveDeviceCore.js';
 import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { refreshCodexMcpEnvironment } from './codexMcpRefresh.js';
 
@@ -2003,7 +2005,7 @@ import {
 } from './sessionTurnActivityTracker.js';
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from './turnWallClock.js';
-import { resolveClearSessionBoundary } from './clearSessionBoundary.js';
+import { resolveClearSessionBoundary, tryBeginSessionWrite } from './clearSessionBoundary.js';
 import { compactInputOptions } from './sessionControlCore.js';
 import {
   assertAgentCommandListIpcCaller,
@@ -17291,12 +17293,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   taskMoveContinuation = (sessionId, clientId, message) =>
     runOutsideDeviceLinkInvokeContext(() => runTaskActionRequest(async () => {
-      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const assertDispatchCurrent = await prepareMoveContinuation(() => inputCoordinator.ensureQueueRestored(sessionId));
       const result = await sendToSessionInternal({
         targetSessionId: sessionId,
         message,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
         clientId,
+        assertDispatchCurrent,
         forceQueue: true,
         inheritTargetPlanMode: true,
         resumeWithStoredPermissionMode: true,
@@ -17998,6 +18001,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         if (!ensured.ok) throw new Error(ensured.errorCode);
         return ensured.missingModel ? { sessionId: ensured.sessionId, missingModel: true } : ensured.sessionId;
+      },
+      observeClearBoundary: (sessionId, clearedAtMs) => {
+        inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
       rebuildContext: async (sessionId) => {
@@ -19901,7 +19907,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
   });
-  makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, (_event, raw: unknown) => companionHost.serveRemote(raw));
+  const liveReader = desktopCompanionReceiver(companionHost.serveRemote);
+  if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
     list: guard => {
@@ -28087,6 +28094,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const sid = requireSessionId(sessionId);
       await assertReviewExternalInputAllowed(sid);
+      const releaseClear = tryBeginSessionWrite(sid, 'clear');
+      if (!releaseClear) throwIpcError('PRECONDITION_FAILED', 'COMPANION_HOME_CHANGING');
       beginRemoteInputClearGate(sid);
       try {
         const remoteInvoke = isDeviceLinkInvoke();
@@ -28118,6 +28127,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         return projection;
       } finally {
+        releaseClear();
         agentHandoffPending.sealClearBoundary(sid);
         endRemoteInputClearGate(sid);
       }

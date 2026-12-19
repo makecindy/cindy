@@ -313,14 +313,7 @@ export function createWindowsProcessScanner(
   };
 }
 
-const scanWindows = createWindowsProcessScanner({
-  runWorker: process.versions.electron ? runWindowsProcessScanWorker : async () => {
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT], {
-      encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
-    });
-    return stdout;
-  },
-});
+const scanWindows = createWindowsProcessScanner({ runWorker: runWindowsProcessScanWorker });
 
 export function scanOsProcesses(): Promise<OsProcessSnapshot> {
   return process.platform === 'win32' ? scanWindows() : scanPosix();

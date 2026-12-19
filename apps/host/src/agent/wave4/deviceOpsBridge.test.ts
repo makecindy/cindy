@@ -18,24 +18,19 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { createSharedTaskClientHandoff } from '../../../../desktop/src/main/device-link/sharedTaskClientHandoff.js';
 import { createDeviceLinkSettingsStore } from '../../../../desktop/src/main/device-link/settings-store.js';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import type { IPty } from 'node-pty';
 import { createOrcaCatalogAuthority } from '../../../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { captureReporterKey, createTrafficHourStore } from '../../../../desktop/src/main/device-link/linkTrafficHourStoreCore.js';
 import { createM10TerminalHandoff } from '../../../../desktop/src/main/host-window-adapters/m10TerminalHandoff.js';
 import { sessions, schedules } from '../../../../desktop/src/main/localDb/schema.js';
-import { configurePreRunNodeScriptSpawner } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { createHostSshPool } from '../../ssh/pool.js';
 import { admitHostProfile } from '../handover-admission.js';
 import { createWave4DeviceOpsBridge, type DeviceOpsPorts } from './deviceOpsBridge.js';
 
 const choice = { kind: 'remember', role: 'author', permission: 'auto', modelGroup: 'group', choice: { agent: 'pi', modelGroup: 'group' } };
 type Policy = 'split' | 'old' | 'minimal' | 'missing';
-
-configurePreRunNodeScriptSpawner((script, cwd, env) => spawn(process.execPath, [script], {
-  cwd, stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true, detached: process.platform !== 'win32',
-}));
 
 async function setup(t: TestContext, policy: Policy = 'split') {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wave4-bridge-')));
@@ -217,6 +212,33 @@ test('remote read reply stays with the same connection after dispatch', async t 
   assert.ok(f.state.reply());
   f.state.epoch++;
   assert.equal(f.state.reply(), false);
+});
+
+test('worker role read replies keep write-level hold and writability checks on phone and window entries', async t => {
+  const f = await setup(t);
+  await f.phone();
+  assert.partialDeepStrictEqual(await f.phone(get), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.hold();
+  assert.equal(f.state.reply(), false);
+  await f.resume();
+  assert.equal(f.state.reply(), false);
+  assert.partialDeepStrictEqual(await f.phone(get), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.state.writable = false;
+  assert.equal(f.state.reply(), false);
+  f.state.writable = true;
+  assert.partialDeepStrictEqual(await f.bridge.nativeRoles(f.request, get, []), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.hold();
+  assert.equal(f.state.reply(), false);
+  await f.resume();
+  assert.equal(f.state.reply(), false);
+  assert.partialDeepStrictEqual(await f.bridge.nativeRoles(f.request, get, []), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.state.document.abort();
+  assert.equal(f.state.reply(), false);
+  assert.equal(f.state.mirrors, 1);
 });
 
 async function terminalFixture(t: TestContext) {

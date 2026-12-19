@@ -89,7 +89,7 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
     await vi.waitFor(() => expect(pids.filter(processAlive)).toEqual([]), { timeout: 15_000 });
 
     db = new Database(databasePath);
-    db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT)');
+    db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
     db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot temporarily unavailable'); END");
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(db) });
     const coordinator = new AgentInputCoordinator({

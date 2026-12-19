@@ -1,6 +1,7 @@
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
+import { tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -2865,7 +2866,7 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('durable')`);
@@ -2940,7 +2941,7 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
@@ -3013,7 +3014,7 @@ test('host restores local task-action queued input across restart, revokes clear
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, source TEXT DEFAULT 'desktop',
       status TEXT DEFAULT 'active', cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT, permission_mode TEXT DEFAULT 'bypassPermissions', plan_mode_enabled INTEGER DEFAULT 0);
@@ -7895,6 +7896,95 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
   assert.equal(events.filter(event => event.type === 'message_deleted').length, 1);
 });
 
+test('Host session chips use bounded history only for this device on new and restored tasks', async t => {
+  const h = createHarness({ getLocalDeviceId: () => 'host-A' });
+  t.after(() => h.queue.dispose());
+  const href = 'cindy://session/quoted?device=host-A';
+  for (const id of ['new-task', 'restored-task']) {
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, {
+      clientId: id + '-ref', text: href,
+      agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }],
+    });
+    const wire = h.maker.getSession(id).sent[0];
+    assert.match(wire, /\[Referenced conversation\]/);
+    assert.match(wire, /Session ID: "quoted"/);
+    if (id === 'new-task') {
+      assert.match(wire, /\[Session links note\].+get_chat_history.+session_ids=\["<id>"\], limit=20/);
+    } else {
+      assert.match(wire, /Action: .+get_chat_history.+session_ids=\["quoted"\], limit=20/);
+    }
+    assert.doesNotMatch(wire, /another computer|host-A::|get_task_digest|send_to_session/);
+  }
+});
+
+test('Host plain session links require a matching local device before suggesting history', async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  const link = async (id, device) => {
+    await enqueue(h, id, { clientId: id + '-ref', text: 'read cindy://session/quoted?device=' + device });
+    return h.maker.getSession(id).sent[0];
+  };
+  const local = await link('same-device', 'host-A');
+  assert.match(local, /get_chat_history/);
+  assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+  const other = await link('other-device', 'host-B');
+  localDeviceId = null;
+  for (const wire of [other, await link('unknown-device', 'host-A')]) {
+    assert.doesNotMatch(wire, /get_chat_history/);
+    assert.match(wire, /cross-computer reading is unavailable/);
+  }
+});
+
+test('Host session links follow device changes while waiting on the same task', { timeout: ENQUEUE_EVENT_LIMIT_MS }, async t => {
+  let localDeviceId = 'host-A';
+  const h = createHarness({ getLocalDeviceId: () => localDeviceId });
+  t.after(() => h.queue.dispose());
+  for (const id of ['created-task', 'restored-task']) {
+    localDeviceId = 'host-A';
+    if (id === 'restored-task') await h.queue.restoreSession(id, async () => {});
+    await enqueue(h, id, { clientId: id + '-first', text: 'read cindy://session/quoted?device=host-A' });
+    const session = h.maker.getSession(id);
+    assert.match(session.sent[0], /get_chat_history/);
+    assert.doesNotMatch(session.sent[0], /cross-computer reading is unavailable/);
+    const send = async (current, target, chip = false) => {
+      const count = session.sent.length;
+      const href = 'cindy://session/quoted?device=' + target;
+      await h.queue.enqueue(id, {
+        clientId: id + '-ref-' + count, text: chip ? href : 'read ' + href,
+        ...(chip ? { agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'quoted', title: 'Quoted' }] } : {}),
+      });
+      assert.equal(session.sent.length, count);
+      localDeviceId = current;
+      const sent = Promise.withResolvers();
+      const off = h.maker.onSent(sessionId => { if (sessionId === id) sent.resolve(); });
+      try {
+        session.emit({ type: 'done', data: {} });
+        await sent.promise;
+      } finally { off(); }
+      assert.equal(h.maker.getSession(id), session);
+      assert.equal(session.sent.length, count + 1);
+      const wire = session.sent[count];
+      if (chip) assert.match(wire, /\[Referenced conversation\]/);
+      return wire;
+    };
+    const local = await send('host-B', 'host-B');
+    assert.match(local, /get_chat_history/);
+    assert.doesNotMatch(local, /another computer|cross-computer reading is unavailable/);
+    for (const wire of [await send('host-B', 'host-A'), await send(null, 'host-B'), await send(null, 'host-A')]) {
+      assert.doesNotMatch(wire, /get_chat_history/);
+      assert.match(wire, /cross-computer reading is unavailable/);
+    }
+    const restored = await send('host-A', 'host-A', true);
+    assert.match(restored, /get_chat_history/);
+    assert.doesNotMatch(restored, /another computer/);
+    const foreign = await send('host-B', 'host-A', true);
+    assert.match(foreign, /another computer/);
+    assert.doesNotMatch(foreign, /get_chat_history/);
+  }
+});
+
 test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t);
   const db = await recoveryDatabase(t);
@@ -10529,7 +10619,7 @@ function durableHold(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hold-'));
   const sqlite = new Database(path.join(root, 'queue.sqlite'));
   sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT, PRIMARY KEY(session_id, client_id));
-    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
     INSERT OR IGNORE INTO sessions(id) VALUES ('held')`);
   setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
@@ -12750,6 +12840,22 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
   });
   assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
   assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
+});
+
+test('session writer clear cannot commit during a home change and succeeds after release', async t => {
+  const id = 'writer-clear-transfer';
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const at = new Date(500).toISOString();
+  const release = tryBeginSessionWrite(id, 'handover');
+  try {
+    await assert.rejects(h.queue.sessionControls().clearSession(id, at), /COMPANION_HOME_CHANGING/);
+    assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
+  } finally { release(); }
+  await h.queue.sessionControls().clearSession(id, at);
+  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
 });
 
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {

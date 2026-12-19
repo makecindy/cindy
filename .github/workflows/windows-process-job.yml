@@ -82,6 +82,7 @@ jobs:
         run: >-
           pnpm --filter desktop exec vitest run --project standard --maxWorkers=1
           src/main/utils/__tests__/processObservation.test.ts
+          src/main/scheduler-host/__tests__/windows-job-process.integration.test.ts
           src/main/scheduler-host/__tests__/schedulerProcessScope
           src/main/scheduler-host/__tests__/residentScriptRunner
           src/main/scheduler-host/__tests__/residentSupervisorRealCycle

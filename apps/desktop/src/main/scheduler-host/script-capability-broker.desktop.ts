@@ -2,9 +2,6 @@ import { getGhostCardService, getGhostPipeDispatcher } from '../cindy-brain/inde
 import { tryGetOrcaCollabService } from '../maker-ipc/register.js';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
-import type { Schedule } from '@cindy/maker-scheduler';
-import { type ResidentStateStoreShape } from './resident-state-store';
-import type { ResidentLeaseStore } from './resident-lease-store';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
 import { desktopScriptGhostResolverRuntime } from './script-capability-ghosts.desktop';
 import { readSubscriptionUsage } from '../subscription-accounts/runtime.js';
@@ -17,22 +14,8 @@ import { getDeviceId } from '../authManager.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 
 export class SchedulerScriptCapabilityBroker extends SharedBroker {
-  constructor(
-    deps: ConstructorParameters<typeof SharedBroker>[0] & {
-      residentStateStore?: ResidentStateStoreShape;
-      residentStateStoreFactory?: () => ResidentStateStoreShape;
-      residentLeaseStore?: ResidentLeaseStore;
-      notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void;
-    } = {},
-  ) {
-    const { residentStateStore, residentStateStoreFactory, residentLeaseStore, notifyUser, ...rest } = deps;
-    let lazyStore: ResidentStateStoreShape | undefined;
-    const resolveStore = (): ResidentStateStoreShape | undefined => {
-      if (residentStateStore !== undefined) return residentStateStore;
-      if (lazyStore === undefined && residentStateStoreFactory) lazyStore = residentStateStoreFactory();
-      return lazyStore;
-    };
-    super(rest, {
+  constructor(deps: ConstructorParameters<typeof SharedBroker>[0] = {}) {
+    super(deps, {
       ...desktopScriptGhostResolverRuntime,
       readInputDeliveryReceipts,
       getGhostCardService: () => getGhostCardService(),
@@ -52,9 +35,6 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
           (target, channel, args, options) => remoteInvoke(target, channel, args, { ...options,
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
-      residentStateStore: resolveStore,
-      residentLeaseStore,
-      notifyUser,
     });
   }
 }

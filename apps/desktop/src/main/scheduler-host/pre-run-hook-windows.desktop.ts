@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { app } from 'electron';
-import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './pre-run-hook.js';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
 const appRoot = app.isPackaged ? process.resourcesPath : app.getAppPath();
 if (typeof appRoot === 'string' && appRoot.length > 0) {

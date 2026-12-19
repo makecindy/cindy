@@ -129,7 +129,6 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
-import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import {
   isCwdIndependentPrGateCommand,
   remapMissingPluginSkillProjection,
@@ -1426,14 +1425,25 @@ export class MakerScheduleRunner implements ScheduleRunner {
         cwd: effectiveHookCwd,
         signal: ctx.signal,
         env: hookEnv,
-        stdinPayload: buildPreRunHookPayload(schedule, ctx, decoupledPrHook ? undefined : effectiveHookCwd, webhookHealthy),
+        stdinPayload: {
+          event: 'schedule-pre-run',
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          runId: ctx.runId,
+          firedAt: ctx.firedAt,
+          ...(!decoupledPrHook ? { workingDir: effectiveHookCwd } : {}),
+          lastFinishedAt: schedule.lastFinishedAt,
+          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
+          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
+          ...(webhookHealthy ? { webhookHealthy: true } : {}),
+        },
       }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
         effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
         hook.precheckContext.failures = hookOutcome.precheckFailures;
       }
-      if (isPreRunHookAborted(hook, ctx.signal)) {
+      if (hook.status === 'aborted' || ctx.signal.aborted) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
           runId: ctx.runId,
@@ -1774,7 +1784,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined, ctx.runId);
+            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -2079,9 +2089,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (schedule.workspaceKind !== 'dialogue' && this.scheduler) {
         try {
-          await this.scheduler.updateFromCurrent(schedule.id, async current =>
-            current.workspaceKind !== 'dialogue' && !current.useWorktree && !(current.workingDir ?? '').trim()
-              ? { workspaceKind: 'dialogue' } : {}, undefined, { exemptRunId: ctx.runId });
+          await this.scheduler.update(schedule.id, { workspaceKind: 'dialogue' });
         } catch (err) {
           this.deps.logger.warn?.('[runner] persist dialogue workspaceKind failed', err);
         }
@@ -2764,7 +2772,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     if (!isHeartbeat && schedule.persistentSession && this.scheduler) {
       try {
-        await this.updatePersistentBinding(schedule.id, holder, undefined, session.id, ctx.runId);
+        await this.updatePersistentBinding(schedule.id, holder, undefined, session.id);
       } catch (err) {
         this.deps.logger.warn?.('[runner] persistentSession bind failed (non-fatal)', err);
       }
@@ -4624,14 +4632,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     holder: EphemeralSessionHolder,
     oldTarget: string | undefined,
     newTarget: string | undefined,
-    runId: string,
   ): Promise<void> {
     let previous: Schedule | undefined;
     const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
       if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
       previous = current;
       return { targetSessionId: newTarget };
-    }, undefined, { exemptRunId: runId });
+    });
     if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
   }
 

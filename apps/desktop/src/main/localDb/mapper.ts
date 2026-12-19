@@ -55,8 +55,6 @@ import type {
   PreRunPluginFailureAction,
   ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
-import type { ScheduleResidentConfig } from '@cindy/maker-scheduler';
-import { normalizeScheduleResidentConfig } from '@cindy/maker-scheduler/types';
 import { normalizeScheduleWebhookSource, type ScheduleWebhookSource } from '@cindy/maker-scheduler/webhook-formats';
 import { normalizeSessionSource } from '../../shared/sessionSource.js';
 import type { SessionSource } from '../../shared/sessionSource.js';
@@ -639,16 +637,6 @@ function hasKey<T extends object>(obj: T, key: keyof T): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function parseResidentConfig(raw: string | null): ScheduleResidentConfig | null {
-  if (!raw) return null;
-  try {
-    const normalized = normalizeScheduleResidentConfig(JSON.parse(raw));
-    return normalized ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function parseScriptConfig(raw: string | null): ScriptExecutionConfig | undefined {
   if (!raw) return undefined;
   try {
@@ -780,8 +768,6 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     jobConfig: row.jobConfig ?? undefined,
     executionMode: row.executionMode === 'script' ? 'script' : 'agent',
     scriptConfig: parseScriptConfig(row.scriptConfig),
-    lifecycle: row.lifecycle === 'resident' ? 'resident' : 'oneshot',
-    residentConfig: parseResidentConfig(row.residentConfig),
     ...(row.prTrigger ? { prTrigger: parsePrTrigger(row.prTrigger) } : {}),
     webhookTrigger: parseWebhookTrigger(row.webhookTrigger),
     source: row.source === 'project' ? 'project' : row.source === 'bot' ? 'bot' : 'user',
@@ -847,8 +833,6 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     jobConfig: s.jobConfig ?? null,
     executionMode: s.executionMode ?? 'agent',
     scriptConfig: serializeScriptConfig(s.scriptConfig),
-    lifecycle: s.lifecycle ?? 'oneshot',
-    residentConfig: s.residentConfig ? JSON.stringify(s.residentConfig) : null,
     prTrigger: s.prTrigger === undefined ? null : JSON.stringify(s.prTrigger),
     webhookTrigger: s.webhookTrigger ? JSON.stringify(s.webhookTrigger) : null,
     source: s.source ?? 'user',
@@ -902,10 +886,6 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'jobConfig')) out.jobConfig = patch.jobConfig ?? null;
   if (hasKey(patch, 'executionMode')) out.executionMode = patch.executionMode ?? 'agent';
   if (hasKey(patch, 'scriptConfig')) out.scriptConfig = serializeScriptConfig(patch.scriptConfig);
-  if (hasKey(patch, 'lifecycle')) out.lifecycle = patch.lifecycle ?? 'oneshot';
-  if (hasKey(patch, 'residentConfig')) {
-    out.residentConfig = patch.residentConfig ? JSON.stringify(patch.residentConfig) : null;
-  }
   if (hasKey(patch, 'prTrigger')) out.prTrigger = patch.prTrigger === undefined ? null : JSON.stringify(patch.prTrigger);
   if (hasKey(patch, 'webhookTrigger')) out.webhookTrigger = patch.webhookTrigger ? JSON.stringify(patch.webhookTrigger) : null;
   if (hasKey(patch, 'source')) out.source = patch.source ?? 'user';

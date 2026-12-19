@@ -1,4 +1,3 @@
-import './foregroundScopeFixture.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -413,7 +412,7 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s \\"${SHADOW}\\"\\$suffix"`))
         .toBe(`bash -c "suffix=/sub; printf %s \\"${agentStyle(workingDir)}\\"\\$suffix"`);
       expect(workspace.mapCommand(`bash -c 'suffix=/sub; printf %s "${SHADOW}"$suffix'`))
-        .toBe(`bash -c 'suffix=/sub; printf %s "${localBackup}"$suffix'`);
+        .toBe(`bash -c 'suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix'`);
       expect(workspace.mapCommand(`bash -c "suffix=/sub; printf %s '${SHADOW}'\\$suffix"`))
         .toBe(`bash -c "suffix=/sub; printf %s '${agentStyle(workingDir)}'\\$suffix"`);
       expect(workspace.mapCommand(`bash -c 'cat "${SHADOW}""/sub/marker.txt"'`))
@@ -439,7 +438,7 @@ describe('remote provider file paths', () => {
       expect(workspace.mapCommand(`bash -c 'printf "%s\\n" "${SHADOW}"/sub'`))
         .toBe(`bash -c 'printf "%s\\n" "${agentStyle(workingDir)}"/sub'`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s "${SHADOW}"$suffix`))
-        .toBe(`suffix=/sub; printf %s "${localBackup}"$suffix`);
+        .toBe(`suffix=/sub; printf %s "${agentStyle(workingDir)}"$suffix`);
       expect(workspace.mapCommand(`suffix=/sub; printf %s ${SHADOW}"$suffix"`))
         .toBe(`suffix=/sub; printf %s ${agentStyle(workingDir)}"$suffix"`);
       expect(workspace.mapCommand(`bash -c "printf %s ${SHADOW}'\\$suffix'"`))
@@ -640,6 +639,64 @@ describe('remote provider file paths', () => {
     try {
       const result = await executor.handle('exec.run', { command: `suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
       expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs variable suffixes with path or empty values against the workspace like resolve does', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    fs.mkdirSync(path.join(parent, 'p', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(parent, 'p', 'root-token.txt'), 'SIBLING_TOKEN');
+    fs.writeFileSync(path.join(parent, 'p', 'sub', 'marker.txt'), 'SIBLING_SUB');
+    fs.mkdirSync(path.join(workingDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(workingDir, 'root-token.txt'), 'ROOT_TOKEN_OK');
+    fs.writeFileSync(path.join(workingDir, 'sub', 'marker.txt'), 'PROJECT_SUB_OK');
+    try {
+      expect(workspace.mapCommand(`suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix/marker.txt`))
+        .toBe(`suffix=/sub; printf '%s\\n' "${agentStyle(workingDir)}"$suffix/marker.txt`);
+      expect(workspace.mapCommand(`suffix=; printf '%s\\n' "${SHADOW}"$suffix/root-token.txt`))
+        .toBe(`suffix=; printf '%s\\n' "${agentStyle(workingDir)}"$suffix/root-token.txt`);
+      const sub = await executor.handle('exec.run', { command: `suffix=/sub; cat "${SHADOW}"$suffix/marker.txt` }) as { output: string };
+      expect(Buffer.from(sub.output, 'base64').toString('utf8')).toBe('PROJECT_SUB_OK');
+      const empty = await executor.handle('exec.run', { command: `suffix=; cat "${SHADOW}"$suffix/root-token.txt` }) as { output: string };
+      expect(Buffer.from(empty.output, 'base64').toString('utf8')).toBe('ROOT_TOKEN_OK');
+      const backup = await executor.handle('exec.run', { command: `suffix=-backup; cat "${SHADOW}"$suffix/root-token.txt 2>/dev/null; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(backup.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+      const nestedSub = await executor.handle('exec.run', { command: `bash -c 'suffix=/sub; printf "%s\\n" "${SHADOW}"$suffix/marker.txt'` }) as { output: string };
+      expect(Buffer.from(nestedSub.output, 'base64').toString('utf8')).toBe(SHADOW + '/sub/marker.txt\n');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reads the last standalone assignment before a variable suffix', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    const localWorkspace = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    try {
+      expect(workspace.mapCommand(`suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub; suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`suffix=-backup; suffix=/sub; printf '%s\\n' "${localWorkspace}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'suffix=/sub; suffix=-backup; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=/sub; suffix=-backup; printf "%s\\n" "${localSibling}"$suffix'`);
+      expect(workspace.mapCommand(`bash -c 'suffix=-backup; suffix=/sub; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'suffix=-backup; suffix=/sub; printf "%s\\n" "${localWorkspace}"$suffix'`);
+      expect(workspace.mapCommand(`export suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`export suffix=/sub; suffix=-backup; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`export suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`export suffix=-backup; suffix=/sub; printf '%s\\n' "${localWorkspace}"$suffix`);
+      expect(workspace.mapCommand(`suffix=/sub cat "${SHADOW}"$suffix`))
+        .toBe(`suffix=/sub cat "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`echo "suffix=/sub"; printf '%s\\n' "${SHADOW}"$suffix`))
+        .toBe(`echo "suffix=/sub"; printf '%s\\n' "${localSibling}"$suffix`);
+      expect(workspace.mapCommand(`bash -c 'echo "suffix=/sub"; printf "%s\\n" "${SHADOW}"$suffix'`))
+        .toBe(`bash -c 'echo "suffix=/sub"; printf "%s\\n" "${localSibling}"$suffix'`);
+      const reassigned = await executor.handle('exec.run', { command: `suffix=/sub; suffix=-backup; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(reassigned.output, 'base64').toString('utf8')).toBe(PARENT + '/p-backup\n');
+      const reversed = await executor.handle('exec.run', { command: `suffix=-backup; suffix=/sub; printf '%s\\n' "${SHADOW}"$suffix` }) as { output: string };
+      expect(Buffer.from(reversed.output, 'base64').toString('utf8')).toBe(SHADOW + '/sub\n');
     } finally {
       await executor.close();
     }
