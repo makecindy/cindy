@@ -63,7 +63,7 @@ const item = {
   sourceIdentity: optional(oneOf(object({ kind: choice('git'), repository: text, ref: optional(text), sourceId: text }),
     object({ kind: choice('local'), sourceId: text }))),
   installedSourceId: optional(text), installedOperationId: optional(text),
-  installedOperationAttribution: optional(choice('self', 'unattributed')), updateRequiresConsent: yes, updateScheduled: yes,
+  installedOperationAttribution: optional(choice('self', 'unattributed')), updateRequiresConsent: yes, automaticUpdateRequiresConsent: yes, updateScheduled: yes,
 };
 const snapshot = {
   items: array(object(item)), unavailableReason: nullable, customSourceNames: array(text),

@@ -47,6 +47,7 @@ export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: Plug
     'plugin-market:author-usage': read(([pluginId], ctx) =>
       pluginMarket.reads.authorUsage(pluginId as string, ctx.signal)),
     'plugin-market:git-preflight': read(() => pluginMarket.reads.gitPreflight()),
+    'plugin-market:list-update-attention': read(() => pluginMarket.reads.listUpdateAttention()),
   };
 }
 
@@ -91,5 +92,13 @@ export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
   'plugin-market:git-preflight': {
     result: { ok: 'required', version: 'required' } satisfies
       ResultFields<Awaited<ReturnType<HostPluginMarketReads['gitPreflight']>>>,
+  },
+  'plugin-market:list-update-attention': {
+    'result[]': {
+      source: 'required',
+      pluginId: 'required',
+      releaseKey: 'required',
+      contentKey: 'required',
+    } satisfies ResultFields<Awaited<ReturnType<HostPluginMarketReads['listUpdateAttention']>>[number]>,
   },
 };

@@ -57,6 +57,7 @@ export interface PluginMarketItem {
   installedOperationId?: string;
   installedOperationAttribution?: PluginMarketInstalledOperationAttribution;
   updateRequiresConsent?: true;
+  automaticUpdateRequiresConsent?: true;
   updateScheduled?: true;
 }
 export interface PluginMarketSnapshot {

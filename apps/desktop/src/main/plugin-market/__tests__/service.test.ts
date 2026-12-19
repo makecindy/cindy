@@ -8600,6 +8600,148 @@ describe('PluginMarketService install consent', () => {
     expect(onConsentHoldsChanged).not.toHaveBeenCalled();
   });
 
+  it('clears attention holds and notifies when a held plugin finishes manual update', async () => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([{
+      source: 'server',
+      pluginId: item.id,
+      releaseKey: item.currentRelease.id,
+      contentKey: item.currentRelease.id,
+    }]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledTimes(1);
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.install(
+      item.id,
+      { ...reviewedInstallOptions(item), expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+      TEST_INSTALL_CONTEXT,
+    );
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('clears attention holds and notifies when a held plugin is uninstalled', async () => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.uninstall(item.id);
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('clears attention holds when the active login generation changes', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    h.service.notifyIdleOwnerChanged();
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+  });
+
+  it('hides server attention holds when the server catalog is unavailable and preserves that state across custom-only queries', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    h.api.read.mockRejectedValueOnce(new Error('market offline'));
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+    await h.service.query({ scope: 'custom', counts: false });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+  });
+
+  it('prunes server attention holds and notifies when a held plugin disappears from a healthy server catalog', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    h.api.read.mockResolvedValue({ plugins: [], removals: [], currentOrganization: null });
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('suppresses attention holds while the held plugin is busy and notifies on busy and idle transitions', async () => {
+    vi.useFakeTimers();
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+      onConsentHoldsChanged.mockClear();
+      runtime.pendingCalls = true;
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+
+      onConsentHoldsChanged.mockClear();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onConsentHoldsChanged).not.toHaveBeenCalled();
+
+      runtime.pendingCalls = false;
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      h.service.notifyPluginEngineIdle(item.ghostId);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    } finally {
+      runtime.pendingCalls = false;
+      h.service.disposeIdleUpgradeGate();
+      vi.useRealTimers();
+    }
+  });
+
+  it('updates server attention availability on foreground refresh failure and unchanged-fingerprint recovery', async () => {
+    const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    try {
+      await h.service.snapshot();
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+      onConsentHoldsChanged.mockClear();
+      h.api.read.mockRejectedValueOnce(new Error('server unreachable'));
+      await expect(h.service.refreshCatalogForForeground()).rejects.toThrow('server unreachable');
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+      onConsentHoldsChanged.mockClear();
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('completed');
+      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    } finally {
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('keeps silent background updates when permissions do not grow', async () => {
     const { h } = upgradeFixture({});
 

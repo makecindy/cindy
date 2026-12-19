@@ -2048,6 +2048,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       import('../shared/pluginMarket').PluginRemovalUserNotice | null
     > => ipcRenderer.invoke('plugin-market:consume-removal-notice'),
     onRemovalNoticeAvailable: fanOutPluginRemovalNoticeAvailable,
+    listUpdateAttention: (): Promise<import('../shared/pluginUpdateAttention').PluginUpdateAttentionHold[]> =>
+      ipcRenderer.invoke('plugin-market:list-update-attention'),
     onUpdateConsentHoldsChanged: fanOutPluginUpdateConsentHoldsChanged,
     onInstallProgress: (
       callback: (

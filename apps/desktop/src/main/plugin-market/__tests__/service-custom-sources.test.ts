@@ -2728,6 +2728,46 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(await h.service.detail(pluginId)).not.toHaveProperty('updateRequiresConsent');
   });
 
+  it('prunes custom attention holds when a plugin disappears from a healthy source while keeping holds for unavailable sources', async () => {
+    const { h } = await installedAlphaWithUpdate({});
+    const onConsentHoldsChanged = vi.fn();
+    h.service.setConsentHoldsChangedListener(onConsentHoldsChanged);
+    const sourceEntry = h.sourceStore.list()[0]!;
+    const marketDir = sourceEntry.source.type === 'local' ? sourceEntry.source.path : '';
+    const backupDir = `${marketDir}-offline`;
+    fs.writeFileSync(
+      path.join(marketDir, 'plugins', 'alpha', 'ghost.json'),
+      JSON.stringify({ ...ghostManifest('alpha', '2.0.0'), agent: { tasks: true } }),
+    );
+
+    await h.service.snapshot();
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+
+    onConsentHoldsChanged.mockClear();
+    fs.renameSync(marketDir, backupDir);
+    try {
+      await h.service.snapshot({ discoveryOnly: true });
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+    } finally {
+      fs.renameSync(backupDir, marketDir);
+    }
+
+    onConsentHoldsChanged.mockClear();
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+
+    onConsentHoldsChanged.mockClear();
+    fs.writeFileSync(
+      path.join(marketDir, '.agents', 'plugins', 'marketplace.json'),
+      JSON.stringify({ name: 'team-lib', plugins: [] }),
+    );
+    await h.service.snapshot({ discoveryOnly: true });
+    expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+    expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['an installation recorded before source ids', { source: 'git-market' as const }],
     ['a binding made with an earlier key', {
