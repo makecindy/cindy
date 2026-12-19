@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement as el, Fragment, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import type { PrIdentity, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 
 type PanHandlers = {
@@ -30,6 +31,9 @@ const h = vi.hoisted(() => ({
   backHandler: null as null | (() => boolean),
   haptics: [] as string[],
   reduceMotion: true as boolean | null,
+  platform: 'android',
+  screenHeight: 800,
+  heldTimings: null as Array<() => void> | null,
   gestures: [] as PanHandlers[],
   cardA11yActions: new Map<string, (event: { nativeEvent: { actionName: string } }) => void>(),
   escapeAction: null as null | (() => void),
@@ -90,7 +94,8 @@ vi.mock('react-native-reanimated', () => {
       return toValue;
     },
     withTiming: <T,>(toValue: T, _config?: unknown, callback?: (finished?: boolean) => void) => {
-      callback?.(true);
+      if (h.heldTimings && callback) h.heldTimings.push(() => callback(true));
+      else callback?.(true);
       return toValue;
     },
   };
@@ -161,6 +166,8 @@ vi.mock('react-native', () => {
     return style as Record<string, unknown>;
   };
   return {
+    Platform: { get OS() { return h.platform; } },
+    Dimensions: { get: (key: string) => key === 'screen' ? { width: 1200, height: h.screenHeight } : { width: 420, height: 540 } },
     Alert: { alert: (message: string) => h.alert?.(message) },
     AppState: Object.assign(h.appState, {
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -187,6 +194,8 @@ vi.mock('react-native', () => {
       accessibilityHint,
       accessibilityState,
       onAccessibilityAction,
+      accessible,
+      focusable,
       disabled,
       style,
     }: any) => {
@@ -195,6 +204,8 @@ vi.mock('react-native', () => {
         'data-testid': testID,
         'aria-label': accessibilityLabel,
         'data-hint': accessibilityHint,
+        'data-accessible': accessible,
+        'data-focusable': focusable,
         'aria-expanded': accessibilityState?.expanded !== undefined ? String(accessibilityState.expanded) : undefined,
         disabled,
         'data-height': flatten(typeof style === 'function' ? style({ pressed: false }) : style).height,
@@ -202,12 +213,13 @@ vi.mock('react-native', () => {
         onClick: onPress,
       }, children);
     },
-    View: ({ children, style, testID, onAccessibilityEscape, onTouchStart }: any) => {
+    View: ({ children, style, testID, onAccessibilityEscape, onTouchStart, importantForAccessibility }: any) => {
       if (onAccessibilityEscape) h.escapeAction = onAccessibilityEscape;
       if (testID === 'session.prStrip.dock' && onTouchStart) h.dockTouchStart = onTouchStart;
       const flat = flatten(style);
       return el('div', {
         'data-testid': testID,
+        'data-a11y-important': importantForAccessibility,
         'data-bg': flat.backgroundColor,
         'data-grow': flat.flexGrow,
         'data-height': flat.height,
@@ -356,6 +368,9 @@ beforeEach(() => {
   h.backHandler = null;
   h.haptics = [];
   h.reduceMotion = true;
+  h.platform = 'android';
+  h.screenHeight = 800;
+  h.heldTimings = null;
   h.gestures = [];
   h.cardA11yActions = new Map();
   h.escapeAction = null;
@@ -621,6 +636,68 @@ describe('SessionPrStrip', () => {
     expect(h.escapeAction).not.toBeNull();
     await act(async () => { h.escapeAction!(); });
     expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+  });
+
+  async function openAnimatedCards(platform = 'android', shortEdge = 800) {
+    h.platform = platform;
+    h.screenHeight = shortEdge;
+    h.reduceMotion = false;
+    const rows = [1, 2].map(n => ({ ref: ref(n), status: makeOkStatus(n) }));
+    await act(async () => root.render(el(SessionPrStripView, { horizontalInset: 12, rows })));
+    await expandStrip();
+    h.heldTimings = [];
+  }
+
+  it('hides exiting Android tablet cards from assistive focus without removing their animation', async () => {
+    const user = userEvent.setup({ delay: null });
+    document.body.appendChild(node);
+    onTestFinished(() => node.remove());
+    await openAnimatedCards('android', 600);
+    const first = card('pr-1');
+    first.focus();
+    expect(document.activeElement).toBe(first);
+    await act(async () => { await user.keyboard('[Space>]'); });
+    await act(async () => { h.outsideTouch!.onOutsideTouch(); });
+    expect(card('pr-1')).toBe(first);
+    await act(async () => { await user.keyboard('[/Space]'); });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+    expect(first.closest('[data-a11y-important="no-hide-descendants"]')).not.toBeNull();
+    for (const id of cardIds()) {
+      expect(card(id).getAttribute('data-accessible')).toBe('false');
+      expect(card(id).getAttribute('data-focusable')).toBe('false');
+      expect(card(id).hasAttribute('disabled')).toBe(true);
+    }
+    await act(async () => { h.heldTimings!.forEach(finish => finish()); });
+    expect(cardIds()).toEqual([]);
+    expect(capsule()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('drops a queued tablet activation after Back and re-enables the card on a quick reopen', async () => {
+    await openAnimatedCards();
+    const first = card('pr-1');
+    await act(async () => {
+      expect(h.backHandler!()).toBe(true);
+      first.click();
+    });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+    await expandStrip();
+    await act(async () => { h.heldTimings!.forEach(finish => finish()); });
+    expect(card('pr-1').closest('[data-a11y-important="no-hide-descendants"]')).toBeNull();
+    expect(card('pr-1').getAttribute('data-focusable')).not.toBe('false');
+    await act(async () => { card('pr-1').click(); });
+    expect(node.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('o/r #1');
+    expect(h.openURL).not.toHaveBeenCalled();
+  });
+
+  it.each([['android', 599], ['ios', 800]] as const)('keeps %s at %i on the existing exit path', async (os, height) => {
+    await openAnimatedCards(os, height);
+    await act(async () => { h.escapeAction!(); });
+    const first = card('pr-1');
+    expect(first.closest('[data-a11y-important="no-hide-descendants"]')).toBeNull();
+    expect(first.hasAttribute('disabled')).toBe(false);
+    expect(first.getAttribute('data-focusable')).not.toBe('false');
+    await act(async () => { h.heldTimings!.forEach(finish => finish()); });
+    expect(cardIds()).toEqual([]);
   });
 
   it('ignores late swipe-down frames after a back press collapses the cards', async () => {
