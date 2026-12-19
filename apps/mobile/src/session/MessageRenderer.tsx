@@ -4141,6 +4141,8 @@ const RenderItemView = memo(function RenderItemView({
             onOpenImage={actions.onOpenPayload}
             screenWidth={actions.screenWidth}
             viewerDeviceId={actions.viewerDeviceId}
+            hostDeviceId={actions.remoteDeviceId}
+            taskLetter={actions.companion === true ? item.taskLetter : undefined}
             renderImage={(uri, sourceUri, onError, tileHeight) => uri ? (
               <PendingAttachmentImage key={sourceUri ?? uri}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })}

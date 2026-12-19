@@ -84,6 +84,13 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
           ? createElement('span', { key: index }, renderText(token.text, index)) : null)) : null),
   };
 });
+vi.mock('@/session/CompanionTaskLinks', async () => {
+  const { createElement } = await import('react');
+  return { CompanionTaskLetterPill: ({ senderTitle, preview, expanded, onToggle }: {
+    senderTitle?: string | null; preview?: string; expanded?: boolean; onToggle?: () => void;
+  }) => createElement('button', { 'data-testid': 'companion.taskLetterPill', onClick: onToggle },
+    `${senderTitle ?? ''} ${preview ?? ''} expanded=${String(expanded ?? false)}`) };
+});
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
   useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -136,12 +143,13 @@ function show(
   viewerDeviceId: string | null = null,
   busy = false,
   onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
+  taskLetter?: MobilePendingSendItem['taskLetter'],
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
     onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
     busy, onSaveMaintenanceDraft };
-  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
+  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId} taskLetter={taskLetter}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
     renderText={() => <MessageBodyText testID="link" onPress={openLink}>link</MessageBodyText>} />));
@@ -150,6 +158,53 @@ function touch(type: 'Start' | 'Move' | 'End' | 'Cancel', x = 0, y = 0, count = 
   const handler = handlers.get('pendingSend.body.a')?.[`onTouch${type}`] as ((e: GestureResponderEvent) => void) | undefined;
   act(() => handler?.({ nativeEvent: { pageX: x, pageY: y, touches: Array(count).fill({}) } } as unknown as GestureResponderEvent));
 }
+
+function styleOf(testID: string): Record<string, unknown> {
+  const style = handlers.get(testID)?.style;
+  const parts = Array.isArray(style) ? style : [style];
+  return Object.assign({}, ...parts.filter((part): part is Record<string, unknown> => !!part && typeof part === 'object'));
+}
+
+const LETTER = { senderSessionId: 'dev-1::task-1', senderTitle: '豆包' };
+
+it('renders a queued teammate handoff as a task letter pill instead of a user bubble', () => {
+  show({ text: '胶囊复现测试1/6\n第二行', source: { kind: 'teammate', label: '由伙伴「豆包」发送' } }, null, null, false, undefined,
+    { senderSessionId: 'dev-1::task-1', senderTitle: '豆包' });
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  expect(pill?.textContent).toContain('豆包');
+  expect(pill?.textContent).toContain('胶囊复现测试1/6');
+  expect(host.querySelector('[data-testid="pendingSend.body.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.source.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).toBeNull();
+  act(() => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.queueStatus.a"]')).not.toBeNull();
+});
+
+it('keeps a visible sending indicator on a queued teammate letter while it is sent', () => {
+  for (const phase of ['sending', 'settling'] as const) {
+    show({ phase }, null, null, false, undefined, LETTER);
+    expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')?.textContent)
+      .toBe('message.queue.letterSending');
+    expect(host.querySelector('[data-testid="pendingSend.badge.sending"]')).toBeNull();
+  }
+  show({ phase: 'queued' }, null, null, false, undefined, LETTER);
+  expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')).toBeNull();
+  show({ phase: 'sending' });
+  expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.badge.sending"]')).not.toBeNull();
+});
+
+it('aligns queued teammate attachments with the task letter pill', () => {
+  const thumb = { key: 'a-slot-0', uri: 'file:///photo.jpg', ossRef: null, uploading: false };
+  show({ thumbs: [thumb], attachmentCount: 1, fileNames: ['notes.pdf'], fileCount: 1 });
+  expect(styleOf('pendingSend.attachments.a').alignItems).toBe('flex-end');
+  expect(styleOf('pendingSend.thumbStrip').alignSelf).toBe('flex-end');
+  show({ thumbs: [thumb], attachmentCount: 1, fileNames: ['notes.pdf'], fileCount: 1 }, null, null, false, undefined, LETTER);
+  expect(host.querySelector('[data-testid="companion.taskLetterPill"]')).not.toBeNull();
+  expect(styleOf('pendingSend.attachments.a').alignItems).toBe('flex-start');
+  expect(styleOf('pendingSend.thumbStrip').alignSelf).toBe('flex-start');
+});
 
 it('edits the original maintenance-refused message without sending it', async () => {
   const record: DurableOutboxRecord = { version: 1, accountId: 'alice', deviceId: 'mac', createdAt: 1,

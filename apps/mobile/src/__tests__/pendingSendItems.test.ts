@@ -1273,6 +1273,26 @@ describe('pending bubble source labels', () => {
     const [bubble] = build({ outbox: [outboxItem('o1')] });
     expect(bubble.source).toBeNull();
   });
+
+  it('marks session-origin queued rows as task letters and leaves group, automation, plugin and own rows unmarked', () => {
+    const items = build({
+      queue: [
+        withOrigin('mate', { kind: 'session', senderSessionId: 'dev-1::task-1', senderBotId: 'b1', senderBotName: '豆包', senderMessageClientId: 'msg-1', displayText: 'body' }),
+        withOrigin('task', { kind: 'session', senderSessionId: 's1', senderSessionTitle: '发布清单', displayText: 'body' }),
+        withOrigin('group', { kind: 'session', senderSessionId: 's2', groupRequest: { groupId: 'g1', speakerId: 'u1', speakerName: '负责人' }, displayText: 'body' }),
+        withOrigin('auto', { kind: 'scheduler', scheduleId: 'sch-1', displayText: 'body' }),
+        { ...queued('plugin'), sourcePlugin: { pluginId: 'pl-1', name: '日报' }, origin: { kind: 'session', senderSessionId: 's3' } } as QueuedRemoteMessage,
+        queued('mine', 'hello'),
+      ],
+    });
+    const byId = Object.fromEntries(items.map((entry) => [entry.clientId, entry]));
+    expect(byId.mate.taskLetter).toEqual({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包', senderMessageClientId: 'msg-1' });
+    expect(byId.task.taskLetter).toEqual({ senderSessionId: 's1', senderTitle: '发布清单' });
+    expect(byId.group.taskLetter).toBeUndefined();
+    expect(byId.auto.taskLetter).toBeUndefined();
+    expect(byId.plugin.taskLetter).toBeUndefined();
+    expect(byId.mine.taskLetter).toBeUndefined();
+  });
 });
 
 
