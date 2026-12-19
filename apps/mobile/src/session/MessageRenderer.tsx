@@ -479,8 +479,10 @@ import {
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
+  isMobileReplyForSendRequest,
   mobileMessageListBottomPadding,
   mobileMessageListEffectiveContentHeight,
+  parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -2494,8 +2496,25 @@ export function MessageRenderer({
       if (followedLocalSendKeysRef.current.has(item.key)) return;
       followedLocalSendKeysRef.current.add(item.key);
       if (focusedItemKeyRef.current && lastAppliedFocusKeyRef.current !== focusRunKey) return;
+      const currentReply = findMobileLatestTurnReply(listData);
+      if (currentReply && currentReply.index > index) {
+        if (explicitBottomOverrideKeyRef.current !== currentReply.key) {
+          explicitBottomOverrideKeyRef.current = null;
+        }
+        if (anchoredTurnTopKeyRef.current === currentReply.key) return;
+        const turnAnchorDecision = checkTurnTopAnchorRef.current(scrollMetricsRef.current.contentHeight);
+        if (turnAnchorDecision === 'anchor-reply-top' || turnAnchorDecision === 'hold-reply-top') return;
+        scrollToBottom();
+        return;
+      }
       explicitBottomOverrideKeyRef.current = null;
       anchoredTurnTopKeyRef.current = null;
+      if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+        anchoredTurnTopTargetIndexRef.current = null;
+      }
+      if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+        reopeningAnchorRef.current = null;
+      }
       replyBaselineContentHeightRef.current = null;
       scrollToBottom();
       return;
@@ -2508,8 +2527,40 @@ export function MessageRenderer({
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
     const currentReply = findMobileLatestTurnReply(currentItems);
+    const parsedRequest = parseMobileFollowLatestRequest(requestKey);
+    if (parsedRequest.isSend && currentReply) {
+      const now = Date.now();
+      const replyBelongsToSend = isMobileReplyForSendRequest(currentItems, currentReply.index, {
+        sendItemKey: parsedRequest.sendItemKey,
+        isFreshLocalSendKey: typeof localSendStartedAt === 'function'
+          ? (key) => {
+              const sentAt = localSendStartedAt(key);
+              return sentAt !== null && now - sentAt < LOCAL_SEND_FRESH_MS;
+            }
+          : undefined,
+      });
+      if (replyBelongsToSend) {
+        if (anchoredTurnTopKeyRef.current === currentReply.key) {
+          return;
+        }
+        if (typeof checkTurnTopAnchorRef !== 'undefined' && typeof checkTurnTopAnchorRef.current === 'function') {
+          const turnAnchorDecision = checkTurnTopAnchorRef.current(scrollMetricsRef.current.contentHeight);
+          if (turnAnchorDecision === 'anchor-reply-top' || turnAnchorDecision === 'hold-reply-top') {
+            return;
+          }
+        }
+        scrollToBottom();
+        return;
+      }
+    }
     explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
     anchoredTurnTopKeyRef.current = null;
+    if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
+      anchoredTurnTopTargetIndexRef.current = null;
+    }
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+      reopeningAnchorRef.current = null;
+    }
     replyBaselineContentHeightRef.current = null;
     scrollToBottom();
   }, [listData, scrollToBottom]);

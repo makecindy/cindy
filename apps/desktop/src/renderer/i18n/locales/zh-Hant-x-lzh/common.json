@@ -1459,11 +1459,24 @@
       "checkFailed": "不能確知此機之狀，請察此機之網路連線。",
       "checkInterrupted": "此機之狀暫不能確知，再覽時將自動重察。",
       "unresponsive": "此機暫無回應，復後將自動重察。",
-      "screenRecordingRequired": "請於遠端 Mac 之 系統設定 → 隱私權與安全性 中，為 Cindy 啟用螢幕錄製權限。若系統要求，請重啟 Cindy。",
+      "screenRecordingRequired": "於受控 Mac 上，許遠端桌面指引所示之應用錄屏。若系統有請，重啟該應用。",
       "noDisplay": "此機無可用之顯示器。"
     },
     "viewer": {
       "displayPanel": "聲影",
+      "fileDropHere": "拖至此處，存於本機下載目錄",
+      "fileTransfer": "正傳檔案…",
+      "fileCopied": "已複製至本機，可貼於目錄",
+      "filePasted": "已傳至彼端，請查貼上之處",
+      "fileDownloaded": "已存於本機下載目錄",
+      "fileFailed": "傳送未成，請核所選及權限再試",
+      "filePausedDirect": "傳已暫止，請於十分鐘內復直連而續之",
+      "filePaused": "傳送暫止，十分鐘內可續",
+      "fileResume": "續傳",
+      "fileDropSaved": "已存至遠端所選目錄",
+      "fileTargetFailed": "請拖至 Finder 或檔案總管之目錄、空處或桌面",
+      "fileSpace": "收端磁碟餘量不足",
+      "fileTooLarge": "中轉或舊版每次限 1 GiB、二千零四十八項。宜分次傳之，或兩端皆更新而直連。",
       "clipboardPanel": "剪貼簿",
       "securityPanel": "安全",
       "controlGroup": "遙控",
@@ -1556,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上之開發版缺簽名設定。請於 Mac 上設簽名並重啟 Cindy，而後再試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證未成，請重新輸入。",
     "credentialIdentityChanged": "不能確認此機之身分，不向未經驗證之裝置傳送密碼。",
-    "credentialAccessibilityRequired": "請在被控 Mac 上檢查執行中的這份 Cindy 是否有控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "今不能安全解鎖此 Mac。請於鎖定畫面選君之帳號而後重連；若仍未成，請於機上手動解鎖。",
     "disconnecting": "方斷…",
     "loadingDisplayModes": "方讀解析度…",
@@ -1589,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
-    "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
+    "standbyIntro": "遠端桌面自為一應用，與 Cindy 不共其權。請於此 Mac 另授之。",
+    "standbyScreenPurpose": "可遙觀此 Mac 之屏。",
+    "standbyControlPurpose": "於「輔助使用」中許遙控鍵鼠。",
+    "standbyFullControl": "須許控整機。若僅許數款應用，則鍵鼠皆不可遙控。",
+    "standbyDragHint": "於系統設定中尋「{{app}}」而授權。未列者，按住浮窗中有框之應用，拖入其列再授權。",
+    "standbyAutoCheck": "授權畢，自驗之。",
+    "standbySteps": "詳閱步驟",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
+    "listedAs": "於系統設定中尋",
+    "revealInFinder": "於 Finder 中顯示",
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
@@ -8699,6 +8720,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -20441,6 +20463,10 @@
       "providerGroupMemberPaused": "此差事所配之機已於所屬機組中暫停分配，且無可用替補。請察對應機組設定，或另選模型來源。",
       "providerGroupMemberRemoved": "此差事所配之機已自所屬機組中移出，且無可用替補。請察對應機組設定，或另選模型來源。",
       "providerGroupMemberUnavailable": "此差事所配之機於所屬機組中已暫停分配或不可再用。請察對應機組設定，或另選模型來源。",
+      "providerGroupModelCoolingUntil": "機組中模型 {{model}} 尚在冷卻，期至 {{resetAt}} 止。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupModelCooling": "機組中模型 {{model}} 尚在冷卻。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupCoolingUntil": "機組中諸機尚在冷卻，期至 {{resetAt}} 止。可先易他模型，或俟冷卻期滿再試。",
+      "providerGroupCooling": "機組中諸機尚在冷卻。可先易他模型，或俟冷卻期滿再試。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
     },
     "forkRecovery": {
@@ -25309,6 +25335,7 @@
       "doneOrca": "已併納協同 Worker {{count}} 個",
       "conflictTitle": "此差事已存",
       "conflictBody": "此機已有同一標識之差事（曾納之，或原差事即在此機）。重納則覆既有之差事，代以此分享包之內容。",
+      "conflictBodyReplaceUnavailable": "此機已有同一標識之差事。今此機暫不能覆之，既有之差事如故。",
       "conflictOverwrite": "覆而納之",
       "conflictCancel": "罷",
       "failed": "納之未成"
@@ -27653,6 +27680,37 @@
       },
       "start": "始",
       "next": "其後"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "將另一台電腦上的 Cindy 搬來",

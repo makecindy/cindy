@@ -36,7 +36,7 @@ function fixture(context: TestContext) {
       const proof = roles.open(doc.id, doc.abort.signal, stream, { ...owner, canEnterApp: true }, born, () => true);
       return proof?.metadata;
     } };
-  });
+  }, { includeProposedPlan: true });
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;

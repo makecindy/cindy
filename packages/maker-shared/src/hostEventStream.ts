@@ -380,6 +380,8 @@ export function startHostEventStream(input: {
             'ghosts:form-dismissed',
             'ghosts:model-picker:request',
             'ghosts:model-picker:dismissed',
+            'forge-oidc-install:confirm-request',
+            'forge-oidc-install:confirm-dismissed',
           ].includes(channel);
           const isPublisherConfirm = channel === 'plugin-publisher:confirm';
           const isPublisherProgress = channel === 'plugin-publisher:progress';

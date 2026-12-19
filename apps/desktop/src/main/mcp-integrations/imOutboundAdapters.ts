@@ -1,3 +1,4 @@
+import { telegramKind } from '@cindy/im/media';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -332,10 +333,6 @@ function extractTelegramNativeIdForChat(expectedChatId: string, raw: string): st
   const msgPart = trimmed.slice(sep + 1);
   if (chatPart !== expectedChatId || !/^\d+$/.test(msgPart)) return null;
   return msgPart;
-}
-
-function isSendPhotoMime(mimeType: string): boolean {
-  return mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp';
 }
 
 function mapLocalGroupMessages(rows: readonly ChannelGroupRecentMessage[]): ImOutboundReadMessageItem[] {
@@ -1453,9 +1450,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const kind = params.asDocument ? 'document'
-              : params.mimeType === 'video/mp4' ? 'video'
-              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
+            const kind = params.asDocument ? 'document' : telegramKind(params.mimeType, params.bytes);
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
