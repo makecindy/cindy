@@ -135,7 +135,11 @@ import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClip
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
-import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
+import {
+  resolveMobileOnboardingRedirect,
+  useMobileOnboardingState,
+} from '@/onboarding/mobileOnboardingStore';
+import { useUnassignedIncomingShareBatches } from '@/session/incomingShare';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -214,8 +218,10 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
 
 function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
-  const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
+  const pendingRelayJoinIntent = usePendingRelayJoinIntent();
+  const pendingRelayJoin = Boolean(pendingRelayJoinIntent?.link);
   const pendingQrLogin = usePendingQrLoginIntent();
+  const hasPendingIncomingShare = useUnassignedIncomingShareBatches().length > 0;
   const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
@@ -297,18 +303,29 @@ function NavigationGate() {
   }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
 
   useEffect(() => {
-    if (!auth.initialized || !auth.isAuthenticated || mobileOnboardingState === 'loading') return;
-    const inOnboarding = segments.join('/') === 'onboarding';
-    const blockedByIntent = Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin);
-    if (mobileOnboardingState === 'eligible' && !inOnboarding && !blockedByIntent) {
+    const blockedByIntent = Boolean(
+      pendingSharedTaskInvitation ||
+        pendingRelayJoin ||
+        pendingQrLogin ||
+        hasPendingIncomingShare,
+    );
+    const redirect = resolveMobileOnboardingRedirect({
+      initialized: auth.initialized,
+      isAuthenticated: auth.isAuthenticated,
+      onboardingState: mobileOnboardingState,
+      segments,
+      blockedByIntent,
+    });
+    if (redirect === '/onboarding') {
       dismissStackToRoot(router);
       router.replace('/onboarding');
-    } else if (mobileOnboardingState !== 'eligible' && inOnboarding) {
+    } else if (redirect === '/') {
       router.replace('/');
     }
   }, [
     auth.initialized,
     auth.isAuthenticated,
+    hasPendingIncomingShare,
     mobileOnboardingState,
     pendingQrLogin,
     pendingRelayJoin,
