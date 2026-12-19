@@ -29,7 +29,11 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { generateKeyPairSync } from 'node:crypto';
+import { createRegionalWindowAttach } from '../agent/wave4/imRegionalWindowAttachCore.js';
+import { createHostWindowKeyBinding } from '../agent/wave4/runtimeOwners.js';
 import { createImRegionalAssembly, type ImRegionalAssemblyOffer } from './im-regional.js';
+import { createImRegionalMount, type ImRegionalOwnerAttachment } from './im-regional-mount.js';
 
 const unused = (): never => assert.fail('unexpected external IM access');
 const SLOW_FS_MARK = Symbol.for('cindy.testSlowFs');
@@ -54,7 +58,7 @@ function recordSlowFsProbe(context: TestContext): void {
   context.diagnostic(`slow-fs seed=${trace.seed ?? 'unknown'} positive=${positives.length}/${trace.first.length} maxMs=${Math.max(...positives)}`);
 }
 
-async function createCloseFixture(context: TestContext) {
+async function createCloseFixture(context: TestContext, variant: { window?: boolean } = {}) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-regional-close-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -80,6 +84,7 @@ async function createCloseFixture(context: TestContext) {
     stopGate: undefined as Promise<void> | undefined,
     offerClosed: 0,
     registerCalls: 0,
+    attachCalls: 0,
   };
   const warnings: string[] = [];
   const occupancy = await admitHostProfile(profile, root, {
@@ -289,6 +294,49 @@ async function createCloseFixture(context: TestContext) {
     captureDocument: confirmations.captureDocument,
     sendToDocument: confirmations.sendToDocument,
   };
+  const windowKey = createHostWindowKeyBinding();
+  const windowEvents: string[] = [];
+  const mount = createImRegionalMount({
+    instance: () => instanceId,
+    admission,
+    realm: () => 'global',
+    holdGeneration,
+    assertWritable,
+    offer: () => undefined,
+    warn: message => { warnings.push(message); },
+  });
+  let mounted: ImRegionalOwnerAttachment | undefined;
+  const windowAttach = createRegionalWindowAttach({
+    readKey: windowKey.read,
+    current,
+    attach() {
+      state.attachCalls++;
+      windowEvents.push('attach');
+      mounted = mount.startForProductionOwner({ ...startup, offer: makeOffer() });
+      return mounted;
+    },
+    async retire() {
+      windowEvents.push('drain');
+      const target = mounted;
+      mounted = undefined;
+      await mount.hold.mayRelease();
+      if (target) await target.close();
+      else await mount.drainCurrent();
+      windowEvents.push('drained');
+    },
+    warn: () => { windowEvents.push('pending'); },
+  });
+  let reconciled = Promise.resolve();
+  const offWindowKey = windowKey.subscribe(() => { reconciled = windowAttach.reconcile(); });
+  windowAttach.regional.bindStartup!(async term => { term.assertCurrent(); });
+  t.after(async () => {
+    offWindowKey();
+    state.stopGate = undefined;
+    state.refuseStop = false;
+    state.current = true;
+    await windowAttach.close();
+    await mount.close().catch(() => {});
+  });
   const route = createHostIpcRoute({
     instanceId,
     readOwnerStamp,
@@ -304,7 +352,7 @@ async function createCloseFixture(context: TestContext) {
     isOwnerReady: () => true,
     readSessionOwnerStamp: readOwnerStamp,
     ipcRoute: route,
-    regionalHandover: assembly.endpoint,
+    regionalHandover: variant.window ? mount.endpoint : assembly.endpoint,
     connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send);
       const register = stop.registerDocument;
@@ -384,7 +432,12 @@ async function createCloseFixture(context: TestContext) {
   let activeConnectionId = '';
   async function activateHandover(offer: ImRegionalAssemblyOffer) {
     suppliedOffer = offer;
-    assembly.start(startup);
+    if (variant.window) {
+      windowKey.bind(generateKeyPairSync('ed25519').publicKey);
+      await reconciled;
+    } else {
+      assembly.start(startup);
+    }
     const clientConn = await connect();
     activeConnectionId = clientConn.connectionId;
     gate.enable({
@@ -411,7 +464,7 @@ async function createCloseFixture(context: TestContext) {
     assert.equal((await gate.handover('move', 1)).phase, 'drained');
     await clientConn.request('take');
     await clientConn.request('active');
-    await assembly.whenTeammatesReady();
+    await (variant.window ? mount : assembly).whenTeammatesReady();
     return clientConn;
   }
   function reclaimHost(operationId: string, expectedEpoch: number) {
@@ -423,7 +476,7 @@ async function createCloseFixture(context: TestContext) {
         assertDrained() {},
         assertActive() {},
         assertRecovery(last) {
-          assert.equal(last?.phase, 'active');
+          assert.equal(last?.phase, 'abort');
           assert.equal(last?.epoch, expectedEpoch);
           assert.equal(last?.target, instanceId);
         },
@@ -443,6 +496,7 @@ async function createCloseFixture(context: TestContext) {
   }
   return {
     assembly,
+    window: { key: windowKey, attach: windowAttach, mount, events: windowEvents, reconciled: () => reconciled },
     owners,
     startOwners,
     startup,
@@ -729,4 +783,71 @@ test('offer without close hook and idle close keep single-error and idempotent s
   await f.assembly.close();
   assert.equal(f.assembly.endpoint(), undefined);
   await f.assembly.close();
+});
+
+test('production window mount retries an unconfirmed drain once for the same or a new window key and never revives after owner change or exit', async t => {
+  for (const retry of ['same', 'new'] as const) {
+    await t.test(`${retry} key`, async t => {
+      const f = await createCloseFixture(t, { window: true });
+      await f.activateHandover(f.makeOffer());
+      const { key, attach, mount, events } = f.window;
+      assert.equal(attach.attached(), true);
+      assert.equal(f.state.attachCalls, 1);
+      key.bind(key.read()!);
+      key.bind(key.read()!);
+      await f.window.reconciled();
+      assert.equal(f.state.attachCalls, 1, 'healthy same-key announcements must not restart the mount');
+      assert.equal(f.state.stopCalls, 0);
+
+      f.state.refuseStop = true;
+      const next = generateKeyPairSync('ed25519').publicKey;
+      key.bind(next);
+      await f.window.reconciled();
+      assert.equal(attach.attached(), false);
+      assert.equal(f.state.attachCalls, 1, 'no new mount while the old one is not drained');
+      assert.ok(mount.endpoint(), 'the undrained mount keeps its single-writer claim');
+      assert.throws(() => attach.regional.captureTerm!(), /Regional IM not active/);
+      const refused = f.state.stopCalls;
+      assert.ok(refused > 0);
+
+      f.state.refuseStop = false;
+      const retryKey = retry === 'same' ? next : generateKeyPairSync('ed25519').publicKey;
+      key.bind(retryKey);
+      key.bind(retryKey);
+      key.bind(retryKey);
+      await f.window.reconciled();
+      assert.ok(f.state.stopCalls > refused, 'the retry must confirm the old drain first');
+      assert.equal(f.state.stopped, 1);
+      assert.equal(f.state.attachCalls, 2, 'one retry attaches exactly once');
+      assert.equal(attach.attached(), true);
+      assert.deepEqual(events.slice(-3), ['drain', 'drained', 'attach']);
+      key.bind(retryKey);
+      await f.window.reconciled();
+      assert.equal(f.state.attachCalls, 2);
+      assert.equal(f.state.stopped, 1);
+    });
+  }
+  for (const ending of ['owner change', 'exit'] as const) {
+    await t.test(`${ending} during drain`, async t => {
+      const f = await createCloseFixture(t, { window: true });
+      await f.activateHandover(f.makeOffer());
+      const { key, attach } = f.window;
+      const release = Promise.withResolvers<void>();
+      f.state.stopGate = release.promise;
+      key.bind(generateKeyPairSync('ed25519').publicKey);
+      const draining = f.window.reconciled();
+      while (f.state.stopCalls === 0) await new Promise(resolve => setImmediate(resolve));
+      if (ending === 'owner change') f.state.current = false;
+      const exited = ending === 'exit' ? attach.close() : undefined;
+      release.resolve();
+      await draining;
+      await exited;
+      key.bind(generateKeyPairSync('ed25519').publicKey);
+      await f.window.reconciled();
+      assert.equal(f.state.stopped, 1);
+      assert.equal(f.state.attachCalls, 1, `${ending} during drain must not mount again`);
+      assert.equal(attach.attached(), false);
+      f.state.current = true;
+    });
+  }
 });

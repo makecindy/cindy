@@ -158,13 +158,22 @@ export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Pr
 
 export function createHostWindowKeyBinding(initial?: KeyObject) {
   let current = initial;
+  const listeners = new Set<() => void>();
   return {
     read: () => current,
     bind(key: KeyObject) {
-      if (current?.equals(key)) return true;
-      if (initial) return false;
-      current = key;
+      if (!current?.equals(key)) {
+        if (initial) return false;
+        current = key;
+      }
+      for (const listener of [...listeners]) {
+        try { listener(); } catch {}
+      }
       return true;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }

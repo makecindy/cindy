@@ -248,6 +248,7 @@ import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstance
 import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
 import { createWave4RuntimeOwners, createHostWindowKeyBinding, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
+import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
 
@@ -2599,6 +2600,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     clearSessionIntent: id => runtimeSelection.clearIntent(id),
     pinned: hostTaskSummary.pinned, markManuallyRenamed: id => hostAutoTitle.markManuallyRenamed(id),
     acknowledgeSessionRead: (id, intent) => deviceLink?.acknowledgeSessionRead(id, intent),
+    regional: hostRegionalIm.startOwner({ credentials, current: wave4Current })?.regional,
   }, {
     translate: groupI18n.t,
     log: groupLog,
@@ -3983,6 +3985,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
     return lease && !hostWriteRefusal() ? hostConfirmations?.captureDocument(context, readSessionOwnerStamp, lease) ?? null : null;
   },
   get targetedConfirmations() { return wiredMaintenance.capture() ? hostConfirmations : null; },
+  get ownerConfirmations() { return hostConfirmations; },
   get modelAccessSync() {
     const captured = wiredMaintenance.capture();
     const original = modelAccess;
@@ -4030,6 +4033,7 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
@@ -5053,6 +5057,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     startupResume.cancel();
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
+    await attempt(() => hostRegionalIm.closeOwner());
     await attempt(() => hostScheduler.stop());
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
@@ -5423,6 +5428,7 @@ const windowKey = createHostWindowKeyBinding(await receiveHostWindowKey(instance
 const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read,
   bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
   platformClient: () => platformClient, declareStartupResume,
+  regionalHandover: hostRegionalIm.attachServer(instanceId, windowKey),
   ...(localModeCutover ? { localMode: localModeCutover.localMode } : {}),
   telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
@@ -6766,6 +6772,7 @@ const stop = () => {
       releaseMaintenanceHold();
       void selfHostedRelayOwner.dispose();
       maintenanceLifecycle.dispose();
+      hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();
       hostModelGroups.dispose();

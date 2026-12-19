@@ -57,6 +57,7 @@ async function fixture(context: TestContext, proof = true) {
     held: false, generation: 0, current: true, events: [] as string[], live: 0,
     starts: 0, stopped: 0, boots: 0, writes: 0, fail: false, refuseStop: false,
     failTeamStartup: false, teamStarts: 0, teamDrains: 0, wait: Promise.resolve(),
+    onStopped: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent: () => assert.ok(state.current),
@@ -143,6 +144,7 @@ async function fixture(context: TestContext, proof = true) {
         if (state.refuseStop) throw Error('stop unconfirmed');
         await state.wait;
         state.stopped++;
+        state.onStopped?.();
       };
     }, media: { cacheImage: unused, getCachedImage: unused, resolveMediaUrl: unused }, files: { stage: unused },
       personalChannelChanged: unused, stream: unused, socket: unused,
@@ -261,7 +263,7 @@ async function fixture(context: TestContext, proof = true) {
           assertDrained() {},
           assertActive() {},
           assertRecovery(last) {
-            assert.equal(last?.phase, 'active');
+            assert.equal(last?.phase, 'abort');
             assert.equal(last?.epoch, expectedEpoch);
             assert.equal(last?.target, instanceId);
           },
@@ -529,4 +531,28 @@ test('failed pause followed by premature resume still lets a later close release
   } finally {
     reclaimed.release();
   }
+});
+
+test('close after SSE disconnect still writes abort for the previously drained Host epoch so peer can reclaim', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.state.onStopped = disconnectDrained.resolve;
+  f.a.stop();
+  await disconnectDrained.promise;
+  assert.equal(f.state.stopped, 1);
+
+  await assert.rejects(f.gate.reclaim('blocked-before-host-close', 2));
+  await f.center.close();
+
+  const peer = await f.gate.reclaim('peer-after-disconnect-close', 2);
+  assert.equal(peer.phase, 'active');
+  assert.equal(peer.epoch, 3);
+  assert.equal(peer.holder, 'desktop');
+  assert.equal(f.gate.phase(), 'local');
+  await f.gate.retireLocal();
+  assert.equal(f.gate.phase(), 'idle');
 });

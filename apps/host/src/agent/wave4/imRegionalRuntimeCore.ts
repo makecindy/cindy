@@ -7,7 +7,12 @@ import type { ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { captureRegionalConnection, type runRegionalControl } from '../../ipc/document-lifetime.js';
 import type { createHostImSources } from '../im-host-sources.js';
 import type { createHostTeammateRuntime } from '../im-teammate-runtime.js';
-import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
+import {
+  acquireRegionalImHandoff,
+  holdImAccountBoundary,
+  type RegionalImChannelDispatcher,
+  type RegionalImHandoffClaim,
+} from './imAccountBoundaryOwners.js';
 import { createImRegionalControllers, type RegionalControllerPorts } from './imRegionalControllers.js';
 import { createImRegionalHandover } from './imRegionalHandover.js';
 import { createImRegionalWechat } from './imRegionalWechat.js';
@@ -81,9 +86,9 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         team.transports?.reportDeliveryFailure, team.registration?.getJson, team.registration?.postForm,
         team.registration?.feishuStatus, team.registration?.wecomStatus].some(fn => typeof fn !== 'function'));
   if (!complete()) return;
-  let closed = false, paused = false, ready = false, active = false, hostReleased = false;
+  let closed = false, closing = false, holdPaused = false, connectionDraining = false, ready = false, active = false, hostReleased = false;
   let startTeam: Parameters<NonNullable<RegionalInputs['bindStartup']>>[0] | undefined;
-  let previous: RegionalReceipt | undefined, receipt: RegionalReceipt | undefined;
+  let previous: RegionalReceipt | undefined, previousConnectionLost = false, receipt: RegionalReceipt | undefined;
   let failedStartup: unknown;
   let session: ReturnType<typeof launch> | undefined;
   let stopping: Promise<void> | undefined;
@@ -97,7 +102,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   }
   function preflight() {
     current();
-    if (paused || stopping || !complete() || offer!.peerInstance !== peerInstance || offer!.pair !== pair ||
+    if (closing || holdPaused || connectionDraining || stopping || !complete() || offer!.peerInstance !== peerInstance || offer!.pair !== pair ||
         offer!.wechat !== wechat || offer!.team !== team || !readImRuntimePorts().companionRoutes ||
         offer!.assertReady() !== undefined) deny();
     ports.assertWritable();
@@ -127,8 +132,10 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
     let controllers: ReturnType<typeof createImRegionalControllers> | undefined;
     let wx: ReturnType<typeof createImRegionalWechat> | undefined;
     let retireTeam: (() => Promise<void>) | undefined;
+    let handoff: RegionalImHandoffClaim | undefined;
+    let starting: Promise<void> | undefined;
     const check = () => { current(); boundary.assertCurrent(); signal.throwIfAborted(); lease.assertCurrent(); ports.assertWritable(); };
-    const term = {
+    const term: RegionalTerm = {
       signal, assertCurrent() { check(); if (!active || stopping || session?.term !== term) deny(); },
       assertDeliveryCurrent() {
         current();
@@ -137,20 +144,47 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       },
       onDrain(fn: () => Promise<void>) { if (retireTeam && retireTeam !== fn) deny(); retireTeam = fn; },
     };
+    const dispatchRegional: RegionalImChannelDispatcher = (request, channel) => {
+      if (!active || stopping || session?.term !== term) return null;
+      if (channel.startsWith('dingtalkBot:') || channel.startsWith('wecomBot:')) {
+        const binding = controllers?.bindings[channel as keyof typeof controllers.bindings];
+        return binding ? args => Promise.resolve(binding([...args], request)) : null;
+      }
+      if (channel.startsWith('wechatBot:') || channel.startsWith('wecomGroupNotification:')) {
+        const wechatRuntime = wx;
+        return wechatRuntime ? args => wechatRuntime.invoke(request, channel as Parameters<typeof wechatRuntime.invoke>[1], args) : null;
+      }
+      return null;
+    };
     const start = async () => {
       check();
-      controllers = createImRegionalControllers({ ...pair, identity, lease, profileDir: profile, credentials,
-        readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
-        profileHoldGeneration: ports.holdGeneration, assertProfileCurrent: current, assertWritable: check,
-        captureDocument, sendToDocument });
-      check();
-      wx = createImRegionalWechat({ ...wechat, providers: controllers.providers, desktopProfile: profile,
-        partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
-        readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
-        readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration });
-      const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
-      for (const r of results) if (r.status === 'rejected') throw r.reason;
-      check();
+      handoff = await acquireRegionalImHandoff({
+        profileDir: profile,
+        owner,
+        signal,
+        drain,
+      });
+      const boot = (async () => {
+        check();
+        controllers = createImRegionalControllers({ ...pair, identity, lease, profileDir: profile, credentials,
+          readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+          profileHoldGeneration: ports.holdGeneration, assertProfileCurrent: current, assertWritable: check,
+          captureDocument, sendToDocument });
+        check();
+        wx = createImRegionalWechat({ ...wechat, providers: controllers.providers, desktopProfile: profile,
+          partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
+          readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+          readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration });
+        const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
+        for (const r of results) if (r.status === 'rejected') throw r.reason;
+        check();
+      })();
+      starting = boot;
+      try {
+        await boot;
+      } finally {
+        if (starting === boot) starting = undefined;
+      }
     };
     let startup: Promise<void> | undefined, teamReady = false;
     async function activateTeam(row: RegionalReceipt) {
@@ -163,6 +197,8 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       term.assertCurrent();
       teamReady = true;
     }
+    const requireTeam = () => { term.assertCurrent(); if (!teamReady) deny(); return term; };
+    const whenReady = async () => { await startup; requireTeam(); };
     return {
       activate(row: RegionalReceipt) {
         if (startup) return;
@@ -175,15 +211,34 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         });
         void startup.catch(() => {});
       },
-      requireTeam() { term.assertCurrent(); if (!teamReady) deny(); return term; },
-      async whenReady() { await startup; this.requireTeam(); },
+      requireTeam,
+      whenReady,
       check, term, start, preserveReply() { heldReceipt = true; },
       handles() { if (!active) deny(); term.assertCurrent(); return { controllers: controllers!, wx: wx! }; },
+      promoteActive() { handoff?.markActive(dispatchRegional, whenReady); },
       async stop() {
-        end.abort();
-        const results = await Promise.allSettled([retireTeam?.(), wx?.retire(), controllers?.dispose()]);
-        for (const r of results) if (r.status === 'rejected') throw r.reason;
-        wx?.assertDrained();
+        let resolveDrained!: () => void;
+        let rejectDrained!: (error: unknown) => void;
+        const tracked = new Promise<void>((resolve, reject) => {
+          resolveDrained = resolve;
+          rejectDrained = reject;
+        });
+        void tracked.catch(() => {});
+        handoff?.markDraining(tracked);
+        try {
+          end.abort();
+          await starting?.catch(() => {});
+          const results = await Promise.allSettled([retireTeam?.(), wx?.retire(), controllers?.dispose()]);
+          for (const r of results) if (r.status === 'rejected') throw r.reason;
+          wx?.assertDrained();
+          handoff?.release();
+          handoff = undefined;
+          resolveDrained();
+        } catch (error) {
+          handoff?.markUnconfirmed();
+          rejectDrained(error);
+          throw error;
+        }
       },
     };
   }
@@ -214,6 +269,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
   const endpoint: Endpoint = {
     peerInstance, profile, realm, assertReady: preflight,
     forRequest(ctx) {
+      if (closing) deny();
       current();
       const original = host, control = original.forRequest(ctx);
       const connection = captureRegionalConnection(ctx) ?? deny();
@@ -224,13 +280,24 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           if (known && known.epoch === epoch && ['take', 'active', 'abort'].includes(known.phase)) return { receipt: known };
           preflight();
           if (session || original !== host) deny();
-          const recover = previous && epoch === previous.epoch + 1 && !known &&
-            control.query(previous.operationId)?.phase === 'active';
+          const recover = Boolean(
+            previous
+            && epoch === previous.epoch + 1
+            && !known
+            && (previousConnectionLost
+              ? previous.phase === 'active'
+              : control.query(previous.operationId)?.phase === 'active'),
+          );
           const taken = recover ? control.recover(id, epoch - 1) : await control.take(id, epoch);
           if (taken.lease) {
             previous = undefined;
+            previousConnectionLost = false;
             pending.set(taken.lease, { control, connection });
-            const lost = () => { if (session?.term && receipt?.operationId === id && receipt.epoch === epoch) void pause().catch(() => {}); };
+            const lost = () => {
+              if (session?.term && receipt?.operationId === id && receipt.epoch === epoch) {
+                void handleConnectionLost().catch(() => {});
+              }
+            };
             connection.signal.addEventListener('abort', lost, { once: true });
             taken.lease.signal.addEventListener('abort', () => {
               connection.signal.removeEventListener('abort', lost);
@@ -245,6 +312,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
             active = true;
             receipt = row;
             session.activate(row);
+            session.promoteActive();
           }
           return row;
         },
@@ -280,34 +348,82 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
     },
   };
-  async function pause() {
-    paused = true;
+  async function handleConnectionLost() {
+    if (closing || closed || !session?.term) return;
+    connectionDraining = true;
     hostReleased = false;
-    if (active && !closed) {
+    if (active && !closed && !closing) {
       previous = receipt;
+      previousConnectionLost = true;
       session?.preserveReply();
     }
     await drain();
     host.releaseRetired();
-    if (!session && !stopping) hostReleased = true;
+    if (!session && !stopping) {
+      hostReleased = true;
+      if (!holdPaused && !closing && !closed) {
+        host = handover();
+        hostReleased = false;
+        connectionDraining = false;
+      }
+    }
+  }
+  async function pause(retiring = false) {
+    const wasHeld = holdPaused;
+    holdPaused = true;
+    hostReleased = false;
+    if (active && !closed && !closing && !retiring) {
+      previous = receipt;
+      previousConnectionLost = false;
+      session?.preserveReply();
+    }
+    await drain();
+    if (retiring) {
+      const prior = previous;
+      previous = undefined;
+      previousConnectionLost = false;
+      if (!wasHeld) {
+        host.retireCleanly(prior);
+      } else {
+        try {
+          ports.admission()?.assertCurrent();
+          host.retireCleanly(prior);
+        } catch {
+          host.releaseRetired();
+        }
+      }
+    } else {
+      host.releaseRetired();
+    }
+    if (!session && !stopping) {
+      hostReleased = true;
+      connectionDraining = false;
+    }
   }
   function resume() {
+    if (closing) deny();
     current();
-    if (!paused) return;
+    if (!holdPaused) return;
     if (stopping || session || !hostReleased) deny();
     host = handover();
-    paused = false;
+    holdPaused = false;
+    connectionDraining = false;
     hostReleased = false;
   }
   ports.register(owner, admission, { regional });
   return {
     endpoint, async whenTeammatesReady() {
+      if (closing) deny();
       current();
-      if (failedStartup && !paused) throw failedStartup;
+      if (failedStartup && !holdPaused && !connectionDraining) throw failedStartup;
       return (session ?? deny()).whenReady();
     },
-    capture: () => session?.handles() ?? deny(),
-    pause, resume,
-    async close() { closed = true; await pause(); },
+    capture: () => { if (closing) deny(); return session?.handles() ?? deny(); },
+    pause: () => pause(false), resume,
+    async close() {
+      closing = true;
+      await pause(true);
+      closed = true;
+    },
   };
 }
