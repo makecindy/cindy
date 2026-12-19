@@ -6,7 +6,7 @@ export function enqueueGitRepoWrite<T>(repoRoot: string, task: () => Promise<T>)
   const prev = repoQueues.get(repoRoot) ?? Promise.resolve();
   const run = prev.catch(() => undefined).then(async () => {
     operationCheckpoint();
-    assertGitDirectoryReady(repoRoot);
+    await assertGitDirectoryReady(repoRoot);
     try {
       return await task();
     } finally {

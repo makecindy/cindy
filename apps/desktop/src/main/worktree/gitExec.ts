@@ -21,7 +21,11 @@ import {
   getGitAvailableEpoch,
   recordGitProcessObserved,
 } from './gitAvailabilityState';
-import { listWin32ProcessesNative } from '../utils/win32NativeProbe';
+import {
+  createWin32ProcessJob,
+  listWin32ProcessesNative,
+  type Win32ProcessJob,
+} from '../utils/win32NativeProbe';
 import { backgroundWorktreeCommand, isWorktreeProbe } from './worktreeProbeQueue.js';
 
 export { getGitAvailableEpoch };
@@ -76,6 +80,7 @@ export class GitExecError extends Error {
   readonly timedOut: boolean;
   readonly aborted: boolean;
   readonly cleanupUnconfirmed: boolean;
+  cleanupProbe?: () => boolean | Promise<boolean>;
 
   constructor(opts: {
     args: readonly string[];
@@ -86,6 +91,7 @@ export class GitExecError extends Error {
     timedOut?: boolean;
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
+    cleanupProbe?: () => boolean | Promise<boolean>;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -101,6 +107,7 @@ export class GitExecError extends Error {
     this.timedOut = opts.timedOut ?? false;
     this.aborted = opts.aborted ?? false;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
+    this.cleanupProbe = opts.cleanupProbe;
   }
 }
 
@@ -295,6 +302,8 @@ function execFileOnce(
     let stdioReleased = false;
     let onStdioReleased: (() => void) | undefined;
     let abortListener: (() => void) | undefined;
+    let processJob: Win32ProcessJob | null = null;
+    let preserveProcessJob = false;
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -304,7 +313,16 @@ function execFileOnce(
       if (groupPoll !== undefined) clearInterval(groupPoll);
       if (finishWatchdog !== undefined) clearTimeout(finishWatchdog);
       if (abortListener) opts?.signal?.removeEventListener('abort', abortListener);
+      if (!preserveProcessJob) processJob?.close();
       fn();
+    };
+
+    const cleanupProbe = (): boolean => {
+      if (!stdioReleased || !processJob) return false;
+      if (processJob.isEmpty() !== true) return false;
+      processJob.close();
+      processJob = null;
+      return true;
     };
 
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
@@ -314,7 +332,11 @@ function execFileOnce(
       detached: process.platform !== 'win32',
       windowsHide: true,
     };
-    const rejectWithGitError = (error: GitExecError) =>
+    const rejectWithGitError = (error: GitExecError) => {
+      if (error.cleanupUnconfirmed) {
+        preserveProcessJob = true;
+        error.cleanupProbe = cleanupProbe;
+      }
       settle(() => {
         if (error.exitCode === null) {
           const isSpawnEnoent =
@@ -333,6 +355,7 @@ function execFileOnce(
         }
         reject(error);
       });
+    };
     const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
         recordGitProcessObserved();
@@ -416,6 +439,9 @@ function execFileOnce(
         },
       );
       if (child.pid !== undefined) {
+        if (process.platform === 'win32') {
+          processJob = createWin32ProcessJob(child.pid);
+        }
         child.once('close', startWorktreeProbeMetric(args.includes('rev-parse') ? 'rev-parse'
           : args.includes('worktree') && args.includes('list') ? 'worktree list'
             : args.includes('status') ? 'status' : 'git other'));
@@ -752,7 +778,7 @@ export async function gitExec(
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {
-    if (cwd) assertGitDirectoryReady(cwd);
+    if (cwd) await assertGitDirectoryReady(cwd);
     opts = {
       ...opts,
       signal: opts?.signal ? AbortSignal.any([opts.signal, operation.signal]) : operation.signal,
@@ -777,7 +803,7 @@ export async function gitExec(
     return await execute();
   } catch (err) {
     if (!(err instanceof GitExecError)) throw err;
-    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd);
+    if (operation && cwd && err.cleanupUnconfirmed) quarantineGitDirectory(cwd, err.cleanupProbe);
     if (err.cause?.code === 'ENOENT') throw err;
 
     if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
@@ -789,7 +815,9 @@ export async function gitExec(
           });
           return await execute();
         } catch (cause) {
-          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) quarantineGitDirectory(cwd);
+          if (operation && cwd && cause instanceof GitExecError && cause.cleanupUnconfirmed) {
+            quarantineGitDirectory(cwd, cause.cleanupProbe);
+          }
           log.warn(
             `gitExec auto safe.directory add failed for ${dubiousPath}:`,
             cause instanceof Error ? cause.message : String(cause),
