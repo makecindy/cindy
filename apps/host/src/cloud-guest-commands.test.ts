@@ -206,7 +206,7 @@ test('waits while signed out, backs off when refused, and stops asking where the
   const deadline = Date.now() + 10_000;
   while (m.takes.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 2));
   assert.equal(m.takes.length, 0, 'the last answer was read');
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(m.timers.length, 0);
   m.commands.start();
   assert.equal(m.timers.length, 0);
