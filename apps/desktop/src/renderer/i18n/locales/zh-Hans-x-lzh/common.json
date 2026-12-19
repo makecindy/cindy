@@ -8899,7 +8899,7 @@
       "chats": {
         "companion": {
           "ownerOnly": "惟君可唤",
-          "follow": "随伙伴",
+          "follow": "跟随同伴",
           "permissionHint": "可收紧此群审批，自下则讯息始。",
           "membersHint": "启之，群友亦可 @ 机器人发问。所请至多依自动审批。"
         },

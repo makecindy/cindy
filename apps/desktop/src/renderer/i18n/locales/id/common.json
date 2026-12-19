@@ -8946,7 +8946,7 @@
       "chats": {
         "companion": {
           "ownerOnly": "Hanya Anda yang dapat memicu bot",
-          "follow": "Ikuti pengaturan mitra",
+          "follow": "Ikuti rekan",
           "permissionHint": "Anda dapat memperketat aturan persetujuan untuk chat ini mulai dari pesan berikutnya.",
           "membersHint": "Jika diaktifkan, anggota lain juga dapat menyebut bot. Permintaan mereka dibatasi hingga persetujuan otomatis."
         },

@@ -9052,7 +9052,7 @@
       "chats": {
         "companion": {
           "ownerOnly": "Vous seul pouvez le déclencher",
-          "follow": "Suivre le partenaire",
+          "follow": "Suivre l’ami",
           "permissionHint": "Vous pouvez renforcer les règles d’approbation de ce chat à partir du prochain message.",
           "membersHint": "Si cette option est activée, les autres membres peuvent mentionner le bot. Leurs demandes sont limitées à l’approbation automatique."
         },

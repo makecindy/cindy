@@ -8960,7 +8960,7 @@
       "chats": {
         "companion": {
           "ownerOnly": "Only you can trigger it",
-          "follow": "Follow companion",
+          "follow": "Follow buddy",
           "permissionHint": "You can set a stricter approval mode for this chat. Applies from the next message.",
           "membersHint": "Other members can mention the bot when enabled. Their requests can use at most automatic approval."
         },

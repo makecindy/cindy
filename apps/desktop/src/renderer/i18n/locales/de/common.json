@@ -8961,7 +8961,7 @@
       "chats": {
         "companion": {
           "ownerOnly": "Nur du kannst den Bot aufrufen",
-          "follow": "Wie beim Partner",
+          "follow": "Dem Freund folgen",
           "permissionHint": "Für diesen Chat kann ab der nächsten Nachricht eine strengere Freigabe gelten.",
           "membersHint": "Wenn aktiviert, können auch andere Mitglieder den Bot erwähnen. Für ihre Anfragen gilt höchstens die automatische Freigabe."
         },
