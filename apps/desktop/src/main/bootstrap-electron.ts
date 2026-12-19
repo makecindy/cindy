@@ -37,7 +37,8 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -2202,9 +2203,11 @@ function installHostClientMode(): boolean {
       return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
     },
   });
+  const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
+    nativeControls: [localAgentControl],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2670,6 +2673,15 @@ function installHostClientMode(): boolean {
     },
     onError: message => hostIpcLog.warn(message),
   }));
+  const localAgentRelay = superviseLocalAgentWindow({
+    main: () => mainWindowRef, proxy: ipcProxy, control: localAgentControl,
+    document: contents => capturePickerDocument?.(contents),
+    warn: () => console.warn('[bootstrap-electron] local application confirmation relay will retry'),
+  });
+  app.on('browser-window-created', (_event, window) => {
+    window.webContents.on('did-finish-load', localAgentRelay.kick);
+  });
+  onQuit('host-local-agent-relay', localAgentRelay.stop);
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
@@ -2898,7 +2910,10 @@ function installHostClientMode(): boolean {
     expectedRelease: delegation.expectedRelease,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
-    onWallpaperProgressReady: hostWindowRoles.ready,
+    onWallpaperProgressReady: port => {
+      hostWindowRoles.ready(port);
+      localAgentRelay.kick();
+    },
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);

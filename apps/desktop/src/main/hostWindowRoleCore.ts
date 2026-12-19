@@ -12,6 +12,7 @@ import {
   type CaptureTrafficWindowRole,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../shared/appearanceSettings.js';
+import { MARKET_INSTALL_PROGRESS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 import { createIpcError } from '../shared/ipc-errors.js';
 import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
@@ -275,6 +276,12 @@ export function createHostWindowRoles(source: WindowSource) {
       if (active.aborted || ready !== progress || !current()) expired();
       target.check();
     };
+    progress.subscribeMarketInstallProgress?.(documentId, active, (event, stamp) => {
+      check();
+      if (matchesHostIpcOwnerStamp(stamp, ownerStamp)) {
+        target.frame.send(MARKET_INSTALL_PROGRESS_PUSH_CHANNEL, event, ownerStamp);
+      }
+    });
     return {
       signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,

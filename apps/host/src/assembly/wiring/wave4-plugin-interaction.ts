@@ -76,6 +76,7 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
       if (!scope) return null;
       const owner = runtime();
       return {
+        cardAction: (raw: unknown) => owner.cardAction(request, scope, raw),
         cardGetRemote: (args: readonly unknown[]) => owner.cardGetRemote(request, scope, args),
         cardPendingSnapshot: () => owner.cardPendingSnapshot(request, scope),
         mailPreview: (args: readonly unknown[]) => owner.mailPreview(request, scope, args),

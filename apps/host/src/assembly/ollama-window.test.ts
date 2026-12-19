@@ -435,3 +435,54 @@ test('a delayed install result cannot publish after an owner generation change o
     win.disconnect();
   }
 });
+
+test('model, wallpaper and market subscriptions coexist and retire independently on the same stream', async t => {
+  const connection = new AbortController();
+  const document = new AbortController();
+  const ownerStamp = { dataOwnerId: 'synthetic', ownerGeneration: 1 };
+  const streamId = randomUUID();
+  const documentId = '00000000-0000-7000-8000-000000000001';
+  const operationId = randomUUID();
+  const stream = { id: streamId, owner: ownerStamp, signal: connection.signal };
+  const received: string[] = [];
+  const ready = Promise.withResolvers<import('@cindy/maker-shared/host-event-stream').HostWallpaperStream>();
+  let send!: (frame: object) => void;
+  const body = new ReadableStream<Uint8Array>({ start(controller) {
+    send = frame => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+  } });
+  const events = startHostEventStream({
+    confirmations: true,
+    open: async () => new Response(body, { headers: { 'x-cindy-event-protocol': '2', 'x-cindy-wallpaper-progress': '1' } }),
+    wallpaperProgress: { connection: () => stream, owner: () => ownerStamp, onReady: ready.resolve },
+    onState() {}, onError: ready.reject, onEvent: () => received.push('unexpected'),
+  });
+  t.after(() => events.stop());
+  for (const phase of ['start', 'ready']) send({ type: 'host_stream', runtime: 'test', seq: 0, phase, reason: 'initial' });
+  const port = await ready.promise;
+  assert.ok(port.models && port.subscribeMarketInstallProgress);
+  const off = port.models(documentId, operationId, 'install', document.signal, () => received.push('model'));
+  port.subscribe(documentId, 'wall', document.signal, () => received.push('wall'));
+  port.subscribeMarketInstallProgress(documentId, document.signal, () => received.push('market'));
+  const batch = async (stamp = ownerStamp) => {
+    const base = { documentId, streamId, ownerStamp: stamp };
+    send({ ...base, type: 'host_model_progress', operationId, kind: 'install', progress: { phase: 'starting', done: false } });
+    send({ ...base, type: 'host_wallpaper_progress', downloadId: 'wall', progress: { wallpaperId: 'test', kind: 'image', loaded: 1, total: 2 } });
+    send({ ...base, type: 'host_market_install_progress', progress: { pluginId: 'test',
+      download: { phase: 'downloading', loaded: 1, total: 2, percent: 50, speedBps: 1, etaSeconds: 1 } } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  await batch({ ...ownerStamp, ownerGeneration: 2 });
+  assert.deepEqual(received, []);
+  await batch();
+  assert.deepEqual(received.splice(0), ['model', 'wall', 'market']);
+  off();
+  await batch();
+  assert.deepEqual(received.splice(0), ['wall', 'market']);
+  port.models(documentId, operationId, 'install', document.signal, () => received.push('late'));
+  document.abort();
+  await batch();
+  assert.deepEqual(received, []);
+  connection.abort();
+  assert.ok(port.signal.aborted);
+  assert.throws(() => port.models?.(documentId, operationId, 'install', new AbortController().signal, () => {}));
+});

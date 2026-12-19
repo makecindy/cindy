@@ -306,3 +306,44 @@ test('forwards the tail recovery guard on retry and clear-error', async () => {
     ['clear', 's'],
   ]);
 });
+
+test('install-consent deferAfterEngineTurns is admitted only for trusted document installs and still blocked while held or with forge flags', async () => {
+  let held = null;
+  const { invoke } = stubbedService(() => held);
+  const resolved = [];
+  const docContext = {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  };
+  const ok = await invoke(
+    '/api/ghosts/install-consent/resolve',
+    { requestId: 'req-1', confirmed: true, deferAfterEngineTurns: true },
+    docContext,
+  );
+  assert.deepEqual(ok, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'req-1', true, false, true]]);
+
+  for (const [pathname, body, ctx] of [
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-2', confirmed: false, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-3', cancel: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-4', confirmed: true, deferAfterEngineTurns: 'yes' }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-5', confirmed: true, deferAfterEngineTurns: true }, { caller: 'device:test' }],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-6', confirmed: true, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-7', confirmed: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-8', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-9', confirmed: true, deferAfterEngineTurns: true, grantForgeAlwaysAllow: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-10', confirmed: true, deferAfterEngineTurns: true, permissionUpdates: [] }, docContext],
+  ]) {
+    const res = await invoke(pathname, body, ctx);
+    assert.equal(res.status, 400, `${pathname} ${JSON.stringify(body)}`);
+  }
+  assert.equal(resolved.length, 1);
+
+  held = HELD;
+  await assert.rejects(
+    invoke('/api/ghosts/install-consent/resolve', { requestId: 'req-11', confirmed: true, deferAfterEngineTurns: true }, docContext),
+    isHeldRefusal,
+  );
+  assert.equal(resolved.length, 1);
+});

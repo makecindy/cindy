@@ -8,6 +8,7 @@ import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
 import { wireIm, type ImServices } from './im.js';
+import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
@@ -16,6 +17,7 @@ import { wireProfileModels, type ProfileModelsServices } from './profile-models.
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
+import { wireSessionMutations, type SessionMutationsServices } from './session-mutations.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
 import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
@@ -47,6 +49,7 @@ type HostWiringServices =
   & CoreServices
   & GroupChatServices
   & ImServices
+  & LocalAgentWiringServices
   & PluginsServices
   & PrivacyConsentServices
   & ProviderDirectoryServices
@@ -63,6 +66,7 @@ type HostWiringServices =
   & PluginOperationsServices
   & SafeStorageServices
   & SessionHistoryOpsServices
+  & SessionMutationsServices
   & SessionRecordsServices
   & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
@@ -103,11 +107,13 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireDatabaseMaintenance(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
+    ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
     ...wireSafeStorage(ports),
     ...wireSessionHistoryOps(ports),
+    ...wireSessionMutations(ports),
     ...wireSessionRecords(ports),
     ...wireSessionShareImport(ports),
     ...wireWave4AccountSafety(ports),
