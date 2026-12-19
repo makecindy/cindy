@@ -72,10 +72,21 @@ export const BOT_GROUP_IDLE_SUBLANE_CANDIDATES_SQL = `SELECT bsl.bot_id AS botId
    AND bsl.archived_at IS NULL
    AND (
      bsl.route_key LIKE '%:thread:%'
-     OR bsl.route_key LIKE '%:talk:%'
-     OR bsl.route_key LIKE '%:plan:%'
      OR bsl.route_key LIKE '%:personal-digest'
+     OR (
+       bsl.route_key LIKE 'group:%:plan:%'
+       AND bsl.route_key NOT LIKE '%:access:%'
+       AND EXISTS (
+         SELECT 1
+           FROM bot_group_plans bgp
+          WHERE bgp.id = substr(bsl.route_key, instr(bsl.route_key, ':plan:') + 6)
+            AND bgp.status IN ('done', 'stopped', 'dismissed', 'superseded')
+            AND bsl.route_key = ('group:' || bgp.group_id || ':plan:' || bgp.id)
+       )
+     )
    )
+   AND bsl.route_key NOT LIKE '%:talk:%'
+   AND bsl.route_key NOT LIKE '%:access:%:plan:%'
    AND s.status = 'active'
    AND s.source = 'bot'
    AND s.pinned_at IS NULL
@@ -105,6 +116,7 @@ export const BOT_ACTIVE_PREFIX_COMPACTION_CANDIDATES_SQL = `SELECT bsl.bot_id AS
  ORDER BY bsl.bot_id ASC, s.id ASC`;
 
 export interface BotSessionSlimmingPorts extends BotCanonicalRotationPorts {
+  ensureQueueRestored?(sessionId: string): Promise<boolean>;
   hasPendingInput?(sessionId: string): boolean;
   groupMainPolicy?: BotCanonicalRotationPolicy;
   groupSublaneIdleArchiveMs?: number;
@@ -185,7 +197,7 @@ function isSkippableError(error: unknown): boolean {
     ?? (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
       ? (error as { code: string }).code
       : undefined);
-  return code === 'SESSION_BUSY' || code === 'PRECONDITION_FAILED' || code === 'NOT_FOUND';
+  return code === 'SESSION_BUSY' || code === 'SESSION_RUNNING' || code === 'PRECONDITION_FAILED' || code === 'NOT_FOUND';
 }
 
 async function hasActiveBotDelegation(client: DbClient, sessionId: string): Promise<boolean> {
@@ -446,16 +458,28 @@ export async function archiveIdleBotGroupSubLanes(
     if (index > 0) await yieldToEventLoop();
     ports.assertCurrent();
     const candidate = candidates[index];
-    if (ports.hasPendingInput?.(candidate.sessionId)) continue;
-    if (ports.hasDraft && await ports.hasDraft(candidate.sessionId)) continue;
-    ports.assertCurrent();
 
     try {
+      if (ports.hasPendingInput?.(candidate.sessionId)) continue;
+      if (ports.hasDraft && await ports.hasDraft(candidate.sessionId)) continue;
+      ports.assertCurrent();
+      if (ports.ensureQueueRestored) {
+        const restored = await ports.ensureQueueRestored(candidate.sessionId);
+        ports.assertCurrent();
+        if (!restored) continue;
+        if (ports.hasPendingInput?.(candidate.sessionId)) continue;
+      }
+
       const archivedResult = await coordinateBotCanonicalReplacement(candidate.sessionId, async () => {
+        ports.assertCurrent();
+        if (ports.hasDraft && await ports.hasDraft(candidate.sessionId)) return null;
         ports.assertCurrent();
         if (ports.hasPendingInput?.(candidate.sessionId)) return null;
         await ports.closeSession(candidate.sessionId);
         ports.assertCurrent();
+        if (ports.hasDraft && await ports.hasDraft(candidate.sessionId)) return null;
+        ports.assertCurrent();
+        if (ports.hasPendingInput?.(candidate.sessionId)) return null;
         const txResult = await ports.client.tx(
           'sessions.setTerminalStatus',
           {

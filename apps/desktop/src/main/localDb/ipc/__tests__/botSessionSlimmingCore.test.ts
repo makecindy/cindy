@@ -374,4 +374,387 @@ describeWithDb('botSessionSlimmingCore', () => {
       });
     },
   );
+
+  it.each([false, true])(
+    'preserves visible history tool artifacts during active prefix compaction while compacting plain results (inline=%s)',
+    async (useInlineWorker) => {
+      await withWorkerDb(useInlineWorker, async ({ client }) => {
+        const day = 24 * 60 * 60 * 1000;
+        const now = 30 * day;
+        const boundaryAt = 18 * day;
+        const oldAt = 5 * day;
+
+        await client.exec(
+          `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, created_at, updated_at)
+           VALUES ('sess-visible', 'Bot Visible', 'active', 'bot', 'cc', 'sdk-v', ?, ?)`,
+          [oldAt, now],
+        );
+        await client.exec(
+          `INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at)
+           VALUES ('bot-v', 'Bot Visible', 'active', 1, 'sess-visible', ?, ?)`,
+          [oldAt, now],
+        );
+        await client.exec(
+          `INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at)
+           VALUES ('bsl-v', 'sess-visible', 'bot-v', 'canonical', 1, ?)`,
+          [oldAt],
+        );
+
+        const plainBig = JSON.stringify({ output: 'p'.repeat(4096) });
+        const visibleRows: Array<{ id: string; content: string; agentMeta?: string }> = [
+          {
+            id: 'vis-card-wrapped',
+            content: JSON.stringify(JSON.stringify({ ok: true, result: { xdt_card_id: 'card-1', detail: 'x'.repeat(2048) } })),
+          },
+          {
+            id: 'vis-card-escaped',
+            content: '{"\\u0078dt_anchor_card_id":"anchor-1","pad":"' + 'a'.repeat(1024) + '"}',
+          },
+          {
+            id: 'vis-media-url',
+            content: JSON.stringify({ xdt_image_url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', pad: 'b'.repeat(1024) }),
+          },
+          {
+            id: 'vis-bare-media',
+            content: JSON.stringify('cindy-media://blobs/' + 'b'.repeat(64) + '.png'),
+          },
+          {
+            id: 'vis-file-uri',
+            content: JSON.stringify('Exported report: xdt-file:///tmp/report.pdf ' + 'c'.repeat(1024)),
+          },
+          {
+            id: 'vis-nested-file-uri',
+            content: JSON.stringify({ ok: true, result: { note: 'Saved xdt-file:///tmp/nested-report.pdf', pad: 'n'.repeat(1024) } }),
+          },
+          {
+            id: 'vis-process-media',
+            content: JSON.stringify({
+              _xdt_render_image: false,
+              cindy_process_media: [{ kind: 'image', url: 'https://example.invalid/out.png' }],
+              pad: 'd'.repeat(1024),
+            }),
+          },
+          {
+            id: 'vis-failed-gen',
+            content: JSON.stringify({ kind: 'generation', native_image_delivery: { state: 'failed', reason: 'timeout' }, pad: 'e'.repeat(1024) }),
+          },
+          {
+            id: 'vis-wakeup-receipt',
+            content: JSON.stringify({ ok: true, target_session_id: 'peer-1', wake_kind: 'message', pad: 'f'.repeat(1024) }),
+          },
+          {
+            id: 'vis-orca-worker-receipt',
+            content: JSON.stringify({
+              ok: false,
+              data: {
+                results: [{ status: 'created', initial_task_state: 'delivered', worker_session_id: 'worker-sess-1' }],
+              },
+              pad: 'g'.repeat(1024),
+            }),
+          },
+          {
+            id: 'vis-orca-pending-batch',
+            content: JSON.stringify({
+              ok: true,
+              status: 'in_progress',
+              batch_id: 'batch-1',
+              pad: 'b'.repeat(1024),
+            }),
+          },
+          {
+            id: 'vis-orca-error-envelope',
+            content: JSON.stringify(
+              '<tool_use_error>'
+                + JSON.stringify({
+                  ok: false,
+                  data: {
+                    results: [{ status: 'created', initial_task_state: 'queued', worker_session_id: 'worker-sess-2' }],
+                  },
+                  pad: 'e'.repeat(1024),
+                })
+                + '</tool_use_error>',
+            ),
+          },
+          {
+            id: 'vis-mcp-text-double-encoded',
+            content: JSON.stringify(
+              JSON.stringify({
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      worker_session_id: 'worker-sess-3',
+                      pad: 'm'.repeat(1024),
+                    }),
+                  },
+                ],
+              }),
+            ),
+          },
+          {
+            id: 'vis-reply-access-prompt',
+            content: JSON.stringify({
+              ok: false,
+              data: { reply_access_prompt: true, reply_access: 'remote_control_off', target_device_id: 'dev-1' },
+              pad: 'h'.repeat(1024),
+            }),
+          },
+          {
+            id: 'vis-large-array-nested-file',
+            content: JSON.stringify({
+              note: 'Saved xdt-file:///tmp/large-report.pdf',
+              values: Array.from({ length: 2200 }, (_, index) => index),
+            }),
+          },
+          {
+            id: 'vis-mcp-image-block',
+            content: JSON.stringify(JSON.stringify({ content: [{ type: 'image', data: 'iVBORw0KGgo=' }] })),
+          },
+          {
+            id: 'vis-mcp-app-meta',
+            content: plainBig,
+            agentMeta: JSON.stringify({ mcpApp: { appId: 'app-1' } }),
+          },
+        ];
+
+        for (let i = 0; i < visibleRows.length; i += 1) {
+          const item = visibleRows[i];
+          await client.exec(
+            `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+             VALUES (?, ?, 'sess-visible', 'tool_result', ?, ?, ?)`,
+            [item.id, `c-${item.id}`, item.content, item.agentMeta ?? null, oldAt + (i + 1) * 1000],
+          );
+        }
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES
+             ('plain-1', 'c-plain-1', 'sess-visible', 'tool_result', ?, ?),
+             ('plain-2', 'c-plain-2', 'sess-visible', 'tool_result', ?, ?),
+             ('boundary-v', 'c-boundary-v', 'sess-visible', 'context_rebuild', '{}', ?)`,
+          [plainBig, oldAt + 20_000, plainBig, oldAt + 21_000, boundaryAt],
+        );
+
+        const watermarks = new Map<string, number>();
+        const outcomes = await compactBotActiveSessionPrefixes(
+          {
+            client,
+            assertCurrent: () => {},
+            closeSession: async () => {},
+            now: () => now,
+            compactionScanBatchSize: 3,
+            compactionRowsBatchSize: 2,
+          },
+          watermarks,
+        );
+
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes[0]).toMatchObject({
+          sessionId: 'sess-visible',
+          compactedRows: 2,
+          completed: true,
+        });
+        expect(watermarks.get('sess-visible')).toBe(boundaryAt);
+
+        const rowsAfter = await client.query<{ id: string; content: string }>(
+          "SELECT id, content FROM messages WHERE session_id = 'sess-visible'",
+        );
+        const byId = new Map(rowsAfter.map(r => [r.id, r.content]));
+        for (const item of visibleRows) {
+          expect(byId.get(item.id)).toBe(item.content);
+        }
+        expect(JSON.parse(byId.get('plain-1')!)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+        expect(JSON.parse(byId.get('plain-2')!)).toMatchObject({ type: 'tool_result_compacted', version: 1 });
+      });
+    },
+  );
+
+  it.each([false, true])(
+    'skips server-backed plan/talk lanes without starving thread lanes and archives only terminal local plans (inline=%s)',
+    async (useInlineWorker) => {
+      await withWorkerDb(useInlineWorker, async ({ client }) => {
+        const day = 24 * 60 * 60 * 1000;
+        const now = 40 * day;
+        const staleAt = 10 * day;
+
+        await client.exec(
+          `INSERT INTO bot_profiles (id, display_name, status, current_version, created_at, updated_at)
+           VALUES ('bot-p', 'Plan Bot', 'active', 1, ?, ?)`,
+          [staleAt, now],
+        );
+        await client.exec(
+          `INSERT INTO bot_groups (id, name, created_at, updated_at)
+           VALUES
+             ('grp-a', 'Group A', ?, ?),
+             ('grp-b', 'Group B', ?, ?)`,
+          [staleAt, now, staleAt, now],
+        );
+        await client.exec(
+          `INSERT INTO bot_group_plans (id, group_id, status, request_text, organizer_bot_id, organizer_name, created_at, updated_at)
+           VALUES
+             ('local-done', 'grp-a', 'done', 'finished local plan', 'bot-p', 'Plan Bot', ?, ?),
+             ('local-waiting', 'grp-a', 'waiting', 'waiting local plan', 'bot-p', 'Plan Bot', ?, ?),
+             ('other-group-done', 'grp-b', 'done', 'done in grp-b', 'bot-p', 'Plan Bot', ?, ?)`,
+          [staleAt, now, staleAt, now, staleAt, now],
+        );
+
+        const lanes: Array<{ id: string; routeKey: string; updatedAt: number }> = [];
+        for (let i = 0; i < 22; i += 1) {
+          lanes.push({
+            id: `srv-plan-${i}`,
+            routeKey: `group:grp-a:access:owner:1:plan:srv-${i}`,
+            updatedAt: staleAt + i * 1000,
+          });
+        }
+        for (let i = 0; i < 22; i += 1) {
+          lanes.push({
+            id: `local-missing-${i}`,
+            routeKey: `group:grp-a:plan:missing-row-${i}`,
+            updatedAt: staleAt + 25_000 + i * 100,
+          });
+        }
+        lanes.push(
+          { id: 'srv-talk-1', routeKey: 'group:grp-a:access:owner:1:talk:talk-1', updatedAt: staleAt + 30_000 },
+          { id: 'local-plan-missing', routeKey: 'group:grp-a:plan:missing-row', updatedAt: staleAt + 31_000 },
+          { id: 'local-plan-wrong-group', routeKey: 'group:grp-a:plan:other-group-done', updatedAt: staleAt + 32_000 },
+          { id: 'local-plan-waiting', routeKey: 'group:grp-a:plan:local-waiting', updatedAt: staleAt + 33_000 },
+          { id: 'local-plan-done', routeKey: 'group:grp-a:plan:local-done', updatedAt: staleAt + 34_000 },
+          { id: 'thread-after-plans', routeKey: 'group:grp-a:access:owner:1:thread:t-starve', updatedAt: staleAt + 35_000 },
+        );
+
+        for (const lane of lanes) {
+          await client.exec(
+            `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, last_activity_at, created_at, updated_at)
+             VALUES (?, ?, 'active', 'bot', 'cc', ?, ?, ?, ?)`,
+            [lane.id, lane.id, `sdk-${lane.id}`, lane.updatedAt, staleAt, lane.updatedAt],
+          );
+          await client.exec(
+            `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, profile_version, created_at)
+             VALUES (?, ?, 'bot-p', 'group', ?, 1, ?)`,
+            [`bsl-${lane.id}`, lane.id, lane.routeKey, staleAt],
+          );
+        }
+
+        const closeSession = vi.fn(async () => {});
+        const archived = await archiveIdleBotGroupSubLanes({
+          client,
+          assertCurrent: () => {},
+          closeSession,
+          now: () => now,
+        });
+
+        expect(archived.map(item => item.sessionId).sort()).toEqual(['local-plan-done', 'thread-after-plans']);
+        expect(closeSession).toHaveBeenCalledTimes(2);
+
+        const rows = await client.query<{ id: string; status: string }>(
+          `SELECT id, status FROM sessions WHERE id IN (
+            'srv-plan-0', 'srv-talk-1', 'local-plan-missing', 'local-plan-wrong-group', 'local-plan-waiting', 'local-plan-done', 'thread-after-plans'
+          )`,
+        );
+        const statusById = new Map(rows.map(r => [r.id, r.status]));
+        expect(statusById.get('srv-plan-0')).toBe('active');
+        expect(statusById.get('srv-talk-1')).toBe('active');
+        expect(statusById.get('local-plan-missing')).toBe('active');
+        expect(statusById.get('local-plan-wrong-group')).toBe('active');
+        expect(statusById.get('local-plan-waiting')).toBe('active');
+        expect(statusById.get('local-plan-done')).toBe('archived');
+        expect(statusById.get('thread-after-plans')).toBe('archived');
+
+        await expect(
+          client.tx('sessions.setTerminalStatus', {
+            sessionId: 'srv-plan-0',
+            status: 'archived',
+            botGroupIdleCutoff: now - 14 * day,
+          }),
+        ).rejects.toThrow();
+        await expect(
+          client.tx('sessions.setTerminalStatus', {
+            sessionId: 'srv-talk-1',
+            status: 'archived',
+            botGroupIdleCutoff: now - 14 * day,
+          }),
+        ).rejects.toThrow();
+      });
+    },
+  );
+
+  it.each([false, true])(
+    'restores persisted input queues before idle sub-lane archival and fails closed when restoration fails (inline=%s)',
+    async (useInlineWorker) => {
+      await withWorkerDb(useInlineWorker, async ({ client }) => {
+        const day = 24 * 60 * 60 * 1000;
+        const now = 40 * day;
+        const staleAt = 10 * day;
+
+        await client.exec(
+          `INSERT INTO bot_profiles (id, display_name, status, current_version, created_at, updated_at)
+           VALUES ('bot-q', 'Queue Bot', 'active', 1, ?, ?)`,
+          [staleAt, now],
+        );
+
+        const lanes = [
+          { id: 'lane-persisted-queue', routeKey: 'group:grp-q:access:owner:1:thread:t-q1' },
+          { id: 'lane-restore-false', routeKey: 'group:grp-q:access:owner:1:thread:t-q2' },
+          { id: 'lane-restore-throws', routeKey: 'group:grp-q:access:owner:1:thread:t-q3' },
+          { id: 'lane-input-during-draft', routeKey: 'group:grp-q:access:owner:1:thread:t-q4' },
+          { id: 'lane-empty-queue', routeKey: 'group:grp-q:access:owner:1:thread:t-q5' },
+        ];
+        for (let i = 0; i < lanes.length; i += 1) {
+          const lane = lanes[i];
+          await client.exec(
+            `INSERT INTO sessions (id, title, status, source, agent_kind, sdk_session_id, last_activity_at, created_at, updated_at)
+             VALUES (?, ?, 'active', 'bot', 'cc', ?, ?, ?, ?)`,
+            [lane.id, lane.id, `sdk-${lane.id}`, staleAt + i * 1000, staleAt, staleAt + i * 1000],
+          );
+          await client.exec(
+            `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, profile_version, created_at)
+             VALUES (?, ?, 'bot-q', 'group', ?, 1, ?)`,
+            [`bsl-${lane.id}`, lane.id, lane.routeKey, staleAt],
+          );
+        }
+
+        const pendingInMemory = new Set<string>();
+        const restoreOrder: string[] = [];
+        let draftCheckCount = 0;
+        const closeSession = vi.fn(async () => {});
+        const archived = await archiveIdleBotGroupSubLanes({
+          client,
+          assertCurrent: () => {},
+          closeSession,
+          now: () => now,
+          hasDraft: async (sessionId) => {
+            if (sessionId === 'lane-input-during-draft') {
+              draftCheckCount += 1;
+              if (draftCheckCount === 2) {
+                pendingInMemory.add(sessionId);
+              }
+            }
+            return false;
+          },
+          ensureQueueRestored: async (sessionId) => {
+            restoreOrder.push(sessionId);
+            if (sessionId === 'lane-persisted-queue') {
+              pendingInMemory.add(sessionId);
+              return true;
+            }
+            if (sessionId === 'lane-restore-false') return false;
+            if (sessionId === 'lane-restore-throws') throw new Error('restore boom');
+            return true;
+          },
+          hasPendingInput: (sessionId) => pendingInMemory.has(sessionId),
+        });
+
+        expect(restoreOrder).toEqual([
+          'lane-persisted-queue',
+          'lane-restore-false',
+          'lane-restore-throws',
+          'lane-input-during-draft',
+          'lane-empty-queue',
+        ]);
+        expect(archived.map(item => item.sessionId)).toEqual(['lane-empty-queue']);
+        expect(closeSession).toHaveBeenCalledTimes(1);
+        expect(closeSession).toHaveBeenCalledWith('lane-empty-queue');
+      });
+    },
+  );
 });
