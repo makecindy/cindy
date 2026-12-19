@@ -148,6 +148,29 @@ beforeEach(() => {
   h.fetch.mockResolvedValue(summary());
 });
 
+it('keeps an unpinned orphan Worker question in Inbox waiting and badge counts until answered', async () => {
+  const applyBadge = vi.fn(async (_summary: string) => true);
+  h.native.setTaskBadgeIdentity = vi.fn(async () => undefined);
+  h.native.applyTaskBadge = applyBadge;
+  await saveHomeViewPreferences({ taskListMode: 'inbox' });
+  const worker = makeSession('orphan-worker', {
+    orcaRole: 'worker', orcaLeadSessionId: 'missing-lead', pinnedAt: null, orcaHasPendingQuestion: true,
+  });
+  receiveHomeList('mac-studio', 'Studio', [worker]);
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(JSON.parse(applyBadge.mock.lastCall![0])).toMatchObject({
+      waitingCount: 1, badgeCount: 1, unreadCount: 0, runningCount: 0, complete: true,
+    });
+    await act(async () => receiveHomeList('mac-studio', 'Studio', [{ ...worker, orcaHasPendingQuestion: false }]));
+    await vi.waitFor(() => expect(JSON.parse(applyBadge.mock.lastCall![0])).toMatchObject({
+      waitingCount: 0, badgeCount: 0, unreadCount: 0, runningCount: 0, complete: true,
+    }));
+  } finally { await act(async () => root.unmount()); }
+});
+
 it('updates Android from global REST/push totals and refreshes on foreground without ActivityKit', async () => {
   const root = createRoot(document.createElement('div'));
   try {

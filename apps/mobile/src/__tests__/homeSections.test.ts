@@ -14,7 +14,9 @@ import {
   mergeAutomationItems,
   withMergedAutomationPriority,
 } from '@/session/homeSections';
-import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
+import { buildMobileHomePresentation, excludeOrcaWorkerSessions, type MobileHomePresentation, type MobileHomeProjectGroup } from '@/session/mobileHome';
+import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
+import type { RemoteSession } from '@/session/types';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { collectHomePriorityContext, collectInboxHomePriorityContext } from '@/session/homeListPriority';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
@@ -39,6 +41,78 @@ function projectGroup(
 function presentation(over: Partial<MobileHomePresentation>): MobileHomePresentation {
   return { pinned: [], chats: [], projects: [], ...over } as unknown as MobileHomePresentation;
 }
+
+describe('Orca question recovery through inbox grouping', () => {
+  const now = Date.parse('2026-12-17T08:00:00Z');
+  const lead: RemoteSession = {
+    id: 'question-lead', title: 'Lead', userId: 'user', workingDir: null, workspaceKind: 'dialogue',
+    model: 'gpt-5', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'codex', userSendAt: null, orcaRole: 'lead', deviceLinkDeviceId: 'mac',
+    createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
+  };
+  const worker: RemoteSession = { ...lead, id: 'question-worker', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: lead.id };
+  function build(sessions: RemoteSession[], asking: ReadonlySet<string>, legacy = false) {
+    const projection = projectOrcaQuestionRows(sessions, {
+      getPendingInteractions: () => [],
+      getSessionLiveActivity: id => asking.has(id) ? {
+        sessionId: id, phase: 'needs-interaction', compactDetail: '',
+        ...(legacy ? {} : { interactionKind: 'ask_user_question' }),
+      } : null,
+    });
+    const home = buildMobileHomePresentation({
+      inboxMode: true, now, selectedDeviceId: null, statusFilter: 'all', unnamedLabel: 'Task',
+      devices: [{ deviceId: 'mac', name: 'Mac', canOpen: true }],
+      sessions: excludeOrcaWorkerSessions(sessions, projection.visibleWorkers),
+      pendingInteractionIndex: projection.pendingCounts,
+    });
+    const items = [...home.chats, ...home.projects.flatMap(project => project.sessions), ...home.pinned];
+    const priority = collectInboxHomePriorityContext(items, new Set(), {
+      heldPriorityRanks: new Map(), recentlyViewedAtMs: new Map(),
+    });
+    const sections = buildInboxHomeSections(home, new Set(), priority, now);
+    const pending = sections.find(section => section.key === 'inbox-inbox')!;
+    return { projection, count: pending.count, ids: pending.data.flatMap(row => row.kind === 'session' ? [row.item.session.id] : []) };
+  }
+  it.each([
+    { name: 'missing lead id', sessions: [{ ...worker, orcaLeadSessionId: undefined }, lead] },
+    { name: 'absent lead', sessions: [worker] },
+    { name: 'archived lead', sessions: [worker, { ...lead, status: 'archived' as const }] },
+    { name: 'lead on another device', sessions: [worker, { ...lead, deviceLinkDeviceId: 'other-mac' }] },
+    { name: 'legacy needs-interaction without a kind', sessions: [worker], legacy: true },
+    { name: 'persisted question flag', sessions: [{ ...worker, orcaHasPendingQuestion: true }], flagOnly: true },
+  ])('keeps the unanswered Worker in Inbox with $name', ({ sessions, legacy, flagOnly }) => {
+    const result = build(sessions, new Set(flagOnly ? [] : [worker.id]), legacy);
+    expect(result.projection.visibleWorkers.has(worker.id)).toBe(true);
+    expect(result.ids).toContain(worker.id);
+    expect(result.count).toBe(result.ids.length);
+  });
+  it('shows only the active Lead, opens its Worker question and stops duplicating a recovered row when metadata arrives', () => {
+    const asking = new Set([worker.id]);
+    const recovered = build([{ ...worker, orcaLeadSessionId: undefined }, lead], asking);
+    expect(recovered.ids).toContain(worker.id);
+    const repaired = build([worker, lead], asking);
+    expect(repaired.ids).toEqual([lead.id]);
+    expect(repaired.count).toBe(1);
+    expect(repaired.projection.workerTargets.get(lead.id)).toBe(worker);
+    expect(repaired.projection.pendingCounts.get(lead.id)).toBe(1);
+    const answered = build([worker, lead], new Set());
+    expect(answered.ids).toEqual([lead.id]);
+    expect(answered.projection.workerTargets.has(lead.id)).toBe(false);
+    expect(build([worker], new Set()).ids).toEqual([]);
+  });
+  it.each([
+    { name: 'authoritatively answered', session: { ...worker, orcaHasPendingQuestion: false }, asking: true },
+    { name: 'released remote Worker', session: { ...worker, orcaRemoteLead: {
+      leadSessionId: lead.id, leadDeviceId: 'mac', leadDeviceName: 'Mac', leadTitle: 'Lead',
+      workerLabel: 'worker', releasedAt: now,
+    } }, asking: true },
+    { name: 'ordinary Worker without a question', session: worker, asking: false },
+  ])('keeps $name hidden after Inbox grouping', ({ session, asking }) => {
+    const result = build([session], new Set(asking ? [worker.id] : []));
+    expect(result.ids).toEqual([]);
+    expect(result.count).toBe(0);
+  });
+});
 
 describe('buildHomeSections', () => {
   it('keeps dialogue group keys distinct across computers', () => {
