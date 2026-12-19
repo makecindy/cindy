@@ -3507,8 +3507,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
-  // Remote desktop, files and live screens keep their original availability (scoped peers and
-  // host-managed tasks included); only the new plugin shortcuts require a regular owned task.
   const canOpenTaskTools = !!deviceId && !!currentSession;
   const canUseLiveScreens = !!deviceId && !!currentSession && currentSession.orcaRole !== 'worker'
     && currentSession.source !== 'side-chat';

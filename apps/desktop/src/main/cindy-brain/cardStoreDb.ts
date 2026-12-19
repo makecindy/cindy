@@ -93,8 +93,6 @@ export async function listGhostCardsBySession(
     .where(eq(ghostCards.sessionId, sessionId));
 }
 
-// Filter inside SQLite so only matching card bodies cross the DB worker boundary.
-// Scan a bounded recent window by the existing updated_at index, not the message history.
 export async function listTaskShortcutCards(sessionId: string, db: GhostCardDb = defaultDb()) {
   const recent = db.select({ callId: ghostCards.callId }).from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId)).orderBy(desc(ghostCards.updatedAt)).limit(256);

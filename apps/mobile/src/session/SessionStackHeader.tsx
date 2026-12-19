@@ -16,8 +16,6 @@ import {
 
 type ActionsProps = Omit<SessionHeaderNativeActionsProps, 'moreLabel'>;
 
-// Expo registers toolbar elements as navigation options. Keep their identity
-// stable on message updates, while routing presses by ID to the latest task.
 function useStableShortcuts(actions: ActionsProps['shortcuts']) {
   const current = useRef(actions);
   useLayoutEffect(() => {

@@ -77,8 +77,6 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
         failures = 0;
         if (!disposed) setSnapshot({ binding, items: entries(result.blocks ?? []) });
       } catch {
-        // Keep the last good entries through a transient failure and retry a few times with backoff.
-        // Older hosts never answer the projection; after the retries the original card buttons remain.
         failures += 1;
         if (!disposed && failures <= 3 && !timer) {
           timer = setTimeout(() => { timer = undefined; void read(); }, 2000 * failures);

@@ -507,7 +507,6 @@ export function projectGhostCardActions(
 ): RemotePluginCardAction[] {
   const source = stripStyleAndScript(html);
   const items: RemotePluginCardAction[] = [];
-  // Shortcuts must have the same unambiguous meaning outside the original card.
   const allowShortcut = source.includes('data-ghost-task-shortcut="') &&
     !readGhostCardForm(source) && !readMailCard(source) && !isLegacyMailCard(source) &&
     !readGhostCardSupersededBy(source) && !source.includes('data-ghost-pr-open-only=');

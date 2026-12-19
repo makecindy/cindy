@@ -21,8 +21,6 @@ interface Recent {
   available: string[];
 }
 
-// Store only IDs, never task callbacks, preview URLs or labels. Keep returning
-// to a task predictable without writing a history of plugin use to disk.
 const recent = new Map<string, Recent>();
 
 export function headerShortcuts(entries: TaskShortcut[], history?: Recent) {
@@ -31,7 +29,7 @@ export function headerShortcuts(entries: TaskShortcut[], history?: Recent) {
   const byId = new Map(entries.map(item => [item.id, item]));
   const used = (history?.used ?? []).map(id => byId.get(id)).filter(item => item && !item.disabled);
   const ranked = [
-    used[0], // New arrivals may take one slot, never both after an explicit selection.
+    used[0],
     ...fresh,
     ...used.slice(1),
     ...contextual,
@@ -45,7 +43,6 @@ export function headerShortcuts(entries: TaskShortcut[], history?: Recent) {
     icons.add(entry.icon);
     if (selected.size === 2) break;
   }
-  // Keep the original slot positions when both items are still visible.
   return entries.filter(item => selected.has(item.id)).slice(0, 2);
 }
 

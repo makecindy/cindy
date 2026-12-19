@@ -21,8 +21,6 @@ const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
 
-// Unit: a phone opening a task without the card in its loaded history must still use
-// the current scoped revision, never disclose card bodies or invoke stale actions.
 it('discovers one plain shortcut per enabled card and routes it through revision-checked card clicks', async () => {
   const sanitized = sanitizeGhostCardHtml('<p>Private details</p>' +
     '<button data-ghost-action="play" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="A &amp; B">Play</button>' +

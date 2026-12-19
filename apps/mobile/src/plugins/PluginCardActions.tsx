@@ -771,8 +771,6 @@ function CardControls({
       if (clickNotice) clickNotice.phase = 'dispatched';
     }
   };
-  // Only the instance mounted by a header tap dispatches. A card refresh, a
-  // reconnect or React replaying an effect must never repeat that tap.
   const shortcutSent = useRef(false);
   const waitingForShortcut = !!onDismissShortcut && !previewIntent && !pluginNotice &&
     !actionFailed && !unknown && !confirm && !modelRequest;

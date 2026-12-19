@@ -1771,8 +1771,6 @@ it.each(['revision', 'click', 'form submit'] as const)('preserves notice deliver
   expect(container.textContent).toContain('New notice');
 });
 
-// Mobile unit. A shortcut must work without a mounted message, including after
-// a host push, and cannot open a preview twice or carry it into another task.
 it('opens the current task shortcut once through the card lease and removes stopped previews', async () => {
   vi.useFakeTimers();
   const container = document.createElement('div'), root = createRoot(container);
