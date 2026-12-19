@@ -11,7 +11,7 @@ private let remoteDesktopBundle = "CindyRemoteDaemon.app"
 private let trackingInterval: TimeInterval = 0.16
 private let settingsPaneSettleInterval: TimeInterval = 3
 
-private enum GuideLocale: String {
+private enum GuideLocale: String, CaseIterable {
     case zhCN = "zh-CN"
     case zhTW = "zh-TW"
     case en
@@ -27,6 +27,9 @@ private enum GuideLocale: String {
 }
 
 private struct GuideCopy {
+    static let recordingWithAudio = "录屏与系统录音"
+    static let protectionOverrideTitle = "System & App Protection Override"
+
     let close: String
     let turnThisOn: String
     let pointsToSwitch: String
@@ -526,6 +529,13 @@ private final class PermissionCardController: NSViewController {
     private let appIconView = NSImageView()
     private let appRow: DraggableApplicationView
     private var permission: Permission = .accessibility
+    var requestedPane: SettingsTarget.Pane? {
+        switch permission {
+        case .accessibility: return protectionOverride ? .protectionOverride : .accessibility
+        case .screenRecording: return .screenRecording
+        case .complete: return nil
+        }
+    }
     private var hasBeenDragged = false
     private var closeTimer: Timer?
     var onComplete: (() -> Void)?
@@ -752,13 +762,13 @@ private final class PermissionCardController: NSViewController {
         switch permission {
         case .accessibility:
             if remoteDesktop && protectionOverride {
-                permissionName = "System & App Protection Override"
+                permissionName = GuideCopy.protectionOverrideTitle
             } else {
                 permissionName = copy.accessibility
             }
         case .screenRecording:
             if remoteDesktop && (locale == .zhCN || locale == .lzhHans) && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 {
-                permissionName = "录屏与系统录音"
+                permissionName = GuideCopy.recordingWithAudio
             } else {
                 permissionName = copy.screenRecording
             }
@@ -1082,7 +1092,8 @@ private final class PermissionGuideCoordinator {
         }
 
         if remoteDesktop && !isDragging && presentation != .hidden &&
-            !target.accepts(pid: settingsApp.processIdentifier, window: settingsInfo.windowNumber, title: settingsInfo.title) {
+            !target.accepts(pid: settingsApp.processIdentifier, window: settingsInfo.windowNumber,
+                            title: settingsInfo.title, requested: cardController.requestedPane) {
             panel.orderOut(nil)
             switchPanel.orderOut(nil)
             return
@@ -1241,25 +1252,44 @@ private final class PermissionGuideCoordinator {
 }
 
 private struct SettingsTarget {
+    enum Pane {
+        case screenRecording, accessibility, protectionOverride
+    }
+
+    private static let recordingTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).screenRecording })
+        .union([GuideCopy.recordingWithAudio, "Screen & System Audio Recording", "Screen and System Audio Recording"])
+    private static let accessibilityTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).accessibility })
+
     private var process: pid_t?
     private var number: Int?
     private var page: String?
     private var startedAt: Date?
 
-    mutating func accepts(pid: pid_t, window: Int, title: String?, at now: Date = Date()) -> Bool {
+    private func matchesRequest(_ title: String, requested: Pane?) -> Bool {
+        switch requested {
+        case .screenRecording: return Self.recordingTitles.contains(title)
+        case .accessibility: return Self.accessibilityTitles.contains(title)
+        case .protectionOverride: return title == GuideCopy.protectionOverrideTitle
+        case nil: return false
+        }
+    }
+
+    mutating func accepts(pid: pid_t, window: Int, title: String?,
+                          requested: Pane?, at now: Date = Date()) -> Bool {
         if let process, process != pid || number != window { return false }
         if process == nil {
             process = pid
             number = window
             startedAt = now
         }
-        guard let title, !title.isEmpty else { return true }
+        guard let title else { return true }
         if let page, page != title {
-            guard let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
+            guard !matchesRequest(page, requested: requested),
+                  let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
                 return false
             }
         }
-        page = title
+        if !title.isEmpty { page = title }
         return true
     }
 }

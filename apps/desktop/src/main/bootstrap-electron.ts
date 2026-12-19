@@ -1186,6 +1186,7 @@ import {
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
 import { createSshProjectWindow, isSshProjectDirectory } from './host-window-adapters/sshProjectWindow.desktop.js';
+import { createSshKeyActionWindow, isSshKeyAction } from './host-window-adapters/sshKeyActionWindow.desktop.js';
 import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
@@ -2062,6 +2063,10 @@ function installHostClientMode(): boolean {
     owner: readMemberOwner, connection: () => modelConnection,
     invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
   });
+  const sshKeyActionWindow = createSshKeyActionWindow({
+    owner: readMemberOwner, connection: () => modelConnection, auth: () => authManager.getAuthState(),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
   const memberRefresh = createOrcaMemberRefresh(readMemberOwner, (leads, owner) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
@@ -2120,6 +2125,7 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
           ipcProxy.invoke(entry, args, document),

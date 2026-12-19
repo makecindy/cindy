@@ -13,6 +13,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
+  - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
@@ -22,8 +24,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-16
-verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
+verified: 2026-12-18
+verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -34,6 +36,12 @@ verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+## 断网后，Antigravity 账号暂时不可用
+
+在执行任务的电脑上打开 **设置 → 模型供应商 → Antigravity**。如果账号旁有 **重试**，点它重新读取登录状态。查询超时或读不到邮箱时，先检查网络，无需先退出 Google 账号。
+
+如果任务已在等待网络恢复，Cindy 会在恢复时复查需要核对的账号。确认是原账号后，任务才能继续。如果任务已停下，回到任务点 **重试**。若显示的邮箱与原账号不同，请先核对绑定，再决定是否切换。
 
 ## 在本机连接 OpenAI 订阅时遇到问题
 
