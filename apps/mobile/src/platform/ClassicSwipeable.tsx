@@ -147,6 +147,7 @@ export default class Swipeable extends Component<
   private onGestureEvent?: (
     event: GestureEvent<PanGestureHandlerEventPayload>
   ) => void;
+  private activeDragWidth: number | undefined;
   private transX?: AnimatedInterpolation;
   private showLeftAction?: AnimatedInterpolation;
   private leftActionTranslate?: AnimatedInterpolation;
@@ -223,6 +224,7 @@ export default class Swipeable extends Component<
     }
 
     if (ev.nativeEvent.state === State.ACTIVE) {
+      this.activeDragWidth = this.state.rowWidth;
       const { velocityX, translationX: dragX } = ev.nativeEvent;
       const { rowState } = this.state;
       const { friction } = this.props;
@@ -261,7 +263,9 @@ export default class Swipeable extends Component<
 
     const startOffsetX = this.currentOffset() + dragX / friction!;
     const translationX = (dragX + DRAG_TOSS * velocityX) / friction!;
-    const ended = state === State.END;
+    const ended = state === State.END &&
+      (Platform.OS !== 'android' || this.activeDragWidth !== undefined);
+    this.activeDragWidth = undefined;
 
     let toValue = 0;
     if (ended) {
@@ -335,7 +339,11 @@ export default class Swipeable extends Component<
   };
 
   private onRowLayout = ({ nativeEvent }: LayoutChangeEvent) => {
-    this.setState({ rowWidth: nativeEvent.layout.width });
+    const width = nativeEvent.layout.width;
+    if (this.activeDragWidth !== undefined && Math.abs(width - this.activeDragWidth) >= 1) {
+      this.activeDragWidth = undefined;
+    }
+    this.setState({ rowWidth: width });
   };
 
   private currentOffset = () => {
