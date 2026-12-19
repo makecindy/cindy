@@ -25,6 +25,7 @@ export interface Wave4ConfirmationsWiringPorts {
   lease(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
   now?: () => number;
+  forgeConfirmTimeoutMs?: number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
@@ -56,6 +57,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     lease: ports.lease,
     readOwnerStamp: ports.readOwnerStamp,
     ...(ports.now ? { now: ports.now } : {}),
+    ...(ports.forgeConfirmTimeoutMs !== undefined ? { forgeConfirmTimeoutMs: ports.forgeConfirmTimeoutMs } : {}),
     log: ports.log,
   });
   return {

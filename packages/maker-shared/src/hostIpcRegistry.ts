@@ -9,6 +9,7 @@ export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntrie
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 export { CAPTURE_TRAFFIC_WINDOW_ROLES, captureTrafficOpenSigningMessage, captureTrafficRetireSigningMessage, isCaptureChannelAllowedForRole, isCaptureTrafficChannel, isCaptureTrafficWindowRole, validateCaptureTrafficStreams, type CaptureTrafficStreamSpec, type CaptureTrafficTransport, type CaptureTrafficWindowRole } from './hostIpcEntries/wave4DeviceTraffic.js';
+export { WALLPAPER_IMAGE_MAX_BYTES, WALLPAPER_VIDEO_MAX_BYTES, WALLPAPER_IMPORT_BODY_LIMIT, WALLPAPER_UPLOAD_CHANNELS } from './hostIpcEntries/wave4Media.js';
 export {
   createHostIpcDocumentPolicy, LEGACY_DOCUMENT_CONNECTION_CHANNELS, LEGACY_DOCUMENT_LIFETIME_CHANNELS,
   type HostIpcDocumentPolicy, type HostIpcDocumentScope,

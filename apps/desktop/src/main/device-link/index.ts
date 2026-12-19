@@ -2705,6 +2705,17 @@ export function getDeviceLinkStatus(): DeviceLinkStatus {
   return client?.getStatus() ?? 'stopped';
 }
 
+export function hasDirectDesktopFilePath(deviceId: string): boolean {
+  if (!client || linkTornDown || isAppSessionBoundaryPending() || isDelegatedToLiveDaemon() || isScopedPeer(deviceId))
+    return false;
+  const connection = client.connectionFor(deviceId);
+  if (primaryUsesEncryptedTransport && connection === client) {
+    const route = agentNetPeerSnapshot(deviceId);
+    return route?.path === 'direct' && route.pathPreference !== 'relay';
+  }
+  return connection.isLinkReady(deviceId) && connection.getPeerPath(deviceId) === 'direct';
+}
+
 export function getDeviceLinkPeerLinks(includeTraffic = false): DeviceLinkPeerLinksSnapshot {
   if (isAppSessionBoundaryPending()) return { links: [], relayRttMs: null };
   const traffic = includeTraffic ? { traffic: currentLinkTraffic().snapshot() } : {};

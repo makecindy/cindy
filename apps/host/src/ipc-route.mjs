@@ -171,7 +171,10 @@ export function createHostIpcRoute(deps) {
       ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
-      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+      ...(trustedNativeClient && callerDocument
+        && ((channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1])
+          || (channel === 'maker:worker:create' && body.args[0] && typeof body.args[0] === 'object'
+            && body.pickedProject?.path === (body.args[0].workingDir ?? body.args[0].projectPath)))
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
       ...(trustedNativeClient === true && stream && validDocument &&

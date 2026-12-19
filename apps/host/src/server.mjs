@@ -42,6 +42,7 @@ import {
   validateCaptureTrafficStreams,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
+import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -671,8 +672,8 @@ export function createHostServer(input) {
           () => request.aborted || response.destroyed,
         ) : undefined;
         const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
-        const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
-          : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
+        const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;
