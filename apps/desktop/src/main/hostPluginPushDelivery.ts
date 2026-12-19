@@ -3,6 +3,10 @@ import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../shared/sessionImport.js';
+import {
+  MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+  MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+} from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 import { MAKER_PUSH } from './maker-ipc/channels.js';
 
 export interface HostPluginPushWindow {
@@ -30,7 +34,11 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
 
 export function isHostActiveOwnerPush(channel: string): boolean {
   return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
-    || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED || channel === SESSION_IMPORT_PROGRESS_CHANNEL || channel === 'maker:cross-agent:step';
+    || channel === MAKER_PUSH.BOT_LIFECYCLE_CHANGED
+    || channel === SESSION_IMPORT_PROGRESS_CHANNEL
+    || channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
+    || channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL
+    || channel === 'maker:cross-agent:step';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
@@ -52,6 +60,8 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
+  const marketSignal = input.channel === MARKET_REMOVAL_NOTICE_PUSH_CHANNEL
+    || input.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL;
   if (isHostActiveOwnerPush(input.channel)
     && (input.boundaryPending || !input.activeOwner.dataOwnerId
       || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
@@ -62,11 +72,13 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
     payload = { ghostId: typeof ghostId === 'string' ? ghostId : null };
   } else if (input.channel === 'ghosts:recommendations-changed') {
     payload = {};
+  } else if (marketSignal) {
+    payload = undefined;
   }
   let delivered = 0;
   for (const window of input.windows) {
     if (!input.isTrusted(window)) continue;
-    if (!learn && input.ownerStamp !== undefined) window.webContents.send(input.channel, payload, input.ownerStamp);
+    if (!learn && !marketSignal && input.ownerStamp !== undefined) window.webContents.send(input.channel, payload, input.ownerStamp);
     else window.webContents.send(input.channel, payload);
     delivered += 1;
   }

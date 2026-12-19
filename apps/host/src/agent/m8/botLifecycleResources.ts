@@ -38,6 +38,7 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   restartRuntime(id: string, check: Check): Promise<void>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
   tasksChanged(states: readonly BotProfileDeletionSessionState[]): void;
+  recycleSessionWorktrees?(states: readonly BotProfileDeletionSessionState[], check: Check): Promise<void>;
   captureConnections?(botId: string, check: Check): CompanionConnections;
   captureAssignments(): CompanionAssignments;
   prepareImportDeletion: Detach;
@@ -188,6 +189,17 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
             request.assertDelivery();
             for (const state of result.sessionStates) cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
             ports.tasksChanged(result.sessionStates);
+            if (options?.recycleWorktrees === true && ports.recycleSessionWorktrees) {
+              const deletedStates = result.sessionStates.filter(state => state.status === 'deleted');
+              if (deletedStates.length > 0) {
+                try {
+                  check();
+                  await ports.recycleSessionWorktrees(deletedStates, check);
+                } catch (cause) {
+                  ports.log.warn('Companion deleted session worktree recycle pending', { botId: id, error: String(cause) });
+                }
+              }
+            }
           }));
         },
         async onDeleted(id, assertOwner, context) {
@@ -212,7 +224,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       }, check, request.assertDelivery);
       const result = await core.run({
         botId, action, keepTaskHistory: input.keepTaskHistory === true,
-        keepLocalProject,
+        keepLocalProject: typeof input.keepLocalProject === 'boolean' ? input.keepLocalProject : undefined,
         confirmName: typeof input.confirmName === 'string' ? input.confirmName : undefined,
         worktreeDisposition: input.worktreeDisposition === 'retain' || input.worktreeDisposition === 'recycle'
           ? input.worktreeDisposition : undefined,
