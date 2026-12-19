@@ -19,6 +19,7 @@ const REQUEST_FILE_NAME = 'db-slimming-request.json';
 const RESULT_FILE_NAME = 'db-slimming-result.json';
 const BACKUP_INDEX_FILE_NAME = 'db-slimming-backups.json';
 const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
 export type DbSlimmingRequestPhase =
   | 'scheduled'
@@ -49,6 +50,7 @@ export interface DbSlimmingRequestRecord {
   phase: DbSlimmingRequestPhase;
   rollbackFailureReason?: DbSlimmingFailureReason;
   displacedRollbackVerified?: true;
+  replacementDigest?: string;
 }
 
 export class InvalidDbSlimmingRequestMarkerError extends Error {
@@ -116,6 +118,9 @@ export function writeDbSlimmingRequest(
   request: DbSlimmingRequestRecord,
   beforeWrite?: () => void,
 ): void {
+  if (!isDbSlimmingRequestRecord(request)) {
+    throw new InvalidDbSlimmingRequestMarkerError();
+  }
   atomicWriteFileSync(dbSlimmingRequestPath(userDataDir), JSON.stringify(request), { beforeWrite, durable: !!beforeWrite });
 }
 
@@ -283,6 +288,8 @@ function isDbSlimmingRequestRecord(value: unknown): value is DbSlimmingRequestRe
       : value.rollbackFailureReason === undefined;
   return (
     rollbackFailureIsValid &&
+    (value.displacedRollbackVerified === undefined || value.displacedRollbackVerified === true) &&
+    (value.replacementDigest === undefined || isSha256Hex(value.replacementDigest)) &&
     (value.backupDirectory === undefined ||
       (typeof value.backupDirectory === 'string' && path.isAbsolute(value.backupDirectory)))
   );
@@ -349,6 +356,10 @@ function isBackupLocation(value: unknown): value is DbSlimmingBackupLocation {
 
 function isArchiveAge(value: unknown): value is DbSlimmingArchiveAge {
   return DB_SLIMMING_ARCHIVE_AGE_OPTIONS.includes(value as DbSlimmingArchiveAge);
+}
+
+function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_PATTERN.test(value);
 }
 
 function pathsEqual(left: string, right: string): boolean {
