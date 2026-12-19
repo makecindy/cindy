@@ -260,8 +260,8 @@ function PluginDirectory() {
     },
   };
 
-  const searchVisible =
-    Platform.OS === "ios" && ((!selected && !marketDetail) || wide);
+  const directoryVisible = wide || (!selected && !marketDetail);
+  const searchVisible = Platform.OS === "ios" && directoryVisible;
   const latestQuery = useRef(query);
   latestQuery.current = query;
   const searchBar = useMemo(() => {
@@ -383,11 +383,14 @@ function PluginDirectory() {
   };
   const text = (value: Parameters<typeof resolveRemoteText>[0]) =>
     resolveRemoteText(value, i18n.language);
-  const scopedItems = list.items.filter(
-    ({ host }) => !deviceId || host.deviceId === deviceId,
-  );
+  const showInstalled = !!query.trim() || segment === "installed";
+  const needsInstalledItems = Platform.OS !== "android" || (directoryVisible && showInstalled);
+  const scopedItems = needsInstalledItems
+    ? list.items.filter(({ host }) => !deviceId || host.deviceId === deviceId)
+    : [];
   const androidDirectoryUnconfirmed =
     Platform.OS === "android" &&
+    needsInstalledItems &&
     !scopedItems.length &&
     targets.some(
       (host) => (!deviceId || host.deviceId === deviceId) && !list.isOnline(host),
@@ -396,14 +399,14 @@ function PluginDirectory() {
     directoryLoading || (androidDirectoryUnconfirmed && list.syncing);
   const androidListFailed =
     listFailed || (androidDirectoryUnconfirmed && !androidDirectoryLoading);
-  const items = sortPluginItems(
+  const items = needsInstalledItems ? sortPluginItems(
     scopedItems.filter(({ item }) =>
       `${text(item.display.title)} ${item.display.subtitle ? text(item.display.subtitle) : ""}`
         .toLocaleLowerCase()
         .includes(query.toLocaleLowerCase()),
     ),
     recent,
-  );
+  ) : [];
   const listFailureMessage = oldComputer
     ? t("plugins.updateComputer", { device: selectedComputer.deviceName })
     : t(partialListFailure ? "plugins.partialListUnavailable"
@@ -668,7 +671,6 @@ function PluginDirectory() {
     </View>
   ) : null;
   const pageNotice = noticeInList ? holderNoticeProps : undefined;
-  const showInstalled = !!query.trim() || segment === "installed";
   const showMarket = !!query.trim() || segment === "market";
   const installedDirectory = (
     <>
