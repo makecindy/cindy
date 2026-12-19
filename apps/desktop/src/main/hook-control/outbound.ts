@@ -1,4 +1,5 @@
-import { ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
+import { MEDIA_MIME } from '@cindy/im/media';
+import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
 import type { AttachmentUpload } from './attachmentUpload.js';
 import { withVideoCopy } from './attachmentVideoCopy.js';
 import path from 'node:path';
@@ -128,7 +129,7 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
   return (
     `${attachmentNote}\n` +
     '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的图片、视频、音频和 GLB 模型用 `[说明](原始 cindy-media:// 地址)` 列出要发送的附件,无需另行发送。' +
-    (upload ? '单个附件可发 50 MiB,超限视频会尝试发送压缩副本,请保留原片。\n'
+    (upload ? '单个附件可发 ' + (maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : '50 MiB') + ',超限视频会尝试发送压缩副本,请保留原片。\n'
       : '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n') +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
     '(短段落、标题、列表、引用、链接、表格和 fenced code block)。' +
@@ -140,21 +141,7 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
 export const SLACK_HOOK_PROMPT_NOTE = buildHookPromptNote('slack');
 
 const MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.mp4': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.webm': 'video/webm',
-  '.ogg': 'audio/ogg',
-  '.opus': 'audio/opus',
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.wav': 'audio/wav',
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
+  ...MEDIA_MIME,
   '.glb': 'model/gltf-binary',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
@@ -429,7 +416,7 @@ export async function collectOutboundAttachments(
             return false;
           }
           const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
-          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const send = (file: string) => upload(file, report, undefined, deps.signal);
           const large = info.size > limit;
           const copyName = path.parse(fileName).name + '.compressed.mp4';
           deps.signal?.throwIfAborted();
@@ -440,7 +427,7 @@ export async function collectOutboundAttachments(
             id = await withVideoCopy(absPath, limit, send, deps.signal);
           }
           if (!id) {
-            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, Math.ceil(limit / 1024 ** 2)));
+            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit === TELEGRAM_LOCAL_LIMIT ? 2000 : Math.ceil(limit / 1024 ** 2)));
             return false;
           }
           uploadCount++;

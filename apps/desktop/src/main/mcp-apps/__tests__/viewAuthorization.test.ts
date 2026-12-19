@@ -1303,6 +1303,73 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   });
 });
 
+it('projects plugin files for same-account remote viewers through view-scoped block reads', async () => {
+  const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
+  const tools = [{ name: 'open', description: 'Open' }];
+  const ui = { resources: [{ uri: 'ui://form', file: 'ui/form.html' }], tools: { open: { resourceUri: 'ui://form' } } };
+  const bytes = Buffer.alloc(192 * 1024 + 7, 3);
+  const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: 'library:photo.png' }];
+  const config: AppServerConfig = { id: 'plugin-remote-files', url: '', transport: 'in-process', plugin: {
+    instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
+    createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
+  } };
+  const reads: Array<[string, string, string | null]> = [];
+  const pluginFiles = {
+    describe: vi.fn(async (instance: string, uri: string) => instance === 'plugin' && uri === 'library:photo.png' ? { mimeType: 'image/png', size: bytes.length } : null),
+    read: vi.fn(async (instance: string, uri: string, request: Request) => {
+      reads.push([instance, uri, request.headers.get('range')]);
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range')!)!;
+      const end = Math.min(Number(to), bytes.length - 1);
+      return new Response(bytes.subarray(Number(from), end + 1), { status: 206, headers: {
+        'Content-Type': 'image/png', 'Content-Range': `bytes ${from}-${end}/${bytes.length}`,
+      } });
+    }),
+  };
+  const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined, pluginFiles,
+    owner: () => owner, config: () => config, connection: () => connection,
+    readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form',
+      tool: target, arguments: {}, result: { content } }),
+    writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
+  }); hosts.push(host);
+  vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
+  await expect(host.open('device:phone', 'task', 'card', {})).rejects.toThrow('MCP_APP_FILES_LOCAL_ONLY');
+  const doc = await host.open('device:phone', 'task', 'card', {}, undefined, undefined, false, true);
+  expect(doc.files).toBe(1);
+  expect(doc.csp).toMatch(/connect-src [^;]*'self' data:/);
+  await host.dispatch('device:phone', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'App', version: '1' }, appCapabilities: {} } });
+  await host.poll('device:phone', 'task', doc.viewId, 0);
+  await host.dispatch('device:phone', 'task', doc.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  let url = '';
+  await vi.waitFor(async () => {
+    const events = await host.poll('device:phone', 'task', doc.viewId, 0);
+    url = /"url":"(cindy-mcp-app:[^"]+)"/.exec(JSON.stringify(events))?.[1] ?? '';
+    expect(url).toMatch(new RegExp(`^cindy-mcp-app://${doc.viewId}-view/__cindy/files/[0-9a-f-]{36}$`));
+  });
+  const token = url.split('/').pop()!;
+  const first = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 0);
+  const last = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 192 * 1024);
+  expect(first).toMatchObject({ offset: 0, size: bytes.length, mimeType: 'image/png' });
+  expect(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(last.data, 'base64')]).equals(bytes)).toBe(true);
+  expect(reads).toEqual([['plugin', 'library:photo.png', 'bytes=0-196607'], ['plugin', 'library:photo.png', 'bytes=196608-393215']]);
+  await expect(host.readRemoteFile('device:other', 'task', doc.viewId, token, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(host.readRemoteFile('device:phone', 'other-task', doc.viewId, token, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  await expect(host.readRemoteFile('device:phone', 'task', doc.viewId, '00000000-0000-4000-8000-000000000000', 0)).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
+  expect((await host.readPluginFile(doc.viewId, token, new Request('https://cindy.invalid/'))).status).toBe(404);
+});
+
+it('keeps remote file blocks owner-only and off for local frames', async () => {
+  const host = { readRemoteFile: vi.fn(async () => ({ offset: 0, size: 1, mimeType: 'image/png', data: 'AA==' })) } as unknown as McpAppsHost;
+  const input = { op: 'file-read', viewId: 'view', token: '00000000-0000-4000-8000-000000000000', offset: 0 };
+  await expect(handleMcpAppOperation(host, 'device:guest', 'task', input)).rejects.toThrow('MCP_APP_OWNER_ONLY');
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', { ...input, offset: 7 }, undefined, undefined, undefined, true))
+    .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  await expect(handleMcpAppOperation(host, 'device:phone', 'task', input, undefined, undefined, undefined, true))
+    .resolves.toMatchObject({ size: 1 });
+  expect(host.readRemoteFile).toHaveBeenCalledWith('device:phone', 'task', 'view', input.token, 0);
+});
+
 it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60s and handles %s', async ending => {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const waiting = deferred<string[]>();
