@@ -144,3 +144,99 @@ test('model rotation checks its captured authority at dispatch and at protected 
     assert.equal(scope.current(), undefined);
   }
 });
+
+function localScheduler() {
+  return new Scheduler({
+    storage: new DrizzleScheduleStorage(() => assert.fail('unexpected storage read'), () => {}),
+    runner: { fire: () => assert.fail('unexpected fire') },
+  });
+}
+
+test('companion schedule cleanup uses the local scheduler without a cloud receiver and stays inside the project lock', async () => {
+  const lease = { assertCurrent() {} };
+  let current: typeof lease | null = null;
+  const running = localScheduler();
+  let active: Scheduler | null = null;
+  let ready = false;
+  let generation = 1;
+  const calls: string[] = [];
+  const manager = createMaintenanceServices({
+    current: () => current, holdGeneration: () => generation, assertWritable() {}, provisioning: () => null, receiver: () => null,
+    scheduler: {
+      getSchedulerIfInitialized: () => active, createFromTemplate: () => assert.fail(),
+      supportsProjectAutomation: () => ready,
+      async deleteCompanionProjectSchedules(dir, cleanup) {
+        assert.ok(cleanup);
+        cleanup.assertCurrent();
+        calls.push('lock ' + dir);
+        await cleanup.finish();
+        calls.push('unlock');
+        return 1;
+      },
+      async migrateCompanionProjectSchedules(from, to, check) {
+        assert.ok(check);
+        check();
+        calls.push(from + ' -> ' + to);
+        return 2;
+      },
+    },
+  });
+  assert.equal(manager.capture(), null);
+  current = lease;
+  const beforeStart = manager.capture()!;
+  assert.throws(() => beforeStart.companionSchedules(), /Scheduler retired/);
+  active = running;
+  assert.throws(() => beforeStart.companionSchedules(), /Scheduler retired/);
+  assert.throws(() => manager.capture()!.companionSchedules(), /unavailable/);
+  assert.equal(calls.length, 0);
+  ready = true;
+  const schedules = manager.capture()!.companionSchedules();
+  await schedules.remove('original', { assertCurrent() {}, async finish(check) { check(); calls.push('finish'); } });
+  assert.equal(await schedules.migrate('kept', 'project', () => {}), 2);
+  assert.deepEqual(calls, ['lock original', 'finish', 'unlock', 'kept -> project']);
+  await assert.rejects(schedules.migrate('old', 'other', () => { throw new Error('window changed'); }), /window changed/);
+  active = localScheduler();
+  assert.throws(schedules.assertCurrent, /Scheduler retired/);
+  const replacement = manager.capture()!.companionSchedules();
+  generation++;
+  await assert.rejects(replacement.migrate('old', 'other', () => {}), /writer retired/);
+  const last = manager.capture()!.companionSchedules();
+  current = { assertCurrent() {} };
+  assert.throws(last.assertCurrent, /writer retired/);
+  assert.equal(calls.length, 4);
+});
+
+test('retiring maintenance waits for pending companion schedule cleanup and fences its finalizer', async () => {
+  const lease = { assertCurrent() {} };
+  const active = localScheduler();
+  const entered = deferred(), release = deferred();
+  let finalized = false;
+  const manager = createMaintenanceServices({
+    current: () => lease, holdGeneration: () => 1, assertWritable() {}, provisioning: () => null, receiver: () => null,
+    scheduler: {
+      getSchedulerIfInitialized: () => active, createFromTemplate: () => assert.fail(),
+      supportsProjectAutomation: () => true,
+      async deleteCompanionProjectSchedules(_dir, cleanup) {
+        assert.ok(cleanup);
+        cleanup.assertCurrent();
+        entered.resolve();
+        await release.promise;
+        await cleanup.finish();
+        return 1;
+      },
+      migrateCompanionProjectSchedules: () => assert.fail(),
+    },
+  });
+  const schedules = manager.capture()!.companionSchedules();
+  const removal = schedules.remove('project', { assertCurrent() {}, async finish() { finalized = true; } });
+  await entered.promise;
+  let drained = false;
+  const retiring = manager.retire().then(() => { drained = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  const early = drained;
+  release.resolve();
+  await assert.rejects(removal, /writer retired/);
+  await retiring;
+  assert.equal(early, false);
+  assert.equal(finalized, false);
+});

@@ -102,7 +102,7 @@ async function lifecycle(context: TestContext) {
   assert.ok(HOST_FAMILY_ASSEMBLY.includes(wave4BotRecordsFamily));
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
     eventHub: { publish(event: Record<string, unknown>) { published.push(event); } },
-    ...wireWave4BotRecords({ admission: lease, agentGraph: null, inputQueue,
+    ...wireWave4BotRecords({ captureMaintenance: () => null, admission: lease, agentGraph: null, inputQueue,
       hostLog: createLogger('bot-lifecycle-test'), captureWave4: () => null }) });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const instanceId = randomUUID(), token = randomUUID();

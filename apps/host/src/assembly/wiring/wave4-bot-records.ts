@@ -1,9 +1,10 @@
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { restartHostCompanion } from '../../agent/m8/companionRestart.js';
 import type { SharedWiringServices } from './services.js';
 
 type Memory = NonNullable<SharedWiringServices['agentGraph']>['maker']['makerMemory'];
 
-export type Wave4BotRecordsServices = Pick<SharedWiringServices, 'admission' | 'hostLog' | 'captureWave4'> & {
+export type Wave4BotRecordsServices = Pick<SharedWiringServices, 'admission' | 'hostLog' | 'captureWave4' | 'captureMaintenance'> & {
   readonly agentGraph: { maker: { makerMemory: Memory } } | null;
   readonly inputQueue: SharedWiringServices['inputQueue'];
 };
@@ -14,6 +15,11 @@ export function wireWave4BotRecords(ports: Wave4BotRecordsServices) {
     memory: () => ports.agentGraph?.maker.makerMemory,
     refresh: (session: string) => ports.inputQueue.refreshCompanionResources(session),
     lifecycle: {
+      captureSchedules() {
+        const current = ports.captureMaintenance();
+        if (!current) throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
+        return current.companionSchedules();
+      },
       stopTask: (id: string, check: () => void) => ports.inputQueue.stopCompanion(id, check),
       closeTask: (id: string) => ports.inputQueue.closeRuntime(id),
       restart: (id: string, check: () => void) => restartHostCompanion({

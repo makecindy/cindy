@@ -83,7 +83,7 @@ test('companion memory and collaboration settings require the original writer an
   const idle = createWave4RuntimeOwners({ ...localDbAdmission, profileDir: profile, instanceId, admission: () => admission,
     heldReason: () => null, captureDocument: () => null, maker: () => null, orca: () => null });
   const assembly = testAssemblyContext({ profileDir: profile, admission, localDbAdmission,
-    ...wireWave4BotRecords({ admission, agentGraph: { maker }, inputQueue: { refreshCompanionResources() {} },
+    ...wireWave4BotRecords({ captureMaintenance: () => null, admission, agentGraph: { maker }, inputQueue: { refreshCompanionResources() {} },
       hostLog: createLogger('bot-settings-test'), captureWave4: idle.capture }) });
   const bindings = wave4BotRecordsFamily.bind(assembly);
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
@@ -322,7 +322,7 @@ async function records(context: TestContext) {
   t.after(owners.retire);
   assert.ok(HOST_FAMILY_ASSEMBLY.includes(wave4BotRecordsFamily));
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
-    ...wireWave4BotRecords({ admission: lease, agentGraph: null, inputQueue: { refreshCompanionResources() {} },
+    ...wireWave4BotRecords({ captureMaintenance: () => null, admission: lease, agentGraph: null, inputQueue: { refreshCompanionResources() {} },
       hostLog: createLogger('bot-records-test'), captureWave4: owners.capture }) });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const mismatches: string[] = [];
