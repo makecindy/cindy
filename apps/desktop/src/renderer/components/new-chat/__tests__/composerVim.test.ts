@@ -8,6 +8,7 @@ import HardBreak from '@tiptap/extension-hard-break';
 import History from '@tiptap/extension-history';
 import { TextSelection } from '@tiptap/pm/state';
 
+import { ComposerBulletList, ComposerListItem, ComposerOrderedList } from '../ComposerListNodes';
 import {
   ComposerVimExtension,
   _resetComposerVimYankBufferForTests,
@@ -40,7 +41,28 @@ const TestMentionAtom = Node.create({
   },
 });
 
-function createTestEditor(content: string | Record<string, unknown>, enabled = true): Editor {
+const LIST_EXTENSIONS = [ComposerListItem, ComposerBulletList, ComposerOrderedList];
+
+function listItem(text: string) {
+  return { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+}
+
+function mentionParagraph() {
+  return {
+    type: 'paragraph',
+    content: [
+      { type: 'text', text: 'see ' },
+      { type: 'testMention', attrs: { label: '@app.ts', path: '/src/app.ts' } },
+      { type: 'text', text: ' end' },
+    ],
+  };
+}
+
+function createTestEditor(
+  content: string | Record<string, unknown>,
+  enabled = true,
+  extraExtensions: (typeof TestMentionAtom)[] = [],
+): Editor {
   return new Editor({
     extensions: [
       Document,
@@ -49,6 +71,7 @@ function createTestEditor(content: string | Record<string, unknown>, enabled = t
       HardBreak,
       History,
       TestMentionAtom,
+      ...extraExtensions,
       ComposerVimExtension.configure({ enabled }),
     ],
     content,
@@ -450,5 +473,225 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     pressKey(editor, 'w');
     expect(docPlainText(editor)).toBe('alpha beta');
     expect(editor.state.selection.head).toBe(7);
+  });
+
+  it('pastes a yanked list item as a sibling item after the cursor item', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [{ type: 'bulletList', content: [listItem('alpha'), listItem('beta')] }],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y', 'p']) pressKey(editor, key);
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        { type: 'bulletList', content: [listItem('alpha'), listItem('alpha'), listItem('beta')] },
+      ],
+    });
+    const $head = editor.state.doc.resolve(editor.state.selection.head);
+    expect($head.parent.textContent).toBe('alpha');
+    expect($head.parentOffset).toBe(0);
+  });
+
+  it('pastes a yanked list item before the cursor item with P', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [{ type: 'bulletList', content: [listItem('alpha'), listItem('beta')] }],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, 12);
+    pressKey(editor, 'P');
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        { type: 'bulletList', content: [listItem('alpha'), listItem('alpha'), listItem('beta')] },
+      ],
+    });
+    const $head = editor.state.doc.resolve(editor.state.selection.head);
+    expect($head.parent.textContent).toBe('alpha');
+    expect($head.parentOffset).toBe(0);
+    expect($head.index($head.depth - 2)).toBe(1);
+  });
+
+  it('pastes a yanked list item as a new list after a plain paragraph and keeps list attributes', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'orderedList',
+              attrs: { start: 3, marker: ')' },
+              content: [listItem('alpha'), listItem('beta')],
+            },
+            { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+          ],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, editor.state.doc.content.size - 1);
+    pressKey(editor, 'p');
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 3, marker: ')' },
+          content: [listItem('alpha'), listItem('beta')],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+        {
+          type: 'orderedList',
+          attrs: { start: 3, marker: ')' },
+          content: [listItem('alpha')],
+        },
+      ],
+    });
+  });
+
+  it('keeps the original ordinal when a yanked ordered list item is pasted as a new list', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'orderedList',
+              attrs: { start: 3, marker: ')' },
+              content: [listItem('alpha'), listItem('beta')],
+            },
+            { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+          ],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 12);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, editor.state.doc.content.size - 1);
+    pressKey(editor, 'p');
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 3, marker: ')' },
+          content: [listItem('alpha'), listItem('beta')],
+        },
+        { type: 'paragraph', content: [{ type: 'text', text: 'tail' }] },
+        {
+          type: 'orderedList',
+          attrs: { start: 4, marker: ')' },
+          content: [listItem('beta')],
+        },
+      ],
+    });
+  });
+
+  it('keeps the nested list of the cursor item when pasting a sibling after it', () => {
+    const nestedItem = {
+      type: 'listItem',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'beta' }] },
+        { type: 'bulletList', content: [listItem('beta1')] },
+      ],
+    };
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [{ type: 'bulletList', content: [listItem('alpha'), nestedItem] }],
+        },
+        true,
+        LIST_EXTENSIONS,
+      ),
+    );
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    for (const key of ['y', 'y']) pressKey(editor, key);
+    setCursor(editor, 12);
+    pressKey(editor, 'p');
+
+    expect(editor.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [{ type: 'bulletList', content: [listItem('alpha'), nestedItem, listItem('alpha')] }],
+    });
+  });
+
+  it('restores an atom chip pasted into another editor with its own schema', () => {
+    const source = track(createTestEditor({ type: 'doc', content: [mentionParagraph()] }, true));
+    const target = track(createTestEditor('<p>other</p>', true));
+    expect(source.schema).not.toBe(target.schema);
+
+    setCursor(source, 1);
+    pressKey(source, 'Escape');
+    pressKey(source, 'w');
+    pressKey(source, 'x');
+    setCursor(target, 1);
+    pressKey(target, 'Escape');
+    pressKey(target, 'P');
+
+    const chips: Array<Record<string, unknown>> = [];
+    target.state.doc.descendants((node) => {
+      if (node.type.name === 'testMention') chips.push(node.attrs);
+    });
+    expect(chips).toEqual([{ label: '@app.ts', path: '/src/app.ts' }]);
+    expect(docPlainText(target)).toBe('@app.tsother');
+  });
+
+  it('falls back to plain text when the destination editor lacks the yanked node type', () => {
+    const source = track(createTestEditor({ type: 'doc', content: [mentionParagraph()] }, true));
+    const target = track(
+      new Editor({
+        extensions: [
+          Document,
+          Paragraph,
+          Text,
+          HardBreak,
+          History,
+          ComposerVimExtension.configure({ enabled: true }),
+        ],
+        content: '<p>other</p>',
+      }),
+    );
+
+    setCursor(source, 1);
+    pressKey(source, 'Escape');
+    pressKey(source, 'w');
+    pressKey(source, 'x');
+    setCursor(target, 1);
+    pressKey(target, 'Escape');
+    pressKey(target, 'P');
+
+    expect(target.getJSON()).toMatchObject({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: '@app.tsother' }] }],
+    });
   });
 });
