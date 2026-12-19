@@ -34,7 +34,7 @@ vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
 vi.mock('lucide-react-native', async () => {
   const { createElement: el } = await import('react');
   const icon = (name: string) => () => el('i', { 'data-icon': name });
-  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw'].map((name) => [name, icon(name)]));
+  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw', 'CircleAlert', 'Info', 'WifiOff'].map((name) => [name, icon(name)]));
 });
 
 const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
@@ -804,23 +804,62 @@ describe("rich plugin card hints", () => {
 });
 
 describe("native plugin card deliberate actions", () => {
-  it('restores the last mail edit once without replaying changes or restarting repeatedly', async () => {
+  it('recovers the latest mail draft after automatic and manual retries without replaying edits', async () => {
     const container = document.createElement('div'), root = createRoot(container);
     unmount = () => act(() => root.unmount());
     const onChange = vi.fn();
     await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Hello</p>', deviceId: 'device', onChange })));
     const first = h.web;
-    const edit = { nativeEvent: { data: JSON.stringify({ type: 'mail-text', documentId: 0, id: '0', text: 'Edited' }) } };
-    act(() => first.onMessage(edit));
+    const edit = (text: string) => ({ nativeEvent: { data: JSON.stringify({ type: 'mail-text', documentId: 0, id: '0', text }) } });
+    act(() => first.onMessage(edit('Edited')));
     const node = container.querySelector('[data-testid="html-preview"]');
     act(() => first.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
     expect(container.querySelector('[data-testid="html-preview"]')).not.toBe(node);
     expect(h.web.source.html).toContain('Edited');
-    act(() => { first.onMessage(edit); first.onRenderProcessGone(); });
+    act(() => { first.onMessage(edit('Late')); first.onRenderProcessGone(); });
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
-    act(() => h.web.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
+    const second = h.web;
+    act(() => second.onMessage(edit('Latest draft')));
+    act(() => second.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
     expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    const retry = [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!;
+    act(() => { retry.click(); retry.click(); });
+    const third = h.web;
+    expect(third).not.toBe(second);
+    expect(third.source.html).toContain('Latest draft');
+    expect(container.textContent).not.toContain('files.preview.readFailed');
+    h.inject.mockClear();
+    act(() => {
+      first.onRenderProcessGone();
+      second.onRenderProcessGone();
+      second.onLoadEnd();
+      second.onMessage(edit('Late'));
+    });
+    expect(h.inject).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(h.web).toBe(third);
+    act(() => third.onMessage(edit('Continued')));
+    expect(onChange).toHaveBeenLastCalledWith('<p>Continued</p>', 'Continued');
+    act(() => third.onRenderProcessGone());
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+  });
+
+  it('manually reopens a failed read-only mail preview with the original HTML', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Read this</p>', deviceId: 'device' })));
+    expect(h.web.source.html).toContain('Read this');
+    act(() => h.web.onRenderProcessGone());
+    act(() => h.web.onRenderProcessGone());
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!.click());
+    expect(h.web.source.html).toContain('Read this');
+    expect(h.web.source.html).not.toContain('data-cindy-mail-run');
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
   });
 
   it('autosaves direct HTML typing through the shared card without reloading the editing document', async () => {

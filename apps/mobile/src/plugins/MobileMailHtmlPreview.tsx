@@ -2,12 +2,14 @@ import type { ViewInstance } from 'react-native';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, View } from 'react-native';
 import { applyMailInlineEdits, mailInlineDocument, mailReadingDocument, mailReadingThemeScript, mailInlineBindingScript, mailInlineRefreshScript, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
+import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import { interceptHtmlNavigation } from '@/session/htmlNavigationPolicy';
 import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
 import { useTheme } from '@/theme';
+import { PluginNotice } from './PluginNotice';
 
 const MAIL_FIT_SCRIPT = `(function(){
   var root=document.documentElement,body=document.body;if(!body)return;
@@ -105,18 +107,7 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
   const [height, setHeight] = useState<number>();
   const reveal = useContext(MessageListRevealContext);
   const caret = useRef<{ top: number; bottom: number } | undefined>(undefined);
-  const revealCaret = () => {
-    const rect = caret.current;
-    if (!rect || !reveal) return;
-    frame.current?.measureInWindow((_x, y) => { if (Number.isFinite(y)) reveal({ top: y + rect.top, bottom: y + rect.bottom }); });
-  };
-  const revealRef = useRef(revealCaret); revealRef.current = revealCaret;
-  useEffect(() => {
-    if (!onChange) return;
-    const sub = Keyboard.addListener('keyboardDidShow', () => setTimeout(() => revealRef.current(), 50));
-    const hide = Keyboard.addListener('keyboardDidHide', () => { caret.current = undefined; });
-    return () => { sub.remove(); hide.remove(); };
-  }, [Boolean(onChange)]);
+  const { t } = useTranslation();
   const { mode, colors } = useTheme();
   const model = useRef({ source: html, emitted: html, received: html, edits: {} as Record<string, string>, revision: 0 });
   if (model.current.received !== html) {
@@ -124,18 +115,41 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     else model.current.received = html;
   }
   const revision = model.current.revision;
-  const [recovery, setRecovery] = useState<{ revision: number; count: number }>();
-  const count = recovery?.revision === revision ? recovery.count : 0;
-  const renderer = useWebViewLifetime(revision, count);
+  const [recovery, setRecovery] = useState<{ revision: number; attempt: number; failed: boolean }>();
+  const currentRecovery = recovery?.revision === revision ? recovery : undefined;
+  const attempt = currentRecovery?.attempt ?? 0;
+  const renderer = useWebViewLifetime(revision, attempt);
   const editable = Boolean(onChange);
-  const source = useMemo(() => ({ baseUrl: 'about:blank', html: (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images) }), [revision, editable, count]);
+  const revealCaret = () => {
+    const rect = caret.current;
+    if (!rect || !reveal || !renderer.isCurrent()) return;
+    frame.current?.measureInWindow((_x, y) => {
+      if (renderer.isCurrent() && Number.isFinite(y)) reveal({ top: y + rect.top, bottom: y + rect.bottom });
+    });
+  };
+  const revealRef = useRef(revealCaret); revealRef.current = revealCaret;
+  useEffect(() => {
+    if (!editable) return;
+    const sub = Keyboard.addListener('keyboardDidShow', () => setTimeout(() => revealRef.current(), 50));
+    const hide = Keyboard.addListener('keyboardDidHide', () => { caret.current = undefined; });
+    return () => { sub.remove(); hide.remove(); };
+  }, [editable]);
+  const source = useMemo(() => ({ baseUrl: 'about:blank', html: (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images) }), [revision, editable, attempt]);
   const settled = useRef(false), lastSource = useRef(source);
   if (lastSource.current !== source) { lastSource.current = source; settled.current = false; }
   const appearance = editable ? '' : mailReadingThemeScript(mode === 'dark', { surface: colors.surface, text: colors.textPrimary });
   const refresh = mailInlineRefreshScript(Boolean(onChange) && !disabled, images) + appearance + MAIL_FIT_SCRIPT + (editable ? MAIL_CARET_SCRIPT : '');
   useEffect(() => { web.current?.injectJavaScript(refresh); }, [refresh]);
-  if (count > 1) return null;
-  return <View ref={frame} collapsable={false} style={{ width: '100%' }}><WebView key={`${revision}:${count}`} ref={web} source={source} javaScriptEnabled
+  if (currentRecovery?.failed) return <PluginNotice
+    compact
+    icon="warning"
+    title={t('files.preview.readFailed')}
+    actions={[{
+      label: t('message.attachmentPreview.retry'),
+      onPress: () => setRecovery(current => current === currentRecovery ? { revision, attempt: attempt + 1, failed: false } : current),
+    }]}
+  />;
+  return <View ref={frame} collapsable={false} style={{ width: '100%' }}><WebView key={`${revision}:${attempt}`} ref={web} source={source} javaScriptEnabled
     originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current)}
     setSupportMultipleWindows={false} allowFileAccess={false} mediaCapturePermissionGrantType="deny"
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
@@ -144,9 +158,10 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     onRenderProcessGone={() => {
       if (!renderer.finish()) return;
       caret.current = undefined;
+      setHeight(undefined);
       model.current.source = model.current.emitted;
       model.current.edits = {};
-      setRecovery({ revision, count: count + 1 });
+      setRecovery(attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
     }}
     onLoadEnd={() => { if (!renderer.isCurrent()) return; settled.current = true; web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh); }}
     onMessage={event => {

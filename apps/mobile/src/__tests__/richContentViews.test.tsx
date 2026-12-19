@@ -72,6 +72,7 @@ vi.mock('@/theme', () => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
+let container: HTMLElement;
 let runtime: RichContentRuntime;
 const png = 'iVBORw0KGgo' + 'A'.repeat(30);
 function render(kind: 'mermaid' | 'math', source: string, active = true, readingScale: ReadingScale = 'md') {
@@ -89,7 +90,8 @@ beforeEach(() => {
   state.appState = 'active';
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
   state.openURL.mockClear(); state.play = null;
-  root = createRoot(document.createElement('div'));
+  container = document.createElement('div');
+  root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
@@ -362,14 +364,16 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('wrong');
 });
 
-it('recovers bounded once for math and exposes retry for mermaid when the Android render process is killed', () => {
+it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {
   render('math', 'a+b=c'); tick();
   expect(state.mounts).toBe(1);
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(2);
+  expect(container.textContent).not.toContain('a+b=c');
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(2);
   expect(state.live).toBe(0);
+  expect(container.textContent).toContain('a+b=c');
 
   render('mermaid', 'graph LR; A-->B'); tick();
   const mermaidMounts = state.mounts;
