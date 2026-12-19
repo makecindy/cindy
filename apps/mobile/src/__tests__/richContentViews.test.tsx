@@ -7,6 +7,7 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
@@ -106,12 +107,35 @@ it('preserves one video renderer retry after resuming an interrupted load and re
   expect(onStatusChange).not.toHaveBeenCalled();
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(3);
+  expect(state.live).toBe(0);
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(0);
   expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
 
+  const stale = state.props;
   show('second');
-  act(() => state.props.onRenderProcessGone());
+  expect(getMobileMessageWebViewMetrics().mountedByKind.media).toBe(1);
   expect(state.mounts).toBe(4);
+  act(() => { stale.onRenderProcessGone(); stale.onError(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(5);
   expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('returns to the poster after Android renderer loss (didCrash=%s) until playback is requested', didCrash => {
+  act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
+  act(() => state.play());
+  const first = state.props;
+  act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  act(() => state.play());
+  expect(state.mounts).toBe(2);
+  act(() => { first.onError(); first.onRenderProcessGone(); });
+  expect(state.live).toBe(1);
+  act(() => state.props.onContentProcessDidTerminate());
+  expect(state.live).toBe(0);
+  expect(state.openURL).not.toHaveBeenCalled();
 });
 
 it('keeps video login and return navigation inside the persistent native WebView', () => {
@@ -345,6 +369,7 @@ it('recovers bounded once for math and exposes retry for mermaid when the Androi
   expect(state.mounts).toBe(2);
   act(() => state.props.onRenderProcessGone());
   expect(state.mounts).toBe(2);
+  expect(state.live).toBe(0);
 
   render('mermaid', 'graph LR; A-->B'); tick();
   const mermaidMounts = state.mounts;

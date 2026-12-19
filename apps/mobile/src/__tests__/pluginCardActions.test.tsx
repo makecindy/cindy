@@ -804,6 +804,25 @@ describe("rich plugin card hints", () => {
 });
 
 describe("native plugin card deliberate actions", () => {
+  it('restores the last mail edit once without replaying changes or restarting repeatedly', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const onChange = vi.fn();
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Hello</p>', deviceId: 'device', onChange })));
+    const first = h.web;
+    const edit = { nativeEvent: { data: JSON.stringify({ type: 'mail-text', documentId: 0, id: '0', text: 'Edited' }) } };
+    act(() => first.onMessage(edit));
+    const node = container.querySelector('[data-testid="html-preview"]');
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBe(node);
+    expect(h.web.source.html).toContain('Edited');
+    act(() => { first.onMessage(edit); first.onRenderProcessGone(); });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
+    act(() => h.web.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+  });
+
   it('autosaves direct HTML typing through the shared card without reloading the editing document', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {

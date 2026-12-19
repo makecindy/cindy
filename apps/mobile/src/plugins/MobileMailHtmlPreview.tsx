@@ -3,6 +3,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, View } from 'react-native';
 import { applyMailInlineEdits, mailInlineDocument, mailReadingDocument, mailReadingThemeScript, mailInlineBindingScript, mailInlineRefreshScript, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
 import { WebView } from 'react-native-webview';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import { interceptHtmlNavigation } from '@/session/htmlNavigationPolicy';
 import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
@@ -123,22 +124,33 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     else model.current.received = html;
   }
   const revision = model.current.revision;
+  const [recovery, setRecovery] = useState<{ revision: number; count: number }>();
+  const count = recovery?.revision === revision ? recovery.count : 0;
+  const renderer = useWebViewLifetime(revision, count);
   const editable = Boolean(onChange);
-  const source = useMemo(() => ({ baseUrl: 'about:blank', html: (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images) }), [revision, editable]);
+  const source = useMemo(() => ({ baseUrl: 'about:blank', html: (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images) }), [revision, editable, count]);
   const settled = useRef(false), lastSource = useRef(source);
   if (lastSource.current !== source) { lastSource.current = source; settled.current = false; }
   const appearance = editable ? '' : mailReadingThemeScript(mode === 'dark', { surface: colors.surface, text: colors.textPrimary });
   const refresh = mailInlineRefreshScript(Boolean(onChange) && !disabled, images) + appearance + MAIL_FIT_SCRIPT + (editable ? MAIL_CARET_SCRIPT : '');
   useEffect(() => { web.current?.injectJavaScript(refresh); }, [refresh]);
-  return <View ref={frame} collapsable={false} style={{ width: '100%' }}><WebView key={revision} ref={web} source={source} javaScriptEnabled
+  if (count > 1) return null;
+  return <View ref={frame} collapsable={false} style={{ width: '100%' }}><WebView key={`${revision}:${count}`} ref={web} source={source} javaScriptEnabled
     originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current)}
     setSupportMultipleWindows={false} allowFileAccess={false} mediaCapturePermissionGrantType="deny"
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
-    onLoadEnd={() => { settled.current = true; web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh); }}
+    onRenderProcessGone={() => {
+      if (!renderer.finish()) return;
+      caret.current = undefined;
+      model.current.source = model.current.emitted;
+      model.current.edits = {};
+      setRecovery({ revision, count: count + 1 });
+    }}
+    onLoadEnd={() => { if (!renderer.isCurrent()) return; settled.current = true; web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh); }}
     onMessage={event => {
-      if (event.nativeEvent.data.length > 100000) return;
+      if (!renderer.isCurrent() || event.nativeEvent.data.length > 100000) return;
       try {
         const data = JSON.parse(event.nativeEvent.data);
         if (data.type === 'mail-caret') {
