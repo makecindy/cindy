@@ -2040,7 +2040,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pageMessageWorkLeaseRef.current?.update(pageHasMessageWork);
   }, [pageHasMessageWork]);
   const outboxSessionAliveRef = useRef<string | null>(sessionId);
-  const [messageListFollowLatestRequestKey, setMessageListFollowLatestRequestKey] = useState(0);
+  const messageListFollowLatestCounterRef = useRef(0);
+  const [messageListFollowLatestRequestKey, setMessageListFollowLatestRequestKey] = useState<number | string>(0);
   const [bottomOverlayContentHeight, setBottomOverlayContentHeight] = useState(0);
   const [composerInputTop, setComposerInputTop] = useState(0);
   const [topOverlayHeight, setTopOverlayHeight] = useState(0);
@@ -6732,8 +6733,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   composerAnnotationsRef.current = composerAnnotations;
 
-  const requestMessageListFollowLatest = useCallback(() => {
-    setMessageListFollowLatestRequestKey((key) => key + 1);
+  const requestMessageListFollowLatest = useCallback((options?: { sendClientId?: string; mode?: 'send' | 'override' }) => {
+    messageListFollowLatestCounterRef.current += 1;
+    const next = messageListFollowLatestCounterRef.current;
+    if (options?.mode === 'send' || typeof options?.sendClientId === 'string') {
+      const sendKey = typeof options?.sendClientId === 'string' && options.sendClientId.length > 0
+        ? pendingSendItemKey(options.sendClientId)
+        : '';
+      setMessageListFollowLatestRequestKey(`send:${next}:${sendKey}`);
+      return;
+    }
+    setMessageListFollowLatestRequestKey(next);
   }, []);
 
   const handleBottomOverlayLayout = useCallback((event: LayoutChangeEvent) => {
@@ -7847,7 +7857,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ).agentReferences
         : serializeComposerDocument(hydratedDocumentAtSend).agentReferences;
     }
-    if (!keepsTeammateComposerFocused) requestMessageListFollowLatest();
+    if (!keepsTeammateComposerFocused) requestMessageListFollowLatest({ mode: 'send', sendClientId: outboxClientId });
     const useLocalOutbox = useDurableOutbox;
     if (useLocalOutbox) {
       try {
@@ -7940,7 +7950,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
             }
             mobileDurableOutbox.showLocalSave(record);
-            requestMessageListFollowLatest();
+            requestMessageListFollowLatest({ mode: 'send', sendClientId: record.item.clientId });
             if (detachWebDraftAtClick) {
               const guardDraft = () => {
                 if (!isMobileAuthOwnerCurrent(ownerAtSend)) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -8125,7 +8135,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           void maker.setPermissionMode(sessionId, restored).catch(() => undefined);
         }
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
-        if (!keepsTeammateComposerFocused) requestMessageListFollowLatest();
+        if (!keepsTeammateComposerFocused) requestMessageListFollowLatest({ mode: 'send', sendClientId: outboxClientId });
         } finally {
           handoff?.release(committed);
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);
@@ -8406,7 +8416,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         attachmentsRef.current = [];
       }
       if (!independent) setAttachmentError(null);
-      requestMessageListFollowLatest();
+      requestMessageListFollowLatest({ mode: 'send', sendClientId: queued.clientId });
       const projectionEpochAtRequestStart =
         remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
       let enqueueAccepted = false;
@@ -10416,7 +10426,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setComposerDraft('');
         setContextSheetOpen(false);
         setContextSheetView('main');
-        requestMessageListFollowLatest();
+        requestMessageListFollowLatest({ mode: 'send' });
         setGoalRestore(null);
         router.setParams({
           goalObjective: undefined,
