@@ -8,6 +8,7 @@ import { Text, TextInput } from '@/components/AppText';
 import { HtmlWebsiteBrowser, type WebsiteVisit } from '@/session/HtmlWebsiteBrowser';
 import { normalizeBrowserAddress } from '@/session/browserAddress';
 import { iconSize, spacing, useTheme } from '@/theme';
+import { goBackGuarded } from '@/utils/backGuard';
 
 const emptyPreviewClosed = Promise.resolve();
 const browserBarHeight = 52;
@@ -20,10 +21,7 @@ export default function BrowserScreen() {
   const [address, setAddress] = useState('');
   const [visit, setVisit] = useState<WebsiteVisit | null>(null);
   const title = t('devices.list.menu.browser');
-  const close = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/');
-  };
+  const close = () => goBackGuarded(router);
   const open = () => {
     const url = normalizeBrowserAddress(address);
     if (!url) {
