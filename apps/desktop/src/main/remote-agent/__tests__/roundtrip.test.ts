@@ -6392,6 +6392,27 @@ describe('shared startup lease budget', () => {
     } finally { await resumed.close({ reason: 'account-boundary' }); }
   });
 
+  it('does not back off after a history renewal is skipped before allocating', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(8 * 60_000 + 1);
+      let online = true;
+      let reads = 0;
+      Object.defineProperty(guestPermission.availabilityOwner!, 'hostOnline', { enumerable: true, get: () => {
+        if (reads++ === 0) queueMicrotask(() => { online = false; });
+        return online;
+      } });
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await flush();
+      expect(reads).toBeGreaterThan(0);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      online = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
   it.each(['revoked', 'expired'] as const)('discards a late history renewal after access was %s', async mode => {
     const { f, resumed } = await resumeBeforeRenewal(true);
     f.state.blockAllocation = true;

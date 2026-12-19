@@ -1402,21 +1402,24 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       const renew = () => {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
         renewing = true;
+        let attempted = false;
         void serializeGrant(async () => {
           if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
           if (reusedHistory && !openingDirectRoute?.standby) {
             const authorized = captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, authorizedModel, target);
             if (!authorized) return;
+            attempted = true;
             await applyAuthorization(authorizedModel, () => authorized() && permissionCurrent() && grantRenewable
               && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline);
           } else {
+            attempted = true;
             await applyAuthorization(authorizedModel);
           }
         }).catch((error: unknown) => {
           log.warn('shared provider direct authorization renewal failed', { error: String(error) });
         }).finally(() => {
           renewing = false;
-          if (nextRenewAt <= Date.now()) nextRenewAt = Date.now() + RENEWAL_TICK_MS;
+          if (attempted && nextRenewAt <= Date.now()) nextRenewAt = Date.now() + RENEWAL_TICK_MS;
         });
       };
       let renewTimer: ReturnType<typeof setTimeout> | undefined;
