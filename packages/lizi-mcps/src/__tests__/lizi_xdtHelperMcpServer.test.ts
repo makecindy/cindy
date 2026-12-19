@@ -797,6 +797,10 @@ describe("cindy_helper MCP server", () => {
       .mockResolvedValueOnce({
         ok: true as const, runId: 'bg-5', logPath: '/tmp/bg-5.log', pid: 10,
         completed: { code: null, signal: null, timedOut: true, outputCapped: false, treeUnconfirmed: true, tail: '' },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const, runId: 'bg-6', logPath: '/tmp/bg-6.log', pid: 11,
+        completed: { code: 0, signal: null, timedOut: false, outputCapped: false, treeUnconfirmed: true, logState: 'snapshot', tail: 'gate passed' },
       });
     const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
       agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
@@ -824,6 +828,13 @@ describe("cindy_helper MCP server", () => {
       expect(parsePayload(await call())).toMatchObject({
         ok: false, errorCode: 'COMMAND_TIMED_OUT',
         data: { run_id: 'bg-5', log_path: '/tmp/bg-5.log', exit_code: null, signal: null, tree_unconfirmed: true },
+      });
+      const pending = parsePayload(await client.callTool({
+        name: 'run_command_background', arguments: { command: 'gate' },
+      }));
+      expect(pending).toMatchObject({
+        ok: true, run_id: 'bg-6', exit_code: 0, tree_unconfirmed: true, log_state: 'snapshot',
+        log_tail: 'gate passed', note: expect.stringContaining('根进程已退出'),
       });
     } finally { await client.close(); await server.close(); }
   });

@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { writeSync } from 'node:fs';
+import { appendFileSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createBackgroundCommandService } from '../background-commands.js';
+import { BACKGROUND_COMMAND_LOG_CAP_BYTES, createBackgroundCommandService } from '../background-commands.js';
 import * as scoped from '../../scheduler-host/posix-scoped-process.js';
 import { createTestLogDir, removeTestLogDir, noopLogger } from './backgroundCommandsTestHarness.js';
 
@@ -40,20 +40,72 @@ it('preserves natural descendant lifetime and the slot after root exit', async (
     writeSync(options.stdio![1] as number, 'stdout and stderr\n');
     return { child, scopeEmpty: () => empty, terminate };
   });
-  const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport: vi.fn(), logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 0 });
+  const enqueueReport = vi.fn(async () => ({ clientId: 'queued' }));
+  const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport, logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 0 });
   try {
     const started = await service.start({ sessionId: 's', command: 'echo test', cwd: dir });
     expect(started.ok).toBe(true);
     if (!started.ok) throw new Error(started.message);
     expect(await readFile(started.logPath, 'utf8')).toBe('stdout and stderr\n');
     child.emit('exit', 0, null);
-    await vi.waitFor(() => expect(service.runningCount()).toBe(1));
+    await vi.waitFor(() => expect(enqueueReport).toHaveBeenCalledOnce());
+    expect(service.runningCount()).toBe(1);
+    const receiptPath = `${started.logPath}.meta.json`;
+    const receipt = await readFile(receiptPath, 'utf8');
+    expect(JSON.parse(receipt)).toMatchObject({
+      state: 'settled', report: { text: expect.stringContaining('日志快照') },
+    });
+    appendFileSync(started.logPath, 'late output\n');
     expect(terminate).not.toHaveBeenCalled();
     empty = true;
     await service.whenReleased();
+    expect(await readFile(receiptPath, 'utf8')).toBe(receipt);
+    expect(await readFile(started.logPath, 'utf8')).toContain('late output');
+    expect(enqueueReport).toHaveBeenCalledOnce();
     expect(service.runningCount()).toBe(0);
     expect(terminate).not.toHaveBeenCalled();
   } finally {
+    empty = true;
+    await service.dispose();
+    await removeTestLogDir(dir);
+  }
+});
+
+it.each(['deadline', 'log cap'])('returns the root result in grace and still enforces the descendant %s', async reason => {
+  const dir = await createTestLogDir();
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  const child = Object.assign(new EventEmitter(), { pid: 456, stdin: null, stdout: null, stderr: null });
+  let empty = false;
+  const terminate = vi.fn((settled: (confirmed: boolean) => void) => { empty = true; settled(true); });
+  vi.spyOn(scoped, 'spawnPosixScopedProcess').mockReturnValue({ child, scopeEmpty: () => empty, terminate });
+  const enqueueReport = vi.fn();
+  const service = createBackgroundCommandService({
+    resolveLogDir: () => dir, enqueueReport, logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 3000,
+  });
+  vi.useFakeTimers();
+  try {
+    const starting = service.start({ sessionId: 's', command: 'gate', cwd: dir, timeoutMs: 2000 });
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    const result = await Promise.race([starting, Promise.resolve(null)]);
+    if (!result) throw new Error('Still waiting for the descendant after root exit');
+    if (!result.ok) throw new Error(result.message);
+    expect(result.completed).toMatchObject({
+      code: 0, timedOut: false, outputCapped: false, treeUnconfirmed: true, logState: 'snapshot',
+    });
+    expect(service.runningCount()).toBe(1);
+    expect(terminate).not.toHaveBeenCalled();
+    if (reason === 'log cap') appendFileSync(result.logPath, Buffer.alloc(BACKGROUND_COMMAND_LOG_CAP_BYTES + 1));
+    await vi.advanceTimersByTimeAsync(reason === 'deadline' ? 2000 : 500);
+    expect(terminate).toHaveBeenCalledOnce();
+    await service.whenReleased();
+    expect(service.ownedCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(enqueueReport).not.toHaveBeenCalled();
+    expect(result.completed).toMatchObject({ code: 0, timedOut: false, outputCapped: false });
+  } finally {
+    vi.useRealTimers();
     empty = true;
     await service.dispose();
     await removeTestLogDir(dir);

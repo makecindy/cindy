@@ -34,7 +34,7 @@ function interceptTermination() {
     };
   });
   const restore = () => { posix.mockRestore(); windows.mockRestore(); };
-  const real = (pid: Parameters<typeof realKill>[0], child: Parameters<typeof realKill>[1], callback: Parameters<typeof realKill>[2]) => {
+  const real: typeof realKill = (_pid, child) => {
     child.kill();
   };
   execute.mockImplementation(real);
@@ -269,7 +269,9 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   expect(settled.state).toBe('settled');
   expect(settled.report?.text).toContain('exit 7');
   expect(settled.report?.text).toContain('ledger-tail-line');
-  expect(settled.report?.persistedContent).toContain('后台命令完成');
+  const pendingRelease = settled.report?.text?.includes('资源状态：进程树终止未确认');
+  expect(settled.report?.persistedContent).toContain(pendingRelease ? '后台命令根进程已退出' : '后台命令完成');
+  expect(settled.report?.text).toContain(pendingRelease ? '日志快照' : '完整日志');
   releaseFirstAttempt?.();
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
   await service.dispose();
@@ -398,6 +400,7 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   expect(failed.completed.tail).toContain('grace-out');
   expect(failed.completed.timedOut).toBe(false);
   expect(capture).not.toHaveBeenCalled();
+  await service.whenReleased();
   expect(service.runningCount()).toBe(0);
   await vi.waitFor(() => expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow(), {
     timeout: 2_000,
@@ -464,7 +467,7 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
   );
 }, 30_000);
 
-it('根进程退出后受管理的后代仍占名额，确认作用域释放后才归还', async () => {
+it('根进程退出时立即回报，后代仍占名额，释放和关闭时不重复回报', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const started = await service.start({
@@ -475,12 +478,26 @@ it('根进程退出后受管理的后代仍占名额，确认作用域释放后�
   expect(started).toMatchObject({ ok: true });
   if (!started.ok) throw new Error('start should succeed');
   try {
-    await vi.waitFor(async () => expect(await readFile(started.logPath, 'utf8')).toContain('root-ready'), { timeout: 5_000 });
-    expect(capture).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    const report = firstReport(capture);
+    expect(report.text).toContain('root-ready');
+    expect(report.text).toContain('状态：exit 0');
+    expect(report.text).toContain('日志快照');
+    expect(report.text).not.toContain('完整日志');
+    expect(report.persistedContent).toContain('根进程已退出');
+    expect(report.origin.scheduleId).toBe(`bgcmd:${started.runId}`);
+    expect(service.getStatusSnapshot().entries).toMatchObject([{
+      runId: started.runId, rootExit: { code: 0 }, logState: 'snapshot', active: true,
+    }]);
     expect(service.runningCount()).toBe(1);
+    expect(service.ownedCount()).toBe(1);
+    await service.flushTerminationReports();
+    expect(capture).toHaveBeenCalledTimes(1);
   } finally {
     await service.dispose();
   }
+  await service.whenReleased();
+  expect(capture).toHaveBeenCalledTimes(1);
   expect(service.runningCount()).toBe(0);
 }, 20_000);
 

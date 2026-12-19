@@ -11,12 +11,13 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { access, readFile, readdir, rename, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 import { spawnPosixScopedProcess } from '../scheduler-host/posix-scoped-process.js';
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
-import { ownChildProcess, type ObservedProcess } from '../utils/process-observation.js';
+import { ownChildProcess, type ObservedProcess, type ProcessExit } from '../utils/process-observation.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import {
   isShellDesktopInputCommand,
@@ -135,14 +136,13 @@ function buildShellInvocation(
   return { file: bash, args: ['-lc', command] };
 }
 
-type CommandExit = {
-  code: number | null;
-  signal: NodeJS.Signals | null;
+type CommandExit = ProcessExit & {
   timedOut: boolean;
   spawnError?: string;
 };
 type ObservedExit = CommandExit & { outputCapped: boolean };
-type CompletedCommand = ObservedExit & { tail: string; treeUnconfirmed: boolean; hostKilled: boolean };
+type LogSnapshot = { tail: string; logState: 'snapshot' | 'final' | 'capped' | 'unavailable' };
+type CompletedCommand = ObservedExit & LogSnapshot & { treeUnconfirmed: boolean; hostKilled: boolean };
 type CommandReport = { text: string; persistedContent: string };
 type CommandIdentity = { sessionId: string; runId: string; command: string };
 
@@ -191,6 +191,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     metaPath: string | null;
     terminationDelivered: boolean;
     terminalRecorded: boolean;
+    readonly rootExit: ProcessExit | undefined;
+    readonly logState: LogSnapshot['logState'];
     terminationHandoff?: Promise<void>;
     killTree: () => Promise<boolean>;
     active: boolean;
@@ -254,7 +256,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       hostKilled?: boolean;
       treeUnconfirmed?: boolean;
     };
-    tail: string;
+    log: LogSnapshot;
   }): CommandReport {
     const seconds = Math.max(0, Math.round(input.durationMs / 1000));
     const duration =
@@ -274,9 +276,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               ? `输出超限（${exitStatus}）`
               : exitStatus;
     const head = input.command.length > 160 ? `${input.command.slice(0, 160)}…` : input.command;
-    const lastLines = input.tail
+    const { tail, logState } = input.log;
+    const lastLines = tail
       .split(/[\r\n]+/)
-      .map((line) => line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').trim())
+      .map((line) => stripVTControlCharacters(line).trim())
       .filter(Boolean)
       .slice(-2)
       .map((line) => (line.length > 100 ? `${line.slice(0, 100)}…` : line));
@@ -290,23 +293,28 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       !input.logTruncated &&
       input.exit.code !== null;
     const releaseUnconfirmed = input.exit.hostTerminated || input.exit.treeUnconfirmed;
-    const logLine = input.logTruncated
-      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${releaseUnconfirmed ? '已请求终止，进程树终止未确认' : '已确认受管理的进程树终止'}。日志文件（终止前的记录）：${input.logPath}`
-      : `${releaseUnconfirmed ? '当前日志' : '完整日志'}：${input.logPath}`;
-    const title = input.exit.hostTerminated ? '后台命令观察中断' : input.exit.treeUnconfirmed ? '后台命令释放未确认' : '后台命令完成';
+    const logLabel = logState === 'final' ? '完整日志'
+      : logState === 'unavailable' ? '暂时无法读取日志'
+      : logState === 'capped' ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，日志可能截断`
+      : '日志快照，后续仍可能写入';
+    const rootExited = input.exit.code !== null || input.exit.signal !== null;
+    const title = input.exit.hostTerminated ? '后台命令观察中断'
+      : releaseUnconfirmed && rootExited ? '后台命令根进程已退出'
+      : releaseUnconfirmed ? '后台命令释放未确认' : '后台命令完成';
     const intro = input.exit.hostTerminated
       ? `〔${title}〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
       : input.exit.treeUnconfirmed
-        ? `〔${title}〕宿主尚未确认受管理的进程树已停止。不要凭空重跑；先核实资源状态及副作用。`
+        ? `〔${title}〕回报时宿主仍在监管进程树，释放时不再回报。使用产物前请核实其状态，避免重复执行。`
         : `〔${title}〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
     const text =
       `${intro}\n` +
       `运行 ID：${input.runId}\n命令：${head}\n状态：${status}\n耗时：${duration}\n` +
-      (input.tail.trim() ? `日志尾部：\n---\n${input.tail}\n---\n` : '') +
-      `${logLine}\n` +
-      (input.exit.treeUnconfirmed ? '资源状态：进程树终止未确认。\n' : '') +
+      (tail.trim() ? `日志尾部：\n---\n${tail}\n---\n` : '') +
+      `${logLabel}：${input.logPath}\n` +
+      (releaseUnconfirmed ? '资源状态：进程树终止未确认。\n' : '') +
+      (input.logTruncated && !releaseUnconfirmed ? '已确认受管理的进程树终止。\n' : '') +
       (plainExit
-        ? `请以日志尾部判断成败：exit ${input.exit.code} 只说明进程怎么结束——0 也可能带着错误走完，非 0 也可能是预期结果。\n`
+        ? `exit ${input.exit.code} 仅表示根进程的退出结果，请结合日志和产物判断任务是否成功。\n`
         : '') +
       `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
     return {
@@ -319,7 +327,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return buildReport({
       runId, command, logPath, logTruncated: false, durationMs,
       exit: { code: null, signal: null, timedOut: false, hostTerminated: true, treeUnconfirmed: true },
-      tail: readTailFromFile(logPath),
+      log: readLogSnapshot(logPath, false, false),
     });
   }
 
@@ -441,7 +449,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return attempt();
   }
 
-  function readTailFromFile(tailPath: string): string {
+  function readLogSnapshot(tailPath: string, released: boolean, capped: boolean): LogSnapshot {
     try {
       const size = statSync(tailPath).size;
       const start = Math.max(0, size - TAIL_CAP_BYTES);
@@ -449,13 +457,16 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const buffer = Buffer.alloc(length);
       const handle = openSync(tailPath, 'r');
       try {
-        readSync(handle, buffer, 0, length, start);
+        const bytes = readSync(handle, buffer, 0, length, start);
+        return {
+          tail: buffer.toString('utf8', 0, bytes),
+          logState: capped ? 'capped' : released && bytes === length ? 'final' : 'snapshot',
+        };
       } finally {
         closeSync(handle);
       }
-      return buffer.toString('utf8');
     } catch {
-      return '';
+      return { tail: '', logState: 'unavailable' };
     }
   }
 
@@ -487,6 +498,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               }
               await reconcileOne(full, now);
             } catch {
+              return;
             }
           }),
         );
@@ -504,6 +516,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
                 }
                 await reconcileOne(item.full, Date.now());
               } catch {
+                return;
               }
             })).then(next => recheck(next.filter(item => item !== undefined)));
           }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
@@ -654,6 +667,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         try {
           closeSync(logFd);
         } catch {
+          return;
         }
       };
 
@@ -741,15 +755,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         },
       });
 
-      let reportSent = false;
-      const reportOnce = (report: CommandReport) => {
-        if (reportSent) {
-          void unlink(metaPath).catch(() => {});
-          return;
-        }
-        reportSent = true;
-        void deliverReport({ ...identity, report, metaPath });
-      };
+      let returnedInline = false;
 
       const releaseSlot = () => {
         const entry = running.get(runId);
@@ -777,7 +783,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               signal: owner.exit?.signal ?? null,
               timedOut,
               outputCapped,
-            }, true);
+            });
           });
         }
         terminationAttempt = owner.terminate(TERMINATION_WAIT_MS).then(confirmed => {
@@ -790,6 +796,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         return terminationAttempt;
       };
       const timeoutTimer = setTimeout(() => {
+        owner.checkScopeRelease();
+        if (owner.treeConfirmed) return;
         timedOut = true;
         const childAlive = !owner.exit;
         requestTermination();
@@ -803,51 +811,44 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       timeoutTimer.unref?.();
 
       let outputCapped = false;
+      const checkLogCap = () => {
+        if (outputCapped) return;
+        try {
+          outputCapped = statSync(logPath).size > BACKGROUND_COMMAND_LOG_CAP_BYTES;
+        } catch {
+          return;
+        }
+        if (outputCapped) deps.logger.warn?.('[background-command] output log exceeded cap', { runId, logPath });
+      };
       const capPoll = setInterval(() => {
         owner.checkScopeRelease();
-        if (!settled) {
-          try {
-            const now = new Date();
-            utimesSync(metaPath, now, now);
-          } catch {
-          }
-        }
-        if (!outputCapped) {
-          try {
-            outputCapped = statSync(logPath).size > BACKGROUND_COMMAND_LOG_CAP_BYTES;
-          } catch {
-          }
-          if (outputCapped) deps.logger.warn?.(
-            '[background-command] output log exceeded cap; killing process tree',
-            { runId, logPath },
-          );
-        }
+        checkLogCap();
         if ((disposed || outputCapped || timedOut || terminalWait) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
           void requestTermination();
+        }
+        if (entry.terminalRecorded) return;
+        try {
+          const now = new Date();
+          utimesSync(metaPath, now, now);
+        } catch {
+          return;
         }
       }, 500);
       capPoll.unref?.();
 
-      let settled = false;
       let notifySettled: ((exit: CompletedCommand) => void) | null = null;
       const settledWithinGrace = new Promise<CompletedCommand>((resolve) => {
         notifySettled = resolve;
       });
-      const settle = async (exit: ObservedExit, treeUnconfirmed = false) => {
-        if (settled) return;
-        settled = true;
-        entry.terminalRecorded = true;
-        clearTimeout(timeoutTimer);
-        if (entry.terminationDelivered) return;
-        const tail = readTailFromFile(logPath);
+      const persistReport = (exit: CompletedCommand, durationMs: number) => {
         const preset = buildReport({
           runId,
           command,
           logPath,
           logTruncated: exit.outputCapped,
-          durationMs: Date.now() - startedAt,
-          exit: { ...exit, hostKilled, treeUnconfirmed },
-          tail,
+          durationMs,
+          exit,
+          log: exit,
         });
         let staging: string | undefined;
         try {
@@ -863,11 +864,37 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             runId, error: error instanceof Error ? error.message : String(error),
           });
         }
+        return preset;
+      };
+      const settle = async (exit: ObservedExit) => {
+        if (entry.terminalRecorded) return;
+        entry.terminalRecorded = true;
+        if (entry.terminationDelivered) return;
+        const durationMs = Date.now() - startedAt;
+        const completed = {
+          ...exit, hostKilled, treeUnconfirmed: !owner.treeConfirmed,
+          ...readLogSnapshot(logPath, owner.treeConfirmed, exit.outputCapped),
+        };
+        const preset = persistReport(completed, durationMs);
         const handoff = entry.terminationHandoff;
         if (handoff) await handoff;
         if (entry.terminationDelivered) return;
-        if (!hostKilled && !handoff) notifySettled?.({ ...exit, tail, treeUnconfirmed, hostKilled });
-        const grace = setTimeout(() => reportOnce(preset), SETTLE_READ_DELAY_MS);
+        if (!hostKilled && !handoff) notifySettled?.(completed);
+        const grace = setTimeout(() => {
+          if (returnedInline) return;
+          let report = preset;
+          if (completed.treeUnconfirmed && (completed.code !== null || completed.signal !== null)) {
+            owner.checkScopeRelease();
+            if (owner.treeConfirmed) {
+              checkLogCap();
+              report = persistReport({
+                ...completed, treeUnconfirmed: false,
+                ...readLogSnapshot(logPath, true, outputCapped),
+              }, durationMs);
+            }
+          }
+          void deliverReport({ ...identity, report, metaPath });
+        }, SETTLE_READ_DELAY_MS);
         grace.unref?.();
       };
 
@@ -876,6 +903,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         metaPath,
         terminationDelivered: false,
         terminalRecorded: false,
+        get rootExit() { return owner.exit; },
+        get logState() { return outputCapped ? 'capped' : 'snapshot'; },
         killTree: async () => {
           hostKilled = true;
           const [confirmed] = await Promise.all([requestTermination(), terminalWait]);
@@ -887,6 +916,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       void owner.ownershipReleased.then(() => {
         releaseSlot();
         endGovernance();
+        if (entry.terminalRecorded) {
+          checkLogCap();
+          deps.logger.info?.('[background-command] scope released', { runId, timedOut, outputCapped, hostKilled });
+        }
       });
       void owner.physicalCompletion.then((physical) => {
         if (physical.kind === 'exit') return;
@@ -894,14 +927,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         closeHostFd();
       });
       void owner.physicalCompletion.then(async (result) => {
+        checkLogCap();
         const exit = posixSpawnError
           ? { code: null, signal: null, timedOut, outputCapped, spawnError: posixSpawnError.message }
           : result.kind === 'exit'
             ? { code: result.code, signal: result.signal, timedOut, outputCapped }
             : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
-        if (result.kind === 'exit' && result.code !== 0 && !owner.treeConfirmed) void requestTermination();
-        await owner.ownershipReleased;
-        await settle({ ...exit, timedOut, outputCapped });
+        if ((exit.code !== 0 || outputCapped) && !owner.treeConfirmed) void requestTermination();
+        await settle(exit);
       });
       const graceMs = Math.min(
         Math.max(deps.startGraceMs ?? BACKGROUND_COMMAND_START_GRACE_MS, 0),
@@ -915,7 +948,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }),
       ]);
       if (outcome.kind === 'exit') {
-        reportSent = true;
+        returnedInline = true;
+        void unlink(metaPath).catch(() => {});
         return {
           ok: true,
           runId,
@@ -954,6 +988,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             commandPreview: entry.command.length > 120 ? `${entry.command.slice(0, 120)}…` : entry.command,
             startedAt: entry.startedAt,
             logPath: entry.logPath,
+            rootExit: entry.rootExit && { ...entry.rootExit },
+            logState: entry.logState,
             active: entry.active,
           })),
         pendingReports: [...pendingReports.values()],
@@ -1043,6 +1079,8 @@ export interface BackgroundCommandStatusEntry {
   startedAt: number;
   logPath: string;
   active: boolean;
+  rootExit?: ProcessExit;
+  logState: LogSnapshot['logState'];
 }
 
 export interface BackgroundCommandPendingReport {
