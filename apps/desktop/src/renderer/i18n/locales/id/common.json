@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
     "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
+    "listedAs": "Di Pengaturan Sistem, cari",
+    "revealInFinder": "Tampilkan di Finder",
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {

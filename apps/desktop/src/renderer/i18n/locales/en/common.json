@@ -1604,6 +1604,8 @@
     "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
     "standbyDragHint": "If {{app}} is missing, drag it from the floating guide or Finder into the permission list in System Settings, then turn it on.",
     "revealCurrentApp": "Show {{app}} in Finder",
+    "listedAs": "In System Settings, look for",
+    "revealInFinder": "Show in Finder",
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {

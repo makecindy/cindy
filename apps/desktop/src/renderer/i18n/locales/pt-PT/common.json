@@ -1623,6 +1623,8 @@
     "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
     "standbyDragHint": "Se {{app}} não aparecer, arraste a aplicação da janela de ajuda ou do Finder para a lista de permissões nas Definições do Sistema e ative-a.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
+    "listedAs": "Nas Definições do Sistema, procure",
+    "revealInFinder": "Mostrar no Finder",
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {

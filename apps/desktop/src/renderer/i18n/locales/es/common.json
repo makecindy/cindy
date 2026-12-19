@@ -1623,6 +1623,8 @@
     "lockedEnablePrivacyHint": "Para que la IA siga usando esta computadora mientras no estás, activa la pantalla de privacidad en su Configuración → General → Cuando no estás.",
     "standbyDragHint": "Si no ves {{app}}, arrástrala desde la guía flotante o el Finder hasta la lista de permisos de Ajustes del Sistema y actívala.",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
+    "listedAs": "En Ajustes del Sistema, busca",
+    "revealInFinder": "Mostrar en el Finder",
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {

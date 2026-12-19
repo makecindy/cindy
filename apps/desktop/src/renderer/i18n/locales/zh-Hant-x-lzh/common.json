@@ -1591,6 +1591,8 @@
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
     "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
+    "listedAs": "於系統設定中尋",
+    "revealInFinder": "於 Finder 中顯示",
     "openPermissionInNewWindow": "另啟一窗"
   },
   "ipcError": {
