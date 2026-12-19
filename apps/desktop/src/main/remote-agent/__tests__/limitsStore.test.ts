@@ -146,15 +146,15 @@ describe('remote task limit overrides', () => {
     });
     await locked.promise;
     let checks = 0, revoked = false;
-    const pending = saveRemoteAgentLimits(value, () => {
+    const refused = expect(saveRemoteAgentLimits(value, () => {
       checks++;
       if (revoked) throw new Error('caller revoked');
-    });
+    })).rejects.toThrow('caller revoked');
     await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(3));
     revoked = true;
+    await refused;
     release.resolve();
     await holder;
-    await expect(pending).rejects.toThrow('caller revoked');
     expect(await fs.readFile(file)).toEqual(before);
     expect(changed).not.toHaveBeenCalled();
     off();
