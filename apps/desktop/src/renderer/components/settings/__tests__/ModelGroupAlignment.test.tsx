@@ -2,12 +2,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView } from '../../../../shared/modelGroups';
+import { localProviderTaskIndex } from '../providerTaskRows';
 import { ModelGroupAlignment } from '../ModelGroupAlignment';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string, values?: { destinations?: string; target?: string; name?: string; count?: number }) => {
+    if (key.endsWith('.destinationCount')) return `${values?.name}（${values?.count} 个）`;
+    return values?.target ?? values?.destinations ?? key;
+  } }),
 }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useWindowShown: () => true }));
@@ -36,14 +40,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function openAlignment() {
+async function openAlignment(props: Partial<React.ComponentProps<typeof ModelGroupAlignment>> = {}, initialPlan = plan) {
   const api = {
-    alignmentPlan: vi.fn().mockResolvedValue(plan),
+    alignmentPlan: vi.fn().mockResolvedValue(initialPlan),
     alignmentApply: vi.fn().mockResolvedValue({ pending: 1 }),
     alignmentUndo: vi.fn().mockResolvedValue(undefined),
   };
   vi.stubGlobal('electronAPI', { modelGroups: api });
-  render(<MemoryRouter><ModelGroupAlignment routeId="route" strategy="weighted" revision={{}} sourceLabels={new Map()} /></MemoryRouter>);
+  render(<MemoryRouter><ModelGroupAlignment routeId="route" strategy="weighted" revision={{}} sourceLabels={new Map()} {...props} /></MemoryRouter>);
   const entry = await screen.findByRole<HTMLButtonElement>('button', { name: `${key}.entry` });
   fireEvent.click(entry);
   const dialog = within(await screen.findByRole('dialog'));
@@ -122,5 +126,62 @@ describe('alignment plan refresh recovery', () => {
     expect(api.alignmentPlan).toHaveBeenCalledTimes(reads + 1);
     expect(dialog.getByRole('alert').textContent).toBe(`${key}.error`);
     expect(dialog.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+  });
+});
+
+
+describe('alignment destination source display', () => {
+  const device = 'MBP-DemoUser (9)';
+  const deviceId = 'fixture-device';
+  const remote = { source: 'remote', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: deviceId };
+  const api = { ...remote, source: 'remote-api', providerId: 'openai-api' };
+  const sourceLabels = new Map([['local', 'OpenAI · user@example.com'], ['remote', `OpenAI · ${device}`], ['remote-api', `OpenAI API · ${device}`]]);
+  const sourceDisplay = new Map([
+    ['local', { title: 'user@example.com' }], ['remote', { title: 'OpenAI', detail: device }],
+    ['remote-api', { title: 'OpenAI API', detail: device }],
+  ]);
+  const index = { ...localProviderTaskIndex([], '', null), deviceNames: new Map([[deviceId, device]]) };
+  const proposed = { ...task, source: 'local', destination: remote };
+  const pending = { ...task, sessionId: 'second', title: 'Second task', planId: 'pending', destination: api };
+  const renderedPlan: ModelGroupAlignmentPlanView = { ...plan, details: {
+    ...plan.details!, proposed: [proposed], pending: [pending],
+    sources: ['local', 'remote', 'remote-api'].map(key => ({ key, actual: 1, target: 1, projected: 1 })),
+  } };
+
+  it('shows the changed model and the same model for distinct sources on one device', async () => {
+    await openAlignment({ sourceLabels, sourceDisplay, taskRouteIndex: index }, {
+      ...renderedPlan, details: { ...renderedPlan.details!, pending: [{ ...pending, model: api.model }] },
+    });
+    const cards = document.querySelector('[data-alignment-source-changes]')!;
+    expect(within(cards as HTMLElement).getByText('user@example.com').getAttribute('title')).toBe('OpenAI · user@example.com');
+    expect(cards.querySelectorAll('li')[0]?.textContent).not.toContain('OpenAI');
+    const planned = document.querySelector('[data-provider-task-planned-target]')!;
+    const next = document.querySelector('[data-provider-task-next-turn="pendingSwitch"]')!;
+    expect(within(planned as HTMLElement).getByText(/GPT-6.2 Sol · OpenAI/)).toBeTruthy();
+    expect(within(next as HTMLElement).getByText(/GPT-6.2 Sol · OpenAI API/)).toBeTruthy();
+    expect(within(planned as HTMLElement).getByText(device)).toBeTruthy();
+    expect(within(next as HTMLElement).getByText(device)).toBeTruthy();
+    expect(planned.getAttribute('title')).toBe(`GPT-6.2 Sol · OpenAI · ${device}`);
+    expect(next.getAttribute('title')).toBe(`GPT-6.2 Sol · OpenAI API · ${device}`);
+  });
+
+  it('omits a blank destination model without a leading separator', async () => {
+    await openAlignment({ sourceLabels, sourceDisplay, taskRouteIndex: index }, {
+      ...renderedPlan, details: { ...renderedPlan.details!, proposed: [{ ...proposed, destination: { ...remote, model: '  ' } }] },
+    });
+    const target = document.querySelector('[data-provider-task-planned-target]')!;
+    expect(within(target as HTMLElement).getByText('OpenAI', { exact: true })).toBeTruthy();
+    expect(target.getAttribute('title')).toBe(`OpenAI · ${device}`);
+  });
+
+  it('uses the recorded source for an unlisted retiring destination and keeps its count together', async () => {
+    const recordedIndex = { ...index, sourceLabels: new Map([[modelGroupSourceKey(remote), `OpenAI · ${device}`]]) };
+    await openAlignment({ taskRouteIndex: recordedIndex }, {
+      ...renderedPlan, details: { ...renderedPlan.details!, proposed: [{ ...proposed, fromDisabledSource: true }], pending: [] },
+    });
+    const target = document.querySelector('[data-provider-task-planned-target]')!;
+    expect(within(target as HTMLElement).getByText(/GPT-6.2 Sol · OpenAI/)).toBeTruthy();
+    expect(within(target as HTMLElement).getByText(device)).toBeTruthy();
+    expect(document.querySelector('[data-alignment-retiring-summary]')?.textContent).toBe(`OpenAI · ${device}（1\u00a0个）`);
   });
 });

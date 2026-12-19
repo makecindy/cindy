@@ -20,7 +20,7 @@ export interface HistoryReadRuntimePorts {
   profile: string;
   admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwner(): HostIpcOwnerStamp | null;
-  isDocumentCurrent(document: string): boolean;
+  isDocumentCurrent(document: string, ctx: HostIpcHandlerContext): boolean;
   holdGeneration(): number;
   getMaker(): HistoryMaker | null;
   executor(): HistoryReadExecutor | null;
@@ -60,7 +60,7 @@ function historyRuntime(ports: HistoryRuntimeBase) {
     }
     return bound;
   }
-  return (isDocumentCurrent: (document: string) => boolean, navigation?: HistoryNavigationPublisher) => bindSessionHistoryTreeSource({
+  return (isDocumentCurrent: HistoryReadRuntimePorts['isDocumentCurrent'], navigation?: HistoryNavigationPublisher) => bindSessionHistoryTreeSource({
     profile: ports.profile,
     admission: () => ports.admission(),
     readOwner: () => ports.readOwner(),
@@ -98,7 +98,7 @@ function historyRuntime(ports: HistoryRuntimeBase) {
 }
 
 export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
-  const source = historyRuntime(ports)(document => ports.isDocumentCurrent(document));
+  const source = historyRuntime(ports)((document, ctx) => ports.isDocumentCurrent(document, ctx));
   return {
     'maker:get-session-tree': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:get-session-tree'](args, ctx),
     'maker:rewind:preview': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:rewind:preview'](args, ctx),

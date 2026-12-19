@@ -28,7 +28,7 @@ interface HistorySources extends Omit<RewindOrchestrationPorts, 'getMaker'> {
   admission(): Lease | null;
   getMaker(): HistoryMaker | null;
   readOwner(): HostIpcOwnerStamp | null;
-  isDocumentCurrent(document: string): boolean;
+  isDocumentCurrent(document: string, ctx: HostIpcHandlerContext): boolean;
   holdGeneration(): number;
   restoreHistory?(id: string, purpose: 'tree' | 'preview' | 'navigate', beforeStart: () => void): Promise<Session>;
   navigation?: Omit<Navigation, 'send' | 'finalDispatchGuard'>;
@@ -72,7 +72,7 @@ export function bindSessionHistoryTreeSource(ports: HistorySources) {
     const checkOrigin = () => {
       ctx.signal.throwIfAborted();
       ctx.assertCallerAuthorized?.();
-      if (ctx.caller !== 'local' || document !== ctx.callerDocument || !ports.isDocumentCurrent(document))
+      if (ctx.caller !== 'local' || document !== ctx.callerDocument || !ports.isDocumentCurrent(document, ctx))
         throwIpcError('PERMISSION_DENIED', 'Task history caller changed');
       if (!owner.dataOwnerId || !matchesHostIpcOwnerStamp(ports.readOwner(), owner) ||
           isOwnerBoundaryPending() || ownerGeneration() !== owner.ownerGeneration || activeDataOwnerId() !== owner.dataOwnerId ||

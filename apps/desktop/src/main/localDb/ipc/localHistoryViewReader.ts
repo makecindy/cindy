@@ -236,7 +236,8 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
         const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
           .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(inArray(messages.id, storedIds), inArray(messages.clientId, clientIds)),
+            or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
+              clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
             session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
