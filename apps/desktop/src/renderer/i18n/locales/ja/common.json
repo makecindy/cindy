@@ -21227,6 +21227,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "このフォルダをプロジェクトとして追加",
         "menu": "「{{name}}」のプロジェクトメニュー",
         "previewFailed": "このプロジェクトのタスクを読み込めませんでした。もう一度お試しください。",
         "remotePreviewFailed": "リモートプロジェクトのタスクを読み込めません。接続を確認し、リモート側の Cindy を最新版にしてください。",
