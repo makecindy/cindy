@@ -45,6 +45,7 @@ import {
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import { TaskMoveSubmenu, moveRemoteTaskProject, moveRemoteTaskProjectWhenIdle } from './TaskMoveSubmenu';
+import { TaskBuddyAssignSubmenu } from './TaskBuddyAssignSubmenu';
 import { isTaskTurnRunning } from './runningTaskMove';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
@@ -540,6 +541,13 @@ function ActiveSessionTaskMenu({
                       : undefined
                   }
                   continueElsewhereBlockedReason={continueElsewhereBlockedReason(session)}
+                />
+              )}
+              {!pluginPage && (
+                <TaskBuddyAssignSubmenu
+                  session={session}
+                  disabled={ownerActionsBlocked}
+                  onEscapeKeyDown={handleEscapeKeyDown}
                 />
               )}
               {!pluginPage && exportShare}

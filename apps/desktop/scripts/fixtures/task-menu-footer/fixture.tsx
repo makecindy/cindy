@@ -8,7 +8,10 @@ import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { value: () => '00000000-0000-4000-8000-000000000001' });
 const project = ctx.data.project === true;
-if (project) setDataOwnerGeneration('fixture-owner', 1);
+const buddyAssign = ctx.data.buddyAssign === true;
+if (project || buddyAssign) setDataOwnerGeneration('fixture-owner', 1);
+const buddyAssignLog: Array<[string, string | null]> = [];
+Object.defineProperty(window, '__buddyAssignLog', { value: buddyAssignLog });
 const session = {
   id: 'fixture-task',
   title: 'Fixture task',
@@ -42,6 +45,28 @@ void mountPage({
     ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('installedGhosts') },
     deviceLink: { listDevices: async () => ({ devices: [] }) },
     sharedTask: { host: async () => ({ available: false, detail: null }) },
+    ...(buddyAssign && {
+      localDb: {
+        bots: {
+          list: async () => [
+            { id: 'buddy-1', name: '彤彤', status: 'active', capabilities: { harness: 'sigma' } },
+            { id: 'buddy-2', name: '安安', status: 'paused', capabilities: { harness: 'kimi' } },
+          ],
+          workbench: {
+            followScopesV2: async () => [
+              { botId: 'buddy-1', sessionIds: [], delegatedSessionIds: [], attachedSessionIds: [] },
+              { botId: 'buddy-2', sessionIds: [], delegatedSessionIds: [], attachedSessionIds: ['fixture-task'] },
+            ],
+          },
+          tasks: {
+            setOwner: async (sessionId: string, botId: string | null) => {
+              buddyAssignLog.push([sessionId, botId]);
+              return { ok: true };
+            },
+          },
+        },
+      },
+    }),
     ...(project && {
       localDb: {
         recentWorkdirs: { list: async () => [] },

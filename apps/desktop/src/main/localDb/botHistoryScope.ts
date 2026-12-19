@@ -1,5 +1,7 @@
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
+import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { attachedSessionIds, createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('bot-history-scope');
@@ -56,7 +58,13 @@ export async function resolveBotHistorySessionIds(
      ORDER BY createdAt DESC`,
     [scope.botId, scope.botId],
   );
-  return [...new Set(rows.map((row) => row.sessionId))];
+  let responsibilityIds: string[] = [];
+  try {
+    const records = await readTaskResponsibilities(ownerScopedUserDataPath(), scope.botId);
+    responsibilityIds = [...createdSessionIds(records), ...attachedSessionIds(records)];
+  } catch {
+  }
+  return [...new Set([...rows.map((row) => row.sessionId), ...responsibilityIds])];
 }
 
 export interface BotRecallSessionIds {

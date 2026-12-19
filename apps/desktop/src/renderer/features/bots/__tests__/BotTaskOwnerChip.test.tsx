@@ -4,7 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { BotTaskOwnerChip } from '../BotTaskOwnerChip';
 
-const mocks = vi.hoisted(() => ({ navigate: vi.fn(), ensure: vi.fn(), delegators: new Map<string, unknown>() }));
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  ensure: vi.fn(),
+  delegators: new Map<string, unknown>(),
+  attached: new Map<string, unknown>(),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => `${key}:${JSON.stringify(options)}` }),
 }));
@@ -13,12 +18,14 @@ vi.mock('../BotAvatar', () => ({ BotAvatar: ({ bot }: any) => <span data-avatar=
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: mocks.ensure }));
 vi.mock('../botFollowScopes', () => ({
   useSessionDelegatingBot: (session: { id: string }) => mocks.delegators.get(session.id) ?? null,
+  useSessionAttachedBot: (session: { id: string }) => mocks.attached.get(session.id) ?? null,
 }));
 
 const lizi = { id: 'bot/a', name: 'LiZi' };
 const session = (id: string) => ({ id, status: 'active', source: 'desktop' }) as any;
 beforeEach(() => {
   mocks.delegators = new Map([['task', lizi]]);
+  mocks.attached = new Map();
   mocks.ensure.mockReset().mockResolvedValue([]);
   mocks.navigate.mockReset();
 });
@@ -55,4 +62,12 @@ it('forwards createdBySession.messageClientId as searchJump state when jumping b
       },
     },
   });
+});
+
+it('names an attached ordinary task using ownedMark and leads back to that Bot', () => {
+  mocks.attached.set('plain', { id: 'bot/b', name: 'Dash', avatar: 'cindy://avatar/preset/dash', avatarColor: 'green' });
+  render(<BotTaskOwnerChip session={session('plain')} />);
+  expect(screen.getByText('bots.workbench.ownedMark:{"names":"Dash"}')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.session.backToBot:{"name":"Dash"}' }));
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot%2Fb');
 });
