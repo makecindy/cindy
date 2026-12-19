@@ -371,6 +371,49 @@ export async function reopenLinkedSideChat(
   navigate(standardSessionRoute(parentId, deviceId));
 }
 
+export function findContinuableSideChatTab(parentId: string, deviceId: string | null) {
+  const bucket = getBucket(parentId);
+  const candidates = bucket.tabs.filter(tab => {
+    if (tab.kind !== 'side-chat') return false;
+    const state = hydrateSideChatState(tab.state);
+    if (!state.sessionId || state.deviceId !== deviceId) return false;
+    const status = getPendingSideChat(tab.id)?.status;
+    return status !== 'creating' && status !== 'failed' && status !== 'cancelled';
+  });
+  return candidates.find(tab => tab.id === bucket.activeTabId) ?? candidates[candidates.length - 1] ?? null;
+}
+
+export async function continueSideChatTab(sessionId: string, quote: string): Promise<boolean> {
+  const deviceId = getStickySessionDeviceId(sessionId) ?? null;
+  const owner = getDataOwnerGeneration();
+  try {
+    if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) {
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
+      await mergeSidebarWindowBack(sessionId);
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    await ensureHydrated(sessionId);
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    let tab = findContinuableSideChatTab(sessionId, deviceId);
+    if (!tab) {
+      await restoreSideChatTabs(sessionId);
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
+      tab = findContinuableSideChatTab(sessionId, deviceId);
+    }
+    if (!tab) return false;
+    const childId = hydrateSideChatState(tab.state).sessionId;
+    if (!childId) return false;
+    await setActiveTab(sessionId, tab.id);
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+    appendQuoteToDraft(getPendingSideChat(tab.id)?.draftKey ?? childId, { text: quote });
+    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+    return true;
+  } catch (error) {
+    log.warn('continue side chat failed', { sessionId, error });
+    return false;
+  }
+}
+
 export async function openSideChatTab(
   sessionId: string,
   options: { prompt?: string; attachments?: AttachedFile[]; quote?: string; placement?: SideChatTabPlacement } = {},
