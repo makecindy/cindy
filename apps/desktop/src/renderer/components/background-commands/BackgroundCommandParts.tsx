@@ -5,6 +5,7 @@ import { Check, Copy, ExternalLink, Square } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
+import { toast } from '@/lib/toast';
 import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
@@ -18,21 +19,28 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timerRef.current), []);
+  const copyRequestRef = useRef(0);
+  useEffect(() => () => {
+    copyRequestRef.current += 1;
+    clearTimeout(timerRef.current);
+  }, []);
   const handleCopy = useCallback(
-    (event: MouseEvent) => {
+    async (event: MouseEvent) => {
       event.stopPropagation();
-      void navigator.clipboard
-        .writeText(text)
-        .then(() => {
-          setCopied(true);
-          clearTimeout(timerRef.current);
-          timerRef.current = setTimeout(() => setCopied(false), 1500);
-        })
-        .catch(() => {
-        });
+      const request = ++copyRequestRef.current;
+      clearTimeout(timerRef.current);
+      setCopied(false);
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        if (request === copyRequestRef.current) toast.error(t('chat.media.copyFailed'));
+        return;
+      }
+      if (request !== copyRequestRef.current) return;
+      setCopied(true);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
     },
-    [text],
+    [text, t],
   );
   const tip = copied ? t('chat.backgroundCommands.copied') : label;
   return (
