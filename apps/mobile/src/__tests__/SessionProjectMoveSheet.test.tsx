@@ -175,6 +175,48 @@ it('keeps a loaded folder selectable after running/host failures and permits an 
   expect(h.picker?.page).toBeNull();
 });
 
+it.each(['pending', 'loaded', 'failed', 'back'] as const)('ignores the previous folder confirmation after navigation is %s', async (state) => {
+  await open();
+  h.invoke.mockResolvedValueOnce({ resolvedPath: '/from', parent: '/', entries: [] });
+  await act(async () => h.picker!.onBrowse());
+  const choosePrevious = h.picker!.onChoose;
+  const destination = { resolvedPath: '/to', parent: '/', entries: [] };
+
+  if (state === 'pending') {
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    act(() => { h.picker!.onEnter('/to'); choosePrevious('/from'); });
+    await act(async () => finish(destination));
+  } else if (state === 'back') {
+    await act(async () => h.picker!.onBack());
+    await act(async () => choosePrevious('/from'));
+    h.invoke.mockResolvedValueOnce(destination);
+    await act(async () => h.picker!.onBrowse());
+  } else {
+    if (state === 'failed') h.invoke.mockRejectedValueOnce(new Error('Folder unavailable'));
+    else h.invoke.mockResolvedValueOnce(destination);
+    await act(async () => h.picker!.onEnter('/to'));
+    await act(async () => choosePrevious('/from'));
+    if (state === 'failed') {
+      expect(h.picker?.error).toBe('session.menu.moveFailed');
+      h.invoke.mockResolvedValueOnce(destination);
+      await act(async () => h.picker!.onEnter('/to'));
+    }
+  }
+
+  const moveRequests = () => h.invoke.mock.calls.filter(
+    ([, channel, args]) => channel === 'maker:task-copy' && args?.[0]?.action === 'move-project',
+  );
+  expect(moveRequests()).toEqual([]);
+  expect(h.patch).not.toHaveBeenCalled();
+  expect(h.picker?.path).toBe('/to');
+  h.invoke.mockResolvedValueOnce({ projectMove: { sessionId: 'task-a', workingDir: '/to', workspaceKind: 'project' } });
+  await act(async () => h.picker!.onChoose('/to'));
+  expect(moveRequests()).toEqual([['live-computer', 'maker:task-copy',
+    [{ action: 'move-project', sessionId: 'task-a', workingDir: '/to' }], expect.any(Object)]]);
+  expect(h.patch).toHaveBeenCalledOnce();
+});
+
 it('loads late Windows drives without blocking the folder and bounds pending enumeration', async () => {
   await open();
   const folder = { resolvedPath: 'C:/work', parent: 'C:/', entries: [], drivesPending: true };
