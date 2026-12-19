@@ -313,7 +313,14 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(branch).toContain('handoff?.release(committed)');
   });
 
-  it('carries follow-ups and a pending picker warning back when creation itself failed', async () => {
+  it.each([
+    ['keeps a pending picker warning alone', 'memory', '', '', false, false],
+    ['carries the in-memory text and unsent attachments', 'memory', 'live note', 'live note', true, false],
+    ['carries durable attachments without storing the same text again', 'durable', 'saved note', '', true, false],
+    ['leaves the incoming device tray untouched after a concurrent switch', 'durable', 'saved note', '', true, true],
+  ] as const)('returns a failed creation to edit: %s', async (
+    _case, readyForEdit, draft, forwardedText, hasFile, switchDevice,
+  ) => {
     const source = readSource(SCREEN);
     const backToEditStart = source.indexOf("useFailedCreationReturnToEdit({");
     const backToEditEnd = source.indexOf("const prevCreationStatusRef", backToEditStart);
@@ -347,15 +354,21 @@ describe('mobile optimistic composer while session is not ready', () => {
     };
     visit(ast);
     expect(beforeNavigate).toBeDefined();
-    const save = vi.fn(async () => []);
+    const file = { id: 'picked', kind: 'image', name: 'picked.png', path: 'cindy-oss-attach://picked', size: 3 };
+    const attachments = hasFile ? [file] : [];
+    const incoming = { ...file, id: 'incoming' };
+    const dropped = hasFile ? [file] : [];
+    let finishSave: ((droppedFiles: typeof dropped) => void) | undefined;
+    const save = vi.fn(() => new Promise<typeof dropped>(resolveSave => { finishSave = resolveSave; }));
     const warning = vi.fn();
+    const deviceIdRef = { current: 'mac' };
     const context = {
       getMobileAuthOwner: () => 'owner', isMobileAuthOwnerCurrent: () => true,
       outboxSessionAliveRef: { current: 'task' }, sessionId: 'task', deviceId: 'mac',
-      getPendingUploadCount: () => 0, hasAttachmentInput: () => true,
+      deviceIdRef, creationTask: { readyForEdit }, hasAttachmentInput: () => true,
       t: (key: string) => key, attachmentError: null, setAttachmentError: warning,
-      discardAllPendingUploadsForScopeChange: vi.fn(), draftRef: { current: '' },
-      attachmentsRef: { current: [] }, appendNewSessionEditComposer: save,
+      discardAllPendingUploadsForScopeChange: vi.fn(), draftRef: { current: draft },
+      attachmentsRef: { current: attachments }, appendNewSessionEditComposer: save,
       getUploadedSource: vi.fn(),
       releaseUploadedSources: vi.fn(), setAttachments: vi.fn(), replaceComposerDraft: vi.fn(),
       discardRecoveredAttachments: vi.fn(),
@@ -363,12 +376,35 @@ describe('mobile optimistic composer while session is not ready', () => {
     const code = ts.transpileModule(`const callback = ${beforeNavigate!.getText(ast)};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    await new Function(...Object.keys(context), `${code}; return callback();`)(...Object.values(context));
+    const returning = new Function(...Object.keys(context), `${code}; return callback();`)(...Object.values(context));
+    expect(save).toHaveBeenCalledOnce();
     expect(save).toHaveBeenCalledWith('task', 'mac', {
-      text: '', attachments: [], notice: 'session.screen.pendingAttachmentsNotCarriedBack',
+      text: forwardedText, attachments, notice: 'session.screen.pendingAttachmentsNotCarriedBack',
       getUploadedSource: context.getUploadedSource,
     });
     expect(warning).toHaveBeenCalledWith('session.screen.pendingAttachmentsNotCarriedBack');
+    expect(context.discardAllPendingUploadsForScopeChange).toHaveBeenCalledOnce();
+    expect(context.setAttachments).not.toHaveBeenCalled();
+    if (switchDevice) {
+      deviceIdRef.current = 'windows';
+      context.attachmentsRef.current = [incoming];
+    }
+    finishSave!(dropped);
+    await returning;
+    if (switchDevice) {
+      expect(context.attachmentsRef.current).toEqual([incoming]);
+      expect(context.setAttachments).not.toHaveBeenCalled();
+      expect(context.releaseUploadedSources).not.toHaveBeenCalled();
+      expect(context.replaceComposerDraft).not.toHaveBeenCalled();
+      expect(context.discardRecoveredAttachments).not.toHaveBeenCalled();
+    } else {
+      expect(context.attachmentsRef.current).toEqual([]);
+      expect(context.setAttachments).toHaveBeenCalledWith([]);
+      expect(context.releaseUploadedSources).toHaveBeenCalledWith(attachments.map(item => item.id));
+      expect(context.discardRecoveredAttachments).toHaveBeenCalledWith(dropped);
+      if (forwardedText) expect(context.replaceComposerDraft).toHaveBeenCalledWith('');
+      else expect(context.replaceComposerDraft).not.toHaveBeenCalled();
+    }
   });
 
   it('never silently drops recovered attachments, and never discards live tray ones', () => {

@@ -1713,6 +1713,47 @@ it('counts pending first-message images when carrying a follow-up back to the ed
   } finally { for (const release of releases) release(); }
 });
 
+it.each([0, 1, 2])('returns a failed creation with queued and unsent images in order (%i slots free)', async free => {
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  const sessionId = `workspace-failure-${free}`;
+  try {
+    await reserveNewSessionCreation({ ...bindings, sendAttachments: [],
+      attachmentEntry: { sessionId, clientId: 'first', startedAt: 100 },
+      pendingSources: Array.from({ length: MOBILE_MAX_ATTACHMENTS - free }, (_, i) => ({ localId: String(i),
+        source: { kind: 'image', uri: `file:///${i}.png`, name: `${i}.png`, size: 3 } })),
+      onHoldDurableCreation: release => releases.push(release), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    const [first] = getCurrentMobileOutboxRecords();
+    await saveFollowUpFixture(first, true);
+    await mobileDurableOutbox.update(first, { suspended: true, state: 'failed',
+      creation: { ...first.creation!, needsHostCreation: undefined, editReady: true } });
+    expect(getNewSessionCreationTask(sessionId)).toBeNull();
+  } finally { for (const release of releases) release(); }
+
+  const file = newSessionAttachment({ id: 'unsent', path: 'cindy-oss-attach://unsent', name: 'unsent.png' });
+  const onReady = vi.fn(async () => {
+    const dropped = await appendNewSessionEditComposer(sessionId, 'pc', {
+      text: '', attachments: [file],
+      getUploadedSource: () => ({ uri: 'file:///unsent.png', name: file.name, size: file.size, kind: 'image' }),
+    });
+    expect(dropped).toEqual(free < 2 ? [file] : []);
+  });
+  await returnNewSessionToEdit({ sessionId, deviceId: 'pc', isCurrent: () => true, onReady });
+  expect(onReady).toHaveBeenCalledOnce();
+  disk.data.set(composerKeys.storageKeyForSession(sessionId), 'last note');
+  await recoverSavedCreationComposer(sessionId, 'pc');
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  const saved = findNewSessionEditDraft('pc')!;
+  expect(saved.creation?.draft.firstMessage).toBe('keep my input\n\nsecond message\n\nlast note');
+  expect(saved.item.attachmentSlots).toHaveLength(MOBILE_MAX_ATTACHMENTS);
+  expect(saved.uploads).toHaveLength(MOBILE_MAX_ATTACHMENTS);
+  const expected = Array.from({ length: MOBILE_MAX_ATTACHMENTS - free }, (_, i) => `${i}.png`);
+  expect(saved.uploads.map(upload => upload.name)).toEqual([...expected, 'second.png', 'unsent.png'].slice(0, MOBILE_MAX_ATTACHMENTS));
+  expect(Boolean(saved.creation?.notice)).toBe(free < 2);
+});
+
 it.each(['account', 'leave'] as const)('releases a retained picker source on %s before the native reply', async outcome => {
   const { handoffNewSessionAttachments } = await import('../session/newSessionAttachmentUploads');
   const { createMobileLocalAttachmentUploadController } = await import('../session/mobileLocalAttachmentUpload');

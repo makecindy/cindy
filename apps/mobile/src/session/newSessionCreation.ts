@@ -823,15 +823,14 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
     && record.item.sessionId === sessionId && isDurableEditRecord(record));
   const draft = record?.creation?.draft ?? memory?.draft;
   if (!draft) throw new Error(i18n.t('session.outbox.restoreFailed'));
-  const original = record ? record.item.attachmentSlots.filter(
-    (file): file is RemoteSerializedAttachment => file !== null) : memory!.attachments;
+  const original = record ? record.item.attachmentSlots : memory!.attachments;
   const { merged, dropped } = mergeAttachmentsWithinLimit(original, input.attachments);
   const nextDraft = { ...draft, firstMessage: [draft.firstMessage, input.text].filter(Boolean).join('\n\n') };
   const notice = [record?.creation?.notice ?? memory?.notice, input.notice,
     dropped.length ? i18n.t('session.screen.attachmentsNotCarriedBack', { count: dropped.length }) : null,
   ].filter(Boolean).join('\n') || undefined;
   if (record?.creation) {
-    const added = merged.filter(file => !original.some(existing => existing.id === file.id));
+    const added = merged.filter(file => !original.some(existing => existing?.id === file.id));
     const sources = added.map(file => input.getUploadedSource?.(file.id));
     const copies: DurableOutboxRecord = { ...record, uploads: [] };
     const { retainOutboxFile, removeRetainedOutboxFiles, outboxAttachmentNeedsLocalBytes } = await import('./durableOutboxFiles');
