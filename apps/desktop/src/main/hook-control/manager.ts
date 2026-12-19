@@ -1,5 +1,6 @@
-import { createAttachmentUpload } from './attachmentUpload.js';
-import { ATTACHMENT_UPLOAD_FEATURE, TELEGRAM_UPLOAD_FEATURE, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
+import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
+import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
+import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
@@ -167,6 +168,7 @@ export interface HookControlManagerDeps {
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
+  resolveTelegramDispatcher: TelegramDispatcherResolver;
   getXUrl: () => string;
   getFeishuUrl: () => string;
   explicitFeishuBinding?: boolean;
@@ -301,6 +303,7 @@ export interface OfficialImProviderAvailability {
   serverSupportsOutbound: boolean;
   serverSupportsOutboundV2: boolean;
   serverSupportsAttachmentUpload?: boolean;
+  attachmentMaxBytes?: number;
   bindings: Array<{
     bindingId: string;
     principalId: string;
@@ -488,13 +491,14 @@ interface NeutralProviderLane {
 }
 
 function connectionUpload(
-  provider: 'slack' | 'telegram' | 'feishu' | 'discord',
+  provider: 'slack' | OfficialImProvider,
   transport: HookTransport,
   current: () => boolean,
   pending: {
     set(id: string, item: { isWrite: boolean; resolve: (v: HookSlackToolResult) => void; timer: NodeJS.Timeout }): void;
     delete(id: string): boolean;
   },
+  maxBytes?: number,
 ) {
   return createAttachmentUpload((requestId, frame) => new Promise(resolve => {
     if (!current() || !transport.sendBinary?.(frame)) {
@@ -506,17 +510,36 @@ function connectionUpload(
       resolve('retry');
     }, 30_000);
     timer.unref?.();
-    pending.set(requestId, { isWrite: false, timer, resolve: response => resolve(response.ok ? 'ok' : 'failed') });
-  }), provider);
+    pending.set(requestId, { isWrite: false, timer, resolve: response => {
+      if (!response.ok) return resolve('failed');
+      const ack = response.result;
+      if (ack && typeof ack === 'object' && 'sha256' in ack && typeof ack.sha256 === 'string') {
+        return resolve({ sha256: ack.sha256 });
+      }
+      resolve('ok');
+    } });
+  }), provider, maxBytes);
 }
 
-function uploadFor(lane: NeutralProviderLane, transport: HookTransport) {
+function uploadFor(
+  lane: NeutralProviderLane, transport: HookTransport,
+  download?: Pick<HookControlManagerDeps, 'getAuthToken' | 'resolveTelegramDispatcher'>,
+) {
   const { provider } = lane.config;
-  if (provider !== 'telegram' && provider !== 'feishu' && provider !== 'discord') return;
+  if (provider === 'x') return;
   const features = lane.serverFeatures;
   if (!transport.sendBinary || !features.includes(provider === 'telegram' ? TELEGRAM_UPLOAD_FEATURE : ATTACHMENT_UPLOAD_FEATURE)) return;
-  return connectionUpload(provider, transport, () => lane.transport === transport && lane.serverFeatures === features
-    && lane.status === 'connected' && lane.config.isEnabled(), lane.pendingTools);
+  const current = () => lane.transport === transport && lane.serverFeatures === features
+    && lane.status === 'connected' && lane.config.isEnabled();
+  const upload = connectionUpload(provider, transport, current, lane.pendingTools,
+    provider === 'telegram' && features.includes(TELEGRAM_LOCAL_UPLOAD) ? TELEGRAM_LOCAL_LIMIT :
+    provider === 'discord' && !features.includes(DISCORD_EXTENDED_UPLOAD_FEATURE) ? DISCORD_STANDARD_UPLOAD_LIMIT : undefined);
+  if (download && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
+    upload.download = createTelegramDownload(
+      lane.config.getUrl(), download.getAuthToken, current, download.resolveTelegramDispatcher,
+    );
+  }
+  return upload;
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
@@ -594,6 +617,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     helloFeatures: [
       ...telegramProviderBaseFeatures,
       TELEGRAM_UPLOAD_FEATURE,
+      TELEGRAM_LOCAL_UPLOAD,
+      TELEGRAM_LOCAL_DOWNLOAD,
       HOOK_FEATURE_SESSION_RESULT,
       HOOK_FEATURE_GROUP_RELAY,
       HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
@@ -824,7 +849,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDiscordUrl,
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
-    helloFeatures: [...discordProviderFeatures, ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
+    helloFeatures: [...discordProviderFeatures, ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('discord', enabled);
@@ -903,7 +928,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getWecomUrl,
     notConfiguredError: 'WeCom service endpoint is not configured',
     requiredFeatures: wecomProviderFeatures,
-    helloFeatures: wecomProviderFeatures,
+    helloFeatures: [...wecomProviderFeatures, ATTACHMENT_UPLOAD_FEATURE],
     isEnabled: () => store.get().wecomEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('wecom', enabled);
@@ -954,7 +979,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDingtalkUrl,
     notConfiguredError: 'DingTalk service endpoint is not configured',
     requiredFeatures: dingtalkProviderFeatures,
-    helloFeatures: dingtalkProviderFeatures,
+    helloFeatures: [...dingtalkProviderFeatures, ATTACHMENT_UPLOAD_FEATURE],
     isEnabled: () => store.get().dingtalkEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('dingtalk', enabled);
@@ -3217,7 +3242,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           );
         } else if (lane.status === 'connected') {
           const t = created;
-          const upload = uploadFor(lane, t);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
@@ -3240,7 +3265,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }
         if (s === 'connected' && laneCapabilityReady(lane)) {
           const t = created;
-          const upload = uploadFor(lane, t);
+          const upload = uploadFor(lane, t, deps);
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures, ...(upload ? [upload] as const : []));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
@@ -3503,10 +3528,18 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (isV2OnlyTool && !lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2)) {
         return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持此操作（需要 im-outbound-v2）`);
       }
-      if (tool === IM_OUTBOUND_TOOL_SEND_FILE && Buffer.isBuffer(args?.attachmentBytes)) {
+      let localTransfer = false;
+      if (tool === IM_OUTBOUND_TOOL_SEND_FILE && (Buffer.isBuffer(args?.attachmentBytes) ||
+          (provider === 'telegram' && isAttachmentStream(args?.attachmentBytes)))) {
         const { attachmentBytes, checkUpload, ...rest } = args;
         const upload = uploadFor(lane, t);
+        localTransfer = provider === 'telegram' && attachmentBytes.length > TELEGRAM_UPLOAD_LIMIT;
+        if (!upload && !Buffer.isBuffer(attachmentBytes)) return fail('SERVER_TOO_OLD', 'Telegram 文件上传能力已变更。');
         const legacyLimit = provider === 'discord' ? 8 : 20;
+        if (upload?.maxBytes && attachmentBytes.length > upload.maxBytes) {
+          const limit = upload.maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : Math.ceil(upload.maxBytes / 1024 ** 2) + ' MiB';
+          return fail('FILE_TOO_LARGE', `当前连接仅支持 ${limit} 以内的文件。`);
+        }
         if (!upload && attachmentBytes.length > legacyLimit * 1024 * 1024) {
           return fail('SERVER_TOO_OLD', `${lane.config.label} 服务端升级前仅支持 ${legacyLimit} MiB 以内的文件。`);
         }
@@ -3515,7 +3548,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             ? { ...rest, [provider === 'telegram' ? 'telegramUploadId' : 'attachmentUploadId']: await upload(attachmentBytes, undefined, () => {
                 if (typeof checkUpload === 'function') checkUpload();
               }) }
-            : { ...rest, dataBase64: attachmentBytes.toString('base64') };
+            : { ...rest, dataBase64: (attachmentBytes as Buffer).toString('base64') };
           if (typeof checkUpload === 'function') checkUpload();
         } catch {
           return fail('UPLOAD_FAILED', '附件上传未完成，未发送，可单独重试该文件。');
@@ -3553,7 +3586,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
                   message: `官方 ${lane.config.label} 请求超时（服务端无应答），请稍后重试`,
                 },
           });
-        }, toolTimeoutMs ?? (args?.telegramUploadId || args?.attachmentUploadId ? 240_000 : DEFAULT_TOOL_TIMEOUT_MS));
+        }, toolTimeoutMs ?? (localTransfer ? 65 * 60_000 : args?.telegramUploadId || args?.attachmentUploadId ? 240_000 : DEFAULT_TOOL_TIMEOUT_MS));
         timer.unref?.();
         lane.pendingTools.set(requestId, { isWrite, resolve, timer });
       });
@@ -3563,6 +3596,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const lane = laneByProvider.get(provider)!;
         const enabled = lane.config.isEnabled();
         const connected = enabled && lane.status === 'connected' && laneCapabilityReady(lane);
+        const upload = connected && lane.transport ? uploadFor(lane, lane.transport) : undefined;
         const bindings = confirmedLaneBindings(lane)
           .filter((b): b is ProviderBindingView & { bindingId: string; principalId: string } =>
             typeof b.bindingId === 'string' && b.bindingId.length > 0 &&
@@ -3580,7 +3614,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           connected,
           bound: enabled && bindings.length > 0,
           serverSupportsOutbound: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND),
-          serverSupportsAttachmentUpload: connected && !!lane.transport && !!uploadFor(lane, lane.transport),
+          serverSupportsAttachmentUpload: !!upload,
+          ...(upload ? { attachmentMaxBytes: upload.maxBytes } : {}),
           serverSupportsOutboundV2: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND_V2),
           bindings,
         };

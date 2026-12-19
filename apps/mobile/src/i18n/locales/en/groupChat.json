@@ -834,7 +834,9 @@
     "loadReactorsFailed": "Could not load who reacted",
     "unknownMember": "Member",
     "you": "You",
-    "formerMember": "Former member"
+    "formerMember": "Former member",
+    "remaining_one": "and {{count}} more person",
+    "remaining_other": "and {{count}} more people"
   },
   "failureHint": {
     "title": "Buddy failed to reply",

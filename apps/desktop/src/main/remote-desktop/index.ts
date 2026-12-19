@@ -23,6 +23,7 @@ import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
@@ -174,6 +175,8 @@ import {
 import { getDeepLinkMainWindow } from '../deepLink';
 import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
 import { RemoteDesktopPermissionsService } from './permissions';
+import { StandbyPermissionGuide, standbyAppName } from './standbyGuide.js';
+import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { LiveScreenRetirement, LiveScreenSession, type LiveScreenProvider } from './liveScreen';
 import {
   MAC_ACCESSIBILITY_SETTINGS_URL,
@@ -183,6 +186,8 @@ import {
 const log = createLogger('remote-desktop');
 const runMacOpen = promisify(execFile);
 
+const standbyGuide = new StandbyPermissionGuide();
+const permissionLanguages = () => app.getPreferredSystemLanguages?.() ?? [];
 let inputChosenAppsOnly = false;
 const permissions = new RemoteDesktopPermissionsService({
   required: process.platform === 'darwin',
@@ -223,6 +228,15 @@ const permissions = new RemoteDesktopPermissionsService({
     }
     await shell.openExternal(url);
   },
+  closeAccessory: () => standbyGuide.dismiss(),
+  settingsOpened: permission => {
+    const service = getActiveRemoteDaemonBridge();
+    if (process.platform !== 'darwin' || !service?.isDesktopStandby) return;
+    void standbyGuide.open(permission, resolvePreferredSystemLocale(permissionLanguages()),
+      () => readMacStandbyPermissions(service),
+      () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+    ).catch(() => log.warn('remote desktop permission guide unavailable'));
+  },
   showGuide: () => {
     const window = getDeepLinkMainWindow();
     if (window && !window.isDestroyed()) {
@@ -239,12 +253,16 @@ const permissions = new RemoteDesktopPermissionsService({
 
 async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof getActiveRemoteDaemonBridge>>) {
   const access = await service.desktopPermissions().catch(() => null);
+  const appBundlePath = access ? path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service',
+    access.macSupervisor ? 'state' : 'current', 'CindyRemoteDaemon.app') : undefined;
+  const resources = appBundlePath && (!access?.capture || !access.control)
+    ? await readdir(path.join(appBundlePath, 'Contents', 'Resources')).catch(() => undefined)
+    : undefined;
   return {
     screenRecording: access ? access.capture ? 'granted' : 'missing' : 'unknown',
     accessibility: access ? access.control ? 'granted' : 'missing' : 'unknown',
-    ...(access ? { appBundlePath: path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service',
-      access.macSupervisor ? 'state' : 'current', 'CindyRemoteDaemon.app') } : {}),
-    permissionAppName: 'Cindy Remote Daemon',
+    ...(appBundlePath ? { appBundlePath } : {}),
+    permissionAppName: standbyAppName(permissionLanguages(), resources),
     separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
   } as const;
 }

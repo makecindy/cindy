@@ -225,6 +225,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',
@@ -4109,6 +4110,7 @@ describe('官方 Discord provider lane', () => {
     expect(opts.buildHello().features).toEqual([
       ...DISCORD_FEATURES,
       'attachment-upload-v1',
+      'discord-upload-25m-v1',
       HOOK_FEATURE_IM_OUTBOUND,
       HOOK_FEATURE_IM_OUTBOUND_V2,
     ]);
@@ -4346,14 +4348,14 @@ describe('官方企业微信(组织) provider lane', () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
-  it('hello 只声明三项基础能力, 不声明主动外发; 服务端未宣告 provider:wecom 时拒收派发', () => {
+  it('hello 声明基础能力和附件分块, 不声明主动外发; 服务端未宣告 provider:wecom 时拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = wecomLaneHarness({ dispatcher }, { wecomEnabled: true });
     manager.sync();
     const opts = transports[0];
     if (opts === undefined) throw new Error('WeCom transport was not created');
     expect(opts.url).toBe('wss://feishu-hook.example.test/wecom');
-    expect(opts.buildHello().features).toEqual(WECOM_FEATURES);
+    expect(opts.buildHello().features).toEqual([...WECOM_FEATURES, 'attachment-upload-v1']);
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
     opts.onStatus('connected', null);
     expect(manager.snapshot().wecom).toMatchObject({ enabled: true, status: 'connected', available: false });
@@ -4578,14 +4580,14 @@ describe('官方钉钉(组织) provider lane', () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
-  it('hello 只声明三项基础能力, 与企微车道各用各的连接; 服务端未宣告 provider:dingtalk 时拒收派发', () => {
+  it('hello 声明基础能力和附件分块, 与企微车道各用各的连接; 服务端未宣告 provider:dingtalk 时拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = dingtalkLaneHarness({ dispatcher }, { dingtalkEnabled: true });
     manager.sync();
     expect(transports).toHaveLength(1);
     const opts = transports[0]!;
     expect(opts.url).toBe('wss://feishu-hook.example.test/dingtalk');
-    expect(opts.buildHello().features).toEqual(DINGTALK_FEATURES);
+    expect(opts.buildHello().features).toEqual([...DINGTALK_FEATURES, 'attachment-upload-v1']);
     expect(manager.snapshot().wecom).toMatchObject({ enabled: false, status: 'disabled' });
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
     opts.onStatus('connected', null);
