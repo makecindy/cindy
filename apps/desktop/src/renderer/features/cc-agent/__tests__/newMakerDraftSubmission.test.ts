@@ -3948,21 +3948,94 @@ describe('homepage submission to Main admission and first-message handoff', () =
       vi.unstubAllGlobals();
     }
   });
-  it('clears an earlier SSH project override when choosing a native Codex model', () => {
+  it('remembers a native Codex choice for the SSH project and clears it only on recommended reset', () => {
     const rememberLocalWorkdirModelChoice = vi.fn();
     const patchSshDraftSelection = vi.fn();
-    runInNewContext(executable('handleUnifiedDraftSelect'), {
+    const patchVendorPrefs = vi.fn();
+    const markDefaultTupleCustomized = vi.fn();
+    const context = {
       normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
       effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
       localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(), patchDraft: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice,
-      switchVendor: vi.fn(), patchSshDraftSelection,
-    })({ vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false, favoriteUid: null });
+      switchVendor: vi.fn(), patchSshDraftSelection, patchVendorPrefs,
+      patchVendorPrefsPreservingModelChoice: vi.fn(), markDefaultTupleCustomized,
+      clearDefaultTupleTuningCustomization: vi.fn(),
+      hasAnyModelEngineOverride: () => false, hasAnyProviderModelOverride: () => false,
+      buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
+      dataOwnerGeneration: 1, location: { key: 'draft-page' },
+    };
+    runInNewContext(executable('handleUnifiedDraftSelect'), context)({
+      vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false, favoriteUid: null,
+    });
     expect(patchSshDraftSelection).toHaveBeenCalledExactlyOnceWith({
       model: 'native-codex', effort: 'medium', fastMode: false,
     });
+    expect(patchVendorPrefs).toHaveBeenCalledExactlyOnceWith('codex', {
+      model: 'native-codex', providerId: 'openai', effort: 'medium',
+    });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith({
+      kind: 'builtin', vendor: 'codex', model: 'native-codex', providerId: 'openai', effort: 'medium', fastMode: false,
+    });
+    patchVendorPrefs.mockClear();
+    rememberLocalWorkdirModelChoice.mockClear();
+    runInNewContext(executable('handleUnifiedDraftSelect'), context)({
+      vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false,
+      favoriteUid: null, resetToRecommended: true,
+    });
+    expect(patchVendorPrefs).not.toHaveBeenCalled();
     expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith(null);
+    rememberLocalWorkdirModelChoice.mockClear();
+    runInNewContext(executable('handleUnifiedDraftSelect'), context)({
+      vendor: 'codex', modelId: 'native-codex', providerId: 'openai', effort: 'medium', fast: false,
+      favoriteUid: null, fromRecent: true,
+    });
+    expect(rememberLocalWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+  it('updates the remembered SSH native Codex choice when effort or Fast mode changes', () => {
+    const rememberLocalWorkdirModelChoice = vi.fn();
+    const patchSshDraftSelection = vi.fn();
+    const buildBuiltinWorkdirModelChoice = workdirModelMemory.buildBuiltinWorkdirModelChoice;
+    const effortContext = {
+      sshCodexDraftHostId: 'fixture-host', patchSshDraftSelection, activeRestoredWorkdir: null,
+      calibratedDraftModel: 'native-codex', chatInitialProviderId: 'openai', effectiveFastMode: false,
+      selectedFavoriteUid: null, rememberLocalWorkdirModelChoice, buildBuiltinWorkdirModelChoice,
+    };
+    runInNewContext(executable('handleEffortDidChange'), effortContext)('high');
+    expect(patchSshDraftSelection).toHaveBeenCalledExactlyOnceWith({ effort: 'high' });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith({
+      kind: 'builtin', vendor: 'codex', model: 'native-codex', providerId: 'openai', effort: 'high', fastMode: false,
+    });
+    patchSshDraftSelection.mockClear();
+    rememberLocalWorkdirModelChoice.mockClear();
+    const fastContext = {
+      sshCodexDraftHostId: 'fixture-host', patchSshDraftSelection, activeRestoredWorkdir: null,
+      calibratedDraftModel: 'native-codex', chatInitialProviderId: 'openai', draftInitialEffort: 'high',
+      selectedFavoriteUid: null, rememberLocalWorkdirModelChoice, buildBuiltinWorkdirModelChoice,
+      supportsFastMode: true,
+    };
+    runInNewContext(executable('handleFastModeChange'), fastContext)(true);
+    expect(patchSshDraftSelection).toHaveBeenCalledExactlyOnceWith({ fastMode: true });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith({
+      kind: 'builtin', vendor: 'codex', model: 'native-codex', providerId: 'openai', effort: 'high', fastMode: true,
+    });
+    patchSshDraftSelection.mockClear();
+    rememberLocalWorkdirModelChoice.mockClear();
+    const setRestoredWorkdirModel = vi.fn();
+    const restored = {
+      ownerGeneration: 1, workdirKey: '/work/codex', remoteHostId: 'fixture-host', kind: 'builtin' as const,
+      builtin: { vendor: 'codex' as const, model: 'native-codex', providerId: 'openai', effort: 'medium' as const, fastMode: false },
+    };
+    runInNewContext(executable('handleEffortDidChange'), {
+      ...effortContext, activeRestoredWorkdir: restored, setRestoredWorkdirModel,
+    })('xhigh');
+    expect(setRestoredWorkdirModel).toHaveBeenCalledWith({
+      ...restored, builtin: { ...restored.builtin, effort: 'xhigh' },
+    });
+    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledExactlyOnceWith({
+      kind: 'builtin', vendor: 'codex', model: 'native-codex', providerId: 'openai', effort: 'xhigh', fastMode: false,
+    }, { keepRestoredOverlay: true });
   });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({
@@ -5707,6 +5780,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        evaluateWorkdirRestoreSelectability: (choice: workdirModelMemory.WorkdirModelChoice) =>
+          workdirModelMemory.evaluateWorkdirModelChoiceSelectability(choice, selectabilityCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
         workdirModelSelectabilityContext: selectabilityCtx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,
@@ -5783,9 +5858,12 @@ describe('per-workdir model memory end-to-end linkage', () => {
       evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
     };
     const getWorkdirModelChoice = vi.fn(() => choice);
+    const remoteCtx = roster(remoteSupportsPi);
     const restore = runInNewContext(executable('prepareWorkdirModelRestore'), {
       ...shared, isDeviceLinkDraft: fromDeviceLink, effectiveAgentDeviceId: fromAgent ? 'model-device' : undefined,
-      workdirModelSelectabilityContext: roster(remoteSupportsPi),
+      workdirModelSelectabilityContext: remoteCtx,
+      evaluateWorkdirRestoreSelectability: (selected: workdirModelMemory.WorkdirModelChoice) =>
+        workdirModelMemory.evaluateWorkdirModelChoiceSelectability(selected, remoteCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
       clearPendingLocalWorkdirModelRestore: vi.fn(), getWorkdirModelChoice,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }),
     });
@@ -5797,9 +5875,12 @@ describe('per-workdir model memory end-to-end linkage', () => {
     expect(buildRestoredWorkdirChoicePlan).not.toHaveBeenCalled();
     expect(pendingWorkdirRestoreRef.current).toMatchObject({ choice, remoteHostId });
     expect(setRestoredWorkdirModel).toHaveBeenCalledExactlyOnceWith(null);
+    const localCtx = roster(localSupportsPi);
     runInNewContext(executable('deferredWorkdirRestore'), {
       ...shared, isDeviceLinkDraft: false, effectiveRemoteHostId: remoteHostId, effectiveWorkingDir: workingDir,
-      workdirModelSelectabilityContext: roster(localSupportsPi), isDataOwnerGenerationCurrent: () => true,
+      workdirModelSelectabilityContext: localCtx, isDataOwnerGenerationCurrent: () => true,
+      evaluateWorkdirRestoreSelectability: (selected: workdirModelMemory.WorkdirModelChoice) =>
+        workdirModelMemory.evaluateWorkdirModelChoiceSelectability(selected, localCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
     })();
     expect(pendingWorkdirRestoreRef.current).toBeNull();
     expect(buildRestoredWorkdirChoicePlan).toHaveBeenCalledTimes(localSupportsPi ? 1 : 0);
@@ -5886,6 +5967,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        evaluateWorkdirRestoreSelectability: (choice: workdirModelMemory.WorkdirModelChoice) =>
+          workdirModelMemory.evaluateWorkdirModelChoiceSelectability(choice, loadingCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
         workdirModelSelectabilityContext: loadingCtx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,
@@ -5922,6 +6005,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         isDataOwnerGenerationCurrent: () => true,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        evaluateWorkdirRestoreSelectability: (choice: workdirModelMemory.WorkdirModelChoice) =>
+          workdirModelMemory.evaluateWorkdirModelChoiceSelectability(choice, readyCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
         workdirModelSelectabilityContext: readyCtx,
         dirPickBeforeSignatureRef,
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
@@ -5953,6 +6038,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         isDataOwnerGenerationCurrent: () => true,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        evaluateWorkdirRestoreSelectability: (choice: workdirModelMemory.WorkdirModelChoice) =>
+          workdirModelMemory.evaluateWorkdirModelChoiceSelectability(choice, readyCtx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
         workdirModelSelectabilityContext: readyCtx,
         dirPickBeforeSignatureRef,
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
@@ -6068,6 +6155,8 @@ describe('per-workdir model memory end-to-end linkage', () => {
         effectiveAgentDeviceId: undefined,
         getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
         evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        evaluateWorkdirRestoreSelectability: (choice: workdirModelMemory.WorkdirModelChoice) =>
+          workdirModelMemory.evaluateWorkdirModelChoiceSelectability(choice, ctx as unknown as workdirModelMemory.WorkdirModelSelectabilityContext),
         workdirModelSelectabilityContext: ctx,
         normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
         pendingWorkdirRestoreRef,

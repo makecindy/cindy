@@ -11,8 +11,8 @@ import { chatEligibleSourcesForModel, effectiveSourceIdForModel, getModel, isMod
 import { isDeviceModelVisible, resolveFastSupported } from '@/lib/providerModels';
 import * as taskDraft from '@/state/newMakerDraft';
 import * as workdirMemory from '@/state/workdirModelMemory';
-import { loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
-import { sshModel, sshProvider } from './sshModelFixtures';
+import { loadSshCodexProviders, loadSshSessionModelSelection, resolveSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
+import { sshModel, sshNativeCodexProvider, sshProvider } from './sshModelFixtures';
 import type { RemoteProjectTarget } from '@/components/new-chat/AddRemoteProjectDialog';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { parseDeviceProvidersPayload } from '@/hooks/useDeviceProviders';
@@ -240,16 +240,19 @@ describe('remote project draft catalog ownership', () => {
     const pendingWorkdirRestoreRef = { current: null };
     const setPendingWorkdirModelRestore = vi.fn();
     const setRestoredWorkdirModel = vi.fn();
+    const selectabilityContext = {
+      availableAgentsLoaded: false, availableVendors: new Set(['cc', 'pi']),
+      providers: [sshProvider('source-pi', [sshModel('remote-model')], 'pi')],
+    };
     const bindings = {
       ...workdirMemory, pendingWorkdirRestoreRef, setPendingWorkdirModelRestore, setRestoredWorkdirModel,
+      evaluateWorkdirRestoreSelectability: (selected: workdirMemory.WorkdirModelChoice) =>
+        workdirMemory.evaluateWorkdirModelChoiceSelectability(selected, selectabilityContext as unknown as workdirMemory.WorkdirModelSelectabilityContext),
       dirPickBeforeSignatureRef: { current: null }, shownModelSignature: 'cc', setAlternateModel: vi.fn(),
       effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
       getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
       getWorkdirModelChoice: () => choice,
-      workdirModelSelectabilityContext: {
-        availableAgentsLoaded: false, availableVendors: new Set(['cc', 'pi']),
-        providers: [sshProvider('source-pi', [sshModel('remote-model')], 'pi')],
-      },
+      workdirModelSelectabilityContext: selectabilityContext,
     };
     const prepare = callback<(req: typeof target, flags: object) => void>('prepareWorkdirModelRestore', {
       ...bindings, clearPendingLocalWorkdirModelRestore: callback('clearPendingLocalWorkdirModelRestore', bindings),
@@ -270,12 +273,14 @@ describe('remote project draft catalog ownership', () => {
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
     piRoute = 'enabled', restoring, restored = false, retryAvailableAgents, retrySshLocalAgents,
+    codex,
   }: {
     currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
     preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
     piRoute?: 'enabled' | 'disabled' | 'missing';
     restoring?: { host: string; path: string };
     restored?: boolean; retryAvailableAgents?: () => void; retrySshLocalAgents?: () => void;
+    codex?: { model: string; logged: string[]; reject?: Error };
   }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
@@ -283,17 +288,35 @@ describe('remote project draft catalog ownership', () => {
     ];
     if (piRoute === 'disabled') localProviders[1].routing.pi!.disabled = true;
     if (piRoute === 'missing') delete localProviders[1].routing.pi;
-    const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi', effort } : null;
+    const memory = codex
+      ? {
+          kind: 'builtin' as const, vendor: 'codex' as const, model: codex.model, providerId: 'openai',
+          ...(effort ? { effort } : {}), fastMode: true,
+        }
+      : stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi', effort } : null;
+    if (codex) {
+      vi.stubGlobal('window', { electronAPI: { remoteSsh: {
+        listCodexModels: vi.fn(async () => {
+          if (codex.reject) throw codex.reject;
+          return [sshNativeCodexProvider(codex.logged.map((id) => sshModel(id, { supportsFastMode: true })))];
+        }),
+      } } });
+    }
     const getWorkdirModelChoice = vi.fn(() => memory);
     const setWorkdirModelChoice = vi.fn();
     const createSession = vi.fn(async () => ({ id: 'new-session' }));
     const setSessionRuntime = vi.fn();
     const pendingWorkdirRestoreRef = { current: null };
     if (restoring) {
+      const restoreSelectabilityContext = {
+        availableAgentsLoaded: false, availableVendors: new Set(['cc']), providers: localProviders,
+      };
       const prepare = callback<(req: object, flags: object) => void>('prepareWorkdirModelRestore', {
         ...workdirMemory, getWorkdirModelChoice, pendingWorkdirRestoreRef,
+        evaluateWorkdirRestoreSelectability: (selected: workdirMemory.WorkdirModelChoice) =>
+          workdirMemory.evaluateWorkdirModelChoiceSelectability(selected, restoreSelectabilityContext as unknown as workdirMemory.WorkdirModelSelectabilityContext),
         getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }),
-        workdirModelSelectabilityContext: { availableAgentsLoaded: false, availableVendors: new Set(['cc']), providers: localProviders },
+        workdirModelSelectabilityContext: restoreSelectabilityContext,
         effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
         clearPendingLocalWorkdirModelRestore: vi.fn(), setPendingWorkdirModelRestore: vi.fn(),
       });
@@ -304,7 +327,8 @@ describe('remote project draft catalog ownership', () => {
     const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', {
       pendingWorkdirRestoreRef,
       ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
-      loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
+      loadSshCodexProviders, loadSshSessionModelSelection, resolveSshSessionModelSelection,
+      SshModelSelectionError, workdirBuiltinSshModelPreference,
       resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
       draft: { vendor: restored ? 'pi' : 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
       activeRestoredWorkdir: restored ? { builtin: memory } : null,
@@ -468,6 +492,83 @@ describe('remote project draft catalog ownership', () => {
     expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       agentKind: 'pi', model: 'remote-model', effort: expected,
     }));
+  });
+
+  it('restores a remembered native Codex model when adding an SSH project', async () => {
+    try {
+      const h = sshProject({
+        codex: { model: 'remembered-codex', logged: ['other-codex', 'remembered-codex'] },
+        effort: 'low',
+      });
+      await h.add();
+      expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        remoteHostId: 'target-host', workingDir: '/work', agentKind: 'codex',
+        model: 'remembered-codex', providerId: 'openai', effort: 'low', fastMode: true,
+      }));
+      expect(h.setSessionRuntime).toHaveBeenCalledWith('new-session', expect.objectContaining({
+        remoteHostId: 'target-host', agentKind: 'codex',
+      }));
+      expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back to the current draft engine when the remembered native Codex model is retired remotely', async () => {
+    try {
+      const h = sshProject({ codex: { model: 'retired-codex', logged: ['other-codex'] } });
+      await h.add();
+      expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        remoteHostId: 'target-host', agentKind: 'cc', model: 'draft-model', providerId: 'source-cc',
+      }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('surfaces a remote Codex catalog failure while restoring a remembered native Codex model', async () => {
+    try {
+      const h = sshProject({ codex: { model: 'remembered-codex', logged: [], reject: new Error('offline') } });
+      await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
+      expect(h.createSession).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { label: 'idle catalog', status: 'idle', providers: [], sshHost: 'studio', expected: 'loading' },
+    { label: 'loading catalog', status: 'loading', providers: [], sshHost: 'studio', expected: 'loading' },
+    { label: 'failed catalog', status: 'error', providers: [], sshHost: 'studio', expected: 'unavailable' },
+    {
+      label: 'another host catalog', status: 'ready',
+      providers: [sshNativeCodexProvider([sshModel('remote-codex')])], sshHost: 'other', expected: 'loading',
+    },
+    {
+      label: 'available native model', status: 'ready',
+      providers: [sshNativeCodexProvider([sshModel('remote-codex')])], sshHost: 'studio', expected: 'selectable',
+    },
+    {
+      label: 'missing native model', status: 'ready',
+      providers: [sshNativeCodexProvider([sshModel('other-codex')])], sshHost: 'studio', expected: 'unavailable',
+    },
+  ] as const)('evaluates a remembered SSH native Codex model against the remote catalog: $label', ({
+    status, providers, sshHost, expected,
+  }) => {
+    const evaluate = callback<(choice: unknown, host: string | null) => string>('evaluateWorkdirRestoreSelectability', {
+      isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,
+      sshDraftHostId: sshHost, sshDraftCatalog: { status, providers, refresh: vi.fn() },
+      workdirModelSelectabilityContext: {
+        providers: [], providersLoaded: true, availableVendors: new Set(['cc', 'codex']), availableAgentsLoaded: true,
+        modelGroupsAllowed: false, modelGroupsConfig: { routes: [] }, pluginModelsAllowed: false, pluginModels: [],
+        pluginEnginesAllowed: false, pluginEngines: [],
+      },
+      resolveSshSessionModelSelection,
+      evaluateWorkdirModelChoiceSelectability: workdirMemory.evaluateWorkdirModelChoiceSelectability,
+    });
+    expect(evaluate({
+      kind: 'builtin', vendor: 'codex', model: 'remote-codex', providerId: 'openai', effort: 'high', fastMode: false,
+    }, 'studio')).toBe(expected);
   });
 
   it('only evicts the target host direct cache so its routed shared-model catalogs stay warm', async () => {

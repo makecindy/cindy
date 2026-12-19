@@ -4,17 +4,26 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resolveSshSessionModelSelection } from './sshSessionModelSelection';
 
-type SshDraftChoice = {
+export type SshDraftChoice = {
   model: string;
   effort?: Effort;
   fastMode: boolean | 'ultrafast';
 };
 
-export function useSshCodexDraftSelection(hostId: string | null, providers: ProviderView[]) {
+export function useSshCodexDraftSelection(
+  hostId: string | null,
+  providers: ProviderView[],
+  options?: {
+    projectKey?: string | null;
+    preferred?: SshDraftChoice | null;
+  },
+) {
   const owner = getDataOwnerGeneration();
-  const key = JSON.stringify([hostId, owner.dataOwnerId, owner.generation]);
+  const projectKey = options?.projectKey ?? '';
+  const preferred = options?.preferred ?? null;
+  const key = JSON.stringify([hostId, projectKey, owner.dataOwnerId, owner.generation]);
   const [state, setState] = useState<{ key: string; choice: SshDraftChoice } | null>(null);
-  const choice = state?.key === key ? state.choice : undefined;
+  const choice = state?.key === key ? state.choice : preferred ?? undefined;
   const resolved = resolveSshSessionModelSelection({
     agentKind: 'codex', providers, loading: false, loadFailed: false,
     preferred: choice ? { ...choice, providerId: 'openai' } : undefined,
@@ -28,10 +37,10 @@ export function useSshCodexDraftSelection(hostId: string | null, providers: Prov
         model: selection?.model ?? '',
         ...(selection?.effort ? { effort: selection.effort } : {}),
         fastMode: selection?.fastMode ?? false,
-        ...(previous?.key === key ? previous.choice : {}),
+        ...(previous?.key === key ? previous.choice : preferred ?? {}),
         ...update,
       },
     }));
-  }, [hostId, key, selection?.model, selection?.effort, selection?.fastMode]);
+  }, [hostId, key, selection?.model, selection?.effort, selection?.fastMode, preferred]);
   return { selection, patch };
 }

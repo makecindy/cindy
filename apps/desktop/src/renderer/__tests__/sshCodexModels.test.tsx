@@ -70,6 +70,22 @@ describe('SSH Codex draft selection', () => {
     view.rerender({ hostId: 'b', models: catalog });
     expect(view.result.current.selection).toMatchObject({ model: 'remote-default', effort: 'high', fastMode: false });
   });
+
+  it('uses the remembered project choice until another project or explicit pick overrides it', () => {
+    const preferred = { model: 'other-model', effort: 'low' as const, fastMode: true };
+    const view = renderHook(
+      ({ projectKey, chosen }: { projectKey: string; chosen: typeof preferred | null }) =>
+        useSshCodexDraftSelection('a', catalog, { projectKey, preferred: chosen }),
+      { initialProps: { projectKey: '/work/a', chosen: preferred as typeof preferred | null } },
+    );
+    expect(view.result.current.selection).toMatchObject({ model: 'other-model', effort: 'low', fastMode: true });
+    view.rerender({ projectKey: '/work/b', chosen: null });
+    expect(view.result.current.selection).toMatchObject({ model: 'remote-default', effort: 'high', fastMode: false });
+    view.rerender({ projectKey: '/work/a', chosen: preferred });
+    expect(view.result.current.selection).toMatchObject({ model: 'other-model', effort: 'low', fastMode: true });
+    act(() => view.result.current.patch({ model: 'remote-default', effort: 'high', fastMode: false }));
+    expect(view.result.current.selection).toMatchObject({ model: 'remote-default', effort: 'high', fastMode: false });
+  });
 });
 
 describe('SSH Codex model discovery', () => {
@@ -162,6 +178,22 @@ describe('SSH Codex model discovery', () => {
     });
     expect(getPresetEffort).not.toHaveBeenCalled();
     expect(getPresetFast).not.toHaveBeenCalled();
+  });
+  it('honors a remembered project Codex model only when explicitly requested', async () => {
+    list.mockResolvedValue([sshNativeCodexProvider([
+      sshModel('remote-default'), sshModel('remembered', { supportsFastMode: true }),
+    ])]);
+    const args = {
+      providers: [], loading: false, loadFailed: false, agentKind: 'codex' as const,
+      preferred: { model: 'remembered', providerId: 'openai', effort: 'low' as const, fastMode: true },
+    };
+    expect(await loadSshSessionModelSelection('builder', { ...args, honorCodexPreferred: true }))
+      .toEqual({ ok: true, model: 'remembered', providerId: 'openai', effort: 'low', fastMode: true });
+    expect(await loadSshSessionModelSelection('builder', args))
+      .toEqual({ ok: true, model: 'remote-default', providerId: 'openai', effort: 'high', fastMode: false });
+    expect(await loadSshSessionModelSelection('builder', {
+      ...args, preferred: { ...args.preferred, model: 'retired' }, honorCodexPreferred: true,
+    })).toEqual({ ok: true, model: 'remote-default', providerId: 'openai', effort: 'low', fastMode: false });
   });
   it('fails creation without falling back to local models', async () => {
     list.mockRejectedValue(new Error('remote unavailable'));
