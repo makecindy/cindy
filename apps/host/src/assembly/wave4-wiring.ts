@@ -1,3 +1,4 @@
+import { bindPluginTaskCreation } from './plugin-task-creation.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
@@ -12,7 +13,7 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -70,6 +71,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   }
   function startupSources(input: Wave4StartupInput) {
     const services = readServices();
+    bindPluginTaskCreation(services, input);
     return {
       batch: batchOneSources(services, {
         current: input.current,
@@ -89,6 +91,11 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
+        setupLink() {
+          const link = input.deviceLink();
+          return input.current() && link?.captureRemoteAgentAccess && link.invokeRemoteWorker
+            ? link as import('../agent/wave4/setupMigrationCore.js').SetupLink : null;
+        },
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');

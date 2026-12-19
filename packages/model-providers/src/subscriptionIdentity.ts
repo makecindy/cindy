@@ -191,7 +191,8 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
     for (const candidate of candidates) {
       const ref = { deviceId: candidate.deviceId, providerId: candidate.provider.id };
       if (candidate === preferred) matched.add(`${ref.deviceId}\n${ref.providerId}`);
-      else if (!isCurrent(ref) && subscriptionModelsCoveredBy(candidate.provider, representative)) {
+      else if (!isCurrent(ref) && (!preferred || sameRunLocationProvider(candidate.provider, preferred.provider))
+        && subscriptionModelsCoveredBy(candidate.provider, representative)) {
         hide(ref, { deviceId: preferred?.deviceId ?? null, providerId: representative.id });
         matched.add(`${ref.deviceId}\n${ref.providerId}`);
       }

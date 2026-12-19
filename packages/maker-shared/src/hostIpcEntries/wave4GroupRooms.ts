@@ -36,6 +36,16 @@ const topic = { groupId: id, rootId: id };
 const message = { groupId: id, messageId: id };
 
 const plan = { groupId: id, planId: id };
+const getOptions = object({
+  cacheOnly: optional(flag),
+  conversationKind: optional({ ...text, enum: ['direct'] }),
+  beforeSequence: optional(integer),
+  afterSequence: optional({ ...text, maxLength: 30 }),
+  limit: optional(integer),
+  sourceMessageIds: optional(array(id)),
+  shownShares: optional(array(object({ id, messageId: id, threadRootId: id, sharerId: optional({ ...text, maxLength: 200 }) }))),
+  includeHistoricalThreads: optional(flag),
+});
 const planStep = { ...plan, position: integer };
 const planWrite = {
   ...write,
@@ -47,6 +57,11 @@ const planWrite = {
 } as const;
 
 export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
+  {
+    ...read, channel: 'maker:bot-group:get',
+    params: [id, optional(getOptions)],
+    result: result({ group: view }),
+  },
   { ...planWrite, channel: 'maker:bot-group:plan-continue' },
   { ...planWrite, channel: 'maker:bot-group:plan-dismiss' },
   {
@@ -77,6 +92,11 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
   },
   {
     ...read, channel: 'maker:chat-server:reactors',
+    params: [object({ ...message, emoji: { ...text, nonBlank: true, maxLength: 128 } })],
+    result: result({ reactors: array(object({ ...member, isSelf: flag })) }),
+  },
+  {
+    ...read, channel: 'maker:chat-server:reactors-page',
     params: [object({ ...message, emoji: { ...text, nonBlank: true, maxLength: 128 } })],
     result: result({ reactors: array(object({ ...member, isSelf: flag })) }),
   },

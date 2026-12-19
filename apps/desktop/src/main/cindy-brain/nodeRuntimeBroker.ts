@@ -10,8 +10,10 @@ import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/erro
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { resolvePluginProcessCwd } from './nodeRuntimeProcessAdapter.js';
 
 
 import type {
@@ -312,6 +314,7 @@ interface HarnessProcEntry {
   proc: NodeWorkerProcess;
   hardKillTimer: NodeJS.Timeout | null;
   stopping: boolean;
+  ready?: boolean;
 }
 
 const HARNESS_STDERR_LOG_CAP = 64 * 1024;
@@ -478,6 +481,40 @@ function clearHostSecrets(secrets: Record<string, string> | undefined): void {
   for (const key of Object.keys(secrets)) secrets[key] = '';
 }
 
+function normalizeDirForComparison(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+function isSameOrInsideDir(candidate: string, root: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
+export function resolvePluginChildCwd(
+  candidate: string | undefined,
+  disallowedRoot?: string,
+): string {
+  if (typeof candidate !== 'string' || !candidate.trim() || candidate.includes('\0') || !path.isAbsolute(candidate)) {
+    return resolvePluginProcessCwd();
+  }
+  try {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) {
+      fs.accessSync(candidate, process.platform === 'win32' ? fs.constants.R_OK : fs.constants.R_OK | fs.constants.X_OK);
+      if (disallowedRoot && isSameOrInsideDir(normalizeDirForComparison(candidate), normalizeDirForComparison(disallowedRoot))) {
+        return resolvePluginProcessCwd();
+      }
+      return candidate;
+    }
+  } catch {
+    return resolvePluginProcessCwd();
+  }
+  return resolvePluginProcessCwd();
+}
+
 export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
@@ -581,6 +618,31 @@ export class GhostNodeRuntimeBroker {
       }
     }
     return false;
+  }
+
+  maintenanceActiveCount(): number {
+    let count = this.startingWorkers.size + this.secretInputCalls.size;
+    for (const children of this.startingChildren.values()) {
+      count += children.size;
+    }
+    const idleProcs = new Set<NodeWorkerProcess>();
+    for (const entry of this.workers.values()) {
+      const busy = entry.pending.size + entry.hostToolRequests + entry.networkRequests
+        + (entry.startupPhase ? 1 : 0) + (entry.stopping || entry.stoppingStartedAt !== undefined ? 1 : 0);
+      count += busy;
+      if (busy === 0) idleProcs.add(entry.child);
+    }
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        if (entry.ready && !entry.stopping) idleProcs.add(entry.proc);
+      }
+    }
+    for (const processes of this.liveProcesses.values()) {
+      for (const proc of processes) {
+        if (!idleProcs.has(proc)) count += 1;
+      }
+    }
+    return count;
   }
 
   private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
@@ -1301,7 +1363,7 @@ export class GhostNodeRuntimeBroker {
     try {
       proc = this.deps.spawnChildProcess(
         entryPath,
-        root,
+        resolvePluginProcessCwd(),
         ghostId,
         message.args ?? [],
         entry.ghost.manifest.node?.inheritEnv === true,
@@ -1514,6 +1576,7 @@ export class GhostNodeRuntimeBroker {
       guestWorkspace?: boolean;
       hostToolsOnly?: boolean;
       accountDir?: string;
+      workingDir?: string;
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
@@ -1645,7 +1708,10 @@ export class GhostNodeRuntimeBroker {
         ...(hostModelProxy.maxOutputTokens !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
       } : {};
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+      const harnessCwd = isLocalWorkspace && !options?.hostToolsOnly
+        ? resolvePluginChildCwd(options?.workingDir, resolved.root)
+        : resolvePluginProcessCwd();
+      proc = this.deps.spawnChildProcess(resolved.entryPath, harnessCwd, ghostId, entryArgs,
         ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv);
     } catch (error) {
       if (openingGeneration.reason === 'plugin-update') {
@@ -1714,6 +1780,7 @@ export class GhostNodeRuntimeBroker {
         },
       });
     }
+    entry.ready = true;
     this.deps.log?.info('ghost harness spawned', { ghostId, harnessId, pid: proc.pid });
     return proc;
   }

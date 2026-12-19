@@ -136,7 +136,8 @@ export async function checkSshDirectoryLocation(
       throw new SshDirectoryWriteUnavailableError('expired');
     };
     if (platform === 'win32') assertCurrent();
-    return { assertCurrent, withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
+    const assertDeliveryCurrent = () => { fence.assertCurrent(); assertCurrent(); };
+    return { assertCurrent, assertDeliveryCurrent, withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
       while (missing.length) {
         const name = missing[0]!;
         assertWritable();

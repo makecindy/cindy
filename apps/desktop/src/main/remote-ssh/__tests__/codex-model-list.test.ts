@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CodexModelListItem } from '@cindy/maker-core';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 vi.mock('electron', () => ({ app: {} }));
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
 import { remoteCodexProvider } from '../../maker-host/ssh-codex-models.js';
 import { readSshCodexModelList, assertSshCodexModel, isVerifiedSshCodexResume } from '../codex-model-list.js';
 
@@ -32,15 +35,43 @@ describe('SSH Codex model projection and admission', () => {
     expect(() => assertSshCodexModel([provider], 'local-only', 'openai')).toThrow('[INVALID_PARAMS]');
     expect(() => assertSshCodexModel([provider], 'remote-default', 'xd')).toThrow('[REMOTE_CODEX_SOURCE_UNSUPPORTED]');
   });
-  it('validates input before reading and never exposes an RPC secret in an error', async () => {
-    const read = vi.fn().mockRejectedValue(new Error('test-secret-not-for-renderer'));
+  it('validates before reading and logs only a controlled transport code on RPC failure', async () => {
+    warn.mockClear();
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error('test-secret-not-for-renderer\nextra line'), {
+      code: 'PRIVATE_RPC_CODE',
+      cause: Object.assign(new Error('private remote endpoint'), { code: 'ECONNRESET' }),
+    }));
     await expect(readSshCodexModelList({ id: 123 }, read)).rejects.toThrow('[INVALID_PARAMS]');
     await expect(readSshCodexModelList({ id: 'x'.repeat(257) }, read)).rejects.toThrow('[INVALID_PARAMS]');
     expect(read).not.toHaveBeenCalled();
-    await expect(readSshCodexModelList({ id: 'builder' }, read)).rejects.toThrow('[SSH_EXEC_FAILED] Unable to read remote Codex models; reconnect and retry');
+    expect(warn).not.toHaveBeenCalled();
+    const result = readSshCodexModelList({ id: 'builder' }, read);
+    await expect(result).rejects.toMatchObject({
+      code: 'SSH_EXEC_FAILED',
+      message: '[SSH_EXEC_FAILED] Unable to read remote Codex models; reconnect and retry',
+    });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Codex model list failed stage=read code=ECONNRESET');
   });
   it('treats an empty remote snapshot as a retryable failure rather than a local connection prompt', async () => {
+    warn.mockClear();
     await expect(readSshCodexModelList({ id: 'builder' }, async () => [remoteCodexProvider([])]))
       .rejects.toThrow('[SSH_EXEC_FAILED]');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Codex model list failed stage=catalog code=NO_SELECTABLE_MODELS');
+  });
+  it('keeps expected cancellations and already handled IPC failures quiet', async () => {
+    warn.mockClear();
+    const read = vi.fn().mockRejectedValue(new DOMException('private cancellation reason', 'AbortError'));
+    await expect(readSshCodexModelList({ id: 'builder' }, read)).rejects.toThrow('[SSH_EXEC_FAILED]');
+    read.mockRejectedValueOnce(createIpcError('SSH_INSTALL_FAILED', 'already logged by installation'));
+    await expect(readSshCodexModelList({ id: 'builder' }, read)).rejects.toThrow('[SSH_EXEC_FAILED]');
+    expect(warn).not.toHaveBeenCalled();
+  });
+  it('recognizes a Codex RPC deadline without logging its detail', async () => {
+    warn.mockClear();
+    const error = Object.assign(new Error('private timeout detail'), { name: 'AppServerRequestTimeoutError' });
+    await expect(readSshCodexModelList({ id: 'builder' }, vi.fn().mockRejectedValue(error)))
+      .rejects.toThrow('[SSH_EXEC_FAILED]');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Codex model list failed stage=read code=CLIENT_TIMEOUT');
   });
 });

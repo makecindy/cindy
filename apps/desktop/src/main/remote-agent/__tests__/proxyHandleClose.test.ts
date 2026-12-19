@@ -4,8 +4,8 @@ import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
 import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
-import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
-import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
+import { createRemoteAgentHandle, scopeRemoteCodexUsageEvent, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
@@ -107,10 +107,29 @@ describe('remote stream close settles the product turn', () => {
       const outcome = expect(f.session.send('possibly accepted')).rejects.toBe(timeout);
       await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
       await outcome;
+      expect(isUndispatchedRemoteInput(timeout)).toBe(false);
       expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
       await f.session.close();
+    }
+  });
+
+  it.each(['send', 'steer'] as const)('tracks lost %s receipts only after the transport write', async method => {
+    const fixtureState = fixture();
+    try {
+      for (const written of [false, true]) {
+        const failure = new Error('connection closed');
+        fixtureState.invoke.mockImplementationOnce(async (_args, options) => {
+          options?.beforeDispatch?.();
+          if (written) (options as { onRequestWritten?: () => void })?.onRequestWritten?.();
+          throw failure;
+        });
+        await expect(fixtureState.client.callWithId(randomUUID(), method, [])).rejects.toBe(failure);
+        expect(isUndispatchedRemoteInput(failure)).toBe(!written);
+      }
+    } finally {
+      await fixtureState.session.close();
     }
   });
 
@@ -1016,6 +1035,152 @@ describe('controller-local cindy_exec background tasks on proxyHandle', () => {
       ]);
     } finally {
       await controller.handle.close();
+    }
+  });
+});
+
+describe('remote codex usage segment run scoping', () => {
+  it('qualifies Codex segment IDs per run without mutating input or altering non-Codex events', () => {
+    const rawDone: AgentEvent = {
+      type: 'done',
+      source: 'codex',
+      data: {
+        usage: {
+          promptTokens: 100,
+          completionTokens: 20,
+          segments: [
+            { id: 'codex:0:1', inputTokens: 60, outputTokens: 10 },
+            { id: 'codex-child:0:1', inputTokens: 40, outputTokens: 10 },
+            { id: 'custom-seg', inputTokens: 1, outputTokens: 0 },
+          ],
+        },
+      },
+    };
+    const scopedDone = scopeRemoteCodexUsageEvent(rawDone, 'run-1');
+    expect((scopedDone.data as { usage: { segments: Array<{ id: string }> } }).usage.segments.map((s) => s.id)).toEqual([
+      'codex:remote-run:run-1:0:1',
+      'codex-child:remote-run:run-1:0:1',
+      'remote-run:run-1:custom-seg',
+    ]);
+    expect((rawDone.data as { usage: { segments: Array<{ id: string }> } }).usage.segments.map((s) => s.id)).toEqual([
+      'codex:0:1',
+      'codex-child:0:1',
+      'custom-seg',
+    ]);
+
+    const receipt: AgentEvent = {
+      type: 'account_usage',
+      source: 'codex',
+      data: {
+        type: 'codex/usage_receipt',
+        isSubagent: true,
+        usage: { segments: [{ id: 'codex-child:0:2', inputTokens: 10, outputTokens: 2 }] },
+      },
+    };
+    const scopedReceipt = scopeRemoteCodexUsageEvent(receipt, 'run-2');
+    expect((scopedReceipt.data as { usage: { segments: Array<{ id: string }> } }).usage.segments[0]?.id).toBe(
+      'codex-child:remote-run:run-2:0:2',
+    );
+
+    const terminalErr: AgentEvent = {
+      type: 'error',
+      source: 'codex',
+      data: {
+        isTerminal: true,
+        message: 'failed',
+        usage: { segments: [{ id: 'codex:0:3', inputTokens: 10, outputTokens: 1 }] },
+      },
+    };
+    const scopedErr = scopeRemoteCodexUsageEvent(terminalErr, 'run-3');
+    expect((scopedErr.data as { usage: { segments: Array<{ id: string }> } }).usage.segments[0]?.id).toBe(
+      'codex:remote-run:run-3:0:3',
+    );
+
+    const nonTerminalErr: AgentEvent = {
+      type: 'error',
+      source: 'codex',
+      data: {
+        isTerminal: false,
+        message: 'transient',
+        usage: { segments: [{ id: 'codex:0:4', inputTokens: 10, outputTokens: 1 }] },
+      },
+    };
+    expect(scopeRemoteCodexUsageEvent(nonTerminalErr, 'run-3')).toBe(nonTerminalErr);
+
+    const claudeDone: AgentEvent = {
+      type: 'done',
+      source: 'claude-code',
+      data: { usage: { segments: [{ id: 'claude:0:1', inputTokens: 10, outputTokens: 1 }] } },
+    };
+    expect(scopeRemoteCodexUsageEvent(claudeDone, 'run-3')).toBe(claudeDone);
+    expect(scopeRemoteCodexUsageEvent(rawDone, '   ')).toBe(rawDone);
+    expect(
+      (scopeRemoteCodexUsageEvent(rawDone, '  run-trimmed  ').data as { usage: { segments: Array<{ id: string }> } })
+        .usage.segments[0]?.id,
+    ).toBe('codex:remote-run:run-trimmed:0:1');
+  });
+
+  it('keeps intra-run Codex IDs equal and isolates IDs after onReconnected with or without explicit runId', async () => {
+    const f = fixture('codex');
+    try {
+      const started = { id: 'sdk-fixture', agentKind: 'codex' as const, model: 'fixture', shadowDir: '', methods: [], state: {} };
+      f.controller.onEvent({
+        type: 'account_usage',
+        source: 'codex',
+        data: {
+          type: 'codex/usage_receipt',
+          usage: { segments: [{ id: 'codex:0:1', inputTokens: 10, outputTokens: 2 }] },
+        },
+      }, '   ');
+      f.controller.onEvent({
+        type: 'done',
+        source: 'codex',
+        data: {
+          usage: {
+            promptTokens: 10,
+            completionTokens: 2,
+            segments: [{ id: 'codex:0:1', inputTokens: 10, outputTokens: 2 }],
+          },
+        },
+      });
+      f.controller.onReconnected(started, '   ');
+      f.controller.onEvent({
+        type: 'done',
+        source: 'codex',
+        data: {
+          usage: {
+            promptTokens: 10,
+            completionTokens: 2,
+            segments: [
+              { id: 'codex:0:1', inputTokens: 5, outputTokens: 1 },
+              { id: 'codex-child:0:1', inputTokens: 5, outputTokens: 1 },
+            ],
+          },
+        },
+      });
+      f.controller.onReconnected(started, 'explicit-run-3');
+      f.controller.onEvent({
+        type: 'done',
+        source: 'codex',
+        data: {
+          usage: {
+            promptTokens: 10,
+            completionTokens: 2,
+            segments: [{ id: 'codex:0:1', inputTokens: 10, outputTokens: 2 }],
+          },
+        },
+      });
+      await vi.waitFor(() => expect(f.seen).toHaveLength(4));
+      const ids = f.seen.map(
+        (event) => (event.data as { usage: { segments: Array<{ id: string }> } }).usage.segments.map((s) => s.id),
+      );
+      expect(ids[0]).toEqual(ids[1]);
+      expect(ids[0]![0]).toBe(`codex:remote-run:${f.client.runId}:0:1`);
+      expect(ids[2]).toEqual(['codex:remote-run:epoch-1:0:1', 'codex-child:remote-run:epoch-1:0:1']);
+      expect(ids[3]).toEqual(['codex:remote-run:explicit-run-3:0:1']);
+      expect(new Set([ids[0]![0], ids[2]![0], ids[3]![0]]).size).toBe(3);
+    } finally {
+      await f.session.close();
     }
   });
 });

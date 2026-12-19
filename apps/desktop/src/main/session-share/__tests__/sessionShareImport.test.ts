@@ -250,6 +250,7 @@ interface BundleOverrides {
   manifest?: Record<string, unknown>;
   session?: Record<string, unknown>;
   omitTranscript?: boolean;
+  toolResult?: string;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   providerId?: string | null;
   imageFilenameOverride?: string;
@@ -317,6 +318,12 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
       ...overrides.session,
     }),
   );
+  if (overrides.toolResult) {
+    messages.splice(1, 0, {
+      ...messages[0]!, id: 'tool', clientId: 'tool', role: 'tool_result', content: overrides.toolResult,
+      agentKind, createdAt: 1700000000150,
+    });
+  }
   zip.file('messages.jsonl', messages.map((m) => JSON.stringify(m)).join('\n'));
   const transcriptPath =
     agentKind === 'cc'
@@ -1921,8 +1928,10 @@ describe('sessionShareImport', () => {
   });
 
   it('imports a plain ACP v3 bundle preserving plugin config and writing a hidden context_rebuild handoff', async () => {
+    const toolResult = JSON.stringify({ content: [{ type: 'audio', mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF', transcript: 'spoken receipt' }] });
     const filePath = await writeBundleFile(
       await buildBundle({
+        toolResult,
         agentKind: 'acp',
         providerId: 'acp-plugin:demo:codex',
         session: {
@@ -1988,6 +1997,10 @@ describe('sessionShareImport', () => {
       sourceProviderId: 'acp-plugin:demo:codex',
     });
     expect(payload.handoff).toContain('ok');
+    expect(payload.handoff).toContain('spoken receipt');
+    expect(payload.handoff).toContain('[audio omitted]');
+    expect(payload.handoff).not.toContain('UklGRgAAAABXQVZF');
+    expect(txArgs.messages.find((m) => m.role === 'tool_result')?.content).toBe(toolResult);
   });
 
   it('imports an Orca v3 bundle with CC lead and ACP worker, writing handoff only for the ACP worker', async () => {

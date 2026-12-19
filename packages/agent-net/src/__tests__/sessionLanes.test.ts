@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { SessionLanes, type SessionLane } from '../session/lanes.js';
-import { AgentNetSessionLinks, agentNetRequestLane } from '../session/sessionLinks.js';
+import { AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane } from '../session/sessionLinks.js';
 import { base64Codec, type Base64Platform } from '../session/binarySegments.js';
 import { RESULT_STALL_MS, SessionPeer, type SessionHandle, type SessionRole } from '../session/peer.js';
 import { serveWorkerSessions, WorkerSessions, SESSION_BACKLOG_REPORT_MS } from '../session/workerSessions.js';
@@ -488,6 +488,44 @@ function watchWorkerReads(caller: SessionPeer, path: 'direct' | 'relay', lane: S
   return { links, stalled, started };
 }
 
+it('keeps a foreground phone history head ahead of older pages and background prefetch on the same peer', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const dispatched: string[] = [];
+  const pending = Array.from({ length: 12 }, (_, i) =>
+    links.invoke('peer', { channel: 'test:read', args: [i] }, 30_000));
+  for (const [label, before, background] of [
+    ['older', 'cursor', false], ['prefetch', undefined, true], ['visible', undefined, false],
+  ] as const) {
+    pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: [label, { before, lazyDetails: true }] },
+      30_000, { diagnosticSource: 'mobile', background, beforeDispatch: () => dispatched.push(label) }));
+  }
+  expect(dispatched).toEqual(['visible']);
+  const abandoned = new AbortController();
+  const previous = links.invoke('peer', { channel: 'local-db:messages:view', args: ['previous', {}] }, 30_000,
+    { diagnosticSource: 'mobile', cancelWhileQueued: abandoned.signal, beforeDispatch: () => dispatched.push('previous') });
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['current', {}] }, 30_000,
+    { diagnosticSource: 'mobile', beforeDispatch: () => dispatched.push('current') }));
+  const reason = new Error('left the previous conversation');
+  abandoned.abort(reason);
+  const withdrawn = vi.fn();
+  void previous.catch(withdrawn);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(withdrawn).toHaveBeenCalledWith(reason);
+  callee.respond(requests[12], { ok: true, result: { ok: true, result: null } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispatched).toEqual(['visible', 'current']);
+  for (let i = 0; i < pending.length; ++i) {
+    if (i === 12) continue;
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(dispatched).toEqual(['visible', 'current', 'older', 'prefetch']);
+  links.stop();
+});
+
 it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: stops watching a progressing read once, even across a worker', async mode => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);
@@ -899,4 +937,74 @@ it('cleans up inboundLane when onRequest throws synchronously or rejects asynchr
   expect(inboundLane.size).toBe(0);
   caller.dispose('done');
   callee.dispose('done');
+});
+
+it('admits playback despite blocked background work and leaves space for task reads', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const pending = Array.from({ length: 4 }, () =>
+    links.invoke('peer', { channel: 'test:background', args: [] }, 30_000, { background: true }));
+  const dispatched: string[] = [];
+  for (let i = 0; i < 8; ++i) {
+    pending.push(links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: i, end: i, version: 'a'.repeat(64) },
+    }] }, 30_000, { beforeDispatch: () => dispatched.push(String(i)) }));
+  }
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['task', { before: 'cursor' }] },
+    30_000, { beforeDispatch: () => dispatched.push('task') }));
+  expect(dispatched).toEqual(['0', '1', '2', '3', '4', '5', 'task']);
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  links.stop();
+});
+
+it('sends only an explicitly demanded mobile playback interval outside the background lane', async () => {
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  const payload = { channel: 'device-link:media:fetch', args: [{
+    url: 'xdt-video://cache/clip.mp4', prepareOnly: true, metadataOnly: true,
+    playbackRange: { start: 131072, end: 393215, version: 'd'.repeat(64) },
+  }] };
+  for (const [diagnosticSource, background] of [['mobile', false], ['mobile', undefined], ['mobile', true], [undefined, false]] as const) {
+    const pending = links.invoke('peer', payload, 30_000, { diagnosticSource, background, noResultCache: true });
+    await vi.waitFor(() => expect(requests.length).toBe(1));
+    callee.respond(requests.shift()!, { ok: true, result: { ok: true, result: 'video' } });
+    expect(await pending).toMatchObject({ ok: true, result: 'video' });
+  }
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual(['normal', 'background', 'background', 'background']);
+  links.stop();
+});
+
+it('rechecks playback demand on admission and never resends a previously dispatched block', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const spy = vi.spyOn(caller, 'request');
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 380, log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  let demand = false;
+  const pending = Array.from({ length: 7 }, (_, index) =>
+    links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: index, end: index, version: 'a'.repeat(64) },
+    }] }, 30_000, { diagnosticSource: 'mobile', playbackDemand: () => demand, noResultCache: true }));
+  expect(spy).toHaveBeenCalledTimes(6);
+  demand = true;
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(spy.mock.calls.map(call => call[2]?.lane ?? agentNetSessionLane(call[0], call[2]?.background)))
+    .toEqual([...Array(6).fill('background'), 'normal']);
+  links.stop();
 });

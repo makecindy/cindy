@@ -27,7 +27,7 @@ const m = vi.hoisted(() => {
   }
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
-    offlineEnabled: false, offlineReady: false,
+    offlineEnabled: false, offlineReady: false, cloud: true, serviceReady: true,
     localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
@@ -62,7 +62,7 @@ vi.mock('../../voice-conversation/index.js', () => ({
   })),
 }));
 vi.mock('../../voice-conversation/lease.js', () => ({ hasVoiceConversationLease: () => m.voiceConversationLease }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => m.owner,
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => m.owner, getPersistedAppSessionMode: () => m.cloud ? 'cloud' : 'local',
   getActiveAppSession: () => ({ dataOwnerId: m.owner }), isAppSessionBoundaryPending: () => m.boundary }));
 vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffectiveAuxiliaryModelChainSnapshot: () => 'chain' }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRouteDisabled: () => false,
@@ -70,7 +70,7 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRout
 vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
 vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: vi.fn() }));
 vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
-vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: true }) }));
+vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: m.cloud }) }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn() }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -82,10 +82,10 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
   CindyVoiceRunContext: class {
     refineRequestBudget() { return 1; }
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
-  }, isCindyVoiceServiceReady: () => true }));
+  }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
   getVoiceInputModelSelection: () => ({ asrProvider: 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy' }),
-  voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => 'cindy',
+  voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
   voiceInputAsrChainForServiceMode: () => ['litellm-volcengine-sauc-asr'],
   getVoiceInputModelSelectionConfigPath: () => 'in-memory', reloadVoiceInputModelSelection: vi.fn(),
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
@@ -141,7 +141,7 @@ vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvi
 vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class {} }));
 vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain }));
 
-import { prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
+import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
 
 let nextId = 100;
@@ -165,6 +165,8 @@ beforeEach(() => {
   m.providers.length = 0;
   m.owner = 'owner-a';
   m.boundary = false;
+  m.cloud = true;
+  m.serviceReady = true;
   m.offlineEnabled = false;
   m.offlineReady = false;
   m.localEngine = null;
@@ -208,6 +210,37 @@ describe('registered main dictation lifecycle (#6656)', () => {
     });
     m.owner = 'owner-b';
     expect(invoke('get-overlay-start-checks', event)).toMatchObject({ readiness: null });
+  });
+
+  it.each([false, true])('updates the overlay gate after disabling offline recognition with cloud=%s', async (cloud) => {
+    m.cloud = cloud;
+    m.serviceReady = false;
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    const event = windowEvent();
+    const listener = vi.fn();
+    const unsubscribe = onVoiceInputReadinessChanged(listener);
+    try {
+      expect(await invoke('get-readiness', event)).toMatchObject({ ok: true });
+      listener.mockClear();
+      m.offlineEnabled = false;
+      m.settingsUpdated!({ offlineAsrEnabled: true, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: false, offlineAsrAlwaysLocal: false });
+      expect(await invoke('get-readiness', event)).toMatchObject({ ok: false });
+      expect(listener).toHaveBeenCalledWith(cloud);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('does not reuse a pending offline check after the local path is disabled', async () => {
+    m.cloud = false;
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    const pending = canGlobalVoiceInputOverlayStartDictation();
+    m.offlineEnabled = false;
+    m.settingsUpdated!({ offlineAsrEnabled: true, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: false, offlineAsrAlwaysLocal: false });
+    expect(await invoke('get-readiness', windowEvent())).toMatchObject({ ok: false });
+    expect(await pending).toBe(false);
   });
 
   it('cancels the model transfer when offline recognition is switched off', () => {
@@ -291,6 +324,27 @@ describe('registered main dictation lifecycle (#6656)', () => {
     event.sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
     await vi.waitFor(() => expect(m.muted).toBe(false));
     expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
+  });
+  it('returns the original fallback error without duplicate IPC warnings', async () => {
+    const event = windowEvent();
+    const failure = new Error('SYSTEM_AUDIO_UNAVAILABLE', {
+      cause: Object.assign(new Error('private path'), { code: 'ERR_DLOPEN_FAILED' }),
+    });
+    m.setMuted.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    for (const recordingId of ['load-a', 'load-b']) {
+      expect(await invoke('mute-system-audio', event, { recordingId }))
+        .toEqual({ ok: false, error: 'SYSTEM_AUDIO_UNAVAILABLE' });
+    }
+    expect(m.logWarn.mock.calls).toEqual([
+      ['Windows host mute failed', { operation: 'hostMute', stage: 'fallback_load', code: 'DLOPEN_FAILED' }],
+    ]);
+  });
+  it('does not log the detailed Windows helper failure a second time at the IPC boundary', async () => {
+    const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+    m.restore.mockRejectedValueOnce(new WindowsMuteError());
+    const result = await invoke('restore-system-audio', windowEvent(), { recordingId: 'restore-fault' });
+    expect(result).toEqual({ ok: false, error: 'DESKTOP_HOST_MUTE_UNAVAILABLE' });
+    expect(m.logWarn).not.toHaveBeenCalledWith('system audio restore failed', expect.anything());
   });
   it('reports failed scoped restoration and retains the lease for retry', async () => {
     const event = windowEvent();

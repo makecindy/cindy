@@ -6,6 +6,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -135,6 +136,7 @@ import type {
   EnvironmentHealthAlert,
 } from '../environmentHealth';
 import { sessionRowKey } from '../sessionRowKey';
+import { SidebarSessionLocationContext, useExpandLocatedGroup } from '../useSidebarSessionLocator';
 import { useCollapsibleShowAll } from '../hooks/useCollapsibleShowAll';
 import { useAutomationGroupsCollapsed } from '../../hooks/useAutomationGroupCollapsed';
 import type { SessionClickHandler } from '../SessionItem';
@@ -195,6 +197,7 @@ function ShowAllEntriesButton({ count, onClick }: { count: number; onClick: () =
 
 export interface ProjectsSectionProps {
   scrollAnchor?: SidebarScrollAnchorTracker;
+  onLocateSession?: () => void;
   unclassified: Session[];
   inboxSessions?: readonly Session[];
   inboxNow?: number;
@@ -256,6 +259,7 @@ export interface ProjectsSectionProps {
 
 export function ProjectsSection({
   scrollAnchor,
+  onLocateSession,
   unclassified,
   inboxSessions,
   inboxNow,
@@ -801,6 +805,25 @@ export function ProjectsSection({
   }, []);
   const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
   const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
+  const revealDeviceSection = (section: MainListDeviceSection) => {
+    const key = deviceSectionKey(section.deviceId);
+    if (!collapsedDevices.has(key)) return;
+    setCollapsedDevices((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    setInstantRevealDeviceKey(key);
+  };
+  const locating = useContext(SidebarSessionLocationContext);
+  if (deviceGroupingActive && locating && !locating.pinned) {
+    const section = deviceSections.find((item) =>
+      item.entries.some((entry) =>
+        entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
+      ),
+    );
+    if (section) revealDeviceSection(section);
+  }
   if (
     deviceGroupingActive &&
     pendingFocus &&
@@ -818,15 +841,7 @@ export function ProjectsSection({
     );
     if (targetSection) {
       setDeviceRevealNonce(pendingFocus.nonce);
-      const key = deviceSectionKey(targetSection.deviceId);
-      if (collapsedDevices.has(key)) {
-        setCollapsedDevices((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
-        setInstantRevealDeviceKey(key);
-      }
+      revealDeviceSection(targetSection);
     }
   }
   const toggleDeviceSection = useCallback((key: string) => {
@@ -1257,6 +1272,7 @@ export function ProjectsSection({
         </Suspense>
       )}
       <MainListScopeHeader
+        onLocateSession={onLocateSession}
         filter={filter}
         allKnownProjects={allKnownProjects}
         dialogueCount={dialogueCount}
@@ -1688,6 +1704,7 @@ export function SessionGroupNode({
   const headerRef = useRef<HTMLDivElement>(null);
   const restoreHeaderFocusOnClose = useRef(false);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
+  useExpandLocatedGroup(collapsed, sessions, onToggle);
   const showRunning = collapsed && lamp?.running;
   return (
     <div className="relative flex w-full select-none flex-col" data-no-drag>

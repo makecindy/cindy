@@ -1091,7 +1091,7 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
   }
 });
 
-it('notifies transport on unexpected 1006 relay reconnect and syncs discovery port after UDP rebind', async () => {
+it('refreshes transport after unexpected 1006, avoids renegotiation on 1012, and syncs discovery after UDP rebind', async () => {
   const local = generateIdentity('local');
   const { bootstrap } = createPrivateNetwork('Relay 1006 and rebind', local);
   const makeUplink = () => Object.assign(new EventEmitter(), {
@@ -1099,7 +1099,7 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     send() {}, presence() {}, onDatagram() {}, close() {},
   });
   const first = makeUplink(), second = makeUplink(), third = makeUplink();
-  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(third);
+  const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(third).mockResolvedValueOnce(makeUplink());
   const networkChanged = vi.fn();
   const updatePort = vi.fn();
   const onUdpRebound = vi.fn();
@@ -1124,10 +1124,17 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     await vi.advanceTimersByTimeAsync(500);
     expect(connect).toHaveBeenCalledTimes(2);
     expect(networkChanged).toHaveBeenCalledTimes(1);
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
 
     second.emit('close', 1006, undefined, 'INVALID_CONTROL');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(connect).toHaveBeenCalledTimes(3);
+    expect(networkChanged).toHaveBeenCalledTimes(1);
+
+    third.emit('close', 1012, 'network moved');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    expect(socket.relayConnected()).toBe(true);
     expect(networkChanged).toHaveBeenCalledTimes(1);
 
     emitPortChanged!(54321, 'udp-blackhole');
@@ -2399,6 +2406,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
     };
   };
   const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const networkChanged = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: {
       base: 'https://relay.example.test',
@@ -2415,6 +2423,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
         id: 'local',
         dial: {},
         connect: async () => makeChannel(),
+        networkChanged,
         relayRoute: () => ({ via: 'websocket', rttMs: null }),
         close: async () => undefined,
       }),
@@ -2437,6 +2446,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     pathChanges.length = 0;
     socket.resetSessionsAfterSuspend();
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
     expect(session!.closedReason).toBe('DEVICE_OFFLINE');
     expect(socket.session(remote.deviceId)).toBeNull();
     expect(channelCloses).toBe(1);

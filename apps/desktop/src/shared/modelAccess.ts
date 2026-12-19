@@ -173,3 +173,20 @@ export interface ByokStatus {
 export interface ByokRetryStatus extends ByokStatus {
   bindingRetry?: 'unconfirmed';
 }
+
+export interface ByokQuotaGroup {
+  accessGroupId: string;
+  name: string;
+  models: string[];
+  modelIds: string[];
+  limit: number;
+  spend: number;
+  resetAt: string | null;
+}
+
+export interface ByokGroupQuotaSnapshot {
+  organizationId: string;
+  currency: 'CNY' | 'USD';
+  groups: ByokQuotaGroup[];
+  consoleUsageUrl: string | null;
+}

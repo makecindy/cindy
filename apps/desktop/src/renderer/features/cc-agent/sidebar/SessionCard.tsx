@@ -57,6 +57,7 @@ import type { SessionPrRef } from '@/lib/gitContext.types';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
+import { sessionRowKey } from './sessionRowKey';
 import { isAutomationGeneratedSession } from '../lib/scheduledSessionGrouping';
 import {
   canHighlightSessionDisplayTitle,
@@ -105,7 +106,7 @@ import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMar
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
-import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from './listRowStyle';
+import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS, SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
 import {
   finishSessionDrag,
@@ -146,6 +147,7 @@ function SessionCardTooltipSurface({
   isAutomationSession,
   hoverText,
   meta,
+  suppressContent,
   cardRef,
   children,
   ...rowProps
@@ -156,6 +158,7 @@ function SessionCardTooltipSurface({
   isAutomationSession?: boolean;
   hoverText?: string | null;
   meta: SessionTooltipMeta;
+  suppressContent: boolean;
   cardRef: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }) {
@@ -170,6 +173,7 @@ function SessionCardTooltipSurface({
       hoverText={hoverText}
       meta={meta}
       controlledOpen={rowTooltipOpen}
+      suppressContent={suppressContent}
       onOpenChange={setRowTooltipOpen}
     >
       <div
@@ -834,8 +838,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       isAutomationSession={isAutomationGenerated && !insideAutomationGroup}
       hoverText={hoverText}
       meta={tooltipMeta}
+      suppressContent={menuPos !== null}
       cardRef={cardRef}
       data-session-id={session.id}
+      data-sidebar-session-key={navigationOnly ? undefined : sessionRowKey(session)}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
@@ -915,6 +921,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 : 'border-sidebar-border [--task-tag-ring-bg:var(--surface-elevated)] hover:!bg-sidebar-item-hover',
             ),
         isSelected && 'ring-1 ring-inset ring-[var(--focus-ring-soft)]',
+        SIDEBAR_LOCATED_ROW_CLASS,
         isSettling && !isActive && 'session-card--settle',
       )}
       aria-current={isActive ? 'page' : undefined}
@@ -1384,6 +1391,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
+            restoreFocusOnEscape
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}

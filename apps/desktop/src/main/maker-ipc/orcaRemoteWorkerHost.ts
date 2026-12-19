@@ -15,17 +15,23 @@ import {
   type OrcaRemoteWorkerCompanionSummary,
   type OrcaRemoteWorkerOpenRequest,
   type OrcaRemoteWorkerOpenResult,
-  type OrcaRemoteWorkerWorktreeResult,
+  type OrcaRemoteWorkerModel,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
+  type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
+import type { AgentKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
+import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import type { OrcaWorkerProviderSnapshot } from './orcaWorkerCreationService.js';
+import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
@@ -47,6 +53,14 @@ export type RemoteCompanionWorkerSpecResult =
     }
   | { ok: false; errorCode: string; message: string };
 
+interface VisibleLocalWorkerModel extends OrcaRemoteWorkerModel {
+  providers?: Array<{
+    id: string;
+    name: string;
+    modelDetails?: NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string];
+  }>;
+}
+
 export function createOrcaRemoteWorkerSessionOpener(deps: {
   openSession: typeof openSession;
   insertSession(row: OpenedSessionRow): Promise<void>;
@@ -54,6 +68,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
+  readLocalDraftDefault: SessionExecutionResolverDeps['readDefault'];
+  readVisibleLocalModels(agent: AgentKind): Promise<readonly VisibleLocalWorkerModel[]>;
+  discoverVisibleLocalModels: ((agent: AgentKind, assertCurrent: () => void) => Promise<readonly VisibleLocalWorkerModel[]>) | null;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
@@ -72,6 +89,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;
+    let companionDefaultsApplied = false;
     if (request.botId) {
       if (!deps.resolveBotWorkerSpec || !deps.linkBotToCollabSession) {
         fail('UNSUPPORTED_CAPABILITY', 'companion Workers are unavailable on this computer');
@@ -94,6 +112,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         && !request.providerId
         && spec.agent
       ) {
+        companionDefaultsApplied = true;
         request = {
           ...request,
           agentKind: spec.agent,
@@ -109,9 +128,15 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     const modelGroup = request.modelGroup;
     if (modelGroup && request.agentKind === 'acp') fail('INVALID_PARAMS', 'Plugin engines do not support model groups');
     if (request.modelGroup && !deps.modelGroupStart) fail('UNSUPPORTED_CAPABILITY', 'Worker model groups are unavailable');
+    const routeTaskEffort = request.lead.routeTaskEffort;
+    const explicitRouteEffort = isModelGroupTaskEffort(routeTaskEffort) ? routeTaskEffort : undefined;
+    if (modelGroup && routeTaskEffort != null && explicitRouteEffort === undefined) {
+      log.debug('Ignoring unknown Worker route task effort');
+    }
+    const taskEffort = routeTaskEffort === null ? undefined : explicitRouteEffort ?? request.effort;
     const group = request.modelGroup ? await deps.modelGroupStart!.prepare(request.modelGroup, {
       keptModelName: request.model ?? '',
-      ...(request.effort ? { context: { effort: request.effort, taskEffort: true } } : {}),
+      ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } } : {}),
     }) : null;
     assertOwner();
     if (request.modelGroup && !group?.route && !request.model) {
@@ -143,6 +168,44 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw error;
       }
       assertOwner();
+    } else if (!modelGroup && request.agentDeviceId == null && request.providerId == null) {
+      assertOwner();
+      const draft = companionDefaultsApplied ? undefined : deps.readLocalDraftDefault();
+      const model = request.model ?? draft?.model;
+      if (model) {
+        const matchingDraft = draft?.agentKind === request.agentKind && draft.model === model ? draft : undefined;
+        let providerId = request.model === undefined ? matchingDraft?.providerId : undefined;
+        let rememberedEffort = matchingDraft?.effort;
+        let rememberedFastMode = matchingDraft?.fastMode;
+        if (!providerId) {
+          const models = await deps.readVisibleLocalModels(request.agentKind);
+          assertOwner();
+          let availableModel = models.find(entry => entry.id === model);
+          if (!availableModel?.defaultProviderId && deps.discoverVisibleLocalModels) {
+            const discovered = await deps.discoverVisibleLocalModels(request.agentKind, assertOwner);
+            assertOwner();
+            availableModel = discovered.find(entry => entry.id === model);
+          }
+          if (!availableModel?.defaultProviderId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+          providerId = availableModel.defaultProviderId;
+          const tuning = availableModel.providers?.find(provider => provider.id === providerId)?.modelDetails;
+          if (rememberedEffort && !tuning?.effortsUnknown && !tuning?.efforts.includes(rememberedEffort)) {
+            rememberedEffort = undefined;
+          }
+          const supportsFastMode = tuning?.supportsFastMode === true;
+          const supportsUltrafastMode = request.agentKind === 'codex' && tuning?.supportsUltrafastMode === true;
+          if (rememberedFastMode && (!supportsFastMode || (rememberedFastMode === 'ultrafast' && !supportsUltrafastMode))) {
+            rememberedFastMode = undefined;
+          }
+        }
+        request = {
+          ...request,
+          model,
+          providerId,
+          effort: request.effort ?? rememberedEffort,
+          fastMode: request.fastMode ?? rememberedFastMode,
+        };
+      }
     }
     const { row } = await deps.openSession({
       id: request.sessionId,

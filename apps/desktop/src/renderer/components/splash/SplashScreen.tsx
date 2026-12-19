@@ -811,7 +811,9 @@ export function SplashScreen() {
                     ? t('splash.databaseCleanup.finalizingHint')
                     : dbCleanupProgress.phase === 'cancelling'
                       ? t('splash.databaseCleanup.cancellingHint')
-                      : t('splash.databaseCleanup.cancelHint')}
+                      : dbCleanupProgress.cancellable
+                        ? t('splash.databaseCleanup.cancelHint')
+                        : t('splash.databaseCleanup.recoveryHint')}
                 </div>
               </>
             )}

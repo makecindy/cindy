@@ -4,7 +4,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { createAnalyticsSettingsWriter } from './analyticsSettingsCore.js';
 import * as authManager from './authManager';
 import {
-  acceptPrivacyConsent, applyHandedOffSetting,
+  acceptPrivacyConsent, acknowledgeConsent, applyHandedOffSetting,
   clearAnalyticsEnabledOverride,
   closeLegacyConsentMigration,
   isAnalyticsAllowed,
@@ -13,7 +13,8 @@ import {
   readAnalyticsSettings, refreshAnalyticsSettingsFromDisk,
   setAnalyticsEnabled,
 } from './analytics-settings-store';
-import { acceptCurrentLegalTerms, readLegalTermsConsentStatus } from './legal-terms-store';
+import type { captureConsent, ConsentInvoke, ConsentChannel } from './privacyConsentCore.js';
+import { acknowledgeCurrentTerms, acceptCurrentLegalTerms, readLegalTermsConsentStatus } from './legal-terms-store';
 import { createLogger } from './logger';
 import { onQuit } from './lifecycle';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
@@ -29,13 +30,46 @@ let suspended = false;
 let permissionEpoch = 0;
 let stopTimers: () => void;
 let transfer: ReturnType<typeof createReporterHandoverCore> | undefined;
+let consentAttached = false;
+let accepting = false;
+
+export function attachConsentWriter() {
+  if (ipcRegistered || transfer || consentAttached) throw new Error('Statistics service already registered');
+  consentAttached = true;
+}
+
+export async function invokeHostConsent(channel: ConsentChannel, send: ReturnType<typeof captureConsent>, invoke: ConsentInvoke) {
+  if (!ipcRegistered || !consentAttached || transfer || accepting) throwIpcError('PRECONDITION_FAILED', 'Consent unavailable');
+  localWriter();
+  const epoch = permissionEpoch;
+  const current = () => {
+    localWriter();
+    if (epoch !== permissionEpoch || !ipcRegistered) throwIpcError('OWNER_CHANGED', 'Consent authority changed');
+  };
+  const first = channel === 'analytics:consent-accept' && !readAnalyticsSettings().privacyConsentAccepted;
+  accepting = true;
+  try {
+    const check = await send(body => { current(); return invoke(body); });
+    check();
+    current();
+    if (channel === 'analytics:consent-accept') acknowledgeConsent();
+    acknowledgeCurrentTerms();
+    if (first) applyPermissionChange();
+    else broadcastSettingsChange();
+    check();
+    return analyticsSettingsPayload();
+  } finally {
+    accepting = false;
+  }
+}
+
 function localWriter() {
   if (suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics writer retired');
 }
 
 export function connectAnalyticsReporter(authority: ReporterAuthority) {
   const source = productTokens;
-  if (!source || !ipcRegistered || transfer) throw new Error('Statistics reporter unavailable');
+  if (!source || !ipcRegistered || transfer || consentAttached) throw new Error('Statistics reporter unavailable');
   const epoch = permissionEpoch;
   let valid = true;
   const core: ReturnType<typeof createReporterHandoverCore> = createReporterHandoverCore(authority, source, {
@@ -93,6 +127,7 @@ function isLegalTermsUpdateRequired(privacyConsentAccepted: boolean): boolean {
   try {
     return readLegalTermsConsentStatus() === 'outdated';
   } catch (err) {
+    if (err instanceof Error && err.name === 'AdmissionError') throw err;
     log.warn('read legal terms consent failed (non-fatal)', err);
     return false;
   }
@@ -242,22 +277,24 @@ export function initAnalyticsSettingsService(reporter?: ProductReporter): void {
   ipcMain.handle('analytics:settings-set-enabled', (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
+    if (accepting) throwIpcError('PRECONDITION_FAILED', 'Consent in progress');
     return writeAnalyticsSettings(rawEnabled === true);
   });
 
   ipcMain.handle('analytics:settings-reset-enabled', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
+    if (accepting) throwIpcError('PRECONDITION_FAILED', 'Consent in progress');
     return writeAnalyticsSettings('reset');
   });
 
-  ipcMain.handle('analytics:consent-accept', (event) => {
+  if (!consentAttached) ipcMain.handle('analytics:consent-accept', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
     return writeAnalyticsSettings('accept');
   });
 
-  ipcMain.handle('analytics:legal-terms-accept', (event) => {
+  if (!consentAttached) ipcMain.handle('analytics:legal-terms-accept', (event) => {
     assertTrustedAppRendererEvent(event);
     localWriter();
     writeOrThrowIpcError(() => acceptCurrentLegalTerms(), 'record legal terms consent failed');
@@ -283,6 +320,7 @@ export const __testing = {
   resetForTests(): void {
     ipcRegistered = false;
     migrationEvaluated = false;
+    consentAttached = false;
     unsubscribeAuthState?.();
     unsubscribeAuthState = null;
   },

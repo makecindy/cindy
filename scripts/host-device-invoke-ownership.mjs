@@ -3,11 +3,13 @@ const entries = [
   ['maker:companion-cloud:targets', '当前主力按可选 botId 列出实际可接收的目标', 'apps/host/src/agent/companion-runtime.ts:932'],
   ['maker:companion-cloud:hand-over', '当前主力按伙伴、目标及忙时策略执行交接', 'apps/host/src/agent/companion-runtime.ts:933'],
   ['maker:companion-cloud:flush', '当前主力按 botId 刷写源伙伴副本', 'apps/host/src/agent/companion-runtime.ts:937'],
+  ['git-review:remote-op', '受控设备按原连接、会话可见性及本地或 SSH 工作区提交只读审阅结果',
+    'apps/host/src/assembly/device-git-review.ts:91', 'git-review/device-op.ts'],
   ['maker:composer-draft:get', '设备端按 sessionKey 读取当前账号的草稿和修订', 'apps/host/src/device-link.ts:727'],
 ];
 
-export const deviceInvokeRules = entries.map(([key, description, location]) => ({
-  key, kind: 'invoke', owner: 'C', sub: 'device-link', channel: new RegExp(`^${key}$`),
+export const deviceInvokeRules = entries.map(([key, description, location, onlyModule]) => ({
+  key, onlyModule, kind: 'invoke', owner: 'C', sub: 'device-link', channel: new RegExp(`^${key}$`),
   reason: `${description}（${location}）`,
 }));
 
@@ -76,6 +78,30 @@ export function checkDeviceInvokeOwnership(ts, rows, readSource, protocol, allow
     if (wired && active && call(registration(shared, 'registry.handle', key), `ports.control()?.${method}`, sharedArgs)
       && call(prop(ports, method), `active.${method}`, runtimeArgs)) connected.add(key);
   }
+  const review = protocol.GIT_REVIEW_REMOTE_OP_CHANNEL;
+  const installer = declaration('apps/host/src/assembly/device-git-review.ts', 'registerDeviceGitReview');
+  const worktrees = declaration('apps/host/src/assembly/wiring/worktrees.ts', 'wireWorktrees');
+  const transport = declaration('apps/host/src/agent/deviceReviewTransportCore.ts', 'deviceReviewTransport');
+  const read = declaration('apps/host/src/assembly/git-review-commands-stage5.ts', 'assembleDeviceGitReviewReads');
+  const mount = variable(device, 'reviewTransport');
+  const reviewPorts = mount?.arguments?.[0];
+  const adapter = variable(installer, 'review');
+  const receiver = registration(installer, 'registry.register', review);
+  if (routed && mount?.expression?.getText() === 'registerDeviceGitReview'
+    && ['registry', 'deps', 'dispatch', 'access', 'controllerAllowed'].every(key => prop(reviewPorts, key)?.getText() === key)
+    && prop(reviewPorts, 'transport')?.initializer?.getText() === 'historyQuery.transport'
+    && prop(options, 'businessWriteHold')?.initializer?.getText() === 'hostWriteRefusal'
+    && call(worktrees, 'wireGitReviewSource', ['ports'])
+    && call(device, 'dispatch.wireInboundDispatch', ['reviewTransport'])
+    && receiver?.getText() === 'review.invoke' && adapter?.expression?.getText() === 'deviceReviewTransport'
+    && adapter.arguments[0]?.getText() === 'options.transport'
+    && call(adapter, 'target.prepare', []) && call(adapter, 'assembleDeviceGitReviewReads')
+    && call(adapter, 'handler')?.arguments[0]?.getText() === 'input'
+    && call(transport, 'entry.request.assertInvocation', []) && call(transport, 'read', ['entry.request'])
+    && call(transport, 'receipts.set', ['result', 'entry']) && call(transport, 'receipt.valid', [])
+    && call(transport, 'client.sendInvokeResult', ['peer', 'id', 'payload', '{ isAuthorized, revokedPayload: denied }', 'legacy'])
+    && call(read, 'handleGitReviewRemoteOp') && call(read, 'isGitReviewReadOp', ['args?.op'])) connected.add(review);
+
   const draft = protocol.COMPOSER_DRAFT_GET_CHANNEL;
   const get = declaration('apps/host/src/agent/composer-drafts.ts', 'getHostComposerDraft');
   if (routed && call(registration(device, 'registry.register', draft), 'getHostComposerDraft', ['sessionKey'])

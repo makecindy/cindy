@@ -110,6 +110,7 @@ import {
   resolveMicrophonePermissionSnapshot,
   type VoiceInputMicrophonePermissionCache,
 } from './permissions.js';
+import { hasWindowsMuteDiagnostic } from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { systemAudioMuteGuard } from './SystemAudioMuteGuard.js';
 import { VoiceInputOperationQueue } from './VoiceInputOperationQueue.js';
 import {
@@ -390,9 +391,9 @@ let rendererVerifiedMicrophonePermission = false;
 let cachedVoiceInputReadiness: VoiceInputReadiness | null = null;
 let cachedVoiceInputReadinessOwner: ReturnType<typeof activeOwnerScopeKey> | undefined;
 let readinessRefreshPromise: Promise<VoiceInputReadiness> | null = null;
-const voiceInputReadyListeners = new Set<() => void>();
+const voiceInputReadinessListeners = new Set<(ready: boolean) => void>();
 let lastModelSelectionSignature = '';
-let modelSelectionGeneration = 0;
+let readinessGeneration = 0;
 const MAX_REFINEMENT_SIDE_CONTEXT_CHARS = 1_200;
 const MAX_REFINEMENT_REPLY_TO_MESSAGE_CHARS = 500;
 const MAX_USER_REFINEMENT_INSTRUCTIONS_CHARS = 1_000;
@@ -1824,11 +1825,11 @@ async function refreshVoiceInputSystemPermissions(): Promise<VoiceInputSystemPer
 async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInputReadiness> {
   readActiveVoiceInputModelSelection(`readiness:${reason}`);
   if (readinessRefreshPromise) return readinessRefreshPromise;
-  const generation = modelSelectionGeneration;
+  const generation = readinessGeneration;
   const owner = activeOwnerScopeKey();
   readinessRefreshPromise = getVoiceInputReadiness()
     .then((readiness) => {
-      const current = generation === modelSelectionGeneration && owner === activeOwnerScopeKey()
+      const current = generation === readinessGeneration && owner === activeOwnerScopeKey()
         && !isAppSessionBoundaryPending();
       if (current) {
         cachedVoiceInputReadiness = readiness;
@@ -1840,12 +1841,13 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
         provider: readiness.provider,
         auth: readiness.auth,
       });
-      if (readiness.ok && current) {
-        for (const listener of voiceInputReadyListeners) {
+      if (current) {
+        const ready = readiness.ok || canPrewarmWithoutLocalReadiness();
+        for (const listener of voiceInputReadinessListeners) {
           try {
-            listener();
+            listener(ready);
           } catch (error) {
-            log.warn('voice input ready listener failed', {
+            log.warn('voice input readiness listener failed', {
               error: error instanceof Error ? error.message : String(error),
             });
           }
@@ -1854,21 +1856,25 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
       return readiness;
     })
     .finally(() => {
-      if (generation === modelSelectionGeneration) readinessRefreshPromise = null;
+      if (generation === readinessGeneration) readinessRefreshPromise = null;
     });
   return readinessRefreshPromise;
 }
 
-export function onVoiceInputReady(listener: () => void): () => void {
-  voiceInputReadyListeners.add(listener);
-  return () => { voiceInputReadyListeners.delete(listener); };
+export function onVoiceInputReadinessChanged(listener: (ready: boolean) => void): () => void {
+  voiceInputReadinessListeners.add(listener);
+  return () => { voiceInputReadinessListeners.delete(listener); };
+}
+
+function canPrewarmWithoutLocalReadiness(): boolean {
+  return getAppCapabilities().canUseCindyAccountServices || getPersistedAppSessionMode() === 'cloud';
 }
 
 export async function canGlobalVoiceInputOverlayStartDictation(): Promise<boolean> {
-  if (getAppCapabilities().canUseCindyAccountServices) return true;
-  if (getPersistedAppSessionMode() === 'cloud') return true;
+  if (canPrewarmWithoutLocalReadiness()) return true;
   try {
-    return (await refreshVoiceInputReadinessCache('global-overlay-prewarm')).ok;
+    const readiness = await refreshVoiceInputReadinessCache('global-overlay-prewarm');
+    return readiness.ok && readiness === cachedVoiceInputReadiness;
   } catch (error) {
     log.debug('global overlay readiness check failed; keeping prewarm', {
       error: error instanceof Error ? error.message : String(error),
@@ -1877,14 +1883,18 @@ export async function canGlobalVoiceInputOverlayStartDictation(): Promise<boolea
   }
 }
 
+function invalidateVoiceInputReadiness(): void {
+  readinessGeneration += 1;
+  cachedVoiceInputReadiness = null;
+  cachedVoiceInputReadinessOwner = undefined;
+  readinessRefreshPromise = null;
+}
+
 function resetVoiceInputModelSelectionCaches(
   reason: string,
   selection: ReturnType<typeof getVoiceInputModelSelection>,
 ): void {
-  modelSelectionGeneration += 1;
-  cachedVoiceInputReadiness = null;
-  cachedVoiceInputReadinessOwner = undefined;
-  readinessRefreshPromise = null;
+  invalidateVoiceInputReadiness();
   inFlightPrewarm = null;
   inFlightPrewarmKey = '';
   lastPrewarmKey = '';
@@ -2245,6 +2255,7 @@ export function registerVoiceInputIpc(): void {
   registerVoiceInputDataStoreIpc(isGlobalVoiceInputOverlaySender);
   registerVoiceSpeakerFilterIpc();
   registerVoiceLocalAsrIpc(() => {
+    invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
   });
   voiceInputDataStore.onSettingsUpdated((before, after) => {
@@ -2256,6 +2267,7 @@ export function registerVoiceInputIpc(): void {
       getLocalAsrService().cancelDownload();
       getLocalAsrService().releaseEngine('offline_disabled');
     }
+    invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
   voiceConversationDictation =
@@ -2291,7 +2303,7 @@ export function registerVoiceInputIpc(): void {
     app.once('before-quit', () => {
       discardManagedVoiceInputPressPrewarm('app_quit');
       shutdownMacOnDeviceSpeechHelper();
-      void systemAudioMuteGuard.restoreAll();
+      void systemAudioMuteGuard.restoreAll().catch(() => undefined);
     });
     app.on('browser-window-focus', () => {
       refreshMicrophonePermissionCache();
@@ -2532,7 +2544,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      log.warn('system audio mute failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio mute failed', { error: message });
       await restoreSystemAudioForSender(event.sender.id, payload?.recordingId);
       return { ok: false, error: message };
     } finally {
@@ -2547,7 +2559,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      log.warn('system audio restore failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio restore failed', { error: message });
       return { ok: false, error: message };
     } finally {
       maybeResumeVoiceConversationAfterDictation();
@@ -3144,7 +3156,9 @@ async function restoreSystemAudioForSender(webContentsId: number, recordingId?: 
   try {
     await releaseSystemAudioForSender(webContentsId, recordingId);
   } catch (error) {
-    log.warn('system audio restore failed', { error: error instanceof Error ? error.message : String(error) });
+    if (!hasWindowsMuteDiagnostic(error)) {
+      log.warn('system audio restore failed', { error: error instanceof Error ? error.message : String(error) });
+    }
   }
 }
 

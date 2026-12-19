@@ -55,7 +55,7 @@ it('does not inject paste after revocation while native writing completes', asyn
     h.content = value;
     current = false;
   });
-  const input = vi.fn();
+  const input = vi.fn().mockResolvedValue(true);
   await expect(
     transferDesktopClipboardContent('paste', { text: 'hello' }, () => current, input),
   ).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
@@ -67,7 +67,7 @@ it.each(['x11', 'gnome'] as const)(
   async (backend) => {
     h.x11 = backend === 'x11';
     h.gnome = backend === 'gnome';
-    const input = vi.fn();
+    const input = vi.fn().mockResolvedValue(true);
     await transferDesktopClipboardContent('paste', { text: '中文 😀' }, () => true, input);
     expect(input.mock.calls.at(-1)?.[0]).toEqual([
       { kind: 'release' },

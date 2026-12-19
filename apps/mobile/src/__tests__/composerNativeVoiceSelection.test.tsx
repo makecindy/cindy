@@ -6,11 +6,11 @@ import { ComposerNativeInput } from '@/session/ComposerNativeInput.ios';
 import type { ComposerRichInputHandle, ComposerRichInputProps } from '@/session/ComposerRichInput';
 import type { ComposerDocument } from '@/session/composerDocument';
 
-const bridge = vi.hoisted(() => ({ props: {} as any, caretPosition: false, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
+const bridge = vi.hoisted(() => ({ props: {} as any, setDocument: vi.fn(), writeImage: vi.fn(), deleteImage: vi.fn() }));
 vi.mock('expo', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    requireOptionalNativeModule: () => ({ get caretPosition() { return bridge.caretPosition; } }),
+    requireOptionalNativeModule: () => ({}),
     requireNativeView: () => forwardRef((props, ref) => {
       bridge.props = props;
       useImperativeHandle(ref, () => ({ setDocument: bridge.setDocument }));
@@ -28,7 +28,7 @@ vi.mock('expo-file-system/legacy', () => ({ EncodingType: { Base64: 'base64' }, 
 
 const cleanups: Array<() => void> = [];
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); bridge.caretPosition = false; });
+afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllMocks(); });
 function mount(text: string, initialProps: Partial<ComposerRichInputProps> = {}) {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -129,23 +129,24 @@ it('hands native the dictation insertion point so it can scroll to new text', ()
   expect(bridge.props.document.caret).toBeUndefined();
 });
 
-it('opts into UIKit caret geometry on supported shells and never forwards hidden or stale positions', () => {
-  const onCaretPosition = vi.fn();
-  const { render } = mount('hello', { onCaretPosition });
-  expect(bridge.props).not.toHaveProperty('trackCaretPosition');
+it('ignores late selection events from before a document edit', () => {
+  const { input, render } = mount('hello');
+  const document = render('hello!');
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } }));
+  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 4, revision: 2 } });
+  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1 } });
+  expect(input.current!.getSelection('hello!')).toEqual({ start: 2, end: 4, atomRange: { start: 0, end: 0 } });
+});
 
-  bridge.caretPosition = true;
-  const document = render('hello');
-  expect(bridge.props.trackCaretPosition).toBe(true);
-  const caret = { x: 38, y: 240 };
-  bridge.props.onDocumentChange({ nativeEvent: { document, revision: 2 } });
-  bridge.props.onSelectionChange({ nativeEvent: { start: 1, end: 1, revision: 1, caret, typing: true } });
-  expect(onCaretPosition).not.toHaveBeenCalled();
-  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
-  expect(onCaretPosition).toHaveBeenCalledExactlyOnceWith(caret, true);
-
-  render('hello', [], { onCaretPosition, caretHidden: true });
-  expect(bridge.props.trackCaretPosition).toBe(false);
-  bridge.props.onSelectionChange({ nativeEvent: { start: 2, end: 2, revision: 2, caret, typing: true } });
-  expect(onCaretPosition).toHaveBeenCalledTimes(1);
+it('reuses the native payload for a height-only change but updates its revision on edits', () => {
+  const { render } = mount('sample');
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'sample' }] };
+  render('', [], { document });
+  const previous = bridge.props.document;
+  render('', [], { document, height: 65 });
+  expect(bridge.props.document).toBe(previous);
+  act(() => bridge.props.onDocumentChange({ nativeEvent: { revision: 2, document } }));
+  render('', [], { document, height: 75 });
+  expect(bridge.props.document.ack).toBe(2);
+  expect(bridge.props.document.nodes[0].node.text).toBe('sample');
 });

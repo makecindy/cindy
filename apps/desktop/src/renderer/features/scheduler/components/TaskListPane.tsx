@@ -103,11 +103,7 @@ function buildProjectGroups(
 ): ProjectGroup[] {
   const grouped = new Map<string, ScopedSchedule[]>();
   for (const item of items) {
-    const s = item.schedule;
-    const key =
-      s.workspaceKind === 'dialogue'
-        ? DIALOGUE_GROUP_KEY
-        : normalizeScheduleWorkingDir(s.workingDir, deviceId);
+    const key = scheduleProjectKey(item);
     const bucket = grouped.get(key);
     if (bucket) bucket.push(item);
     else grouped.set(key, [item]);
@@ -226,11 +222,7 @@ export function TaskListPane({
     if (!selectedKey) return;
     const selectedItem = items.find((item) => item.key === selectedKey);
     if (!selectedItem) return;
-    const s = selectedItem.schedule;
-    const workingDirKey =
-      s.workspaceKind === 'dialogue'
-        ? DIALOGUE_GROUP_KEY
-        : normalizeScheduleWorkingDir(s.workingDir, selectedItem.deviceId);
+    const workingDirKey = scheduleProjectKey(selectedItem);
     const collapseKey = selectedItem.deviceId
       ? `${selectedItem.deviceId}::${workingDirKey}`
       : workingDirKey;
@@ -767,15 +759,12 @@ function useCollapsedSet(
   return [collapsed, toggle, expand];
 }
 
-function normalizeScheduleWorkingDir(
-  workingDir: string | null | undefined,
-  deviceId: string | null,
-): string {
-  const normalized = normalizeWorkingDir(workingDir);
+function scheduleProjectKey({ schedule, deviceId, devicePlatform }: ScopedSchedule): string {
+  if (schedule.workspaceKind === 'dialogue') return DIALOGUE_GROUP_KEY;
+  const normalized = normalizeWorkingDir(schedule.workingDir);
   if (!normalized) return OTHER_GROUP_KEY;
-  return !deviceId && window.electronAPI.platform === 'win32'
-    ? normalized.toLowerCase()
-    : normalized;
+  const platform = deviceId ? devicePlatform : window.electronAPI.platform;
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
 function sortWithinGroup(items: ScopedSchedule[]): ScopedSchedule[] {

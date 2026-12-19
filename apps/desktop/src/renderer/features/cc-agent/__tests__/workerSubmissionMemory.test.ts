@@ -5,6 +5,7 @@ import { changeWorkerRoles, initialWorkerRoles } from '../../../../main/maker-ip
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import * as creationState from '../orcaMemberCreationState';
 import { createTeamSubmissionRecorder } from '../workerSubmissionMemory';
 import * as deviceMemory from '@/state/agentDeviceModelMemory';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
@@ -19,6 +20,7 @@ const second: CreateWorkerForm = {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   setDataOwnerGeneration(null);
@@ -100,6 +102,7 @@ it.each([
   ['companion', { botId: 'companion' }],
   ['source context', { carrySourceContext: false }],
 ] as const)('saves model edits for a confirmed %s without saving its role', async (kind, identity) => {
+  vi.spyOn(creationState, 'readOrcaCreationRoster').mockResolvedValue({ teamId: 'existing-team', workers: [] });
   const owner = `confirmed-${kind}`;
   const leadSessionId = `lead-${kind}`;
   const device = `computer-${kind}`;

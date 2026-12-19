@@ -1,13 +1,15 @@
+import type { ProviderView } from '@cindy/model-providers';
 import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { modelGroupSourceKey, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView } from '../../../../shared/subscriptionAccounts';
 import {
   accountQuotaUnavailableReason,
   candidateStatus,
   quotaResetText,
+  sourceDisplayQuotaStatus,
   sourceQuotaStatus,
   sourceQuotaForDisplay,
   quotaWindowsExhaustedReason,
@@ -435,6 +437,43 @@ describe('subscription quota in source rows', () => {
       : null);
   });
 
+  it('aggregates distinct measured accounts, ignoring paused accounts and unused defaults', () => {
+    const source = { ...SOURCE, agentDeviceId: 'studio', allowCredits: true as const };
+    const first = { ...accountWithQuota(20, 20, credits), id: 'first', accountKey: 'openai:first' };
+    const second = { ...accountWithQuota(70, 60, credits), id: 'second', accountKey: 'openai:second' };
+    const accounts = [
+      first, { ...first, id: 'another-device' }, second,
+      { ...accountWithQuota(100, 100, credits), id: 'paused', paused: true },
+      { ...accountWithQuota(100, 100, credits), id: 'default', status: 'signed-out' as const, running: 0 },
+    ];
+    const [base] = optionsFor(first, source.agentDeviceId);
+    const remote = {
+      ...base!, pool: undefined, remotePool: { ...base!.pool!, accounts }, usable: true,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceDisplayQuotaStatus([remote], source)).toEqual({ left: 60, credits: null, blocked: false, usingCredits: false });
+    expect(sourceQuotaStatus([remote], source)).toBeNull();
+    const group = { ...remote, remotePool: undefined, remoteGroup: { strategy: 'expiring' as const, autoSwitch: true, members: [] }, remoteGroupAccounts: accounts };
+    expect(sourceDisplayQuotaStatus([group], source)).toEqual({ left: 60, credits: null, blocked: false, usingCredits: false });
+    expect(sourceDisplayQuotaStatus([{ ...group, remoteGroupAccounts: [second] }], source)).toEqual({
+      left: 30, credits: null, blocked: false, usingCredits: false,
+    });
+    expect(sourceDisplayQuotaStatus([{ ...group, remoteGroupAccounts: [] }], source)).toBeNull();
+  });
+
+  it('preserves single-account credits controls and the configured gate', () => {
+    const source = { ...SOURCE, agentDeviceId: 'studio' };
+    const [base] = optionsFor(accountWithQuota(30, 100, credits), source.agentDeviceId);
+    const remote = {
+      ...base!, pool: undefined, remotePool: base!.pool,
+      provider: { id: 'openai', auth: { method: 'oauth', native: 'codex' }, subscriptionPool: 'openai' } as SourceOption['provider'],
+    };
+    expect(sourceDisplayQuotaStatus([remote], source)).toEqual({
+      left: 0, credits: { unlimited: false, balance: 29_000 }, blocked: true, usingCredits: false,
+    });
+    expect(sourceDisplayQuotaStatus([{ ...remote, remotePool: { ...base!.pool!, configured: false } }], source)).toBeNull();
+  });
+
   it.each(['studio', 'share:demo'])('shows the remote zero-balance reading only for the same account (%s)', agentDeviceId => {
     const source = { ...SOURCE, agentDeviceId };
     const [base] = optionsFor(accountWithQuota(86, 98, { ...credits, balance: '0' }), agentDeviceId);
@@ -447,5 +486,59 @@ describe('subscription quota in source rows', () => {
     expect(sourceQuotaStatus([remote], source)).toEqual(
       agentDeviceId === 'studio' ? { left: 2, credits: null, blocked: false, usingCredits: false } : null,
     );
+  });
+});
+
+const provider = (modelIds: string[]): ProviderView => ({
+  id: 'demo-gateway',
+  name: '演示网关',
+  source: 'builtin',
+  agents: ['pi'],
+  auth: { method: 'api-key' },
+  connected: true,
+  routing: { pi: {} },
+  models: { pi: modelIds.map((id) => ({ id, name: id, efforts: [] })) },
+}) as unknown as ProviderView;
+
+const route: ModelGroupRoute = {
+  id: 'route-1',
+  name: '演示路由',
+  strategy: 'order',
+  candidates: [],
+};
+
+const candidate = (model: string): ModelGroupCandidate => ({
+  agentKind: 'pi',
+  providerId: 'demo-gateway',
+  model,
+});
+
+const options = (models: string[]) => [{
+  key: '\u0000demo-gateway',
+  providerId: 'demo-gateway',
+  label: '演示网关 · Pi',
+  provider: provider(models),
+  usable: true,
+}];
+
+describe('model group candidate availability after its model leaves the provider', () => {
+  it('explains a source whose referenced model is gone from the provider catalog', () => {
+    expect(candidateStatus(route, candidate('deepseek/deepseek-flash'), options(['gpt-5.6-terra']), new Map(), t, true))
+      .toBe('modelGroups.settings.notConnected');
+  });
+
+  it('stays silent while that model is still listed', () => {
+    expect(candidateStatus(route, candidate('deepseek/deepseek-flash'), options(['deepseek/deepseek-flash']), new Map(), t, true))
+      .toBeUndefined();
+  });
+
+  it('does not claim a reason before the provider catalog has loaded', () => {
+    expect(candidateStatus(route, candidate('deepseek/deepseek-flash'), options([]), new Map(), t, false))
+      .toBeUndefined();
+  });
+
+  it('does not claim a reason when the loaded catalog lists no models for that agent', () => {
+    expect(candidateStatus(route, candidate('deepseek/deepseek-flash'), options([]), new Map(), t, true))
+      .toBeUndefined();
   });
 });

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
@@ -24,6 +25,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
   Effort,
@@ -260,6 +262,7 @@ export interface SessionSendOptions extends SendOptions {
   onAccepted?: (signal?: AbortSignal) => void | Promise<void>;
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
+  onProviderDispatch?: () => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -473,6 +476,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } | null = null;
   private lastObservedTerminalGeneration: number | null = null;
@@ -664,6 +668,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } {
     if (
@@ -689,6 +694,9 @@ export class Session {
         ...(typeof this.terminalEventObservedErrorSignals?.errorStatus === 'number'
           ? { errorStatus: this.terminalEventObservedErrorSignals.errorStatus }
           : {}),
+        ...(this.terminalEventObservedErrorSignals?.actionRequired
+          ? { actionRequired: this.terminalEventObservedErrorSignals.actionRequired }
+          : {}),
         ...(this.terminalEventObservedErrorSignals?.toolLoop
           ? { toolLoop: this.terminalEventObservedErrorSignals.toolLoop }
           : {}),
@@ -711,6 +719,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } | null;
   } {
@@ -721,6 +730,7 @@ export class Session {
       errorStatus?: unknown;
       toolLoop?: unknown;
       outputLimit?: unknown;
+      actionRequired?: unknown;
       codexErrorInfo?: unknown;
     } | null;
     const errorMessage = errorData?.message;
@@ -730,10 +740,14 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } = {};
     if (typeof errorData?.reason === 'string' && errorData.reason.length > 0) {
       signals.reason = errorData.reason;
+      if (signals.reason === ACP_ACTION_REQUIRED_REASON) {
+        signals.actionRequired = readAcpActionRequiredDetails(errorData.actionRequired);
+      }
     }
     if (typeof errorData?.sdkError === 'string' && errorData.sdkError.length > 0) {
       signals.sdkError = redactSensitiveText(errorData.sdkError);
@@ -793,6 +807,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
     } | null;
   } | null {
     const snapshot = this.terminalObservedDuringReservation;
@@ -859,6 +874,7 @@ export class Session {
       beforeProviderStart,
       onAccepted,
       onDispatching,
+      onProviderDispatch,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -1069,7 +1085,7 @@ export class Session {
         const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
         try {
           this.toolLoopUserIntent = loopIntent;
-          await this.handle.send(msg, bindSessionSendOwner({
+          const providerOptions = bindSessionSendOwner({
             ...handleOpts,
             [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
             signal: reservation.abortController.signal,
@@ -1077,7 +1093,9 @@ export class Session {
             if (reservedTurnGeneration !== this.turnGeneration) return undefined;
             return this.terminalEventObservedGeneration === reservedTurnGeneration
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
-          }));
+          });
+          onProviderDispatch?.();
+          await this.handle.send(msg, providerOptions);
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
           throw error;
@@ -1217,7 +1235,7 @@ export class Session {
 
   async steer(
     message: UserMessage | string,
-    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart'>,
+    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart' | 'onProviderDispatch'>,
   ): Promise<void> {
     const msg: UserMessage = typeof message === 'string'
       ? { type: 'user', content: message }
@@ -1234,7 +1252,7 @@ export class Session {
     this.assertUserInputSupported?.(this, msg);
     const steerTurnGeneration = this.getTurnGeneration();
     const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
-    const { beforeProviderStart, ...handleOpts } = opts ?? {};
+    const { beforeProviderStart, onProviderDispatch, ...handleOpts } = opts ?? {};
     if (beforeProviderStart) {
       await beforeProviderStart();
       this.ensureActive();
@@ -1249,7 +1267,9 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      const payload = withSteerContextNote(msg, this.handle);
+      onProviderDispatch?.();
+      await this.handle.steer(payload, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -1829,6 +1849,10 @@ export class Session {
     return this.handle.getCodexContextWindowInfo?.() ?? null;
   }
 
+  readCurrentContext() {
+    return this.handle.readCurrentContext?.();
+  }
+
   getUsageSnapshot(): UsageSnapshot {
     return this.handle.getUsageSnapshot();
   }
@@ -1886,6 +1910,10 @@ export class Session {
 
   get sdkSessionId(): string {
     return this.handle.id;
+  }
+
+  revalidateCodexAccountReadRetry(identity: CodexAccountReadRetryIdentity): Promise<() => void> | undefined {
+    return this.handle.revalidateCodexAccountReadRetry?.(identity);
   }
 
   get requestSessionId(): string {

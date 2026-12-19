@@ -83,11 +83,11 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     initialOffset: cache?.offset ?? 0,
     onChange: instance => { if (active && cache) cache.offset = instance.scrollOffset ?? 0; },
     initialMeasurementsCache: cache?.measurements });
+  const pendingMeasureRef = useRef<Set<HTMLDivElement>>(new Set());
   const measureRow = useCallback((element: HTMLDivElement | null) => {
     rows.measureElement(element);
     if (!element || !activity.current) return;
-    const height = element.offsetHeight;
-    if (height > 0) rows.resizeItem(rows.indexFromElement(element), height);
+    pendingMeasureRef.current.add(element);
   }, [rows]);
   const wasActive = useRef(active);
   useLayoutEffect(() => {
@@ -104,10 +104,28 @@ export function PluginVirtualGrid({ count, scrollRef, renderItem, onRange, cache
     previousColumns.current = columns;
   }, [columns, rows]);
   useLayoutEffect(() => {
+    const pending = pendingMeasureRef.current;
+    if (pending.size === 0) return;
+    const elements = [...pending];
+    pending.clear();
+    if (!active) return;
+    const sizes = elements.map(element =>
+      [rows.indexFromElement(element), element.offsetHeight] as const);
+    for (const [index, height] of sizes) {
+      if (height > 0 && height !== rows.itemSizeCache.get(rows.options.getItemKey(index))) {
+        rows.resizeItem(index, height);
+      }
+    }
+  });
+  useLayoutEffect(() => {
     if (!active || !grid) return;
     const sizes = [...rows.elementsCache.values()].map(element =>
       [rows.indexFromElement(element), element.offsetHeight] as const);
-    for (const [index, height] of sizes) if (height > 0) rows.resizeItem(index, height);
+    for (const [index, height] of sizes) {
+      if (height > 0 && height !== rows.itemSizeCache.get(rows.options.getItemKey(index))) {
+        rows.resizeItem(index, height);
+      }
+    }
   }, [active, grid, columns, count, rows]);
   const currentColumns = useRef(columns);
   currentColumns.current = columns;

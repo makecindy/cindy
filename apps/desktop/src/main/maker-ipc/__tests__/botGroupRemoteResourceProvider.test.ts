@@ -20,7 +20,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 import { remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
-import { createSingleFlightMap } from '../botGroupRemoteResourceCore.js';
+import { createBotGroupRemoteResourceProvider, createSingleFlightMap } from '../botGroupRemoteResourceCore.js';
 import {
   botGroupMembersVisibleRemotely,
   botGroupRemoteChatData,
@@ -147,6 +147,62 @@ describe('bot group remote resources', () => {
     await expect(remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
       actionId: 'stop', resourceRef: ref('g1'), input: { scope: 'all' } })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'ROLE_REQUIRED' });
     expect(service.stopRound).not.toHaveBeenCalled();
+  });
+
+  describe('topic lock through the phone', () => {
+    const lockInvoke = (input: Record<string, unknown>, provider = remoteResourceRegistry) => provider.invoke(context, {
+      client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'lockTopic', resourceRef: ref('g1'), input });
+    const topicGroup = (overrides: Partial<BotGroupDetail> = {}) => detail({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, supportsTopicLock: true,
+      messages: [{ ...detail().messages[0]!, id: 'root', title: '待锁定的话题', canLock: true }], ...overrides });
+
+    it('declares topic lock management only for server groups that support topic lock', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      const declared = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+      expect(declared.blocks?.[0]).toMatchObject({ data: { supportsTopicLock: true, supportsTopicLockManagement: true, messages: [{ id: 'root', canLock: true }] } });
+      for (const group of [topicGroup({ supportsTopicLock: undefined }), topicGroup({ serverBacked: false })]) {
+        service.getGroup.mockResolvedValue({ ok: true, group });
+        const resource = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+        expect((resource.blocks?.[0]?.data as Record<string, unknown>).supportsTopicLockManagement).toBeUndefined();
+      }
+    });
+
+    it('forwards the direct lockTopic action and returns a refresh receipt', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      await expect(lockInvoke({ messageId: 'root', locked: true })).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref: ref('g1') }] });
+      expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'lockTopic', messageId: 'root', locked: true } });
+    });
+
+    it('passes the server refusal back to the phone', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      service.chatServer.manage.mockResolvedValueOnce({ ok: false, errorCode: 'TOPIC_LOCK_FORBIDDEN' });
+      await expect(lockInvoke({ messageId: 'root', locked: true })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
+    });
+
+    it.each([
+      ['a group without topic lock', () => topicGroup({ supportsTopicLock: undefined }), { messageId: 'root', locked: true }, 'UNSUPPORTED_OPERATION'],
+      ['a local group', () => topicGroup({ serverBacked: false }), { messageId: 'root', locked: true }, 'UNSUPPORTED_OPERATION'],
+      ['a missing message id', () => topicGroup(), { locked: true }, 'INVALID_PARAMS'],
+      ['a non-boolean lock state', () => topicGroup(), { messageId: 'root', locked: 'true' }, 'INVALID_PARAMS'],
+    ])('refuses %s before reaching the server', async (_case, group, input, message) => {
+      service.getGroup.mockResolvedValue({ ok: true, group: group() });
+      await expect(lockInvoke(input)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message });
+      expect(service.chatServer.manage).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for a provider that does not declare topic lock management', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      const provider = createBotGroupRemoteResourceProvider(() => service as unknown as BotGroupChatService, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+      });
+      const resource = await provider.get!(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+      const data = resource.blocks?.[0]?.data as Record<string, unknown>;
+      expect(data).toMatchObject({ supportsTopicLock: true });
+      expect(data.supportsTopicLockManagement).toBeUndefined();
+      await expect(provider.invoke!(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'lockTopic', resourceRef: ref('g1'), input: { messageId: 'root', locked: true } })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'UNSUPPORTED_OPERATION' });
+      expect(service.chatServer.manage).not.toHaveBeenCalled();
+    });
   });
 
   it('omits archived groups from phone lists while keeping authorized history readable', async () => {

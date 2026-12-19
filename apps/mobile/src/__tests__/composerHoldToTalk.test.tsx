@@ -283,7 +283,7 @@ it('listens in the app language, keeping the device region when it speaks the sa
   expect(resolveHoldToTalkSpeechLocale('pt-PT', null)).toBe('pt-PT');
 });
 
-it('drives the native overlay through the hybrid driver even when on-device speech is unavailable', async () => {
+it.each([undefined, 'hold-1'])('drives one recording per native hold with unavailable on-device speech (session %s)', async sessionId => {
   const updateExternalOverlay = vi.fn();
   const dismissExternalOverlay = vi.fn();
   bridge.module = {
@@ -300,7 +300,10 @@ it('drives the native overlay through the hybrid driver even when on-device spee
     overlay.update({ settled: '云端', pending: '识别中', level: 0.6, phase: 'listening' });
     return null;
   });
-  const finish = vi.fn(async () => ({ kind: 'send' as const, text: '云端润色后的最终消息' }));
+  let complete!: () => void;
+  const finish = vi.fn(() => new Promise<{ kind: 'send'; text: string }>(resolve => {
+    complete = () => resolve({ kind: 'send', text: '云端润色后的最终消息' });
+  }));
   const cancel = vi.fn();
 
   const { state, onAction } = await mountHook({
@@ -313,17 +316,32 @@ it('drives the native overlay through the hybrid driver even when on-device spee
     limitSeconds: 180,
   });
 
+  const hold = () => bridge.props!.onHoldStart({ nativeEvent: { tapMode: false, sessionId } });
+  const release = (id?: string) => bridge.props!.onExternalAction({ nativeEvent: { sessionId: id, kind: 'send' } });
   await act(async () => {
-    bridge.props!.onHoldStart({ nativeEvent: { tapMode: false } });
+    hold();
+    hold();
+    release('previous');
   });
   expect(start).toHaveBeenCalledTimes(1);
-  expect(updateExternalOverlay).toHaveBeenCalledWith('云端', '识别中', 0.6, 'listening');
+  expect(finish).not.toHaveBeenCalled();
+  expect(dismissExternalOverlay).not.toHaveBeenCalled();
+  expect(updateExternalOverlay).toHaveBeenCalledWith('云端', '识别中', 0.6, 'listening', sessionId);
 
   await act(async () => {
-    bridge.props!.onExternalAction({ nativeEvent: { kind: 'send' } });
+    release(sessionId);
+    release(sessionId);
   });
+  expect(finish).toHaveBeenCalledTimes(1);
   expect(finish).toHaveBeenCalledWith('send');
-  expect(dismissExternalOverlay).toHaveBeenCalled();
+  expect(dismissExternalOverlay).toHaveBeenCalledExactlyOnceWith(sessionId);
+  expect(state.current?.pendingSend).toBe('云端识别中');
+  expect(onAction).not.toHaveBeenCalled();
+  expect(bridge.props?.enabled).toBe(false);
+  await act(async () => { complete(); });
+  expect(state.current?.pendingSend).toBeNull();
+  expect(dismissExternalOverlay).toHaveBeenCalledTimes(1);
+  expect(onAction).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '云端润色后的最终消息' });
 });
 
@@ -497,12 +515,22 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   await act(async () => {
     expect(state.current?.openTapOverlay()).toBe(true);
   });
+  let resolveSend!: () => void;
+  finish.mockImplementationOnce(() => new Promise(resolve => {
+    resolveSend = () => resolve({ kind: 'send', text: '安卓混合完成' });
+  }));
   const tapSnapshot = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(tapSnapshot?.tapMode).toBe(true);
   await act(async () => {
     overlayStore.chooseMobileVoiceOverlayAction(tapSnapshot!.sessionId, 'send');
   });
   expect(finish).toHaveBeenCalledWith('send');
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(state.current?.pendingSend).toBe('安卓混合中');
+  expect(state.current?.openTapOverlay()).toBe(false);
+  expect(onAction).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveSend(); });
+  expect(state.current?.pendingSend).toBeNull();
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '安卓混合完成' });
 });
 

@@ -56,6 +56,7 @@ vi.mock('expo-router', () => {
     },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
+    useNavigation: () => router,
     useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
@@ -217,6 +218,17 @@ describe('cached file preview presentation', () => {
     await focus(false);
     await focus(true);
     expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['size', 'mtimeMs'] as const)('does not show a cached text body after a failed read with changed %s', async field => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    await open();
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    state.readFile.mockResolvedValueOnce({ ok: false, code: 'NOT_FOUND' });
+    await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
+    expect(host.querySelector('[data-source]')).toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
   });
 
   it('restarts an interrupted read and ignores a late response from before blur', async () => {
@@ -466,3 +478,13 @@ vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+it('keeps images between documents and videos when browsing from a document', async () => {
+  const mixed = ['a.txt', 'b.png', 'c.mp4'].map(name => ({ ...entries[0], name, relPath: name }));
+  state.params.relPath = 'a.txt';
+  storeCachedListing(state.scope, '/repo', '', mixed);
+  await open(false);
+  expect(state.pager.data.map((item: {name: string}) => item.name)).toEqual(['a.txt', 'b.png', 'c.mp4']);
+  await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+  expect(state.pager.initialScrollIndex).toBe(1);
+});

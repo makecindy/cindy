@@ -9,6 +9,11 @@ import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/wo
 import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
 import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
 
+if (!crypto.randomUUID) {
+  let sequence = 0;
+  crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
+}
+
 const branches = ['main', 'feature/search', 'origin/main'];
 
 const existingWorktreeSample: LinkedWorktreeInfo = {
@@ -183,7 +188,7 @@ mountPage({
     });
 
     const clutterSummary: WorkspaceClutterSummary =
-      ctx.case === 'cleanup-urgent'
+      ctx.case === 'cleanup-urgent' || ctx.case === 'cleanup-retry'
         ? {
             localBranchCount: 24,
             cindyBranchCount: 16,
@@ -233,7 +238,18 @@ mountPage({
         updated: ctx.case === 'ahead' ? 0 : ctx.case === 'worker' ? 1 : 3,
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
-      worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      worktreeWorkspaceClutterSummaryV3: async () => clutterSummary,
+      ...(ctx.case === 'cleanup-retry' && {
+        worktreeCleanupCandidates: forbid('worktreeCleanupCandidates'),
+        worktreeCleanupCandidatesV3: async ({ forceRefresh, cacheOnly }: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+          if (!forceRefresh && !cacheOnly) throw new Error('Worktree scan cooling down after Git timeout');
+          return {
+            baseRepo: '/projects/cindy', items: [], measuredCount: 0, candidateCount: 0,
+            totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+          };
+        },
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
       ...(ctx.case === 'cleanup-branches' && {
         worktreeCleanupCandidates: async () => ({
           baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
