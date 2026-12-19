@@ -17,10 +17,12 @@ import { captureWorkspaceResources } from '../../../../desktop/src/main/workspac
 import { createBotRequestCapture } from '../../assembly/bot-resources-collab-stage5.js';
 import type { HostIpcBinding } from '../../ipc-bindings/index.js';
 import { bindBotRuntime, type BotRuntimeAuthority } from './botMemoryAndState.js';
+import type { captureCompanionSchedules } from './companionSchedulesCore.js';
 
 type Check = () => void;
 type Compensate = (check: Check) => Promise<void>;
 type Detach = (botId: string, check: Check) => Promise<Compensate>;
+type CompanionSchedules = Pick<ReturnType<typeof captureCompanionSchedules>, 'assertCurrent' | 'remove' | 'migrate'>;
 
 interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePorts,
   'broadcastBotLifecycleChanged' | 'broadcastBotRemoteResourceChanged' | 'log'> {
@@ -33,8 +35,7 @@ interface LifecycleRuntime extends BotRuntimeAuthority, Pick<BotLifecycleCorePor
   clearAssignments: Detach;
   prepareImportDeletion: Detach;
   retireCompanion(id: string, check: Check, options?: { keepLocalProject?: boolean }): Promise<void>;
-  deleteProjectSchedules(dir: string, check: Check): Promise<void>;
-  migrateProjectSchedules?(from: string, to: string, check: Check): Promise<unknown>;
+  captureSchedules(): CompanionSchedules;
   finishEnvironmentRemoval(root: string, botId: string, check: Check): Promise<void>;
   removeRecentProject(dir: string, check: Check): Promise<void>;
   notifyRecentProjectChanged?(dir: string, check: Check): void | Promise<void>;
@@ -52,6 +53,8 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       if (action !== 'pause' && action !== 'resume' && action !== 'restart' && action !== 'delete')
         throwIpcError('INVALID_PARAMS', 'Unknown companion action');
       const keepLocalProject = action === 'delete' && input.keepLocalProject === true;
+      const schedules = action === 'delete' ? ports.captureSchedules() : null;
+      schedules?.assertCurrent();
       const client = request.database?.client;
       if (!client) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
       const root = request.userDataDir;
@@ -69,7 +72,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
       let deleted = false;
       const sessionCurrent = (session: string | null) =>
         session === original.session || (action === 'delete' && session === null);
-      const check = () => {
+      const companionCurrent = () => {
         request.assertCurrent();
         const current = identity();
         if (deleted ? current !== undefined : !current || current.createdAt !== original.createdAt
@@ -84,6 +87,10 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           if (!promotedGone) workspace.assertCurrent();
         }
       };
+      const check = () => {
+        companionCurrent();
+        if (!deleted) schedules?.assertCurrent();
+      };
       const rollback: Compensate[] = [];
       const core = createBotLifecycleCore({
         db: () => client, activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath,
@@ -96,8 +103,8 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
           await ports.closeTask(id, check);
         },
         withTaskInputSuspended: (ids, work) => ports.withTaskInputSuspended(ids, work),
-        ...(ports.migrateProjectSchedules ? {
-          migrateProjectSchedules: (from, to, assertCurrent) => ports.migrateProjectSchedules!(from, to, assertCurrent),
+        ...(schedules ? {
+          migrateProjectSchedules: (from, to, assertCurrent) => schedules.migrate(from, to, assertCurrent),
         } : {}),
         restartRuntime: (id, assertCurrent) => ports.restartRuntime(id, assertCurrent),
         async onBeforeDelete(id) {
@@ -133,11 +140,10 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
             await ports.retireCompanion(id, assertOwner, { keepLocalProject: context?.keepLocalProject === true });
           }
           assertOwner();
-          if (!context?.keepLocalProject) {
-            await ports.deleteProjectSchedules(logical, assertOwner);
-          }
-          assertOwner();
-          await ports.finishEnvironmentRemoval(root, id, assertOwner);
+          const finish = (guard: Check) => ports.finishEnvironmentRemoval(root, id, guard);
+          if (context?.keepLocalProject) await finish(assertOwner);
+          else if (schedules) await schedules.remove(logical, { assertCurrent: assertOwner, finish });
+          else throwIpcError('PRECONDITION_FAILED', 'Companion schedules unavailable');
         },
         removeRecentProject: dir => ports.removeRecentProject(dir, check),
         ...(ports.notifyRecentProjectChanged ? {
@@ -160,7 +166,7 @@ export function createHostBotLifecycleResources(ports: LifecycleRuntime): Record
         return result;
       } catch (error) {
         if (!deleted) for (const undo of rollback.reverse()) {
-          try { check(); await undo(check); }
+          try { companionCurrent(); await undo(companionCurrent); }
           catch (cause) { ports.log.warn('Companion detach rollback pending', { botId, error: String(cause) }); }
         }
         throw error;

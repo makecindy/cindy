@@ -191,7 +191,7 @@ export function createWave4SessionToolsBridge(ports: Ports) {
     },
     lifecycle(resources: Omit<Parameters<typeof createHostBotLifecycleResources>[0], keyof BotRuntimeAuthority>) {
       deliver();
-      if (typeof resources.deleteProjectSchedules !== 'function' || typeof resources.detachConnections !== 'function')
+      if (typeof resources.captureSchedules !== 'function' || typeof resources.detachConnections !== 'function')
         unavailable('Original companion services unavailable');
       return createHostBotLifecycleResources({ ...resources, ...botRuntime });
     },

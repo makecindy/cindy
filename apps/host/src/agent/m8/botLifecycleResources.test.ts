@@ -14,9 +14,13 @@ import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/cl
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir } from '../../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../../desktop/src/main/workspace-migration/service.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
+import { createMaintenanceServices } from '../../assembly/maintenance-services.js';
+import { wireWave4BotRecords } from '../../assembly/wiring/wave4-bot-records.js';
+import { createHostScheduler } from '../scheduler.js';
 import { createHostBotLifecycleResources } from './botLifecycleResources.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { scheduler?: 'started' | 'idle' } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm8-action-')));
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
@@ -34,8 +38,14 @@ async function fixture(t: TestContext) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const { botProfiles, botSessionLinks, botLifecycleEvents, botProfileVersions, sessions } = schema;
-  for (const table of [botProfiles, botProfileVersions, botSessionLinks, botLifecycleEvents, sessions]) {
-    const columns = Object.values(getTableColumns(table)).map(c => '"' + c.name + '" ' + c.getSQLType());
+  for (const table of [botProfiles, botProfileVersions, botSessionLinks, botLifecycleEvents, sessions, schema.schedules,
+    schema.scheduleRuns, schema.scheduleSessionLatestRuns, schema.projectAutomationConsents, schema.recentWorkdirs, schema.messages]) {
+    const columns = Object.values(getTableColumns(table)).map(c => {
+      const strict = table === schema.schedules && c.notNull, value = c.default;
+      const fallback = typeof value === 'string' ? " DEFAULT '" + value + "'"
+        : typeof value === 'number' || typeof value === 'boolean' ? ' DEFAULT ' + Number(value) : '';
+      return '"' + c.name + '" ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : '') + (strict ? ' NOT NULL' + fallback : '');
+    });
     db.exec('CREATE TABLE "' + getTableName(table) + '" (' + columns.join(',') + ')');
   }
   db.exec(`CREATE TABLE mcp_app_view_states(session_id TEXT);
@@ -44,9 +54,12 @@ async function fixture(t: TestContext) {
     INSERT INTO bot_session_links(bot_id,role,session_id) VALUES ('bot','history','s')`);
   setCurrentDbClient(client, 'A');
   const effects: string[] = [];
-  const state = { hold: 1, sends: 0, commits: 0, beforeSend: () => {}, committed: () => {} };
+  const state = { hold: 1, sends: 0, commits: 0, beforeSend: () => {}, committed: () => {}, schedulerHold: null as string | null,
+    detached: (_key: string) => {}, finish: (check: () => void): void | Promise<void> => { check(); } };
+  const txs: string[] = [];
   const tx = client.tx.bind(client);
   client.tx = (async (name: string, args: unknown, transfers?: unknown[], check?: () => void) => {
+    txs.push(name);
     if (name === 'bots.deleteProfile') {
       state.sends++;
       state.beforeSend();
@@ -62,7 +75,33 @@ async function fixture(t: TestContext) {
     check();
     assert.equal(id, 'bot');
     effects.push(key);
+    state.detached(key);
     return async (admit: () => void) => { admit(); effects.push('undo-' + key); };
+  };
+  const host = createHostScheduler({ profileHold: () => state.schedulerHold, profileHoldGeneration: () => state.hold,
+    logger: {}, publish: () => {}, teammateProjects: { captureHome: async () => null, readModelChain: () => assert.fail() },
+    agents: () => ['claude-code'], listProviders: async () => [], workingDirectory: {}, quietArchive: {}, schedulerQueue: () => ({}),
+    scriptBroker: {}, modelGroupStart: {}, agentHandoffPending: {}, onSilentStopSettled: () => () => {} } as never);
+  const maintenance = createMaintenanceServices({ current: () => lease, scheduler: host, holdGeneration: () => state.hold,
+    receiver: () => null, provisioning: () => null, assertWritable: () => lease.assertCurrent() });
+  const writer = wireWave4BotRecords({ captureMaintenance: maintenance.capture, admission: lease, agentGraph: null,
+    inputQueue: {} as never, hostLog: createLogger('bot-lifecycle-resources-test'), captureWave4: () => null }).botRecordsWriter;
+  if (options.scheduler === 'started') await host.start({ maker: {} as never, getDb: () => client.drizzle as never });
+  t.after(async () => { await maintenance.retire(); await host.stop(); });
+  const finishEnvironment = async (_root: string, id: string, check: () => void) => {
+    assert.equal(id, 'bot');
+    await state.finish(check);
+    effects.push('environment');
+  };
+  const fakeSchedules = {
+    assertCurrent() {},
+    async remove(dir: string, cleanup: { assertCurrent(): void; finish(check: () => void): Promise<void> }) {
+      assert.equal(dir, workspace);
+      cleanup.assertCurrent();
+      effects.push('schedules');
+      await cleanup.finish(cleanup.assertCurrent);
+    },
+    migrate: async () => assert.fail('unexpected migration'),
   };
   const bindings = createHostBotLifecycleResources({
     profileDir: root, admission: () => lease, documentRole: () => 'main', readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -72,18 +111,27 @@ async function fixture(t: TestContext) {
     withTaskInputSuspended: (_ids, run) => run(), tasksChanged: rows => effects.push('tasks-' + rows[0]?.status),
     detachConnections: detach('im'), clearAssignments: detach('assignments'), prepareImportDeletion: detach('import'),
     async retireCompanion(id) { effects.push('retire-' + id); },
-    async deleteProjectSchedules(dir) { assert.equal(dir, workspace); effects.push('schedules'); },
-    async finishEnvironmentRemoval() { effects.push('environment'); },
+    captureSchedules: () => options.scheduler ? writer.lifecycle.captureSchedules() : fakeSchedules,
+    finishEnvironmentRemoval: finishEnvironment,
     async removeRecentProject() { effects.push('recent'); }, async removeWallpaper() { effects.push('wallpaper'); },
     broadcastBotLifecycleChanged: payload => effects.push(payload.action),
     broadcastBotRemoteResourceChanged: id => effects.push('notify-' + id), log: { warn() {} },
   });
-  const run = async (action = 'delete') => bindings['maker:bot-lifecycle:action']([{ botId: 'bot', action, confirmName: 'Test' }], {
+  const run = async (action = 'delete', extra: object = {}) => bindings['maker:bot-lifecycle:action']([{ botId: 'bot', action, confirmName: 'Test', ...extra }], {
     caller: 'local', callerDocument: 'main', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
     assertCallerAuthorized() {},
-  }) as Promise<{ status: string }>;
+  }) as Promise<{ status: string; warnings?: string[] }>;
   const statuses = () => ['bot_profiles', 'sessions'].map(table => db.prepare('SELECT status FROM ' + table).pluck().get());
-  return { run, db, lease, workspace, state, effects, statuses };
+  const other = path.join(root, 'other-project');
+  const addSchedules = () => {
+    const add = db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone, agent_kind,
+      notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', 0, 1, 1)`);
+    add.run('own', 'companion', 'project', workspace);
+    add.run('manual', 'manual', 'user', workspace);
+    add.run('peer', 'other', 'project', other);
+  };
+  const schedules = () => db.prepare('SELECT id, working_dir AS dir FROM schedules ORDER BY id').all() as Array<{ id: string; dir: string }>;
+  return { run, db, lease, root, home, workspace, other, host, state, effects, txs, statuses, addSchedules, schedules };
 }
 
 for (const cut of ['hold', 'release', 'failure']) {
@@ -168,4 +216,119 @@ test('deletion cancels only the pending workspace move of the committed companio
   assert.equal((await f.run()).status, 'deleted');
   assert.equal((await workspaceMoveStatus(owner, 'bot')).phase, 'cancelled');
   assert.equal(fs.existsSync(target), false);
+});
+
+test('an offline delete removes only its project schedules and finishes the environment inside that project lock', async t => {
+  const f = await fixture(t, { scheduler: 'started' });
+  f.addSchedules();
+  let guarded = 0, waited = false;
+  let concurrent: Promise<unknown> | undefined;
+  f.state.finish = async check => {
+    check();
+    guarded++;
+    assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer'], 'finishes after its project schedules are gone');
+    concurrent = f.host.deleteCompanionProjectSchedules(f.workspace).finally(() => { waited = true; });
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(waited, false, 'another change to this project waits for the finish');
+  };
+  assert.equal((await f.run()).status, 'deleted');
+  await concurrent;
+  assert.equal(guarded, 1);
+  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: f.workspace }, { id: 'peer', dir: f.other }]);
+  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'retire-bot', 'environment', 'recent', 'wallpaper', 'delete', 'notify-bot']);
+  assert.equal(fs.existsSync(f.workspace), false);
+});
+
+for (const cut of ['not started', 'held']) {
+  test('delete is refused before preparing, stopping or detaching anything when the scheduler is ' + cut, async t => {
+    const f = await fixture(t, { scheduler: cut === 'held' ? 'started' : 'idle' });
+    f.addSchedules();
+    if (cut === 'held') f.state.schedulerHold = 'importing a profile';
+    await assert.rejects(f.run(), /PRECONDITION_FAILED/);
+    assert.deepEqual(f.txs, []);
+    assert.deepEqual(f.effects, []);
+    assert.deepEqual(f.statuses(), ['archived', 'archived']);
+    assert.equal(f.schedules().length, 3);
+    assert.ok(fs.existsSync(f.workspace));
+  });
+}
+
+for (const cut of ['scheduler stop', 'hold', 'owner switch']) {
+  test('a ' + cut + ' after detaching but before the commit never commits, keeps every schedule and undoes what the writer still owns', async t => {
+    const f = await fixture(t, { scheduler: 'started' });
+    f.addSchedules();
+    f.state.detached = key => {
+      if (key !== 'import') return;
+      if (cut === 'scheduler stop') f.host.beginStop();
+      else if (cut === 'hold') f.state.hold++;
+      else commitVolatileAppSession('cloud', 'B', true);
+    };
+    await assert.rejects(f.run());
+    assert.equal(f.txs.includes('bots.deleteProfile'), false);
+    assert.equal(f.state.sends, 0);
+    assert.deepEqual(f.statuses(), ['archived', 'archived']);
+    assert.equal(f.schedules().length, 3);
+    assert.ok(fs.existsSync(f.workspace));
+    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'assignments', 'import',
+      ...(cut === 'scheduler stop' ? ['undo-import', 'undo-assignments', 'undo-im'] : [])]);
+  });
+}
+
+test('keeping the local project moves its schedules with the project and deletes none of them', async t => {
+  const f = await fixture(t, { scheduler: 'started' });
+  const retained = path.join(f.root, 'retained');
+  fs.writeFileSync(path.join(f.home, '.cindy-retained-project'), retained);
+  f.addSchedules();
+  const result = await f.run('delete', { keepLocalProject: true });
+  assert.equal(result.status, 'deleted', JSON.stringify(result));
+  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: retained }, { id: 'own', dir: retained }, { id: 'peer', dir: f.other }]);
+  assert.ok(fs.existsSync(retained));
+  assert.equal(f.effects.includes('schedules'), false);
+  assert.equal(f.effects.filter(effect => effect === 'environment').length, 1);
+});
+
+test('a failed environment finish after its schedules are removed is reported as pending cleanup, not hidden', async t => {
+  const f = await fixture(t, { scheduler: 'started' });
+  f.addSchedules();
+  f.state.finish = () => { throw new Error('environment busy'); };
+  const result = await f.run();
+  assert.equal(result.status, 'deleted');
+  assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
+  assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer']);
+  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'retire-bot', 'recent', 'wallpaper', 'delete', 'notify-bot']);
+});
+
+for (const cut of ['hold', 'owner switch']) {
+  test('a ' + cut + ' right after the commit leaves the schedules for later cleanup instead of removing them under another writer', async t => {
+    const f = await fixture(t, { scheduler: 'started' });
+    f.addSchedules();
+    f.state.committed = () => {
+      if (cut === 'hold') f.state.hold++;
+      else commitVolatileAppSession('cloud', 'B', true);
+    };
+    if (cut === 'hold') {
+      const result = await f.run();
+      assert.equal(result.status, 'deleted');
+      assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
+    } else await assert.rejects(f.run(), /OWNER_CHANGED/);
+    assert.equal(f.state.commits, 1);
+    assert.equal(f.schedules().length, 3);
+    assert.equal(f.effects.includes('environment'), false);
+  });
+}
+
+test('a scheduler stop during the environment finish fails the check that finish was handed', async t => {
+  const f = await fixture(t, { scheduler: 'started' });
+  f.addSchedules();
+  let refused = false;
+  f.state.finish = check => {
+    f.host.beginStop();
+    assert.throws(check, /PRECONDITION_FAILED/);
+    refused = true;
+    throw new Error('scheduler stopped');
+  };
+  const result = await f.run();
+  assert.equal(refused, true);
+  assert.equal(result.status, 'deleted');
+  assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
 });
