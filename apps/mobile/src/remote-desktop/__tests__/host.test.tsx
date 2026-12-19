@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteDesktopHost } from "../RemoteDesktopHost";
 import { REMOTE_DESKTOP_ROUTE } from "../remoteDesktopNavigation";
+import { sharedTaskHostPeer } from "@cindy/device-link";
 const fixture = vi.hoisted(() => ({
   account: "owner-a",
   generation: 1,
@@ -261,6 +262,56 @@ describe.each([false, true])(
       render();
       act(() => fixture.props.onBack());
       expect(fixture.replace).toHaveBeenCalledWith("/");
+    });
+    it("opens remote terminal only for focused full desktop sessions and omits scoped, handoff, and live-screen peers", () => {
+      expect(typeof fixture.props.onOpenRemoteTerminal).toBe("function");
+      act(() => fixture.props.onOpenRemoteTerminal());
+      expect(fixture.push).toHaveBeenCalledWith({
+        pathname: "/devices/terminal/[deviceId]",
+        params: { deviceId: "computer", deviceName: "Computer" },
+      });
+      fixture.push.mockClear();
+
+      const staleOpen = fixture.props.onOpenRemoteTerminal;
+      fixture.state = stack(home);
+      render();
+      act(() => staleOpen());
+      expect(fixture.push).not.toHaveBeenCalled();
+
+      fixture.state = stack(home, {
+        key: "desktop-scoped",
+        name: REMOTE_DESKTOP_ROUTE,
+        params: {
+          deviceId: sharedTaskHostPeer("task-1", "computer"),
+          deviceName: "Shared",
+        },
+      });
+      render();
+      expect(fixture.props.onOpenRemoteTerminal).toBeUndefined();
+
+      fixture.state = stack(home, {
+        key: "desktop-handoff",
+        name: REMOTE_DESKTOP_ROUTE,
+        params: {
+          deviceId: "computer",
+          deviceName: "Computer",
+          handoff: "req1",
+        },
+      });
+      render();
+      expect(fixture.props.onOpenRemoteTerminal).toBeUndefined();
+
+      fixture.state = stack(home, {
+        key: "desktop-live",
+        name: REMOTE_DESKTOP_ROUTE,
+        params: {
+          deviceId: "computer",
+          deviceName: "Computer",
+          liveScreen: "plugin:screen-1",
+        },
+      });
+      render();
+      expect(fixture.props.onOpenRemoteTerminal).toBeUndefined();
     });
   },
 );

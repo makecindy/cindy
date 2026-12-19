@@ -28,6 +28,7 @@ import { resolveMobileInvokeTimeoutMs } from "@/device-link/invokeTimeouts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { withTiming } from "react-native-reanimated";
 import { darkColors, lightColors, motionDuration } from "@/theme/tokens";
+import { sharedTaskHostPeer } from "@cindy/device-link";
 
 const storage = vi.hoisted(() => {
   const items = new Map<string, string>();
@@ -181,6 +182,7 @@ const fixture = vi.hoisted(() => ({
   maybeUnlock: vi.fn(async (_beforeAuthentication?: () => Promise<void>) => {}),
   hostPlatform: "darwin" as string | undefined,
   deviceId: "computer",
+  routerPush: vi.fn(),
   liveScreen: undefined as string | undefined,
   getHost: (() => undefined) as () => string | undefined,
   platform: "ios",
@@ -304,7 +306,7 @@ vi.mock("@/components/AppText", () => ({
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useIsFocused: () => fixture.focused,
-  useRouter: () => ({}),
+  useRouter: () => ({ push: fixture.routerPush }),
   useLocalSearchParams: () => ({
     deviceId: fixture.deviceId,
     deviceName: "My Mac",
@@ -428,6 +430,7 @@ vi.mock("lucide-react-native", () => ({
   PanelsTopLeft: () => null,
   Monitor: () => null,
   Shield: () => null,
+  Terminal: () => null,
   LockKeyhole: () => null,
   ScanFace: () => null,
   Keyboard: () => null,
@@ -7122,6 +7125,431 @@ describe("remote desktop controls", () => {
     act(() => button("operations").click());
     expect(
       host.querySelector('[data-testid="remoteDesktop.quickDisplay"]'),
+    ).toBeNull();
+  });
+  it("opens remote terminal from operations menu for full desktop sessions after releasing input", async () => {
+    fixture.hostPlatform = "win32";
+    await connect();
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    expect(entry!.textContent).toContain("remoteTerminal.title");
+    fixture.post.mockClear();
+    await act(async () => entry!.click());
+    expect(sent()).toContainEqual({
+      type: "events",
+      events: [{ kind: "release" }],
+    });
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("stops and locks before opening remote terminal when lockOnExit is enabled", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    let finishStop!: (value: unknown) => void;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) =>
+      args[2][0].op === "stop"
+        ? new Promise((resolve) => {
+            finishStop = resolve;
+          })
+        : original(...args),
+    );
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(requests().filter((r) => r.op === "stop")).toContainEqual({
+      op: "stop",
+      lease: "lease",
+      lockScreen: true,
+    });
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    await act(async () => finishStop({ ok: true }));
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("waits for remote stop confirmation before opening remote terminal when Windows privacy screen is active without lockOnExit", async () => {
+    act(() => root.render(null));
+    storage.items.delete(
+      "cindy.mobile.remote-desktop.privacy-screen.v1.computer",
+    );
+    fixture.hostPlatform = "win32";
+    fixture.lockOnExit = false;
+    let finishStop!: (value: unknown) => void;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "stop")
+        return new Promise((resolve) => {
+          finishStop = resolve;
+        });
+      const value = await original(...args);
+      if (request.op === "capabilities")
+        return {
+          ...value,
+          autoControl: true,
+          privacyScreen: true,
+          privacyScreenOnStart: true,
+        };
+      if (request.op === "start" && request.privacyScreenOnStart)
+        return { ...value, controlling: true, privacyActive: true };
+      return value;
+    });
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => {
+      entry!.click();
+      entry!.click();
+    });
+    expect(requests().filter((r) => r.op === "stop")).toEqual([
+      { op: "stop", lease: "lease" },
+    ]);
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    await act(async () => finishStop({ ok: true }));
+    expect(fixture.routerPush).toHaveBeenCalledTimes(1);
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("waits for remote stop confirmation before opening remote terminal when macOS privacy screen is active without lockOnExit", async () => {
+    act(() => root.render(null));
+    storage.items.delete(
+      "cindy.mobile.remote-desktop.privacy-screen.v1.computer",
+    );
+    fixture.hostPlatform = "darwin";
+    fixture.lockOnExit = false;
+    let finishStop!: (value: unknown) => void;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "stop")
+        return new Promise((resolve) => {
+          finishStop = resolve;
+        });
+      if (request.op === "privacyScreen") return { enabled: request.enabled };
+      const value = await original(...args);
+      if (request.op === "capabilities")
+        return { ...value, autoControl: true, privacyScreen: true };
+      if (request.op === "start") return { ...value, controlling: true };
+      return value;
+    });
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    await act(async () => {});
+    expect(requests()).toContainEqual(
+      expect.objectContaining({ op: "privacyScreen", enabled: true }),
+    );
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(requests().filter((r) => r.op === "stop")).toEqual([
+      { op: "stop", lease: "lease" },
+    ]);
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    await act(async () => finishStop({ ok: true }));
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("stays on remote desktop and keeps terminal entry disabled on reopen when lockOnExit fails", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) =>
+      args[2][0].op === "stop" && args[2][0].lockScreen
+        ? Promise.reject(new Error("DESKTOP_LOCK_FAILED"))
+        : original(...args),
+    );
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(fixture.alert).toHaveBeenCalledWith(
+      "remoteDesktop.lockOnExit",
+      "remoteDesktop.lockOnExitFailed",
+    );
+    expect(host.textContent).toContain("remoteDesktop.lockOnExitFailed");
+    expect(host.textContent).not.toContain("remoteDesktop.lockingOnExit");
+    act(() => button("operations").click());
+    const reopened = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(reopened).not.toBeNull();
+    expect(reopened!.disabled).toBe(true);
+    await act(async () => {
+      reopened!.click();
+      fixture.views["remoteDesktop.remoteTerminal"].onPress?.();
+    });
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(1);
+    await act(async () => button("back").click());
+    expect(goBackGuarded).toHaveBeenCalledTimes(1);
+  });
+  it("stays on remote desktop and keeps terminal entry disabled on reopen when privacy-screen stop fails", async () => {
+    act(() => root.render(null));
+    storage.items.delete(
+      "cindy.mobile.remote-desktop.privacy-screen.v1.computer",
+    );
+    fixture.hostPlatform = "win32";
+    fixture.lockOnExit = false;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "stop") throw new Error("DESKTOP_STOP_FAILED");
+      const value = await original(...args);
+      if (request.op === "capabilities")
+        return {
+          ...value,
+          autoControl: true,
+          privacyScreen: true,
+          privacyScreenOnStart: true,
+        };
+      if (request.op === "start" && request.privacyScreenOnStart)
+        return { ...value, controlling: true, privacyActive: true };
+      return value;
+    });
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("remoteDesktop.connectionError");
+    act(() => button("operations").click());
+    const reopened = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(reopened).not.toBeNull();
+    expect(reopened!.disabled).toBe(true);
+    await act(async () => {
+      reopened!.click();
+      fixture.views["remoteDesktop.remoteTerminal"].onPress?.();
+    });
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(1);
+    await act(async () => button("back").click());
+    expect(goBackGuarded).toHaveBeenCalledTimes(1);
+  });
+  it("does not open remote terminal if focus leaves while waiting for stop confirmation", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    let finishStop!: (value: unknown) => void;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) =>
+      args[2][0].op === "stop"
+        ? new Promise((resolve) => {
+            finishStop = resolve;
+          })
+        : original(...args),
+    );
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    fixture.focused = false;
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await act(async () => finishStop({ ok: true }));
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+  });
+  it("cancels delayed remote terminal navigation on background and restores back and reconnect on foreground", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    let finishStop!: (value: unknown) => void;
+    let firstStop = true;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) => {
+      if (args[2][0].op === "stop" && firstStop) {
+        firstStop = false;
+        return new Promise((resolve) => {
+          finishStop = resolve;
+        });
+      }
+      return original(...args);
+    });
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    await act(async () => {
+      AppState.currentState = "background";
+      fixture.appState!("background");
+    });
+    await act(async () => finishStop({ ok: true }));
+    await act(async () => {
+      AppState.currentState = "active";
+      fixture.appState!("active");
+    });
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("remoteDesktop.disconnected");
+    expect(button("connect")).not.toBeNull();
+    await act(async () => button("connect").click());
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    await act(async () => button("back").click());
+    expect(goBackGuarded).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [true, "DESKTOP_LOCK_FAILED", "remoteDesktop.lockOnExitFailed"],
+    [false, "DESKTOP_STOP_FAILED", "remoteDesktop.connectionError"],
+  ] as const)(
+    "disables remote terminal during delayed Windows privacy start and on reopen after stop failure (lockOnExit=%s, error=%s)",
+    async (lockOnExit, stopError, expectedMessage) => {
+      act(() => root.render(null));
+      storage.items.delete(
+        "cindy.mobile.remote-desktop.privacy-screen.v1.computer",
+      );
+      fixture.hostPlatform = "win32";
+      fixture.lockOnExit = lockOnExit;
+      let finishStart: ((value: unknown) => void) | null = null;
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const request = args[2][0];
+        if (request.op === "start" && request.privacyScreenOnStart) {
+          if (!finishStart)
+            return new Promise((resolve) => {
+              finishStart = resolve;
+            });
+          return {
+            lease: "reconnected",
+            display,
+            controlling: true,
+            privacyActive: true,
+          };
+        }
+        if (request.op === "stop") throw new Error(stopError);
+        const value = await original(...args);
+        if (request.op === "capabilities")
+          return {
+            ...value,
+            autoControl: true,
+            privacyScreen: true,
+            privacyScreenOnStart: true,
+          };
+        return value;
+      });
+      await act(async () => root.render(<RemoteDesktopScreen />));
+      await viewerMessage({ type: "ready" });
+      expect(host.textContent).toContain("remoteDesktop.privacyStarting");
+      act(() => button("operations").click());
+      const whileStarting = host.querySelector<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.remoteTerminal"]',
+      );
+      expect(whileStarting).not.toBeNull();
+      expect(whileStarting!.disabled).toBe(true);
+      await act(async () => {
+        whileStarting!.click();
+        fixture.views["remoteDesktop.remoteTerminal"].onPress?.();
+      });
+      expect(fixture.routerPush).not.toHaveBeenCalled();
+      expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+      await act(async () =>
+        finishStart!({
+          lease: "lease",
+          display,
+          controlling: true,
+          privacyActive: true,
+        }),
+      );
+      await viewerMessage({ type: "framePresented" });
+      const connectedEntry = host.querySelector<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.remoteTerminal"]',
+      );
+      expect(connectedEntry).not.toBeNull();
+      expect(connectedEntry!.disabled).toBe(false);
+      await act(async () => connectedEntry!.click());
+      expect(requests().filter((r) => r.op === "stop")).toEqual([
+        lockOnExit
+          ? { op: "stop", lease: "lease", lockScreen: true }
+          : { op: "stop", lease: "lease" },
+      ]);
+      expect(fixture.routerPush).not.toHaveBeenCalled();
+      if (lockOnExit)
+        expect(fixture.alert).toHaveBeenCalledWith(
+          "remoteDesktop.lockOnExit",
+          "remoteDesktop.lockOnExitFailed",
+        );
+      expect(host.textContent).toContain(expectedMessage);
+      act(() => button("operations").click());
+      const afterFailure = host.querySelector<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.remoteTerminal"]',
+      );
+      expect(afterFailure).not.toBeNull();
+      expect(afterFailure!.disabled).toBe(true);
+      await act(async () => {
+        afterFailure!.click();
+        fixture.views["remoteDesktop.remoteTerminal"].onPress?.();
+      });
+      expect(fixture.routerPush).not.toHaveBeenCalled();
+      expect(requests().filter((r) => r.op === "stop")).toHaveLength(1);
+      await act(async () => button("connect").click());
+      expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+      await act(async () => button("back").click());
+      expect(goBackGuarded).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("hides remote terminal entry for scoped peers and handoff sessions", async () => {
+    const scopedPeer = sharedTaskHostPeer("task-1", "computer");
+    storage.items.set(
+      `cindy.mobile.remote-desktop.privacy-screen.v1.${scopedPeer}`,
+      "false",
+    );
+    fixture.deviceId = scopedPeer;
+    try {
+      act(() => root.render(<RemoteDesktopScreen />));
+      await connect();
+      act(() => button("operations").click());
+      expect(
+        host.querySelector('[data-testid="remoteDesktop.remoteTerminal"]'),
+      ).toBeNull();
+    } finally {
+      fixture.deviceId = "computer";
+    }
+    act(() =>
+      root.render(
+        <RemoteDesktopSession
+          deviceId="computer"
+          deviceName="My Mac"
+          handoff="req1"
+          focused
+          onBack={vi.fn()}
+          onOpenRemoteTerminal={vi.fn()}
+        />,
+      ),
+    );
+    await connect();
+    act(() => button("operations").click());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.remoteTerminal"]'),
     ).toBeNull();
   });
   it.each([false, true])(
