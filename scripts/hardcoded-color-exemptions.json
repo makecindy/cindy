@@ -679,5 +679,111 @@
   "owner": "running-indicator",
   "reviewDate": "2027-06-01",
   "maintenanceOwner": "kirozeng"
+ },
+ {
+  "glob": "apps/desktop/src/renderer/features/first-run-guide/cindy-3d/Cindy3DOnboarding.css",
+  "reason": "3D onboarding 原型的完整视觉调色板与 Cindy3D 场景保持像素级一致，包含 Light/Dark 背景、玻璃控件、焦点环与 3D 海报承接色；改用现有语义色会改变同事交付的视觉效果。",
+  "owner": "first-run-guide",
+  "matches": [
+   {
+    "value": "#fbf8f1",
+    "before": ".*"
+   },
+   {
+    "value": "#ffe1cf",
+    "before": ".*"
+   },
+   {
+    "value": "#f70121",
+    "before": ".*"
+   },
+   {
+    "value": "#141316",
+    "before": ".*"
+   },
+   {
+    "value": "#55534f",
+    "before": ".*"
+   },
+   {
+    "value": "#1818171a",
+    "before": ".*"
+   },
+   {
+    "value": "#d5d1cd",
+    "before": ".*"
+   },
+   {
+    "value": "#ffffff66",
+    "before": ".*"
+   },
+   {
+    "value": "#101012",
+    "before": ".*"
+   },
+   {
+    "value": "#fff",
+    "before": ".*"
+   },
+   {
+    "value": "#0c0d11",
+    "before": ".*"
+   },
+   {
+    "value": "#203355",
+    "before": ".*"
+   },
+   {
+    "value": "#faf9f9",
+    "before": ".*"
+   },
+   {
+    "value": "#b4b6c1",
+    "before": ".*"
+   },
+   {
+    "value": "#ffffff17",
+    "before": ".*"
+   },
+   {
+    "value": "#44464e",
+    "before": ".*"
+   },
+   {
+    "value": "#ffffff09",
+    "before": ".*"
+   },
+   {
+    "value": "#f7f6f4",
+    "before": ".*"
+   },
+   {
+    "value": "#0274fb",
+    "before": ".*"
+   },
+   {
+    "value": "#fff9f3",
+    "before": ".*"
+   },
+   {
+    "value": "#ffd4c5",
+    "before": ".*"
+   },
+   {
+    "value": "#285490",
+    "before": ".*"
+   },
+   {
+    "value": "#232838",
+    "before": ".*"
+   },
+   {
+    "value": "#000",
+    "before": ".*"
+   }
+  ],
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng / FirstRunGuide",
+  "basis": "用户明确要求接入时不改 Demo 视觉；此文件只承载同事交付的独立 onboarding 视觉层，交互容器与业务步骤仍使用 Cindy 组件和语义 token。"
  }
 ]

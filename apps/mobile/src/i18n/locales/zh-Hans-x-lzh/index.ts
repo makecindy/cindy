@@ -25,6 +25,7 @@ import settings from './settings.json';
 import shared from './shared.json';
 import startup from './startup.json';
 import update from './update.json';
+import onboarding from './onboarding.json';
 
 export default {
   automations,
@@ -53,4 +54,5 @@ export default {
   shared,
   startup,
   update,
+  onboarding,
 } as const;

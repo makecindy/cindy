@@ -98,6 +98,7 @@ import {
 } from '@/auth/oauthCallback';
 import { createPkcePair, createState } from '@/auth/pkce';
 import { mergeMembershipWithExisting } from '@/auth/profileMerge';
+import { markMobileOnboardingEligible } from '@/onboarding/mobileOnboardingStore';
 import {
   deleteSecureItem,
   getSecureItem,
@@ -418,6 +419,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingAccountTokenRef = useRef<string | null>(null);
   const pendingAccountRefreshTokenRef = useRef<string | null>(null);
   const pendingAccountMembershipsRef = useRef<AuthMembership[]>([]);
+  const pendingNewAccountOnboardingRef = useRef(false);
   const additionalLoginRef = useRef(false);
   const addAccountCancellationEpochRef = useRef<number | null>(null);
   const [accountGeneration, setAccountGeneration] = useState(0);
@@ -993,7 +995,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       outcome: LoginOutcome,
       did: string,
       expectedLoginFlowEpoch = loginFlowEpochRef.current,
-      options: { skipOrganizationDiscovery?: boolean } = {},
+      options: { skipOrganizationDiscovery?: boolean; newAccount?: boolean } = {},
     ): Promise<void> => {
       assertLoginFlowCurrent(expectedLoginFlowEpoch);
       await persistPendingOAuth(null).catch(() => undefined);
@@ -1013,6 +1015,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       if (outcome.status === 'select_account') {
+        if (options.newAccount) pendingNewAccountOnboardingRef.current = true;
         pendingAccountDeletionRestoredRef.current =
           pendingAccountDeletionRestoredRef.current ||
           outcome.accountDeletionRestored === true;
@@ -1214,6 +1217,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       });
       if (!persisted) throw authCodeError('AUTH_FLOW_SUPERSEDED');
+      if (options.newAccount || pendingNewAccountOnboardingRef.current) {
+        await markMobileOnboardingEligible(outcome.membership.id);
+        pendingNewAccountOnboardingRef.current = false;
+      }
       mobileDebugLog('info', 'auth', 'login committed', {
         realm: committedRealm,
         replacesActiveSession,
@@ -2248,6 +2255,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return discovery;
           };
           if (action.type === 'reset') {
+            pendingNewAccountOnboardingRef.current = false;
             pendingAccountTokenRef.current = null;
             pendingAccountRefreshTokenRef.current = null;
             pendingAccountMembershipsRef.current = [];
@@ -2497,7 +2505,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const outcome = await authClientFor(did, BUILD_AUTH_REGION).signup(signupTicket);
             assertLoginFlowCurrent(expectedLoginFlowEpoch);
             pendingSignupTicketRef.current = null;
-            await acceptOutcome(outcome, did, expectedLoginFlowEpoch);
+            await acceptOutcome(outcome, did, expectedLoginFlowEpoch, { newAccount: true });
             return true;
           }
           if (action.type === 'qr-claim') {

@@ -38,6 +38,13 @@ afterEach(() => {
   mock.preset = false;
 });
 
+const CINDY_3D_INTRO_ACTIONS = [
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.start',
+] as const;
+
 async function showModels() {
   Object.assign(window, { electronAPI: {
     localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
@@ -47,7 +54,9 @@ async function showModels() {
   openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
   const view = render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
   await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  for (const label of CINDY_3D_INTRO_ACTIONS) {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+  }
   return view;
 }
 
@@ -345,7 +354,9 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
   render(<MemoryRouter><FirstRunGuide /><LocationProbe /></MemoryRouter>);
   await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  for (const label of CINDY_3D_INTRO_ACTIONS) {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+  }
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
 
   const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
