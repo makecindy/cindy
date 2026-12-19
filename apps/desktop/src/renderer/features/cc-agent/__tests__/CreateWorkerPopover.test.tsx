@@ -1,3 +1,4 @@
+import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { readLocalWorkerCreationSelection } from '../../../state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
@@ -7,6 +8,8 @@ import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
+import { sessionsStore } from '@/lib/sessionsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { clearDraft, clearDraftAndNotify, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -65,6 +68,7 @@ import {
   type CreateWorkerPopoverProps,
 } from '../CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { useOrcaTeamSettingsRestore } from '../orcaTeamSettingsReturn';
 import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from '../orcaTeamEnableRun';
 import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaMemberCreation';
@@ -3013,6 +3017,139 @@ describe('CreateWorkerPopover', () => {
     },
   );
 
+  it.each(['matching team', 'different team', 'archived lead', 'no permission', 'owner changed'] as const)(
+    'consumes the settings restore once and refreshes the matching append team (%s)', async scenario => {
+      vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', scenario === 'no permission' ? '0' : '1');
+      setDataOwnerGeneration('settings-append-owner');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      const owner = getDataOwnerGeneration();
+      const leadSessionId = 'restore-lead';
+      const worker: WorkerInfo = {
+        workerId: 'worker', sessionId: 'worker-task', teamId: 'team', leadSessionId,
+        role: 'reviewer', label: 'reviewer', agent: 'codex', model: 'nova-pro', effort: 'low',
+        status: 'running', focused: false, idleSince: null,
+      };
+      const teamId = scenario === 'different team' ? 'previous-team' : 'team';
+      const path = '/cc-agent/restore-lead?tab=workers';
+      const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [worker], hardLimit: 12, softLimit: 9 }));
+      const scope = workerTeamAppendDraftScope(owner, 'team')!;
+      const draft: WorkerTeamDraft = {
+        members: [{ id: 'pending', values: { ...createWorkerDraft(false), initialTask: 'Keep this draft' } }],
+        pinnedDevices: [], customRoles: [],
+      };
+      function SeedDraft() {
+        const [, update] = useWorkerTeamDraftMemory(scope);
+        return <button onClick={() => update(() => ({ draft }))}>Seed draft</button>;
+      }
+      const seed = render(<SeedDraft />);
+      fireEvent.click(screen.getByText('Seed draft'));
+      seed.unmount();
+
+      let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+      function Harness() {
+        const location = useLocation();
+        const [open, setOpen] = useState(false);
+        view = useOrcaWorkerCreationDialog({
+          leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+        });
+        return <>
+          <output>{location.pathname + location.search}</output>
+          <output>{JSON.stringify(location.state)}</output>
+        </>;
+      }
+      if (scenario === 'owner changed') setDataOwnerGeneration('another-owner');
+      if (scenario === 'archived lead') {
+        const findLead = vi.spyOn(sessionsStore, 'findById').mockReturnValue({ id: leadSessionId, status: 'archived' } as Session);
+        onTestFinished(() => findLead.mockRestore());
+      }
+      const router = createMemoryRouter([{ path: '/cc-agent/*', element: <Harness /> }], {
+        initialEntries: ['/cc-agent', {
+          pathname: '/cc-agent/restore-lead', search: '?tab=workers',
+          state: { keep: true, restoreOrcaTeam: { kind: 'append-team', teamId, leadSessionId, owner } },
+        }],
+      });
+      render(<RouterProvider router={router} />);
+      await screen.findByText('{"keep":true}');
+      expect(screen.getByText(path)).toBeTruthy();
+      if (scenario === 'matching team') {
+        await waitFor(() => expect(view!.dialog.open).toBe(true));
+        expect(view!.dialog.forceInitialTeamMode).toBe(true);
+        expect(view!.dialog.appendTeamLimits).toEqual({ activeCount: 1, hardLimit: 12, softLimit: 9 });
+        expect(readWorkerTeamDraftMemory(scope).draft).toEqual(draft);
+      } else expect(view!.dialog.open).toBe(false);
+      act(() => view.dialog.onClose());
+      await act(async () => router.navigate(-1));
+      expect(screen.getByText('/cc-agent')).toBeTruthy();
+      await act(async () => router.navigate(1));
+      expect(screen.getByText(path)).toBeTruthy();
+      expect(view!.dialog.open).toBe(false);
+      expect(refresh).toHaveBeenCalledTimes(scenario === 'matching team' || scenario === 'different team' ? 1 : 0);
+    },
+  );
+
+  it.each(['new-task', 'enable-team'] as const)('restores the %s planner', async kind => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration('settings-plan-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const leadSessionId = 'restore-enable-lead';
+    const target = kind === 'new-task' ? { kind, draftKey: NEW_MAKER_DRAFT_KEY } : { kind, leadSessionId };
+    function NewTaskPlanner() {
+      const [opened, setOpened] = useState(false);
+      useOrcaTeamSettingsRestore(
+        target => target.kind === 'new-task' && target.draftKey === NEW_MAKER_DRAFT_KEY,
+        () => setOpened(true),
+      );
+      return <CreateWorkerPopover open={opened} forceInitialTeamMode onClose={() => setOpened(false)}
+        onCreate={vi.fn()} teamEnable={{ leadName: 'Lead', newTask: { draftKey: NEW_MAKER_DRAFT_KEY }, onSubmit: vi.fn() }} />;
+    }
+    render(<MemoryRouter initialEntries={[{
+      pathname: kind === 'new-task' ? '/cc-agent/new' : '/cc-agent/restore-enable-lead',
+      state: { restoreOrcaTeam: { ...target, owner: getDataOwnerGeneration() } },
+    }]}>
+      {kind === 'new-task' ? <NewTaskPlanner /> : <OrcaTeamEnableDialog
+        viewId="restored-plan" eligible leadSessionId={leadSessionId} leadName="Lead"
+        open={false} onClose={vi.fn()} onCreate={vi.fn()} enableFirst={vi.fn()} onFirstCreated={vi.fn()}
+      />}
+    </MemoryRouter>);
+    const team = await screen.findByRole('radio', { name: 'orca.teamMode.team' });
+    await waitFor(() => expect(team.getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it.each(['running', 'finished', 'stopped'] as const)('only restores the identified progress run while running (%s)', async scenario => {
+    const running = scenario === 'running';
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration('settings-run-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const leadSessionId = 'restore-running-lead';
+    const response = Promise.withResolvers<OrcaMemberCreationResult>();
+    const member = { id: 'first', displayName: 'Reviewer', form: {
+      role: 'reviewer', agent: 'codex' as const, model: 'gpt-5.5', initialTask: '', providerId: null,
+    } };
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key, leadSessionId, members: [member], enableFirst: () => response.promise,
+      readActiveTeamState: async () => ({ teamId: null, hardLimit: 8, workers: [] }), append: vi.fn(),
+    }, { members: [{ id: 'first', values: createWorkerDraft(false) }], pinnedDevices: [], customRoles: [] }, vi.fn(), {})!;
+    const finish = async () => {
+      response.resolve({ status: 'created', leadSessionId, workerId: 'worker', workerSessionId: 'worker-task', label: 'reviewer', dispatched: false });
+      await run.queue.start();
+    };
+    try {
+      if (scenario === 'finished') await finish();
+      if (scenario === 'stopped') run.queue.stop();
+      render(<MemoryRouter initialEntries={[{
+        pathname: '/cc-agent/restore-running-lead',
+        state: { restoreOrcaTeam: { kind: 'progress', leadSessionId, runId: run.id, owner: getDataOwnerGeneration() } },
+      }]}>
+        <OrcaTeamEnableDialog viewId="restored-progress" eligible leadSessionId={leadSessionId} leadName="Lead"
+          open={false} onClose={vi.fn()} onCreate={vi.fn()} enableFirst={vi.fn()} onFirstCreated={vi.fn()} />
+      </MemoryRouter>);
+      expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(running ? run : undefined);
+      expect(Boolean(screen.queryByText('orca.teamProgress.title'))).toBe(running);
+    } finally {
+      await act(finish);
+    }
+  });
+
   it.each(['saved', 'archived', 'closed', 'owner changed'] as const)('scopes append identity replies to the live roster (%s)', async (scenario) => {
     const leadSessionId = 'identity-lead';
     const member: WorkerInfo = {
@@ -3728,7 +3865,10 @@ describe('CreateWorkerPopover', () => {
         <CreateWorkerPopover deviceId={deviceId} open={false} onClose={vi.fn()} onCreate={vi.fn()} leadSessionId={leadSessionId} executionDevicesEnabled teamProgress={progress} />
       </>;
     }
-    const { rerender } = render(<Harness />);
+    const tree = (deviceId?: string) => <MemoryRouter initialEntries={['/cc-agent/new-task-lead?team=1']}>
+      <Harness deviceId={deviceId} />
+    </MemoryRouter>;
+    const { rerender } = render(tree());
     expect(screen.getByTestId('worker-team-local-device').closest('.worker-team-members')?.getAttribute('data-local-columns')).toBe('1');
     const canvasStatus = (name: string, id: string, status: string) => {
       const canvas = within(screen.getByTestId('worker-team-canvas'));
@@ -3760,20 +3900,25 @@ describe('CreateWorkerPopover', () => {
     await act(async () => first.resolve({ ...created('first-worker'), softLimitExceeded: true }));
     await screen.findByText('orca.teamProgress.softLimitExceeded');
     const settings = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'orca.rolePill.settingsCollaboration' });
-    rerender(<Harness deviceId="remote-lead" />);
+    rerender(tree('remote-lead'));
     expect(settings()).toBeNull();
     mocks.sidebarWindow = true;
-    rerender(<Harness />);
+    rerender(tree());
     expect(settings()).toBeNull();
     mocks.sidebarWindow = false;
-    rerender(<Harness />);
+    rerender(tree());
     act(() => orcaTeamEnableRuns.view(run, 'soft-limit-view'));
     await user.click(settings()!);
     expect(run.queue.getSnapshot().status).not.toBe('finished');
     expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+      state: {
+        returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(),
+        returnState: { restoreOrcaTeam: { kind: 'progress', leadSessionId, runId: run.id, owner: getDataOwnerGeneration() } },
+      },
+    });
     await user.click(screen.getByRole('button', { name: 'Open progress' }));
     mocks.navigate.mockClear();
 
@@ -3823,7 +3968,9 @@ describe('CreateWorkerPopover', () => {
     expect(onDone).toHaveBeenCalledOnce();
     await act(async () => confirmation.resolve());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration');
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+      state: { returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(), returnState: undefined },
+    });
   });
 
   it.each([

@@ -115,7 +115,7 @@ export interface WorkerTeamViewProps {
   removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
-  onOpenLimitSettings?: () => void;
+  onOpenLimitSettings?: (runningRunId?: string) => void;
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;

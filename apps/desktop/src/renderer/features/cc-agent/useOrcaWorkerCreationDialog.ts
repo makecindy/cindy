@@ -19,6 +19,8 @@ import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns,
 import { requestCreateOrcaMember } from './orcaMemberCreation';
 import { readOrcaCreationRoster, rosterTeamId } from './orcaMemberCreationState';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
+import { restoreRunningOrcaTeam, useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
+import { sessionsStore } from '@/lib/sessionsStore';
 import type { WorkerTeamAppend, WorkerTeamCanvas, WorkerTeamDraft, WorkerTeamLimits } from './workerTeamDraft';
 import { archiveOrcaWorker, confirmWorkerArchive, type WorkerArchiveConfirm } from './workerArchive';
 import { snapshotWorkerTeamAppend } from './workerTeamAppend';
@@ -28,7 +30,7 @@ import type { WorkerRuntimeAccess } from './useExistingWorkerRuntime';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 type OpenMode = 'default' | 'single' | 'team';
-type OpenCreate = (mode?: OpenMode, isActive?: () => boolean) => Promise<void>;
+type OpenCreate = (mode?: OpenMode, isActive?: () => boolean, restoreTeamId?: string) => Promise<void>;
 const leadDialogs = new Map<string, { deviceId: string | null; owner: DataOwnerGeneration; open: OpenCreate }>();
 
 export function canOpenOrcaAppendDialog(deviceId: string | null | undefined, sshRemote?: boolean): boolean {
@@ -97,7 +99,7 @@ export function useOrcaWorkerCreationDialog({
   const [archiving, setArchiving] = useState(false);
   useLayoutEffect(() => () => { openGeneration.current++; }, [leadSessionId, deviceId, viewVisible]);
   const appendTeam = appendAllowed && !blockingRun ? currentEntry?.appendTeam ?? undefined : undefined;
-  const openCreate = useCallback<OpenCreate>(async (mode = 'default', isActive = () => true) => {
+  const openCreate = useCallback<OpenCreate>(async (mode = 'default', isActive = () => true, restoreTeamId) => {
     if (route.current.open || archivePending.current) return;
     const request = ++openGeneration.current;
     const owner = getDataOwnerGeneration();
@@ -109,6 +111,7 @@ export function useOrcaWorkerCreationDialog({
       const blocking = orcaTeamEnableRuns.getSnapshot().runs.find(item =>
         isTeamEnableRunForSession(item, leadSessionId, deviceId) && isTeamEnableRunBlocking(item));
       if (!blocking) return false;
+      if (restoreTeamId) return true;
       setOpen(false);
       setEntry(null);
       orcaTeamEnableRuns.view(blocking, viewId);
@@ -118,7 +121,7 @@ export function useOrcaWorkerCreationDialog({
     const result = await refreshCreationState();
     if (!isCurrent() || showRunningBatch()) return;
     if (result.status !== 'applied') {
-      toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
+      if (!restoreTeamId) toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
       return;
     }
     const activeCount = result.workers.filter(worker => isActiveWorkerStatus(worker.status)).length;
@@ -126,6 +129,7 @@ export function useOrcaWorkerCreationDialog({
     const roster = !appendAllowed ? null : result.workers.length
       ? { teamId: rosterTeamId(leadSessionId, result.workers), workers: result.workers }
       : await readOrcaCreationRoster(leadSessionId, deviceId, { confirmEmptyTeam: true });
+    if (restoreTeamId && roster?.teamId !== restoreTeamId) return;
     if (!isCurrent() || showRunningBatch()) return;
     const team = roster?.teamId ? snapshotWorkerTeamAppend(roster.teamId, roster.workers, deviceId ?? null, t) : null;
     if (mode === 'team' && !team) {
@@ -143,6 +147,20 @@ export function useOrcaWorkerCreationDialog({
     setOpen(true);
   }, [appendAllowed, deviceId, leadSessionId, refreshCreationState, setOpen, t, viewId]);
 
+  useOrcaTeamSettingsRestore(
+    target => viewVisible && deviceId === null && 'leadSessionId' in target && target.leadSessionId === leadSessionId
+      && (target.kind === 'append-team' || (target.kind === 'progress' && Boolean(target.teamId))),
+    target => {
+      const isActive = () => {
+        const status = sessionsStore.findById(leadSessionId)?.status;
+        return status === undefined || status === 'active';
+      };
+      if (!appendAllowed || !isActive()) return;
+      if (target.kind === 'append-team') {
+        void openCreate('team', isActive, target.teamId).catch(() => undefined);
+      } else if (target.kind === 'progress') restoreRunningOrcaTeam(target, viewId);
+    },
+  );
   useEffect(() => () => orcaTeamEnableRuns.background(viewId), [viewId]);
   useLayoutEffect(() => {
     if (!viewVisible) {
