@@ -453,6 +453,7 @@ function makeStyles(colors: ThemeColors) {
       color: colors.textPrimary,
       fontSize: typeScale.footnote,
       fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
     },
     bubble: {
       alignSelf: 'center',

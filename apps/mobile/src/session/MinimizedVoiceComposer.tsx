@@ -6,7 +6,7 @@ import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, iconSize, radius, typeScale } from '@/theme/tokens';
+import { fontWeight, iconSize, lineHeight, radius, typeScale } from '@/theme/tokens';
 import {
   ComposerToolbarSpacer,
   MOBILE_COMPOSER_DRAFT_TEXT_STYLE,
@@ -174,7 +174,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: 10,
   },
   chip: { backgroundColor: colors.surfaceChip },
-  label: { color: colors.textPrimary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, flexShrink: 1 },
+  label: { color: colors.textPrimary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption, flexShrink: 1 },
   clock: { fontVariant: ['tabular-nums'] },
   recording: { backgroundColor: colors.voiceRecordingChip, borderColor: colors.voiceRecordingChipBorder, borderWidth: 1 },
   dot: { backgroundColor: colors.statusRecording, borderRadius: radius.pill, height: 8, width: 8 },
