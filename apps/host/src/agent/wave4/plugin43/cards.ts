@@ -292,5 +292,5 @@ export function createPluginCards(ports: PluginCardPorts) {
     return { ok: dispatched.ok && sent };
   }
 
-  return { action, snapshot, acknowledge, updated, retire, close };
+  return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, retire, close };
 }

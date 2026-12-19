@@ -1,4 +1,3 @@
-import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { GhostNewTaskReadScope } from '../../../../desktop/src/main/cindy-brain/ghostNewTaskRouteCore.js';
@@ -300,10 +299,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
         request,
         grant,
         runtime,
-        callId => {
-          const snapshot = cards.snapshot(request, grant) as Record<string, GhostCardPendingView | undefined>;
-          return isGhostCardPendingLocking(Object.hasOwn(snapshot, callId) ? snapshot[callId] : undefined);
-        },
+        callId => cards.isPendingLocked(callId),
         {
           callId: envelope.callId,
           actionId: envelope.actionId,
@@ -389,7 +385,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
       mounted.get(runtime)?.close();
       mounted.delete(runtime);
       receivers.delete(runtime);
-      mailPicker.dispose();
+      mailPicker.disposeForRuntime(runtime);
     },
   };
 }

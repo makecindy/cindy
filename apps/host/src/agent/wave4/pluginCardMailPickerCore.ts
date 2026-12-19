@@ -28,7 +28,7 @@ import type { CardMailPickTarget, PluginCardPorts } from './plugin43/cards.js';
 
 const INLINE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
-const TICKET_TTL_MS = 120_000;
+const TICKET_TTL_MS = 30 * 60_000;
 const MAX_ACTIVE_TICKETS = 64;
 
 type HostPluginRuntime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -167,11 +167,40 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const tickets = new Map<string, MailPickTicket>();
   const createdTempDirs = new Set<string>();
 
-  function getTempRoot(): string {
+  function tempLayout() {
     const base = ports.tempDir?.() ?? os.tmpdir();
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-    const bucket = uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`;
-    return path.join(base, bucket, `v1-${process.pid}-${tempNonce}`);
+    const bucket = path.join(base, uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`);
+    return { base, bucket, root: path.join(bucket, `v1-${process.pid}-${tempNonce}`), uid };
+  }
+
+  async function ensurePrivateDir(dir: string, uid: number | null): Promise<void> {
+    try {
+      await fs.mkdir(dir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const stat = await fs.lstat(dir, { bigint: true });
+    if (
+      stat.isSymbolicLink()
+      || !stat.isDirectory()
+      || (uid !== null && (stat.uid !== BigInt(uid) || (stat.mode & 0o077n) !== 0n))
+    ) {
+      expired('Temporary mail attachment directory must be a private real directory');
+    }
+  }
+
+  async function ensureSessionDir(sessionId: string): Promise<{ root: string; sessionDir: string }> {
+    const { base, bucket, root, uid } = tempLayout();
+    const realBase = await fs.realpath(base);
+    await ensurePrivateDir(bucket, uid);
+    await ensurePrivateDir(root, uid);
+    const sessionDir = path.join(root, sessionId);
+    await ensurePrivateDir(sessionDir, uid);
+    if (await fs.realpath(sessionDir) !== path.join(realBase, path.relative(base, sessionDir))) {
+      expired('Temporary mail attachment directory moved');
+    }
+    return { root, sessionDir };
   }
 
   function purgeExpiredTickets(): void {
@@ -495,13 +524,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   async function stage(sessionId: string, bytes: Buffer, ext?: string): Promise<string> {
     assertSafeTempSessionId(sessionId);
     const safeExt = typeof ext === 'string' && /^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : '';
-    const root = getTempRoot();
-    const sessionDir = path.join(root, sessionId);
-    await fs.mkdir(sessionDir, { recursive: true, mode: 0o700 });
-    const dirStat = await fs.lstat(sessionDir, { bigint: true });
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      expired('Temporary mail attachment directory must be a real directory');
-    }
+    const { root, sessionDir } = await ensureSessionDir(sessionId);
     createdTempDirs.add(root);
     const filePath = path.join(sessionDir, `${randomUUID()}${safeExt}`);
     await fs.writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });

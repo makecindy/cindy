@@ -520,6 +520,7 @@ async function createFixture(context: TestContext) {
         docAbort,
         invokeRaw,
         invokeActionThroughAdapter,
+        renew: () => postIpc(lifetime, { operation: 'renew', ticket, sent: Date.now() }),
         retire: () => {
           docAbort.abort();
           return postIpc(lifetime, { operation: 'retire', ticket });
@@ -581,7 +582,7 @@ async function createFixture(context: TestContext) {
     await upsertGhostCard({ callId, ghostId, sessionId, html, height: 120, v: 1, updatedAt: Date.now() }, db.drizzle);
   }
 
-  function makeMailCard(key: string) {
+  function makeMailCard(key: string, sendingLabel?: string) {
     const fields = [
       ...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: `${name}-val` })),
       { name: 'attachmentItems', label: 'Attachments', value: '[]', kind: 'mail-attachments' as const },
@@ -597,6 +598,7 @@ async function createFixture(context: TestContext) {
       status: 'Synced',
       sendLabel: 'Send',
       fromLabel: 'From',
+      ...(sendingLabel ? { sendingLabel } : {}),
     });
     const values = Object.fromEntries(fields.map(field => [field.name, field.value]));
     return { html, values };
@@ -1402,14 +1404,10 @@ test('a ticket begun for one draft card never commits another card, and a lost r
 
   const replayedCommit = await commit(ticketC, cardC, cardC.file);
   assert.notEqual(replayedCommit.status, 200);
-  const replayedBegin = await win.invokeRaw('ghosts:card:action', {
-    phase: 'begin-mail-pick',
-    callId: cardC.callId,
-    actionId: cardC.actionId,
-    formValues: cardC.values,
-  });
-  assert.equal(replayedBegin.status, 200);
-  assert.deepEqual(replayedBegin.body.result, { ok: false });
+  const replayedTicket = await begin(cardC);
+  assert.equal(f.host.cardEvents.length, before + 1, 'beginning another pick never resends the pending one');
+  const cancelled = await win.invokeRaw('ghosts:card:action', { phase: 'cancel-mail-pick', ticket: replayedTicket });
+  assert.equal(cancelled.status, 200);
   assert.equal(f.host.cardEvents.length, before + 1);
   assert.equal(f.usageEventCount(), 1);
 
@@ -1453,4 +1451,148 @@ test('a ticket begun for one draft card never commits another card, and a lost r
   assert.notEqual(restarted.cardEvents[0]!.event.clickId, deliveredD.event.clickId);
   assert.equal(await readFile(restarted.cardEvents[0]!.event.mailAttachment!.path, 'utf8'), cardD.body);
   assert.equal(f.usageEventCount(), 3);
+});
+
+function pickSelection(file: string, document: string) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  return { document, file, dev: String(stat.dev), ino: String(stat.ino), ctime: String(stat.ctimeNs), size: String(stat.size) };
+}
+
+test('a mail pick ticket outlives a long system file dialog in the original window and still expires when abandoned', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+  async function draft(suffix: string) {
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key);
+    const callId = `mail-${suffix}`;
+    const file = path.join(f.filesDir, `${suffix}.txt`);
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-${suffix}`));
+    await writeFile(file, `${suffix}-bytes`);
+    const begun = await win.invokeRaw('ghosts:card:action', {
+      phase: 'begin-mail-pick', callId, actionId: `mail:attach:${key}`, formValues: values,
+    });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    return { callId, file, values, actionId: `mail:attach:${key}`, ticket: (begun.body.result as { ticket: string }).ticket };
+  }
+  const commit = (card: Awaited<ReturnType<typeof draft>>) => win.invokeRaw('ghosts:card:action', {
+    phase: 'commit-mail-pick', ticket: card.ticket, selection: pickSelection(card.file, win.docId),
+    callId: card.callId, actionId: card.actionId, formValues: card.values,
+  });
+
+  async function dialogOpenFor(minutes: number) {
+    for (let minute = 0; minute < minutes; minute++) {
+      t.mock.timers.tick(60_000);
+      const renewed = await win.renew();
+      assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+    }
+  }
+
+  const slow = await draft('slow-dialog');
+  await dialogOpenFor(10);
+  const slowCommit = await commit(slow);
+  assert.equal(slowCommit.status, 200, JSON.stringify(slowCommit.body));
+  assert.deepEqual(slowCommit.body.result, { ok: true });
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(await readFile(f.host.cardEvents[0]!.event.mailAttachment!.path, 'utf8'), 'slow-dialog-bytes');
+
+  const abandoned = await draft('abandoned-dialog');
+  await dialogOpenFor(31);
+  const lateCommit = await commit(abandoned);
+  assert.equal((lateCommit.body.error as { code?: string } | undefined)?.code, 'PRECONDITION_FAILED', JSON.stringify(lateCommit.body));
+  assert.equal(f.host.cardEvents.length, 1);
+  assert.equal(f.usageEventCount(), 1);
+});
+
+test('an unlabeled in-flight card action does not lock attachment picks, while a labeled one does', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+  f.state.autoAck = false;
+
+  async function inFlightSend(suffix: string, sendingLabel?: string) {
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key, sendingLabel);
+    const callId = `mail-${suffix}`;
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-${suffix}`));
+    const before = f.host.cardEvents.length;
+    const send = win.invokeActionThroughAdapter(callId, `mail:send:${key}`, undefined, values);
+    const delivered = await f.host.waitNextCardEvent(before);
+    assert.equal(delivered.event.actionId, `mail:send:${key}`);
+    const begun = await win.invokeRaw('ghosts:card:action', {
+      phase: 'begin-mail-pick', callId, actionId: `mail:attach:${key}`, formValues: values,
+    });
+    assert.equal(begun.status, 200, JSON.stringify(begun.body));
+    await f.host.sendAck(delivered.event.clickId!, callId, 'done');
+    await send;
+    return begun.body.result as { ticket?: string; ok?: boolean };
+  }
+
+  const unlabeled = await inFlightSend('unlabeled');
+  assert.equal(typeof unlabeled.ticket, 'string', 'an unlabeled action in flight leaves the attachment pick available');
+  const labeled = await inFlightSend('labeled', 'Sending');
+  assert.deepEqual(labeled, { ok: false }, 'a labeled action in flight keeps the card locked');
+});
+
+test('staged mail attachments refuse a planted, shared or redirected temporary bucket', async t => {
+  const f = await createFixture(t);
+  const win = await f.host.openWindow('main');
+  const base = realpathSync.native(await mkdtemp(path.join(f.root, 'tmp-base-')));
+  const outside = await mkdtemp(path.join(f.root, 'outside-'));
+  const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.TMPDIR = base;
+  process.env.TMP = base;
+  process.env.TEMP = base;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const bucket = path.join(base, uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`);
+
+  let attempt = 0;
+  async function attach() {
+    attempt += 1;
+    const key = randomUUID();
+    const { html, values } = f.makeMailCard(key);
+    const callId = `mail-stage-${attempt}`;
+    const file = path.join(f.filesDir, `stage-${attempt}.txt`);
+    await f.saveCard(callId, f.host.ghostKey, html.replaceAll('draft-1', `draft-stage-${attempt}`));
+    await writeFile(file, `stage-${attempt}-bytes`);
+    installCardMailAttachmentPickerWindow({
+      window: () => win.win,
+      owner: () => JSON.stringify([f.readOwner().dataOwnerId, f.readOwner().ownerGeneration]),
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [file] }) },
+    });
+    return win.invokeActionThroughAdapter(callId, `mail:attach:${key}`, undefined, values).catch(() => ({ ok: false }));
+  }
+
+  await symlink(outside, bucket, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await attach(), { ok: false }, 'a bucket redirected by a link is refused');
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing is staged through the redirect');
+  assert.equal(f.host.cardEvents.length, 0);
+  await rm(bucket, { recursive: true, force: true });
+
+  if (uid !== null) {
+    await mkdir(bucket, { mode: 0o777 });
+    fs.chmodSync(bucket, 0o777);
+    assert.deepEqual(await attach(), { ok: false }, 'a bucket other users can write is refused');
+    assert.equal(f.host.cardEvents.length, 0);
+    await rm(bucket, { recursive: true, force: true });
+  }
+
+  assert.deepEqual(await attach(), { ok: true });
+  assert.equal(f.host.cardEvents.length, 1);
+  const staged = f.host.cardEvents[0]!.event.mailAttachment!.path;
+  assert.equal(path.relative(bucket, staged).startsWith('..'), false);
+  assert.equal(await readFile(staged, 'utf8'), `stage-${attempt}-bytes`);
+  if (uid !== null) {
+    for (let dir = path.dirname(staged); dir !== base; dir = path.dirname(dir)) {
+      const stat = fs.lstatSync(dir);
+      assert.equal(stat.isDirectory() && !stat.isSymbolicLink(), true);
+      assert.equal(stat.mode & 0o077, 0, `${dir} stays private`);
+    }
+  }
+  assert.equal(f.usageEventCount(), 1);
 });
