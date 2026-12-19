@@ -1659,6 +1659,8 @@ import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexP
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../localDb/botDmThreadAuthorityCore.js';
+import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { resolveSessionUsageReset } from './sessionUsageReset.js';
@@ -10231,7 +10233,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     chooseDuplicate: saveMcpDuplicateChoice,
     listMcpServers: listBotRuntimeMcpServers,
     resolveBotContext: async (sessionId, chain) => {
-      const route = await reconcileBotModelRoute.preview(sessionId, chain);
+      const route = await reconcileBotModelRoute.preview(sessionId, chain, 'mcp-catalog');
       if (!route) return null;
       const meta = await maker.getSessionMeta(sessionId);
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
@@ -15492,6 +15494,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
     let dispatchCompanionLink: { role?: string | null; botId?: string | null } | undefined;
     let groupTaskReturn: BotAuthorizationInputGuard | undefined;
+    let privateTopicDelivery: BotAuthorizationInputGuard | undefined;
     const returnSender = localSessionTool && dispatcherSessionId ? maker.getSession(dispatcherSessionId) : undefined;
     const readTargetLink = async (sessionId: string) => {
       const [link] = await getDbClient().drizzle
@@ -15502,6 +15505,37 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const rejectUnsupportedTarget = async (sessionId: string) => {
       const link = await readTargetLink(sessionId);
       dispatchCompanionLink = link;
+      if (link?.role === 'thread') {
+        const owner = getDbClient();
+        const readOwner = (id: string) => owner.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]);
+        const senderSessionId = dispatcherSessionId && dispatcherSessionId !== sessionId ? dispatcherSessionId : undefined;
+        const read = async () => {
+          const topic = await readOwner(sessionId);
+          if (!topic || sessionId === topic.rootSessionId) return null;
+          const sender = senderSessionId ? await readOwner(senderSessionId) : topic;
+          return sender && sender.botId === topic.botId && sender.rootSessionId === topic.rootSessionId &&
+            sender.clearedAt === topic.clearedAt ? topic : null;
+        };
+        const authority = await read();
+        if (!authority || authority.botId !== link.botId || owner !== getDbClient()) return {
+          ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Private topic is unavailable.',
+        };
+        if (!privateTopicDelivery) {
+          const previous = params.authorizationGuard;
+          const assertCurrent = () => {
+            if (owner !== getDbClient()) throw new Error('Private topic owner changed');
+            previous?.assertCurrent();
+          };
+          privateTopicDelivery = { assertCurrent, async validate() {
+            await previous?.validate();
+            const current = await read();
+            assertCurrent();
+            if (!current || current.botId !== authority.botId || current.rootSessionId !== authority.rootSessionId || current.clearedAt !== authority.clearedAt)
+              throw new Error('Private topic authority changed before delivery');
+          } };
+          params = { ...params, forceQueue: true, authorizationGuard: privateTopicDelivery };
+        }
+      }
       if (link?.role === 'group' && !hostDispatch) {
         if (!groupTaskReturn && returnSender && dispatcherSessionId && link.botId && !origin && !sourcePlugin) {
           const proof = botGroupChatServiceHolder?.captureTaskReturn?.(dispatcherSessionId, sessionId, link.botId);
@@ -17025,6 +17059,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onAcceptedRollback?: () => void | Promise<void>;
     resumeWithStoredPermissionMode?: boolean;
   }, hostDispatch: 'bot' | 'group' | 'group-assistant' = 'bot') => {
+    const inputOwner = getCurrentDbClientSnapshot();
+    await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     if (params.clientId && params.authorizationGuard) {
       const delivery = await resolveBotAuthorizationDelivery(params.clientId, async (clientId) => {
         const [row] = await getDbClient().drizzle
@@ -17110,6 +17146,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }),
       });
       if (params.clientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX)) queued.retrySourceClientId = params.clientId;
+      await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
       const enqueue = () => {
         params.assertDispatchCurrent?.();
         inputCoordinator.enqueue(params.targetSessionId, queued, { resumeRestorePausedQueue: true });
@@ -20200,12 +20237,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
+    const inputOwner = getCurrentDbClientSnapshot();
+    await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     const queued = await buildSessionControlInputItem(params);
     const enqueuedPermissions = {
       permissionMode: queued.createOpts.permissionMode,
       planMode: queued.createOpts.planMode,
     };
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
+    await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     await assertTaskActionCurrent();
     const enqueue = () => {
       params.assertDispatchCurrent?.();
@@ -20506,7 +20546,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const { steerStoredControlMessage, moveStoredControlMessage } = createQueueReorderAdapter({
     getLiveSession: (sessionId) => maker.getSession(sessionId),
-    hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
+    hasSendToSessionLock: (sessionId) => sendToSessionLocks.get(sessionId) ?? false,
     getCoordinator: () => inputCoordinator,
   });
 
@@ -24121,7 +24161,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     prepareRuntimePrompt: prepareTaskPromptForSend,
     composeRuntimeContext: composeGhostRuntimeContext,
     prepareRuntimeTurn,
-    prepareExternalInput: (sessionId) => takeOverLocalAgentVisibleSession(sessionId, true),
+    prepareExternalInput: async (sessionId) => {
+      await assertBotDmThreadInputAllowed(sessionId);
+      await takeOverLocalAgentVisibleSession(sessionId, true);
+    },
+    beforeProviderStart: (sessionId) => assertBotDmThreadInputAllowed(sessionId),
     restoreArchivedSessionForSend,
     promoteProjectQuery: (id, signal, requestedDir) => promoteProjectQuery(id, signal, {
       requestedDir, maker, pending: agentHandoffPending,
@@ -24546,6 +24590,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const sendToAgentAccepted: typeof sendToAgentAcceptedUnlocked = async (...args) => {
     const [sessionId] = args;
     if (typeof sessionId !== 'string') return await sendToAgentAcceptedUnlocked(...args);
+    await assertBotDmThreadInputAllowed(sessionId);
     agentPrewarmer.markUsed(sessionId);
     if (isProvisionalSession(sessionId)) await commitProvisionalSession(sessionId);
     if (cindyMakeManager.isTaskPreparing(sessionId) && (args[3] as Record<PropertyKey, unknown> | undefined)?.[CINDY_MAKE_TASK_DISPATCH] !== true) {
@@ -24808,6 +24853,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const steerToAgentAccepted = createMakerSteerTransaction({
     maker,
     assertInputAllowed: async sessionId => {
+      await assertBotDmThreadInputAllowed(sessionId);
       await assertReviewExternalInputAllowed(sessionId);
       const [botInput] = await getDbClient()
         .drizzle.select({
@@ -24846,6 +24892,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     publishUiSessionIntervention: id => publishUiSessionIntervention(id),
     log,
   });
+  const steerToAgentWithTopicGuard: typeof steerToAgentAccepted = (sessionId, message, sendOpts) => {
+    if (typeof sessionId !== 'string') return steerToAgentAccepted(sessionId, message, sendOpts);
+    const owner = getCurrentDbClientSnapshot();
+    const opts = sendOpts as { beforeProviderStart?: () => Promise<void> } | undefined;
+    return steerToAgentAccepted(sessionId, message, {
+      ...opts,
+      beforeProviderStart: async () => {
+        await opts?.beforeProviderStart?.();
+        await assertBotDmThreadInputAllowed(sessionId, owner);
+      },
+    });
+  };
 
   const trustedDesktopSteerText = new AsyncLocalStorage<string>();
   const attachTrustedDesktopSendContext = (message: unknown, sendOpts: unknown, expectedText?: string): unknown => {
@@ -24984,7 +25042,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     buildCreateOpts: (sessionId, meta) => buildCreateOptsForQueuedSession(sessionId, meta, true),
     createClientId: createId,
     buildQueueItem: buildSessionControlInputItem,
-    enqueue: (sessionId, item) => { inputCoordinator.enqueue(sessionId, item); },
+    enqueue: async (sessionId, item) => {
+      await assertBotDmThreadInputAllowed(sessionId);
+      inputCoordinator.enqueue(sessionId, item);
+    },
     sendToAgentAccepted,
   }), async (sessionId, request, signal) => {
     const session = maker.getSession(sessionId) ?? { id: sessionId, setInteractionListener: () => {} };
@@ -25061,7 +25122,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         stripMainOnlySendOpts(sendOpts),
         boundaryStamp,
       );
-      await steerToAgentAccepted(
+      await steerToAgentWithTopicGuard(
         sessionId,
         message,
         stampDirectDeviceInput(message, sanitizedSendOpts, attachTrustedDesktopSendContext),
@@ -25856,7 +25917,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerToAgent: (sessionId, message, sendOpts) => {
       const expectedText = trustedDesktopSteerText.getStore();
-      return steerToAgentAccepted(
+      return steerToAgentWithTopicGuard(
         sessionId,
         message,
         expectedText === undefined
@@ -26256,6 +26317,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,
     }),
     beforeDispatchUserTurn: async (sessionId, item, signal) => {
+      await assertBotDmThreadInputAllowed(sessionId);
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
       if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
@@ -26969,6 +27031,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
+      await assertBotDmThreadInputAllowed(sid, inputOwner);
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
       const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
@@ -27137,7 +27200,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : queued;
         let duplicate = false;
-        const enqueueInput = (input: AgentInputQueuedMessage) => {
+        const enqueueInput = async (input: AgentInputQueuedMessage) => {
+          await assertBotDmThreadInputAllowed(sid, inputOwner);
           if (deviceLinkInvoke && parsed.origin?.kind === 'orca' &&
               parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead)?.ownedWorktree === 1) {
             const owner = captureDesktopOwnedWorkerAccount(false);
@@ -27158,7 +27222,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             },
           });
         };
-        let projection: ReturnType<typeof enqueueInput> | undefined;
+        let projection: Awaited<ReturnType<typeof enqueueInput>> | undefined;
         if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
@@ -27184,7 +27248,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               req.onAcceptedRollback,
             );
             try {
-              projection = enqueueInput(continuation);
+              projection = await enqueueInput(continuation);
               if (!inputCoordinator.hasQueuedItemWhere(sid, (pending) =>
                 pending.clientId === clientId && pending.origin?.kind === 'scheduler'
                 && pending.origin.runId === req.origin.runId)) {
@@ -27217,7 +27281,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           });
         } else {
-          projection ??= enqueueInput(queuedForCoordinator);
+          projection ??= await enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {
           if (attachmentOwnerId) {
@@ -27280,6 +27344,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertReviewExternalInputAllowed(sid);
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      const inputOwner = getCurrentDbClientSnapshot();
+      await assertBotDmThreadInputAllowed(sid, inputOwner);
       const steerOpts =
         opts && typeof opts === 'object'
           ? (opts as {
@@ -27429,6 +27495,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           return true;
         }
+        await assertBotDmThreadInputAllowed(sid, inputOwner);
+        assertCurrentInputGeneration();
+        assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
         if (attachmentOwnerId) {
           previousAttachmentOwnerId = queuedAttachmentOwnership.activateCurrentOwner(
             sid,

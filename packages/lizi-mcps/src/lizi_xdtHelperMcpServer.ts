@@ -129,6 +129,7 @@ import {
   registerTeammateProjectTools,
   type TeammateProjectsCallback,
 } from './xdt-helper/teammate_projects.js';
+import { BOT_DM_THREAD_TOOLS, registerBotDmThreadTools, type BotDmThreadCallbacks } from './xdt-helper/bot_dm_threads.js';
 import { registerRemoteControlRequestTool, registerListMachinesTool, registerWakeMachineTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
 import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
 import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
@@ -575,6 +576,7 @@ export interface XdtHelperMcpDeps {
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
+  botDmThreads?: BotDmThreadCallbacks;
   botProfiles?: CreateTeammateCallbacks;
   teammateManagement?: TeammateManagementCallbacks;
   botSkills?: BotSkillCallbacks;
@@ -667,7 +669,10 @@ function createXdtHelperCore(
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
-      return allow(new Set([...categories, 'bots']));
+      const botAllow = allow(new Set([...categories, 'bots']));
+      const topicsAllowed = surface === 'bot-main' && !context.hostCaller && !context.remoteHostId &&
+        await deps.botDmThreads?.canUse(context).catch(() => false);
+      return topicsAllowed ? botAllow : { ...botAllow, excludedTools: BOT_DM_THREAD_TOOLS };
     }
     if (surface === 'restricted') return NONE_ALLOW;
     return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
@@ -676,7 +681,7 @@ function createXdtHelperCore(
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
-      ? { ...allowed, excludedTools: OWNER_INTERACTION_TOOL_NAMES }
+      ? { ...allowed, excludedTools: new Set([...OWNER_INTERACTION_TOOL_NAMES, ...allowed.excludedTools ?? []]) }
       : allowed;
   };
 
@@ -982,6 +987,9 @@ function createXdtHelperCore(
       projects: deps.teammateProjects,
     });
   }
+  if (deps.botDmThreads) registerBotDmThreadTools(registry, deps.botDmThreads,
+    () => resolveLiziMcpSessionContext(sessionCtx),
+    deps.botDmThreads.sessionUrl ?? deps.sessionUrl ?? (id => `cindy://session/${encodeURIComponent(id)}`));
 
   if (deps.teammateHome) {
     registerTeammateHomeTools(registry, {

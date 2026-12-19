@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../shared/botLifecycle.js';
+import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botLifecycleEvents, botProfiles, botSessionLinks } from '../localDb/schema.js';
@@ -371,6 +372,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
               : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
           );
         } catch (error) {
+          if (isDbTransportOutcomeUnknown(error)) throw error;
           assertOwnerUnchanged();
           const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
             .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)

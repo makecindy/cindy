@@ -544,6 +544,72 @@ describe('computer snapshot guard', () => {
     await h.cleanup();
   });
 
+  it('tells a pid-only element_index action to pass window_id and snapshot_id, and succeeds once it does', async () => {
+    let reads = 0;
+    const callTool = vi.fn(async (name: string) => {
+      if (name !== 'get_window_state') return { ok: true };
+      const driverSnapshotId = `s0000000${++reads}`;
+      return {
+        ok: true,
+        snapshot_id: driverSnapshotId,
+        elements: [
+          { element_index: 0, element_token: `${driverSnapshotId}:0` },
+          { element_index: 2, element_token: `${driverSnapshotId}:2` },
+        ],
+      };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'sess-1' });
+    try {
+      expect((await h.call('get_window_state', { pid: 100, window_id: 1 })).ok).toBe(true);
+
+      const rejected = await h.call('click', { pid: 100, element_index: 2 });
+      expect(rejected).toMatchObject({
+        ok: false,
+        errorCode: 'STALE_SNAPSHOT',
+        data: {
+          message: expect.stringContaining('top-level snapshot_id with window_id and element_index'),
+          hint: expect.stringContaining('window_id and the top-level snapshot_id'),
+        },
+      });
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      const reread = await h.call('get_window_state', { pid: 100, window_id: 1 });
+      expect(await h.call('click', { pid: 100, element_index: 2 })).toMatchObject({
+        ok: false,
+        errorCode: 'STALE_SNAPSHOT',
+      });
+      expect(callTool).toHaveBeenCalledTimes(2);
+
+      const clicked = await h.call('click', {
+        pid: 100,
+        window_id: 1,
+        element_index: 2,
+        snapshot_id: reread.snapshot_id,
+      });
+      expect(clicked.ok).toBe(true);
+      expect(callTool).toHaveBeenCalledTimes(3);
+      expect(callTool).toHaveBeenLastCalledWith(
+        'click',
+        {
+          pid: 100,
+          window_id: 1,
+          element_index: 2,
+          snapshot_id: 's00000002',
+          session: 'sess-1',
+        },
+        { signal: expect.any(AbortSignal), sessionId: 'sess-1' },
+      );
+
+      const second = await h.call('get_window_state', { pid: 100, window_id: 1 });
+      expect(second.data).toMatchObject({ snapshot_id: 's00000003' });
+      expect(await h.call('click', { pid: 100, element_token: 's00000003:2' })).toMatchObject({
+        ok: true,
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('does not validate or log for coordinate-based actions', async () => {
     const { deps, logger } = makeDeps();
     const h = await makeHarness(deps, { sessionId: 'sess-1' });

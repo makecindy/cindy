@@ -8139,6 +8139,17 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
+  retryStaleQueueBoundary(sessionId: string, clientId: string): void {
+    const state = this.states.get(sessionId);
+    if (!state?.pendingQueue.some((item) => item.clientId === clientId)) return;
+    if (
+      this.deps.isLiveSessionPresent?.(sessionId) !== true ||
+      this.deps.isLiveTurnRunning?.(sessionId) !== false ||
+      (state.activeTurn === null && !this.deps.isTurnRunning(sessionId))
+    ) return;
+    this.scheduleDrain(sessionId, 'stored-steer-no-active-turn');
+  }
+
   wakeSession(sessionId: string, reason: string): void {
     this.scheduleDrain(sessionId, reason);
   }

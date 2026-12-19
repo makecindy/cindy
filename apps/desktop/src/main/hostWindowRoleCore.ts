@@ -13,6 +13,7 @@ import { contributionHandoffMessage, type ContributionHandoffReceipt } from './p
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
+export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 
 type Role = 'main' | 'secondary';
 type SenderEvent = IpcMainEvent | IpcMainInvokeEvent;
@@ -61,9 +62,9 @@ export function createHostWindowRoles(source: WindowSource) {
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
 
-  function capture({ sender, senderFrame }: SenderEvent, doc: Document) {
+  function capture({ sender, senderFrame }: SenderEvent, doc: Document, waitsForConnection = false) {
     const signal = doc.abort.signal;
-    if (!ready || signal.aborted) return;
+    if (signal.aborted || (!ready && !waitsForConnection)) return;
     const previous = targets.get(signal);
     if (previous) {
       if (senderFrame !== previous.frame) expired();
