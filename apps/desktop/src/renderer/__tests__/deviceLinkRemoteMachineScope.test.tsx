@@ -170,6 +170,52 @@ afterEach(() => {
 });
 
 describe('periodic session refresh follows the sidebar effective machine selection', () => {
+  it('holds a wider selection while hidden and lists only the final selection once on return', async () => {
+    const visibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    onTestFinished(() => visibility('visible'));
+    select([MACHINE_LOCAL]);
+    renderWithSidebarSelection();
+    await settle();
+    await minutes(1);
+    invoke.mockClear();
+
+    act(() => visibility('hidden'));
+    act(() => setSelectedMachineIdTransient(MACHINE_ALL));
+    await settle();
+    act(() => setSelectedMachineIdTransient(['healthy']));
+    await settle();
+    expect(lists('healthy')).toBe(0);
+    expect(lists('slow')).toBe(0);
+
+    act(() => visibility('visible'));
+    await settle();
+    expect(lists('healthy')).toBe(1);
+    expect(lists('slow')).toBe(0);
+  });
+
+  it('does not re-list a peer disabled during a pause when polling resumes with all peers selected', async () => {
+    select([MACHINE_LOCAL]);
+    const { rerender } = renderHook((active: boolean) => useDeviceLinkRemoteProjects(active), { initialProps: true });
+    await settle();
+    await minutes(1);
+    rerender(false);
+    invoke.mockClear();
+    act(() => emit('onControlTargetChanged', { deviceId: 'slow', enabled: false, disabledControlDeviceIds: ['slow'] }));
+    await settle();
+    act(() => setSelectedMachineIdTransient(MACHINE_ALL));
+    await settle();
+    expect(lists('healthy')).toBe(0);
+    expect(lists('slow')).toBe(0);
+
+    rerender(true);
+    await settle();
+    expect(lists('healthy')).toBe(1);
+    expect(lists('slow')).toBe(0);
+  });
+
   it('an offline cached machine as the only selection does not re-list the online peers', async () => {
     select(['cached-off']);
     const { result } = renderWithSidebarSelection();

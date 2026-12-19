@@ -45,7 +45,7 @@ import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDevice
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
-import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { registerActiveViewedSession, registerViewedSessionSource } from '@/lib/sessionAttentionStore';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
@@ -1403,16 +1403,17 @@ describe('explicit machine selection', () => {
   });
 
   it('keeps re-listing a hidden peer while one of its tasks is open in this window', async () => {
-    setDataOwnerGeneration('test-owner', 1);
+    const owner = { dataOwnerId: 'test-owner', generation: 1 };
+    setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
     onTestFinished(() => setDataOwnerGeneration(null));
     select([MACHINE_LOCAL]);
     renderHook(() => useDeviceLinkRemoteProjects());
     await settle();
 
-    const closeTask = registerViewedSessionSource('task-on-slow', null, getDataOwnerGeneration(), {
+    const closeTask = registerViewedSessionSource('task-on-slow', null, owner, {
       deviceId: 'slow',
     });
-    const closeHiddenPane = registerViewedSessionSource('task-on-healthy', null, getDataOwnerGeneration(), {
+    const closeHiddenPane = registerViewedSessionSource('task-on-healthy', null, owner, {
       deviceId: 'healthy',
       visible: false,
     });

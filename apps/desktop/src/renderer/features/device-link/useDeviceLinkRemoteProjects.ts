@@ -236,8 +236,10 @@ export function createReconcileBackoff(opts?: {
 
 export type ReconcileBackoff = ReturnType<typeof createReconcileBackoff>;
 
+type ReconcileDevices = Iterable<readonly [string, string]>;
+
 export function startRemoteSessionsReconciler(
-  getEligibleDevices: () => Iterable<readonly [string, string]>,
+  getEligibleDevices: () => ReconcileDevices,
   refresh: RemoteSessionsRefresh = refreshRemoteDeviceSessions,
   intervalMs = RECONCILE_INTERVAL_MS,
   backoff: ReconcileBackoff = createReconcileBackoff({ baseMs: intervalMs }),
@@ -247,6 +249,7 @@ export function startRemoteSessionsReconciler(
     needsEveryTick?: (deviceId: string) => boolean;
     now?: () => number;
   },
+  selectDevices?: (eligible: ReconcileDevices) => ReconcileDevices,
 ): { stop: () => void; wake: (only?: (deviceId: string) => boolean) => void } {
   const tickMs = Math.min(cadence?.tickMs ?? intervalMs, intervalMs);
   const now = cadence?.now ?? Date.now;
@@ -265,7 +268,9 @@ export function startRemoteSessionsReconciler(
   const runPass = (opts?: { ignoreBackoff?: boolean; only?: (deviceId: string) => boolean }) => {
     if (stopped || !isActive()) return;
     const seen = new Set<string>();
-    for (const [deviceId, name] of getEligibleDevices()) {
+    const eligible = getEligibleDevices();
+    const selected = selectDevices?.(eligible) ?? eligible;
+    for (const [deviceId, name] of selected) {
       seen.add(deviceId);
       if (inFlight.has(deviceId)) continue;
       if (opts?.only && !opts.only(deviceId)) continue;
@@ -443,6 +448,7 @@ export function useDeviceLinkRemoteProjects(
       }
     >();
     const sessionsSubscribeRetry = new Set<string>();
+    let periodicScope: ReadonlySet<string> | null = null;
     let ensureRecoveryTimer: () => void = () => undefined;
     const directoryRecoverAt = new Map<string, number>();
     const isDeviceConnected = (deviceId: string): boolean =>
@@ -967,18 +973,8 @@ export function useDeviceLinkRemoteProjects(
         }, RESEED_DEBOUNCE_MS),
       );
     });
-    let periodicScope: ReadonlySet<string> | null = null;
-    const selectPeriodicDevices = (): Array<[string, string]> => {
-      const selection = getEffectiveSelectedMachineId();
-      const devices = [...eligible].filter(([id]) =>
-        peerReadable(id) && !unresponsiveDevicesStore.has(id) && isDeviceConnected(id)
-        && (sessionsSubscribeRetry.has(id) || selection === MACHINE_ALL || selection.includes(id)
-          || isDeviceSessionViewed(id)));
-      periodicScope = new Set(devices.map(([id]) => id));
-      return devices;
-    };
     const periodicReconcile = startRemoteSessionsReconciler(
-      selectPeriodicDevices,
+      () => [...eligible].filter(([id]) => peerReadable(id) && !unresponsiveDevicesStore.has(id) && isDeviceConnected(id)),
       async (deviceId, name) => {
         log.debug(`sessions refresh trigger=periodic window=${windowRole} peer=${deviceId.slice(0, 8)} visible=${periodicReconcileActiveRef.current}`);
         if (sessionsSubscribeRetry.has(deviceId)) {
@@ -1011,6 +1007,14 @@ export function useDeviceLinkRemoteProjects(
       createReconcileBackoff({ baseMs: RECONCILE_TICK_MS }),
       () => periodicReconcileActiveRef.current && (mainPresenceRef.current?.isActive() ?? true),
       { tickMs: RECONCILE_TICK_MS, needsEveryTick: (deviceId) => sessionsSubscribeRetry.has(deviceId) },
+      (devices) => {
+        const selection = getEffectiveSelectedMachineId();
+        const selected = [...devices].filter(([id]) =>
+          sessionsSubscribeRetry.has(id) || selection === MACHINE_ALL || selection.includes(id)
+          || isDeviceSessionViewed(id));
+        periodicScope = new Set(selected.map(([id]) => id));
+        return selected;
+      },
     );
     wakeRemoteReconcileRef.current = periodicReconcile.wake;
     let scopedSelection = getEffectiveSelectedMachineId();
@@ -1471,13 +1475,13 @@ export function useDeviceLinkRemoteProjects(
       clearConnectingGrace();
       stopRecoveryTimer();
       recoveryInFlight.clear();
-      setRemoteReseedImpl(null);
-      setRemoteSessionBootstrapRetryImpl(null);
-      wakeRemoteReconcileRef.current = () => undefined;
       refreshNewlyScopedRef.current = () => undefined;
       offScopeShards();
       offScopeRevoked();
       offScopeDirectory();
+      setRemoteReseedImpl(null);
+      setRemoteSessionBootstrapRetryImpl(null);
+      wakeRemoteReconcileRef.current = () => undefined;
       periodicReconcile.stop();
       for (const t of reseedTimers.values()) clearTimeout(t);
       reseedTimers.clear();
