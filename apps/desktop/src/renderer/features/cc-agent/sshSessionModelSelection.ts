@@ -51,27 +51,39 @@ export function workdirBuiltinSshModelPreference(
   };
 }
 
-export async function loadSshSessionModelSelection(
-  hostId: string, args: Parameters<typeof resolveSshSessionModelSelection>[0] & {
-    honorCodexPreferred?: boolean;
-  } = {
-    agentKind: 'codex', providers: [], loading: false, loadFailed: false,
-  },
-): Promise<ReturnType<typeof resolveSshSessionModelSelection>> {
-  const { honorCodexPreferred = false, ...resolveArgs } = args;
-  if (resolveArgs.agentKind !== 'codex') return resolveSshSessionModelSelection(resolveArgs);
+export async function loadSshCodexProviders(hostId: string): Promise<
+  | { ok: true; providers: ProviderView[] }
+  | { ok: false; reason: keyof typeof sshModelSelectionErrorKeys }
+> {
   try {
-    const providers = await window.electronAPI.remoteSsh.listCodexModels(hostId);
-    return resolveSshSessionModelSelection({
-      ...resolveArgs, providers, loading: false, loadFailed: false,
-      preferred: honorCodexPreferred ? resolveArgs.preferred : undefined,
-      getPresetEffort: undefined, getPresetFast: undefined,
-    });
+    return { ok: true, providers: await window.electronAPI.remoteSsh.listCodexModels(hostId) };
   } catch (error) {
     const readinessError = classifySshCodexReadinessError(error);
     if (readinessError) return { ok: false, reason: readinessError };
     return { ok: false, reason: extractIpcError(error)?.code === 'PRECONDITION_FAILED' ? 'catalog-loading' : 'catalog-error' };
   }
+}
+
+export async function loadSshSessionModelSelection(
+  hostId: string,
+  args: Parameters<typeof resolveSshSessionModelSelection>[0] & {
+    honorCodexPreferred?: boolean;
+    codexProviders?: ProviderView[];
+  } = {
+    agentKind: 'codex', providers: [], loading: false, loadFailed: false,
+  },
+): Promise<ReturnType<typeof resolveSshSessionModelSelection>> {
+  const { honorCodexPreferred = false, codexProviders, ...resolveArgs } = args;
+  if (resolveArgs.agentKind !== 'codex') return resolveSshSessionModelSelection(resolveArgs);
+  const loaded = codexProviders
+    ? { ok: true as const, providers: codexProviders }
+    : await loadSshCodexProviders(hostId);
+  if (!loaded.ok) return { ok: false, reason: loaded.reason };
+  return resolveSshSessionModelSelection({
+    ...resolveArgs, providers: loaded.providers, loading: false, loadFailed: false,
+    preferred: honorCodexPreferred ? resolveArgs.preferred : undefined,
+    getPresetEffort: undefined, getPresetFast: undefined,
+  });
 }
 
 export function resolveSshSessionModelSelection(args: {

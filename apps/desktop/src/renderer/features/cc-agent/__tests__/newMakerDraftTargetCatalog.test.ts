@@ -11,7 +11,7 @@ import { chatEligibleSourcesForModel, effectiveSourceIdForModel, getModel, isMod
 import { isDeviceModelVisible, resolveFastSupported } from '@/lib/providerModels';
 import * as taskDraft from '@/state/newMakerDraft';
 import * as workdirMemory from '@/state/workdirModelMemory';
-import { loadSshSessionModelSelection, resolveSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
+import { loadSshCodexProviders, loadSshSessionModelSelection, resolveSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
 import { sshModel, sshNativeCodexProvider, sshProvider } from './sshModelFixtures';
 import type { RemoteProjectTarget } from '@/components/new-chat/AddRemoteProjectDialog';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -327,7 +327,8 @@ describe('remote project draft catalog ownership', () => {
     const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', {
       pendingWorkdirRestoreRef,
       ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
-      loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
+      loadSshCodexProviders, loadSshSessionModelSelection, resolveSshSessionModelSelection,
+      SshModelSelectionError, workdirBuiltinSshModelPreference,
       resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
       draft: { vendor: restored ? 'pi' : 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
       activeRestoredWorkdir: restored ? { builtin: memory } : null,

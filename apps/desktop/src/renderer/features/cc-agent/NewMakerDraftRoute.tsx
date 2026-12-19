@@ -471,6 +471,7 @@ import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelectio
 import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
 import {
+  loadSshCodexProviders,
   loadSshSessionModelSelection,
   resolveSshSessionModelSelection,
   SshModelSelectionError,
@@ -4381,12 +4382,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
         : workdirModelSelectabilityContext;
       let selectableWorkdirChoice: WorkdirModelChoice | null = null;
-      let projectedSelection: Awaited<ReturnType<typeof loadSshSessionModelSelection>> | null = null;
+      let preloadedCodexProviders: ProviderView[] | null = null;
       if (remembered?.vendor === 'codex') {
-        const codexSelection = await loadSshSessionModelSelection(target.hostId, {
-          providers: localProviders,
-          loading: localProvidersLoading,
-          loadFailed: localProvidersLoadFailed,
+        const loaded = await loadSshCodexProviders(target.hostId);
+        if (!isDataOwnerGenerationCurrent(sshOwner)) return;
+        if (!loaded.ok) {
+          throw new SshModelSelectionError(loaded.reason);
+        }
+        preloadedCodexProviders = loaded.providers;
+        const codexChoice = resolveSshSessionModelSelection({
+          providers: loaded.providers,
+          loading: false,
+          loadFailed: false,
           agentKind: 'codex',
           preferred: {
             model: remembered.model,
@@ -4394,15 +4401,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ...(remembered.effort ? { effort: remembered.effort } : {}),
             fastMode: remembered.fastMode ?? false,
           },
-          honorCodexPreferred: true,
         });
-        if (!isDataOwnerGenerationCurrent(sshOwner)) return;
-        if (!codexSelection.ok) {
-          throw new SshModelSelectionError(codexSelection.reason);
+        if (!codexChoice.ok) {
+          throw new SshModelSelectionError(codexChoice.reason);
         }
-        if (codexSelection.model === remembered.model) {
+        if (codexChoice.model === remembered.model) {
           selectableWorkdirChoice = remembered;
-          projectedSelection = codexSelection;
         }
       } else {
         const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
@@ -4424,11 +4428,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       });
       const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
-      const selection = projectedSelection ?? await loadSshSessionModelSelection(target.hostId, {
+      const selection = await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
         loadFailed: localProvidersLoadFailed,
         ...sshPreference,
+        honorCodexPreferred: selectableWorkdirChoice?.vendor === 'codex',
+        ...(preloadedCodexProviders ? { codexProviders: preloadedCodexProviders } : {}),
         getPresetEffort: projectEffort ? undefined : getProviderModelEffort,
       });
       if (!isDataOwnerGenerationCurrent(sshOwner)) return;
@@ -5244,40 +5250,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
-        const nextPrefs = {
-          model: selection.modelId,
-          providerId: selection.providerId,
-          ...(selection.effort ? { effort: selection.effort } : {}),
-        };
         patchSshDraftSelection({
           model: selection.modelId,
           effort: selection.effort,
           fastMode: selection.fast,
         });
-        if (selection.resetToRecommended) {
-          patchVendorPrefsPreservingModelChoice('codex', nextPrefs);
-          clearDefaultTupleTuningCustomization({
-            modelId: selection.modelId,
-            hasExternalOverrides:
-              hasAnyModelEngineOverride() || hasAnyProviderModelOverride(),
-          });
-          rememberLocalWorkdirModelChoice(null);
-        } else {
-          markDefaultTupleCustomized();
-          patchVendorPrefs('codex', nextPrefs);
-          if (selection.fromRecent) return;
-          rememberLocalWorkdirModelChoice(
-            buildBuiltinWorkdirModelChoice({
-              vendor: 'codex',
-              model: selection.modelId,
-              providerId: selection.providerId,
-              effort: selection.effort,
-              fastMode: selection.fast,
-              favoriteUid: selection.favoriteUid,
-            }),
-          );
-        }
-        return;
       }
       const nextPrefs = {
         model: selection.modelId,
