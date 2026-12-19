@@ -13,7 +13,10 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & {
+  listCompanionDevices: BatchTwoInput['listCompanionDevices'];
+  getRemoteLinkCloseEpoch?: (deviceId: string) => number;
+};
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -107,6 +110,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         layout: input.layout,
         credentials: input.credentials,
         plugins: input.plugins,
+        deviceLink: input.deviceLink,
         market: input.market,
         refresh: input.refresh,
         invalidate: input.invalidate,

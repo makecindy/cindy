@@ -11,6 +11,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { startHostEventStream, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -38,9 +39,34 @@ import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } fro
 import { hostAssemblySources } from './wiring/index.js';
 import { batchThreeSources } from './wiring/services.js';
 
-const family = 'wave4-group-rooms';
-const entries = HOST_IPC_FAMILIES[family];
+const defaultFamily = 'wave4-group-rooms';
 const lifetime = 'internal:document-lifetime';
+
+export interface RoomFixtureOptions {
+  family?: 'wave4-group-rooms' | 'wave4-cloud-windows';
+  mode?: 'cloud' | 'local';
+  allowExecutorWarn?: boolean;
+  extraEndpoints?: Record<string, string>;
+  deviceLink?: Parameters<typeof batchThreeSources>[1]['deviceLink'];
+  customizeThird?: (
+    third: ReturnType<typeof batchThreeSources>,
+    ctx: { profile: string; root: string; ownerId: string },
+  ) => ReturnType<typeof batchThreeSources>;
+  dispatchExtra?: (ctx: {
+    url: string;
+    route: string;
+    method: string;
+    body: Record<string, unknown> | undefined;
+    options: Parameters<Parameters<typeof createHostGroupChatRequest>[0]['serverApi']>[1] & { authAdmission?: () => boolean };
+    groupId: string;
+    self: string;
+    person: { id: string; externalId: string; kind: string; name: string };
+    bots: Array<{ id: string; kind: string; name: string; externalId: string; homeDeviceId: string }>;
+    members: unknown[];
+    topicRoot: { id: string; conversationId: string; authorId: string; author: object; origin: string; threadRootId: string | null; seq: string; revision: number; createdAt: string; content: Array<{ type: string; text: string }> };
+  }) => Promise<unknown> | unknown;
+  onLog?: (event: { outcome: string; channel?: string; errorCode?: string; detail?: unknown }) => void;
+}
 
 type Owner = ReturnType<typeof getActiveDataOwnerPushStamp>;
 type Stream = { id: string; owner: Owner; instance: string; signal: AbortSignal };
@@ -70,8 +96,13 @@ async function roomKey(instanceId: string, announce: Announce) {
 }
 
 export async function createRoomFixture(context: TestContext, announce: Announce,
-  clientFor: (role: WindowRole, deny: () => never) => Client) {
-  const ownerId = 'fixture', issuer = 'https://auth.invalid', instance = 'host-a', token = tokenFor(issuer, ownerId);
+  clientFor: (role: WindowRole, deny: () => never) => Client, options: RoomFixtureOptions = {}) {
+  const family = options.family ?? defaultFamily;
+  const entries = HOST_IPC_FAMILIES[family];
+  const mode = options.mode ?? 'cloud';
+  const ownerId = mode === 'cloud' ? 'fixture' : LOCAL_PROFILE_DATA_OWNER_ID;
+  const issuer = 'https://auth.invalid', instance = 'host-a';
+  const token = mode === 'cloud' ? tokenFor(issuer, ownerId) : randomUUID();
   const deny = (): never => assert.fail('Unexpected external operation');
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-rooms-')));
@@ -92,7 +123,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   assert.ok(occupancy.admission);
   t.after(occupancy.release);
   configureAppDataDir(root);
-  configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
+  configureHostOwner({ userDataDir: profile, ownerId, mode });
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
@@ -195,66 +226,83 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     throw Error('Unexpected route ' + route);
   };
   type ServerApi = Parameters<typeof createHostGroupChatRequest>[0]['serverApi'];
-  const serverApi: ServerApi = async <T>(url: string, options: Parameters<ServerApi>[1]) => {
-    await options.prepareHop?.();
-    assert.equal(typeof options.baseUrl, 'string');
-    options.beforeHop?.(String(options.baseUrl));
+  const serverApi: ServerApi = async <T>(url: string, requestOptions: Parameters<ServerApi>[1]) => {
+    await requestOptions.prepareHop?.();
+    const resolvedBase = typeof requestOptions.baseUrl === 'function' ? requestOptions.baseUrl() : requestOptions.baseUrl;
+    assert.equal(typeof resolvedBase, 'string');
+    requestOptions.beforeHop?.(String(resolvedBase));
     const route = url.slice(3);
+    const method = requestOptions.method ?? 'GET';
+    const body = requestOptions.body as Record<string, unknown> | undefined;
+    const mutation = method !== 'GET' && route.startsWith('/conversations');
+    if (options.dispatchExtra) {
+      const extra = await options.dispatchExtra({
+        url, route, method, body, options: requestOptions as Parameters<ServerApi>[1] & { authAdmission?: () => boolean },
+        groupId, self, person, bots, members, topicRoot,
+      });
+      if (extra !== undefined) {
+        if (mutation) await hooks.after?.();
+        return extra as T;
+      }
+    }
     if (hooks.preview && (route === '/invite-links/preview' || route === '/public-addresses/preview')) {
       calls.push(route);
-      assert.equal(options.redactErrorDetails, true);
-      assert.equal(options.skipAutoRefresh, true);
-      return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
+      assert.equal(requestOptions.redactErrorDetails, true);
+      assert.equal(requestOptions.skipAutoRefresh, true);
+      return await hooks.preview(requestOptions.allowedRedactedErrorCodes ?? []) as T;
     }
-    const mutation = options.method !== 'GET' && route.startsWith('/conversations');
     if (!mutation) await hooks.read?.(route);
     if (mutation) hooks.before?.();
-    options.beforeDispatch?.();
-    const body = options.body as Record<string, unknown>;
-    if (mutation && route.endsWith('/read') && !('following' in body)) {
-      assert.equal(options.transientGatewayRetries, 0);
-      assert.equal(options.skipAutoRefresh, true);
+    requestOptions.beforeDispatch?.();
+    if (mutation && route.endsWith('/read') && body && !('following' in body)) {
+      assert.equal(requestOptions.transientGatewayRetries, 0);
+      assert.equal(requestOptions.skipAutoRefresh, true);
     }
-    const value = dispatch(route, body);
-    if (mutation) { writes.push(body); await hooks.after?.(); }
+    const value = dispatch(route, body ?? {});
+    if (mutation) { writes.push(body ?? {}); await hooks.after?.(); }
     if (route.endsWith('/snapshot')) await hooks.snapshot?.();
     return value as T;
   };
-  let ws: WebSocket;
-  const socketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  t.after(async () => {
-    entry.dispose();
-    for (const client of socketServer.clients) client.terminate();
-    await new Promise<void>(resolve => socketServer.close(() => resolve()));
-  });
-  await once(socketServer, 'listening');
-  const address = socketServer.address();
-  assert.ok(address && typeof address !== 'string');
-  const subscribed = Promise.withResolvers<void>();
-  socketServer.on('connection', peer => peer.on('message', bytes => {
-    const { type } = JSON.parse(bytes.toString());
-    if (type === 'auth') peer.send(JSON.stringify({ type: 'ready', actorId: self }));
-    if (type === 'subscribe') subscribed.resolve();
-  }));
-  const endpoint = () => 'http://127.0.0.1:' + address.port;
-  const send = createHostGroupChatRequest({ endpoint, serverApi });
-  const entry = createHostGroupEntry({
-    endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
-    changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
-    captureAccess: deny, request: (...args) => send(endpoint(), ...args),
-    execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
-      bind: scope => bindHostGroupExecutionRuntime(scope, {
-        input: { dispatchGroup: deny, isGroupInputLive: deny, stopGroupInput: deny, closeRuntime: deny },
-        authority: createHostGroupToolAuthority(key => key), maker: () => null, companionCanClaim: () => false,
-        readPrimaryRoute: deny, openDefaults: deny, readLocalActivity: deny, pendingInteraction: deny,
-        worktree: createHostWorktreeLifecycle(profile), sessionCreated: deny, sessionPatched: deny,
-        decidePlan: deny, translate: key => key, log: { warn: deny },
-      }),
-    },
-  });
-  entry.refreshExecution();
-  await subscribed.promise;
-  assert.equal(entry.executionReady(), true);
+  let ws: WebSocket | undefined;
+  let socketServer: WebSocketServer | undefined;
+  let entry: ReturnType<typeof createHostGroupEntry> | null = null;
+  let endpoint = (): string => assert.fail('Cloud endpoint unavailable');
+  if (mode === 'cloud') {
+    socketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    t.after(async () => {
+      entry?.dispose();
+      for (const peer of socketServer!.clients) peer.terminate();
+      await new Promise<void>(resolve => socketServer!.close(() => resolve()));
+    });
+    await once(socketServer, 'listening');
+    const address = socketServer.address();
+    assert.ok(address && typeof address !== 'string');
+    const subscribed = Promise.withResolvers<void>();
+    socketServer.on('connection', peer => peer.on('message', bytes => {
+      const { type } = JSON.parse(bytes.toString());
+      if (type === 'auth') peer.send(JSON.stringify({ type: 'ready', actorId: self }));
+      if (type === 'subscribe') subscribed.resolve();
+    }));
+    endpoint = () => 'http://127.0.0.1:' + address.port;
+    const send = createHostGroupChatRequest({ endpoint, serverApi });
+    entry = createHostGroupEntry({
+      endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
+      changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
+      captureAccess: deny, request: (...args) => send(endpoint(), ...args),
+      execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
+        bind: scope => bindHostGroupExecutionRuntime(scope, {
+          input: { dispatchGroup: deny, isGroupInputLive: deny, stopGroupInput: deny, closeRuntime: deny },
+          authority: createHostGroupToolAuthority(key => key), maker: () => null, companionCanClaim: () => false,
+          readPrimaryRoute: deny, openDefaults: deny, readLocalActivity: deny, pendingInteraction: deny,
+          worktree: createHostWorktreeLifecycle(profile), sessionCreated: deny, sessionPatched: deny,
+          decidePlan: deny, translate: key => key, log: { warn: options.allowExecutorWarn ? () => {} : deny },
+        }),
+      },
+    });
+    entry.refreshExecution();
+    await subscribed.promise;
+    assert.equal(entry.executionReady(), true);
+  }
   const authority = { readOwnerStamp: readOwner, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     assertWritable: occupancy.admission.assertCurrent, profileHoldGeneration: () => state.generation };
   const owners = createWave4RuntimeOwners({
@@ -273,10 +321,11 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   t.after(owners.retire);
   await writeFile(path.join(root, 'endpoint.global.json'), JSON.stringify({
     authApiBaseUrl: 'https://auth.invalid', chatApiBaseUrl: 'https://chat.invalid', pluginApiBaseUrl: 'https://plugins.invalid',
+    ...options.extraEndpoints,
   }));
   const services = {
-    profileDir: profile, runtime: { owner: ownerId }, account: { authenticated: true, realm: 'global' },
-    currentSessionToken: token, accountUser: { id: ownerId }, admission: occupancy.admission,
+    profileDir: profile, runtime: { owner: ownerId }, account: { authenticated: mode === 'cloud', realm: 'global' },
+    currentSessionToken: token, accountUser: mode === 'cloud' ? { id: ownerId } : null, admission: occupancy.admission,
     taskWriteAdmission: authority, assertHostIpcWritable: authority.assertWritable, eventHub: events,
     captureWave4: owners.capture, serverApi, hostLog: { warn(msg: string) { warnings.push(msg); context.diagnostic(msg); } },
     inputQueue: { profileHoldGeneration: authority.profileHoldGeneration, isTurnRunning: deny, isTurnRecovering: deny },
@@ -284,18 +333,23 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: {},
     profileHolds: {}, ownerBoundary: {}, interactionBroker: {},
   } as unknown as Parameters<typeof hostAssemblySources>[0] & Parameters<typeof batchThreeSources>[0];
-  const third = batchThreeSources(services, {
+  const baseThird = batchThreeSources(services, {
     current: () => state.current, layout: { ...layout, configDir: root }, plugins: () => null,
+    deviceLink: options.deviceLink,
     groupEntry: () => entry, market: { catalog: deny }, refresh: deny, invalidate: deny, sessionCreated: deny,
     background: deny, getScheduler: deny, codexAuthInjection: deny, idleMaintenance: () => null,
   });
+  const third = options.customizeThird ? options.customizeThird(baseThird, { profile, root, ownerId }) : baseThird;
   (await owners.beginStartup())({ current: () => state.current, rotate: deny, im: { official: () => null }, third });
   const ctx = createHostAssemblyContext(hostAssemblySources(services));
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   const bindings = assembleHostFamilies(manifest, ctx)[family];
   const owner = readOwner();
-  const ipcRoute = createHostIpcRoute({ entries, bindings, instanceId: instance, captureReplyScope: createHostReplyScopes(ctx),
-    readOwnerStamp: readOwner, assertWritable: ctx.assertWritable });
+  const ipcRoute = createHostIpcRoute({
+    ...(options.onLog && { log: options.onLog }),
+    entries, bindings, instanceId: instance, captureReplyScope: createHostReplyScopes(ctx),
+    readOwnerStamp: readOwner, assertWritable: ctx.assertWritable,
+  });
   const server = createHostServer({ instanceId: instance, token, ipcRoute, events,
     nativeWindowPublicKey: await roomKey(instance, announce), readSessionOwnerStamp: readOwner,
     connectController(caller: string, send: () => boolean) {
@@ -336,43 +390,45 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
     const open = { operation: 'open', born, windowBinding: signer.open(doc, stream, owner, born) };
     let ticket: string;
-    return { open, post, doc, headers,
+    return { open, post, doc, headers, stream,
       manifest: () => fetch(url + '/control/ipc-manifest', { method: 'POST', headers }),
       room: (channel: string, payload: unknown) => post(channel, { args: [payload], documentTicket: ticket }),
+      call: (channel: string, args: unknown[] = []) => post(channel, { args, documentTicket: ticket }),
       async start() {
         const result = await post(lifetime, open);
         assert.equal(result.status, 200, JSON.stringify(result.body));
         ticket = result.body.result;
         return ticket;
       },
+      ticket: () => ticket,
       renew: () => post(lifetime, { operation: 'renew', ticket, sent: Date.now() }),
       retire: () => post(lifetime, { operation: 'retire', ticket }),
     };
   }
   calls.length = 0;
-  return { window, groupId, directId, rootId, planId, plan, bots, person, issuer, ownerId, members, hooks, writes, calls, warnings, profile, self, endpoint,
-    releaseLease: occupancy.release,
-    stop: () => entry.stopExecution(),
-    hold() { state.held = true; state.generation++; entry.stopExecution(); },
+  return { window, groupId, directId, rootId, planId, plan, bots, person, issuer, members, hooks, writes, calls, warnings, profile, root, ownerId, self,
+    endpoint, baseUrl: url, token, instance, state, services, releaseLease: occupancy.release,
+    stop: () => entry?.stopExecution(),
+    hold() { state.held = true; state.generation++; entry?.stopExecution(); },
     release() { state.held = false; },
     async push(frame: object) {
-      const received = once(ws, 'message');
-      const [client] = socketServer.clients;
+      const received = once(ws!, 'message');
+      const [client] = socketServer!.clients;
       client.send(JSON.stringify(frame));
       await received;
     },
-    revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
+    revoke(demote = false) { ws?.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
       changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self,
         ...(demote ? { role: 'guest', guestAccess: 'none', accessRevision: 2 } : { state: 'removed' }) } }] })); },
     async membershipChange(removed: boolean) {
-      const received = once(ws, 'message');
-      const [peer] = socketServer.clients;
+      const received = once(ws!, 'message');
+      const [peer] = socketServer!.clients;
       peer.send(JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
         changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self,
           ...(removed ? { state: 'removed' } : { role: 'guest', guestAccess: 'chat', accessRevision: 2 }) } }] }));
       await received;
     },
-    async disconnect() { const closed = once(ws, 'close'); ws.terminate(); await closed; },
+    async disconnect() { if (!ws) return; const closed = once(ws, 'close'); ws.terminate(); await closed; },
     device: (channel: string, headers: Record<string, string>, body: object) =>
       runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel }, () => ipcRoute.handle({
         channel, headers, body, caller: 'device:peer', signal: new AbortController().signal,
@@ -380,7 +436,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   };
 }
 
-export function createPlanFixture(context: TestContext) {
+export function createPlanFixture(context: TestContext, options?: RoomFixtureOptions) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   return createRoomFixture(context, (instanceId, parent) => {
     parent.send!({ type: 'cindy-window-key-v1', instanceId, spki: publicKey.export({ format: 'der', type: 'spki' }).toString('base64url') });
@@ -396,5 +452,5 @@ export function createPlanFixture(context: TestContext) {
           windowRole: role, proof: sign(null, Buffer.from(JSON.stringify(message)), privateKey).toString('base64url') };
       },
     };
-  });
+  }, options);
 }

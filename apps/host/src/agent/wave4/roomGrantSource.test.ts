@@ -381,3 +381,41 @@ test('human actor externalId matches the trusted session issuer and account subj
   f.person.externalId = f.ownerId;
   await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
 });
+
+test('detail prefetch rechecks the original write admission when the room snapshot returns', async t => {
+  const f = await fixture(t);
+  const w = f.window();
+  const r = w.request();
+  let current = true;
+  const scope = { ...r.scope, assertBeforeCommit() {
+    r.scope.assertBeforeCommit();
+    if (!current) throw Error('WRITE_ADMISSION_ENDED');
+  } };
+  f.state.snapshot = () => { current = false; };
+  await assert.rejects(r.prefetch(r.ctx, scope, 'maker:bot-group:get', { groupId }), /WRITE_ADMISSION_ENDED/);
+  assert.equal(current, false);
+  r.finish();
+  f.state.snapshot = () => {};
+  const fresh = w.request();
+  const prepared = await fresh.prepare('maker:bot-group:get', { groupId });
+  const { authority } = prepared.capture(fresh.ctx, groupId);
+  prepared.run(() => {
+    authority.assertReadable(groupId);
+    assert.throws(() => authority.assertWritable(groupId));
+  });
+  fresh.finish();
+  assert.deepEqual(f.writes, []);
+});
+
+test('group detail and direct read keep their own room kind checks', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  const directRead = { groupId, action: { type: 'read', messageId: randomUUID(), conversationKind: 'direct' } };
+  await assert.rejects(request().prepare('maker:chat-server:manage', directRead), /CONVERSATION_NOT_FOUND/);
+  await assert.rejects(request().prepare('maker:bot-group:get', { groupId, options: { conversationKind: 'direct' } }), /NOT_A_GROUP/);
+  const group = request();
+  const prepared = await group.prepare('maker:bot-group:get', { groupId, options: {} });
+  prepared.run(() => prepared.capture(group.ctx, groupId).authority.assertReadable(groupId));
+  group.finish();
+  assert.deepEqual(f.writes, []);
+});
