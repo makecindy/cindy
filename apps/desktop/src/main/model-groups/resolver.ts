@@ -16,9 +16,11 @@ import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import {
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_TIERS,
+  MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT,
   expandMergedSources,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
+  modelGroupSourceKey,
   modelGroupWeight,
   resolveModelGroupCandidateEffort,
   type ModelGroupAppliedException,
@@ -48,6 +50,7 @@ import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/sc
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
   candidateReservePercent,
+  modelGroupChannelSourceKey,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
@@ -232,9 +235,13 @@ export function filterAcpQuotaWindowsForModel(
 
 function weightSignature(route: ModelGroupRoute): string {
   const rows = new Map(route.candidates.map((candidate) => [
-    modelGroupCandidateRowKey(candidate), modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
+    modelGroupCandidateRowKey(candidate, route), modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
   ]));
-  return JSON.stringify([...rows]);
+  const innerRows = new Map(route.candidates.filter((candidate) => candidate.via?.strategy === 'weighted').map((candidate) => [
+    JSON.stringify([candidate.via!.key, modelGroupSourceKey(candidate)]), modelGroupWeight(candidate.weight),
+  ]));
+  const innerStrategies = new Map(route.candidates.flatMap((candidate) => candidate.via ? [[candidate.via.key, candidate.via.strategy] as const] : []));
+  return JSON.stringify([route.strategy, [...rows], [...innerRows], [...innerStrategies]]);
 }
 
 function usesStrategy(route: ModelGroupRoute, strategy: ModelGroupRoute['strategy']): boolean {
@@ -261,7 +268,9 @@ function pendingImprovesTier(route: ModelGroupRoute, candidate: ModelGroupCandid
 }
 
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
-  const lastPicked = new Map<string, { sourceKey: string; rowKey: string }>();
+  const lastPicked = new Map<string, {
+    sourceKey: string; rowKey: string; innerSources: ReadonlyMap<string, string>; channels: ReadonlyMap<string, string>;
+  }>();
   const weightCounters = new Map<string, { signature: string; counters: ReadonlyMap<string, number> }>();
   const countersFor = (key: string, signature: string) => {
     const stored = weightCounters.get(key);
@@ -270,7 +279,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   interface AdoptedPick {
     routeId: string;
     rowKey: string;
-    weightStep?: { step: RouteWeightStep; signature: string };
+    innerSource?: { group: string; key: string };
+    channelSource?: string;
+    weightStep?: { steps: RouteWeightStep[]; signature: string };
     countsUsage?: false;
   }
   const pending = new Map<string, {
@@ -299,17 +310,25 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (!item || item.scope !== deps.scope() || deps.now() - item.at > 60 * 60_000) return false;
     deps.recordDecision?.(item.selection, item.result);
     if (item.result.outcome === 'routed' && item.pick) {
-      const { routeId, rowKey, weightStep, countsUsage } = item.pick;
+      const { routeId, rowKey, innerSource, channelSource, weightStep, countsUsage } = item.pick;
       const key = `${item.scope}\u0000${routeId}`;
       const sourceKey = modelGroupCandidateKey(item.result.route);
-      lastPicked.set(key, { sourceKey, rowKey });
+      const innerSources = new Map(lastPicked.get(key)?.innerSources);
+      if (innerSource) innerSources.set(innerSource.group, innerSource.key);
+      const channels = new Map(lastPicked.get(key)?.channels);
+      if (channelSource) {
+        channels.delete(channelSource);
+        channels.set(channelSource, sourceKey);
+        while (channels.size > MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT) channels.delete(channels.keys().next().value!);
+      }
+      lastPicked.set(key, { sourceKey, rowKey, innerSources, channels });
       if (countsUsage !== false) deps.onCommitPick?.(item.result.route);
       if (weightStep) {
         const config = deps.config();
         const routeNow = config.routes.find((route) => route.id === routeId);
-        const { signature, step } = weightStep;
-        if (routeNow?.strategy === 'weighted' && weightSignature(expandMergedSources(routeNow, config)) === signature) {
-          weightCounters.set(key, { signature, counters: applyRouteWeightStep(countersFor(key, signature), step) });
+        const { signature, steps } = weightStep;
+        if (routeNow && weightSignature(expandMergedSources(routeNow, config)) === signature) {
+          weightCounters.set(key, { signature, counters: steps.reduce((counters, step) => applyRouteWeightStep(counters, step), new Map(countersFor(key, signature))) });
         }
       }
     }
@@ -803,11 +822,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     ]);
     const key = `${scope}\u0000${route.id}`;
     const last = lastPicked.get(key);
-    const signature = route.strategy === 'weighted' ? weightSignature(target.route) : undefined;
+    const signature = usesStrategy(route, 'weighted') ? weightSignature(target.route) : undefined;
     const pickOpts = {
       now,
       lastPickedKey: last?.sourceKey,
       lastPickedRowKey: last?.rowKey,
+      lastPickedSources: last?.innerSources,
+      lastPickedChannels: last?.channels,
       needsImage,
       context: request.context,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
@@ -856,8 +877,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ...(exceptions.length > 0 ? { exceptions } : {}),
     }, {
       routeId: route.id,
-      rowKey: modelGroupCandidateRowKey(candidate),
-      weightStep: picked.weightStep && signature !== undefined ? { step: picked.weightStep, signature } : undefined,
+      rowKey: modelGroupCandidateRowKey(candidate, route),
+      innerSource: candidate.via ? { group: candidate.via.key, key: modelGroupSourceKey(candidate) } : undefined,
+      channelSource: route.parent || candidate.via ? modelGroupChannelSourceKey(candidate) : undefined,
+      weightStep: signature !== undefined ? { steps: [picked.weightStep, picked.innerWeightStep].filter((step): step is RouteWeightStep => !!step), signature } : undefined,
     });
   }
 
@@ -869,11 +892,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       : null;
     const key = `${scope}\u0000${route.id}`;
     const last = lastPicked.get(key);
-    const signature = route.strategy === 'weighted' ? weightSignature(route) : undefined;
+    const signature = usesStrategy(route, 'weighted') ? weightSignature(route) : undefined;
     const pick = pickModelGroupCandidate(route, facts, {
       now: deps.now(),
       lastPickedKey: last?.sourceKey,
       lastPickedRowKey: last?.rowKey,
+      lastPickedSources: last?.innerSources,
+      lastPickedChannels: last?.channels,
       needsImage: input.needsImage,
       context: input.context,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
@@ -901,8 +926,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ...(exceptions.length > 0 ? { exceptions } : {}),
     }, {
       routeId: route.id,
-      rowKey: modelGroupCandidateRowKey(candidate),
-      weightStep: pick.weightStep && signature !== undefined ? { step: pick.weightStep, signature } : undefined,
+      rowKey: modelGroupCandidateRowKey(candidate, route),
+      innerSource: candidate.via ? { group: candidate.via.key, key: modelGroupSourceKey(candidate) } : undefined,
+      channelSource: route.parent || candidate.via ? modelGroupChannelSourceKey(candidate) : undefined,
+      weightStep: signature !== undefined ? { steps: [pick.weightStep, pick.innerWeightStep].filter((step): step is RouteWeightStep => !!step), signature } : undefined,
       countsUsage: false,
     });
     return { pick, ...(prepared.decisionId ? { decisionId: prepared.decisionId } : {}) };

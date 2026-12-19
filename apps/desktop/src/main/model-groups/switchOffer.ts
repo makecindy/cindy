@@ -233,12 +233,26 @@ export async function computeModelGroupSwitchOffer(
     ? await deps.readExhaustedProviderGroup(sessionId, current)
     : undefined;
   const unavailableDeviceId = recovery?.unavailableDeviceId;
+  const modelAliases = new Map<string, string>();
+  if (excludeCurrentModel) {
+    for (const candidate of route.candidates) {
+      const aggregatedModel = route.parent?.model
+        ?? (candidate.via ? visitedModelFromKey(candidate.via.key) : null);
+      if (aggregatedModel) modelAliases.set(canonicalSwitchOfferModel(candidate.model), canonicalSwitchOfferModel(aggregatedModel));
+    }
+  }
+  const modelIdentity = (model: string): string => {
+    const canonical = canonicalSwitchOfferModel(model);
+    return modelAliases.get(canonical) ?? canonical;
+  };
   const excludedModels = excludeCurrentModel
     ? new Set<string>([
-        canonicalSwitchOfferModel(current.model),
+        modelIdentity(current.model),
+        modelIdentity(visitedModelFromKey(lastPickedKey) ?? current.model),
         ...Array.from(recovery?.visited ?? [])
           .map(visitedModelFromKey)
-          .filter((model): model is string => Boolean(model)),
+          .filter((model): model is string => Boolean(model))
+          .map(modelIdentity),
       ])
     : null;
   const eligible: ModelGroupRoute = {
@@ -250,7 +264,7 @@ export async function computeModelGroupSwitchOffer(
         return { ...candidate, off: true };
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
-      const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
+      const sameModel = excludedModels !== null && excludedModels.has(modelIdentity(candidate.model));
       const sameGroup = groupExhausted
         ? (exhaustedGroup === undefined
           ? candidate.providerId === current.providerId
