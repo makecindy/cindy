@@ -1026,28 +1026,6 @@ it('renders full per-group companion controls and persists prompt, read-only pro
   }));
 });
 
-it('drops a guest permission confirmed after the account changed', async () => {
-  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
-  let answer!: (confirmed: boolean) => void;
-  mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
-  const data: BotGroupSummary = {
-    ...group(true),
-    members: [
-      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
-      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
-    ],
-  };
-  renderAt(data, 'companion:bot-actor');
-  const radio = await screen.findByRole('radio', { name: new RegExp(bc('guestPerm.sameAsOwnerTitle')) }) as HTMLInputElement;
-  await waitFor(() => expect(radio.disabled).toBe(false));
-  fireEvent.click(radio);
-  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
-  mocks.ownerGeneration = 2;
-  await act(async () => { answer(true); });
-  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
-  expect(mocks.manage).not.toHaveBeenCalled();
-});
-
 it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
   const data: BotGroupSummary = {
     ...group(true),
@@ -1097,4 +1075,26 @@ it('shows inline access hints for active personal companions with owner vs membe
 
   expect(rowOf('My name').textContent).toContain(key('owner'));
   expect(rowOf('My name').textContent).not.toContain('Access');
+});
+
+it('drops a guest permission confirmed after the account changed', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  let answer!: (confirmed: boolean) => void;
+  mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  const radio = await screen.findByRole('radio', { name: new RegExp(bc('guestPerm.sameAsOwnerTitle')) }) as HTMLInputElement;
+  await waitFor(() => expect(radio.disabled).toBe(false));
+  fireEvent.click(radio);
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  mocks.ownerGeneration = 2;
+  await act(async () => { answer(true); });
+  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
 });

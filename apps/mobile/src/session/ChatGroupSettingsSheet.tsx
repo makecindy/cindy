@@ -463,7 +463,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
         const guestAccess = member.guestAccess ?? 'chat';
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
-          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[guestAccess])}`
+          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const accessHint = bot && member.assistant !== true && !paused
           ? (owned ? k(OWNED_MEMBER_ACCESS_HINT[guestAccess], { name: member.name }) : k(MEMBER_ACCESS_HINT[guestAccess]))
