@@ -40,6 +40,7 @@ export interface MobileMarkdownImageInline {
 
 export interface MobileMarkdownTableRow {
   key: string;
+  srcLine?: number;
   cells: MobileMarkdownInline[][];
 }
 
@@ -452,6 +453,7 @@ export function parseMobileMarkdownDocument(
       const header = parseCellsWithCommentState(table.header, lineStartsInComment);
       const rows = table.rows.map((row, rowIndex): MobileMarkdownTableRow => ({
         key: `tr:${lineNumber(row.lineIndex)}:${rowIndex}`,
+        ...(withSrc ? { srcLine: lineNumber(row.lineIndex) } : {}),
         cells: parseCellsWithCommentState(row.cells, rowStartsInComment.get(row.lineIndex) ?? lineStartsInComment),
       }));
       index = table.endIndex;
