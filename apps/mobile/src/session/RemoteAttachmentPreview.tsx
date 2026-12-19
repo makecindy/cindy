@@ -8,7 +8,7 @@ import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
 } from "./BotGroupTextAttachmentPreview";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -79,13 +79,31 @@ export interface GalleryAttachment extends Omit<RemoteAttachmentProps, 'onClose'
   image?: MobileMessageGalleryImage;
 }
 
-async function shareItem(uri: string, name: string, mimeType?: string) {
+function useAttachmentShareScope(identity: string) {
+  const shareScope = useMemo<{ controller: AbortController | null }>(
+    () => ({ controller: null }),
+    [identity],
+  );
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    shareScope.controller = controller;
+    return () => {
+      controller.abort();
+      shareScope.controller = null;
+    };
+  }, [shareScope]);
+  return shareScope;
+}
+
+async function shareItem(uri: string, name: string, mimeType?: string, signal?: AbortSignal) {
+  if (signal?.aborted) return;
   const copy = await downloadRemoteMediaShareTemp(uri, mimeType ?? 'application/octet-stream', name);
-  if (!copy) throw new Error('PREVIEW_DOWNLOAD_FAILED');
   try {
+    if (signal?.aborted) return;
+    if (!copy) throw new Error('PREVIEW_DOWNLOAD_FAILED');
     await Sharing.shareAsync(copy, { mimeType });
   } finally {
-    remove(copy);
+    if (copy) remove(copy);
   }
 }
 
@@ -95,6 +113,11 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose
   annotation?: ImageLightboxProps['annotation'];
   onClose(): void;
 }) {
+  const shareScope = useAttachmentShareScope(selectedId);
+  const close = () => {
+    shareScope.controller?.abort();
+    onClose();
+  };
   const only = items.length === 1 ? items[0] : undefined;
   if (only && only.id === selectedId) {
     const kind = only.mediaKind ?? attachmentPreviewKind(only.name, only.mimeType);
@@ -132,14 +155,17 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose
       };
     }}
     onShareImage={async (media, uri, mimeType) => {
+      const signal = shareScope.controller?.signal;
+      if (!signal) return;
       const item = byUrl.get(media.url);
-      await shareItem(uri, item?.name ?? media.title ?? initial.title, mimeType);
+      await shareItem(uri, item?.name ?? media.title ?? initial.title, mimeType, signal);
     }}
-    onClose={onClose}
+    onClose={close}
   />;
 }
 
 export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
+  const shareScope = useAttachmentShareScope(props.name);
   const resolver = useRef(props.resolve);
   resolver.current = props.resolve;
   const requests = useRef(new Set<AbortController>());
@@ -210,9 +236,14 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
           ...(await resolve(options?.signal, options?.forceRefresh)),
         })}
         onShareImage={async (_image, uri, mimeType) => {
-          await shareItem(uri, props.name, mimeType);
+          const signal = shareScope.controller?.signal;
+          if (!signal) return;
+          await shareItem(uri, props.name, mimeType, signal);
         }}
-        onClose={props.onClose}
+        onClose={() => {
+          shareScope.controller?.abort();
+          props.onClose();
+        }}
       />
     );
   if (props.embedded) return <RemoteAttachmentBody {...props} resolve={resolve} />;
