@@ -1,9 +1,10 @@
 import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
+import { createPluginEngineBindingReader } from './bindingReader.js';
 import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './paths.js';
 
 export interface PluginEngineAccountConfig {
@@ -38,6 +39,7 @@ import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from '../../shared/pluginEngineProv
 export { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE };
 const MAX_ENGINES = 256;
 const MAX_BINDINGS = 20_000;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const IDENTITY_MAX = 320;
 
 export const DEFAULT_PLUGIN_ENGINE_ACCOUNT: PluginEngineAccountConfig = { id: 'default', paused: false, limit: 4, weight: 1 };
@@ -105,14 +107,18 @@ export function normalizePluginEngineAccountsFile(raw: unknown): PoolFile {
   return { engines, bindings };
 }
 
+const bindingFilePath = () => ownerScopedUserDataPath('plugin-engine-accounts.json');
+const readBindingAsync = createPluginEngineBindingReader(MAX_FILE_BYTES, MAX_BINDINGS, MAX_SUBSCRIPTION_ACCOUNTS,
+  reason => desktopMakerLogger.warn('plugin engine accounts: asynchronous binding lookup failed', { reason }));
+
 const store = createOverrideSettingsFile<PoolFile>({
-  filePath: () => ownerScopedUserDataPath('plugin-engine-accounts.json'),
+  filePath: bindingFilePath,
   scopeKey: activeOwnerScopeKey,
   defaults: { engines: {}, bindings: {} },
   normalize: normalizePluginEngineAccountsFile,
   log: desktopMakerLogger,
   label: 'plugin-engine-accounts',
-  maxBytes: 8 * 1024 * 1024,
+  maxBytes: MAX_FILE_BYTES,
   preserveUnreadableFile: true,
   logLoadedValue: false,
 });
@@ -144,6 +150,19 @@ const bindingKey = (engineKey: string, key: string) => `${engineKey}|${key}`;
 export function readPluginEngineBinding(engineKey: string, key: string): PluginEngineBinding | undefined {
   store.invalidateIfChanged();
   return store.read().bindings[bindingKey(engineKey, key)];
+}
+
+export async function readPluginEngineBindingAsync(
+  engineKey: string,
+  key: string,
+): Promise<(PluginEngineBinding & { suffixes: string[] }) | undefined> {
+  const fullKey = bindingKey(engineKey, key);
+  if (fullKey.length > 512 || !ENGINE_KEY_RE.test(engineKey)) return undefined;
+  const owner = activeOwnerScopeKey();
+  const file = bindingFilePath();
+  const binding = await readBindingAsync(file, owner, fullKey,
+    () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending());
+  return binding && isPluginEngineAccountId(binding.accountId) ? binding : undefined;
 }
 
 export async function writePluginEngineBindings(

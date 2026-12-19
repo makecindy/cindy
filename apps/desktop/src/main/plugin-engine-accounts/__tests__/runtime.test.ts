@@ -1,6 +1,7 @@
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -761,6 +762,35 @@ describe('plugin engine account pool', () => {
     expect(await read(hosted)).toEqual(h.usage.get(B));
     expect(await read(hostSessionIdFor('other', 'same-id'))).toEqual(h.usage.get('default'));
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
+  });
+
+  it('uses the current persisted binding to read a running Antigravity task after replacement', async () => {
+    const engine = 'antigravity:agy';
+    h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+    const file = path.join(h.root, 'plugin-engine-accounts.json');
+    const replace = async (accountId: string) => {
+      await writeFile(file + '.next', JSON.stringify({
+        bindings: { [engine + '|task:active']: { accountId } },
+        engines: { [engine]: { accounts: [], providers: { '01ffffff': {} } } },
+      }));
+      await rename(file + '.next', file);
+    };
+    h.usage.set(A, { updatedAt: 1234, windows: [{ label: 'Quota', remainingPercent: 73 }] });
+    h.usage.set(B, { updatedAt: 1235, windows: [{ label: 'Quota', remainingPercent: 98 }] });
+    const read = () => readPluginEngineTaskUsage(engine, 'active', { active: true });
+    const onChange = vi.fn();
+    const off = onPluginEngineAccountsChanged(onChange);
+    try {
+      await replace(A);
+      expect(await read()).toEqual(h.usage.get(A));
+      await replace(B);
+      expect(await read()).toEqual(h.usage.get(B));
+      expect(onChange).toHaveBeenCalledWith(`acp-plugin:${engine}~01ffffff`, 'usage');
+    } finally {
+      off();
+      await rm(file, { force: true });
+    }
+    expect(await read()).toBeNull();
   });
 
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {

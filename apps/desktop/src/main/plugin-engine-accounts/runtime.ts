@@ -96,6 +96,7 @@ import {
   effectivePluginEnginePool,
   hasPluginEngineAccountBinding,
   readPluginEngineBinding,
+  readPluginEngineBindingAsync,
   readPluginEnginePool,
   updatePluginEnginePool,
   writePluginEngineBindings,
@@ -225,10 +226,11 @@ export function onPluginEngineAccountsChanged(listener: (providerId: string, cha
   return () => { listeners.delete(listener); };
 }
 
-function changed(engineKey: string, change?: 'usage' | 'load'): void {
-  const pool = readPluginEnginePool(engineKey);
+function changed(engineKey: string, change?: 'usage' | 'load', providerSuffixes?: string[]): void {
+  if (!listeners.size) return;
+  const suffixes = providerSuffixes ?? Object.keys(readPluginEnginePool(engineKey)?.providers ?? {});
   const providerIds = [pluginEngineProviderId(engineKey),
-    ...Object.keys(pool?.providers ?? {}).map(suffix => pluginEngineProviderId(engineKey, suffix))];
+    ...suffixes.map(suffix => pluginEngineProviderId(engineKey, suffix))];
   for (const listener of listeners) {
     for (const providerId of providerIds) {
       try {
@@ -710,6 +712,7 @@ async function readUsage(
   force: boolean | 'usage-only' = false,
   firstReading = force === 'usage-only',
   active = false,
+  providerSuffixes?: string[],
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
@@ -797,8 +800,8 @@ async function readUsage(
       && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
       observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
     }
-    if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
-    if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
+    if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage', providerSuffixes);
+    if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt, providerSuffixes);
     return usage;
   })();
   const pending = { complete: read, firstReading: Promise.race([read, firstPreview.promise]) };
@@ -883,6 +886,7 @@ function reconcileCoolingWithUsage(
   accountId: string,
   usage: GhostHarnessUsage,
   now: number,
+  providerSuffixes?: string[],
 ): void {
   const key = accountKey(engineKey, accountId);
   const scopes = currentCooling(state.cooling.get(key), now);
@@ -924,7 +928,7 @@ function reconcileCoolingWithUsage(
   else state.cooling.delete(key);
   if (recorded && Object.keys(recorded).length === 0) state.coolingRecordedAt.delete(key);
   void clearPluginEngineAccountCooling(engineKey, accountId, cleared);
-  changed(engineKey);
+  changed(engineKey, undefined, providerSuffixes);
 }
 
 function needsVerification(snapshot: StatusSnapshot | undefined): boolean {
@@ -1690,11 +1694,14 @@ export async function readPluginEngineTaskUsage(
 ): Promise<GhostHarnessUsage | null> {
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(key));
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
-  const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId);
+  const active = options.active === true && isAntigravityProviderId(pluginEngineProviderId(key));
+  const stateBeforeRead = active ? currentRuntime() : undefined;
+  const activeBinding = active ? await readPluginEngineBindingAsync(ref.engineKey, `task:${sessionId}`) : undefined;
+  const binding = active ? activeBinding : readPluginEngineTaskAccount(ref.engineKey, sessionId);
+  if (stateBeforeRead) assertOwner(stateBeforeRead);
   if (!binding) return options.fallbackToOriginal ? readPluginHarnessUsage(ref.engineKey) : null;
   const state = currentRuntime();
-  const active = options.active === true && isAntigravityProviderId(pluginEngineProviderId(key));
-  const usage = await readUsage(state, ref, binding.accountId, false, false, active);
+  const usage = await readUsage(state, ref, binding.accountId, false, false, active, activeBinding?.suffixes);
   assertOwner(state);
   return usage;
 }
