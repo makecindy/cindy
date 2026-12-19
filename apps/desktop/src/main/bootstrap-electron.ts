@@ -1,4 +1,9 @@
 import { runHostChatAttachmentsClear } from './cindy-media/chatAttachmentClearProxyCore.js';
+import { createFileCallerCapture } from './cindy-files/localFileActionsCore.js';
+import {
+  collectVerifiedLibraryManagedRoots,
+  installHostLibraryPickWindow,
+} from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { hasManagedRetirement, pendingManagedRetirement, requestManagedRetirement } from './profileHandoverLauncher.js';
@@ -1879,6 +1884,7 @@ const hostWindowRoles = createHostWindowRoles({
 });
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+let vaultWindow: import('./vaultWindowCore.js').VaultWindow | undefined;
 
 export function openRegionalClientWindow(sender: Electron.WebContents) {
   const document = capturePickerDocument?.(sender);
@@ -2176,7 +2182,25 @@ function installHostClientMode(): boolean {
     resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   attachConsentWriter();
+  const captureLibraryPickerCaller = createFileCallerCapture(() => {
+    const owner = readPluginPanelOwner();
+    return owner?.dataOwnerId ? `${owner.ownerGeneration}\0${owner.dataOwnerId}` : null;
+  }, onAppSessionInvalidated);
+  installHostLibraryPickWindow({
+    capture: captureLibraryPickerCaller,
+    managedRoots: () => collectVerifiedLibraryManagedRoots(app.getPath('userData')),
+    async pickDirectory(event, signal) {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.webContents !== event.sender || parent.isDestroyed()) {
+        throwIpcError('PRECONDITION_FAILED', 'Original library location picker unavailable');
+      }
+      signal.throwIfAborted();
+      const picked = await dialog.showOpenDialog(parent, { properties: ['openDirectory', 'createDirectory'] });
+      return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
+    },
+  });
   const routed = registerHostIpcProxies({
+    vault: () => vaultWindow,
     ipcMain,
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
@@ -7897,7 +7921,11 @@ const registerIpcHandlers = () => {
       notifyProviderKeyChanged('xd');
     },
   });
-  ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
+  if (hostClientMode) vaultWindow = {
+    serviceProfile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    capture: captureWindowAction, files: credentialFiles,
+  };
+  else ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
     try { return await credentialFiles.store(captureWindowAction(event), key, value); }
     catch { return false; }
   });
@@ -7937,7 +7965,9 @@ const registerIpcHandlers = () => {
     },
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  cloudManagementProviderRegistry({ handle(channel, handler) {
+    if (!hostClientMode) ipcMain.handle(channel, handler);
+  } }).handle(
     'safe-storage-remove', async (event, key) => {
       try { return await credentialFiles.remove(captureWindowAction(event), key as string); }
       catch { return { success: false, error: 'remove_failed' }; }
