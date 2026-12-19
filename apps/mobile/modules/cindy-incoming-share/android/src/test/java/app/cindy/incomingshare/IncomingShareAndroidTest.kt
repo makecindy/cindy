@@ -574,4 +574,82 @@ class IncomingShareAndroidTest {
     reader.join(2_000)
     assertNull(slot.read(wait = true))
   }
+
+  @Test
+  fun actionSupportAndUriCollectionCoverViewAndShareIntentsWithoutDuplicates() {
+    assertTrue(IncomingShareIntake.isSupportedAction(IncomingShareIntake.ACTION_SEND))
+    assertTrue(IncomingShareIntake.isSupportedAction(IncomingShareIntake.ACTION_SEND_MULTIPLE))
+    assertTrue(IncomingShareIntake.isSupportedAction(IncomingShareIntake.ACTION_VIEW))
+    assertFalse(IncomingShareIntake.isSupportedAction("android.intent.action.MAIN"))
+    assertFalse(IncomingShareIntake.isSupportedAction(null))
+
+    assertEquals(
+      listOf("content://files/report.pdf", "content://files/appendix.md"),
+      IncomingShareIntake.collectActionUris(
+        action = IncomingShareIntake.ACTION_VIEW,
+        dataUri = "content://files/report.pdf",
+        singleStreamUri = "content://ignored/stream.pdf",
+        multipleStreamUris = null,
+        clipUris = listOf("content://files/report.pdf", "content://files/appendix.md"),
+      ),
+    )
+
+    assertEquals(
+      listOf("content://files/a.png"),
+      IncomingShareIntake.collectActionUris(
+        action = IncomingShareIntake.ACTION_SEND,
+        dataUri = "content://ignored/data.png",
+        singleStreamUri = "content://files/a.png",
+        multipleStreamUris = null,
+        clipUris = listOf("content://files/a.png"),
+      ),
+    )
+
+    assertEquals(
+      listOf("content://files/1.txt", "content://files/2.txt"),
+      IncomingShareIntake.collectActionUris(
+        action = IncomingShareIntake.ACTION_SEND_MULTIPLE,
+        dataUri = null,
+        singleStreamUri = null,
+        multipleStreamUris = listOf("content://files/1.txt", "content://files/2.txt"),
+        clipUris = emptyList(),
+      ),
+    )
+  }
+
+  @Test
+  fun intakeRejectsDisallowedHttpSchemeFromExplicitViewIntent() {
+    val container = File(tempRoot, "intake-view-http")
+    val result = IncomingShareIntake.process(
+      containerDir = container,
+      streams = listOf(
+        IncomingShareStreamSource(
+          uriString = "https://example.invalid/document.pdf",
+          displayName = "document.pdf",
+          mimeType = "application/pdf",
+          isAllowedScheme = false,
+          isPrivateFile = false,
+          openStream = { ByteArrayInputStream("%PDF-1".toByteArray()) },
+        ),
+      ),
+      extraText = null,
+      extraSubject = null,
+    )
+    assertTrue(result is IntakeResult.Failed)
+    assertEquals(0, container.listFiles()?.size ?: 0)
+  }
+
+  @Test
+  fun contentAuthorityGuardBlocksOwnPackageProvidersAndAllowsExternalProviders() {
+    val ownPkg = "com.xd.cindycn"
+    assertTrue(IncomingShareIntake.isOwnContentAuthority(ownPkg, ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority("$ownPkg.FileSystemFileProvider", ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority("0@$ownPkg.SharingFileProvider", ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority("com.example.alias", ownPkg, ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority("", ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority(null, ownPkg))
+    assertTrue(IncomingShareIntake.isOwnContentAuthority("com.external.files", ""))
+    assertFalse(IncomingShareIntake.isOwnContentAuthority("com.tencent.mm.external.fileprovider", ownPkg, "com.tencent.mm"))
+    assertFalse(IncomingShareIntake.isOwnContentAuthority("0@com.android.providers.downloads.documents", ownPkg, "com.android.providers.downloads"))
+  }
 }

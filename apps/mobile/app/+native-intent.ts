@@ -22,6 +22,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
       appId: WECHAT_APP_ID,
       universalLink: WECHAT_UNIVERSAL_LINK,
     })) return '/';
+    if (/^file:\/\//i.test(path)) return initial ? '/' : null;
     if (receiveQrLoginIntent(path)) return initial ? '/' : null;
     if (receiveChatInviteLink(path)) return initial ? '/' : null;
     if (receiveGiftCardLink(path)) return initial ? '/' : null;

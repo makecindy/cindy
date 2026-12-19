@@ -63,6 +63,9 @@ sealed class IntakeResult {
 }
 
 object IncomingShareIntake {
+  const val ACTION_SEND = "android.intent.action.SEND"
+  const val ACTION_SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE"
+  const val ACTION_VIEW = "android.intent.action.VIEW"
   const val MAX_ITEMS = 20
   const val MAX_COPY_BYTES = 2L * 1024 * 1024 * 1024
   const val MIN_FREE_BYTES = 256L * 1024 * 1024
@@ -98,8 +101,31 @@ object IncomingShareIntake {
     "audio/ogg" to "ogg",
     "audio/flac" to "flac",
     "application/pdf" to "pdf",
+    "application/rtf" to "rtf",
+    "text/rtf" to "rtf",
+    "application/epub+zip" to "epub",
     "application/zip" to "zip",
+    "application/x-zip-compressed" to "zip",
+    "application/gzip" to "gz",
+    "application/x-gzip" to "gz",
+    "application/x-tar" to "tar",
+    "application/x-7z-compressed" to "7z",
+    "application/x-rar-compressed" to "rar",
+    "application/vnd.rar" to "rar",
     "application/json" to "json",
+    "application/ld+json" to "json",
+    "application/xml" to "xml",
+    "application/xhtml+xml" to "xhtml",
+    "application/javascript" to "js",
+    "application/x-javascript" to "js",
+    "application/typescript" to "ts",
+    "application/yaml" to "yaml",
+    "application/x-yaml" to "yaml",
+    "application/toml" to "toml",
+    "application/sql" to "sql",
+    "application/x-sh" to "sh",
+    "application/x-python-code" to "py",
+    "application/csv" to "csv",
     "text/plain" to "txt",
     "text/markdown" to "md",
     "text/csv" to "csv",
@@ -110,6 +136,9 @@ object IncomingShareIntake {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
     "application/vnd.ms-powerpoint" to "ppt",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+    "application/vnd.oasis.opendocument.text" to "odt",
+    "application/vnd.oasis.opendocument.spreadsheet" to "ods",
+    "application/vnd.oasis.opendocument.presentation" to "odp",
   )
 
   private val EXT_TO_MIME = mapOf(
@@ -138,8 +167,19 @@ object IncomingShareIntake {
     "flac" to "audio/flac",
     "opus" to "audio/opus",
     "pdf" to "application/pdf",
+    "rtf" to "application/rtf",
+    "epub" to "application/epub+zip",
     "zip" to "application/zip",
+    "gz" to "application/gzip",
+    "tar" to "application/x-tar",
+    "7z" to "application/x-7z-compressed",
+    "rar" to "application/vnd.rar",
     "json" to "application/json",
+    "xml" to "application/xml",
+    "yaml" to "application/yaml",
+    "yml" to "application/yaml",
+    "toml" to "application/toml",
+    "sql" to "application/sql",
     "txt" to "text/plain",
     "md" to "text/markdown",
     "csv" to "text/csv",
@@ -150,7 +190,44 @@ object IncomingShareIntake {
     "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "ppt" to "application/vnd.ms-powerpoint",
     "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "odt" to "application/vnd.oasis.opendocument.text",
+    "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+    "odp" to "application/vnd.oasis.opendocument.presentation",
   )
+
+  fun isSupportedAction(action: String?): Boolean =
+    action == ACTION_SEND || action == ACTION_SEND_MULTIPLE || action == ACTION_VIEW
+
+  fun <T> collectActionUris(
+    action: String?,
+    dataUri: T?,
+    singleStreamUri: T?,
+    multipleStreamUris: List<T>?,
+    clipUris: List<T>,
+  ): List<T> {
+    val uris = LinkedHashSet<T>()
+    when (action) {
+      ACTION_SEND -> if (singleStreamUri != null) uris.add(singleStreamUri)
+      ACTION_SEND_MULTIPLE -> multipleStreamUris?.forEach { uris.add(it) }
+      ACTION_VIEW -> if (dataUri != null) uris.add(dataUri)
+    }
+    clipUris.forEach { uris.add(it) }
+    return uris.toList()
+  }
+
+  fun isOwnContentAuthority(
+    rawAuthority: String?,
+    ownPackageName: String,
+    resolvedProviderPackage: String? = null,
+  ): Boolean {
+    val own = ownPackageName.trim()
+    val authority = rawAuthority?.substringAfterLast('@')?.trim()
+    if (own.isEmpty() || authority.isNullOrEmpty()) return true
+    if (authority.equals(own, ignoreCase = true)) return true
+    if (authority.startsWith("$own.", ignoreCase = true)) return true
+    if (resolvedProviderPackage != null && resolvedProviderPackage.equals(own, ignoreCase = true)) return true
+    return false
+  }
 
   fun isInsidePrivateDirs(candidate: File, privateDirs: Collection<File>): Boolean {
     val targetPath = try {

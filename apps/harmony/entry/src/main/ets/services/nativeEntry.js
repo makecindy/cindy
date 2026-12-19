@@ -13,6 +13,32 @@ import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, device
 
 let ability, listener, queued, sequence = 0;
 function deliver(event) { if (listener) listener(event); else queued = event; }
+function isAllowedIncomingFileUri(uri, own) {
+  if (typeof uri !== 'string' || typeof own !== 'string' || !own) return false;
+  const match = /^file:\/\/([A-Za-z0-9_.-]+)(\/[^?#]*)(?:\?[^#]*)?$/.exec(uri);
+  if (!match) return false;
+  const authority = match[1];
+  if (authority.toLowerCase() === own.toLowerCase()) return false;
+  if (authority !== 'media' && authority !== 'docs' && !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(authority)) {
+    return false;
+  }
+  try {
+    return !decodeURIComponent(match[2]).split('/').some(part => part === '..' || part === '.');
+  } catch {
+    return false;
+  }
+}
+function collectViewDataFileUris(want) {
+  const candidates = [];
+  if (typeof want?.uri === 'string' && want.uri) candidates.push(want.uri);
+  const stream = want?.parameters?.['ability.params.stream'];
+  if (Array.isArray(stream)) {
+    for (const item of stream) {
+      if (typeof item === 'string' && item) candidates.push(item);
+    }
+  }
+  return candidates.filter(uri => /^file:/i.test(uri)).slice(0, 20);
+}
 export function launch(want, owner) {
   ability = owner;
   receiveWant(want.uri || '');
@@ -25,6 +51,15 @@ export function launch(want, owner) {
   }
   const target = taskTarget(want.parameters);
   if (target) { deliver({ target }); return; }
+  if (want.action === 'ohos.want.action.viewData') {
+    const fileCandidates = collectViewDataFileUris(want);
+    if (!fileCandidates.length) return;
+    const own = owner?.context?.abilityInfo?.bundleName;
+    const uris = [...new Set(fileCandidates.filter(uri => isAllowedIncomingFileUri(uri, own)))];
+    if (uris.length) deliver({ share: { text: '', uris } });
+    else deliver({ error: '这个文件无法读取，请从系统文件选择器添加' });
+    return;
+  }
   if (want.action !== 'ohos.want.action.sendData' && want.action !== 'ohos.want.action.sendMultipleData') return;
   systemShare.getSharedData(want).then(data => {
     if (generation !== sequence) return;
@@ -32,11 +67,7 @@ export function launch(want, owner) {
     const own = owner.context.abilityInfo.bundleName;
     for (const record of data.getRecords().slice(0,20)) {
       if (typeof record.content === 'string' && record.content) texts.push(record.content.slice(0,32768));
-      if (typeof record.uri === 'string') {
-        const match = /^file:\/\/([A-Za-z0-9_.-]+)(\/[^?#]*)(?:\?[^#]*)?$/.exec(record.uri);
-        if (match && match[1] !== own && (['media','docs'].includes(match[1]) || match[1].includes('.')) &&
-          !decodeURIComponent(match[2]).split('/').some(part => part === '..' || part === '.')) uris.push(record.uri);
-      }
+      if (isAllowedIncomingFileUri(record.uri, own)) uris.push(record.uri);
     }
     if (texts.length || uris.length) deliver({ share: { text: texts.join('\n').slice(0,65536), uris: [...new Set(uris)] } });
     else deliver({ error: '这个分享项目无法读取，请从系统文件选择器添加' });
