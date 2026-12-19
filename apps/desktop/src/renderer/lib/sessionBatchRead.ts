@@ -108,7 +108,12 @@ async function readChunk(ids: string[], deviceId?: string): Promise<SessionReadR
       const ipcError = extractIpcError(error);
       const code = ipcError?.code;
       const oversized = code === 'PRECONDITION_FAILED' && ipcError?.message === 'REMOTE_SESSION_BATCH_TOO_LARGE';
-      if (!deviceId || (code !== 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' && !oversized)) {
+      const unsupported = deviceId
+        ? code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || oversized
+        : window.electronAPI.hostClientMode && (code === 'UNSUPPORTED_CAPABILITY' ||
+          (!code && error instanceof Error && /No handler registered|^UNSUPPORTED_CAPABILITY$/.test(error.message)) ||
+          (code === 'NOT_FOUND' && ipcError?.message === "no local IPC handler for channel 'local-db:sessions:get-many'"));
+      if (!unsupported) {
         return ids.map((sessionId) => ({ sessionId, errorCode: code === 'NOT_FOUND' ? undefined : code }));
       }
     }

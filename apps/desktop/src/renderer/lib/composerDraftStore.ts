@@ -343,6 +343,7 @@ const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
+let localSessionResolver: ((sessionId: string) => boolean) | undefined;
 let remoteSessionDeviceResolver: ((sessionId: string) => string | null) | undefined;
 
 export function mergeIncomingAttachments(
@@ -575,13 +576,21 @@ const syncBridge = createComposerDraftSyncBridge({
     if (!changed) return;
     storeDraft(key, { ...existing, attachments: nextAttachments });
   },
+  isKnownLocalSession: (sessionId) => localSessionResolver?.(sessionId) ?? false,
   resolveRemoteSessionDeviceId: (sessionId) => remoteSessionDeviceResolver?.(sessionId) ?? null,
 });
 
 export function setComposerDraftRemoteSessionResolver(
   resolver: ((sessionId: string) => string | null) | undefined,
+  localResolver?: (sessionId: string) => boolean,
 ): void {
   remoteSessionDeviceResolver = resolver;
+  localSessionResolver = localResolver;
+  syncBridge.resumeLegacyDrafts();
+}
+
+export function resumeLegacyComposerDrafts(): void {
+  syncBridge.resumeLegacyDrafts();
 }
 
 export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): () => void {
@@ -728,19 +737,18 @@ export function syncDraftAttachments(sessionId: string): void {
   }
 }
 
-function schedulePersistDraft(sessionId: string, key: string): void {
+function schedulePersistDraft(sessionId: string, key: string, textChanged: boolean): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+    if (!textChanged) return;
   }
   cancelPersistDraft(key);
-  persistTimers.set(
-    key,
-    setTimeout(() => {
-      persistTimers.delete(key);
-      persistDraftText(sessionId, key);
-    }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
-  );
+  const timer = setTimeout(() => {
+    persistTimers.delete(key);
+    persistDraftText(sessionId, key);
+  }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
+  persistTimers.set(key, timer);
   if (!flushOnPageHideRegistered) {
     flushOnPageHideRegistered = true;
     try {
@@ -979,9 +987,14 @@ function saveDraftAtKey(
     : '';
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
-  const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+  const previousText = drafts.get(key)?.text ?? null;
+  const emptyEditor = !previousText && withoutIntent.text?.type === 'doc' && (!firstBlock ||
+    (firstBlock.type === 'paragraph' && !firstBlock.content?.length && withoutIntent.text.content?.length === 1));
+  const normalized = emptyEditor ? { ...withoutIntent, text: null } : withoutIntent;
+  const nextDraft = permissionModeOverride === undefined ? normalized : { ...normalized, permissionModeOverride };
+  const textChanged = key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+    JSON.stringify(previousText) !== JSON.stringify(nextDraft.text ?? null);
+  if (textChanged) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
   storeDraft(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
@@ -1000,7 +1013,7 @@ function saveDraftAtKey(
   }
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
-  schedulePersistDraft(sessionId, key);
+  schedulePersistDraft(sessionId, key, textChanged);
 }
 
 export function clearDraft(

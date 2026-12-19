@@ -15,6 +15,7 @@ export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
 const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
 interface StoredComposerDraft {
+  missingHostHandler?: boolean;
   v: 1;
   text: JSONContent;
   updatedAt: number;
@@ -67,25 +68,24 @@ export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
   now = Date.now(),
+  preserveExistingOnFailure = false,
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = storageKeyFor(ownerScopedKey);
   try {
     const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
-    if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
-      store.removeItem(key);
-      return false;
+    if (value.length * 2 <= COMPOSER_DRAFT_MAX_BYTES) {
+      store.setItem(key, value);
+      return true;
     }
-    store.setItem(key, value);
-    return true;
   } catch {
-    try {
-      store.removeItem(key);
-    } catch {
-    }
-    return false;
   }
+  try {
+    if (!preserveExistingOnFailure) store.removeItem(key);
+  } catch {
+  }
+  return false;
 }
 
 export function readPersistedComposerDraftChange(
@@ -125,9 +125,17 @@ export function readPersistedComposerDrafts(
   ownerPrefix: string,
   now = Date.now(),
 ): PersistedComposerDraft[] {
+  return readStoredDrafts(ownerPrefix, STORAGE_PREFIX, now);
+}
+
+export function readMissingHostDrafts(ownerPrefix: string): PersistedComposerDraft[] {
+  return readStoredDrafts(ownerPrefix, LOCAL_REPLAY_STORAGE_PREFIX, Date.now());
+}
+
+function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: number): PersistedComposerDraft[] {
   const store = storage();
   if (!store) return [];
-  const prefix = storageKeyFor(ownerPrefix);
+  const prefix = storagePrefix + ownerPrefix;
   const live: Array<{ key: string; sessionId: string; draft: StoredComposerDraft }> = [];
   const stale: string[] = [];
   try {
@@ -137,6 +145,7 @@ export function readPersistedComposerDrafts(
       const sessionId = key.slice(prefix.length);
       const raw = store.getItem(key);
       const draft = raw ? parseStored(raw) : null;
+      if (storagePrefix === LOCAL_REPLAY_STORAGE_PREFIX && draft?.missingHostHandler !== true) continue;
       if (
         !draft ||
         !isPersistableComposerDraftSessionId(sessionId) ||
@@ -165,17 +174,15 @@ export function readPersistedComposerDrafts(
   }));
 }
 
-export function clearMigratedPersistedComposerDrafts(
-  ownerPrefix: string,
-  sessionIds: readonly string[],
-): void {
+export function clearMigratedComposerDraft(ownerScopedKey: string, through: number): void {
   const store = storage();
   if (!store) return;
-  for (const sessionId of sessionIds) {
-    try {
-      store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
-    } catch {
-    }
+  try {
+    const key = storageKeyFor(ownerScopedKey);
+    const raw = store.getItem(key);
+    const draft = raw && parseStored(raw);
+    if (draft && draft.updatedAt <= through) store.removeItem(key);
+  } catch {
   }
 }
 
@@ -202,13 +209,33 @@ export function writePersistedLocalComposerDraftReplay(
   }
 }
 
-export function captureLocalComposerDraftStaging(key: string, text: JSONContent | null): (() => void) | undefined {
+export function updateMissingHostDraft(key: string, text?: JSONContent | null, through?: number): void {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
     const raw = store?.getItem(storageKey);
     const staged = raw && parseStored(raw);
-    if (!store || !staged || JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
+    if (!store || !staged) return;
+    if (text === undefined) {
+      if (staged.missingHostHandler && (through === undefined || staged.updatedAt <= through)) store.removeItem(storageKey);
+    } else if (JSON.stringify(staged.text) === JSON.stringify(text)) {
+      store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
+    }
+  } catch {
+  }
+}
+
+export function captureLocalComposerDraftStaging(
+  key: string, text: JSONContent | null, remoteWriteAt?: number,
+): (() => void) | undefined {
+  try {
+    const store = storage();
+    const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const raw = store?.getItem(storageKey);
+    const staged = raw && parseStored(raw);
+    if (!store || !staged) return;
+    if (remoteWriteAt !== undefined && (!staged.missingHostHandler || staged.updatedAt > remoteWriteAt)) return;
+    if (JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
     return () => {
       try {
         if (store.getItem(storageKey) === raw) store.removeItem(storageKey);
@@ -384,11 +411,32 @@ export function writePersistedRemoteComposerDraft(
   return false;
 }
 
-export function removePersistedRemoteComposerDraft(ownerScopedKey: string): void {
+export function removePersistedRemoteComposerDraft(
+  ownerScopedKey: string,
+  clear?: { deviceId: string; sessionKey: string; revision: number; clearedAt?: number },
+): void {
   const store = storage();
   if (!store) return;
+  const key = remoteStorageKeyFor(ownerScopedKey);
   try {
-    store.removeItem(remoteStorageKeyFor(ownerScopedKey));
+    if (clear) {
+      const raw = store.getItem(key);
+      const current = raw && parseStoredRemoteSnapshot(raw);
+      if (!current || current.deviceId !== clear.deviceId || current.sessionKey !== clear.sessionKey ||
+          current.revision > clear.revision) return;
+      if (clear.clearedAt !== undefined) {
+        const newer = current.updatedAt > clear.clearedAt;
+        if (current.dirtyText && newer) return;
+        if ((current.pendingRemovedAttachmentIds?.length && newer) ||
+            (current.pendingClear && current.pendingClear.clearedAt > clear.clearedAt)) {
+          if (!current.dirtyText && current.text && store.getItem(key) === raw) {
+            store.setItem(key, JSON.stringify({ ...current, text: null }));
+          }
+          return;
+        }
+      }
+    }
+    store.removeItem(key);
   } catch {
   }
 }
