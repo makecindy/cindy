@@ -43,6 +43,11 @@ export interface TabGroupPanesInput {
   subagentsAvailable?: boolean;
 }
 
+export interface TabGroupPanesState {
+  namedGlobalPage: boolean;
+  lastNamedGlobalPageClosed: boolean;
+}
+
 export function presentEdgeTabGroups(input: {
   sessionTabs: readonly { id: string }[];
   globalTabs: readonly { id: string }[];
@@ -75,7 +80,7 @@ function ensurePaneInTree(groupId: EdgeTabGroupId): void {
   }
 }
 
-export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
+export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState {
   const {
     sessionId,
     enabled,
@@ -100,10 +105,20 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
-  const { present, globalViewGroups, mainViewGroups } = useMemo(() => {
+  const { present, globalViewGroups, namedGlobalTabIds, namedRightGlobalTabIds, mainViewGroups } = useMemo(() => {
     const globalViewGroups = new Set<TabGroupId>();
+    const namedGlobalTabIds = new Set<string>();
+    const namedRightGlobalTabIds = new Set<string>();
     const mainViewGroups = new Set<TabGroupId>();
-    if (!enabled) return { present: new Set<EdgeTabGroupId>(), globalViewGroups, mainViewGroups };
+    if (!enabled) {
+      return {
+        present: new Set<EdgeTabGroupId>(),
+        globalViewGroups,
+        namedGlobalTabIds,
+        namedRightGlobalTabIds,
+        mainViewGroups,
+      };
+    }
     const hidden = Object.keys(poppedOut);
     const availability = buildTabAvailabilities({
       installedGhosts,
@@ -119,7 +134,10 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
     for (const tab of pinned) {
       const state = tab.state as PluginViewTabState | null;
       if (state?.resourceViewId) {
-        globalViewGroups.add(tabGroupOf(assignments, tab.id));
+        const group = tabGroupOf(assignments, tab.id);
+        globalViewGroups.add(group);
+        namedGlobalTabIds.add(tab.id);
+        if (group === 'right') namedRightGlobalTabIds.add(tab.id);
       } else if (companionVerificationPending && state && tab.kind === 'plugin-view') {
         const ghost = installedGhosts.find(candidate => installedGhostStoragePart(candidate) === state.instanceId);
         if (ghost?.manifest.mainView && effectivePluginView(state, ghost) === 'main') {
@@ -127,7 +145,13 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
         }
       }
     }
-    return { present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }), globalViewGroups, mainViewGroups };
+    return {
+      present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }),
+      globalViewGroups,
+      namedGlobalTabIds,
+      namedRightGlobalTabIds,
+      mainViewGroups,
+    };
   }, [
     assignments,
     bucket,
@@ -196,7 +220,22 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
+  const hasNamedGlobalPage = globalViewGroups.has('right');
   const retainRightMainViewDuringVerification =
     companionVerificationPending && mainViewGroups.has('right');
-  return globalViewGroups.has('right') || retainRightMainViewDuringVerification;
+  const namedGlobalPage = hasNamedGlobalPage || retainRightMainViewDuringVerification;
+  const seenNamedGlobalPage = useRef(false);
+  const seenNamedRightGlobalTabIds = useRef<Set<string>>(new Set());
+  const lostRightNamedTabs = [...seenNamedRightGlobalTabIds.current].filter(
+    (id) => !namedRightGlobalTabIds.has(id),
+  );
+  const relocatedNamedGlobalPage = lostRightNamedTabs.length > 0
+    && lostRightNamedTabs.every((id) => namedGlobalTabIds.has(id));
+  const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !hasNamedGlobalPage
+    && !relocatedNamedGlobalPage;
+  useEffect(() => {
+    seenNamedGlobalPage.current = hasNamedGlobalPage;
+    seenNamedRightGlobalTabIds.current = namedRightGlobalTabIds;
+  }, [hasNamedGlobalPage, namedRightGlobalTabIds]);
+  return { namedGlobalPage, lastNamedGlobalPageClosed };
 }

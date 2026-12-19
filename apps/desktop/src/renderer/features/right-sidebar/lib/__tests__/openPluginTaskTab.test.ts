@@ -105,10 +105,24 @@ describe('openPluginTaskTab', () => {
     if (route === 'stale-context') await expect(opening).rejects.toThrow('MCP_APP_HOST_NOT_READY');
     else await opening;
     expect(routeSidebarCommand).toHaveBeenCalledWith({ type: 'open-plugin-view', instanceId: 'sim',
-      resourceViewId: 'board', resourceInput: { selected: 'one' } });
+      resourceViewId: 'board', resourceInput: { selected: 'one' } }, { userInitiated: true });
     const target = getGlobalTabs().find(tab => (tab.state as { resourceViewId?: string } | null)?.resourceViewId === 'board');
     expect(getActiveGlobalTabId()).toBe(route === 'attached' ? target!.id : previous.id);
     if (route !== 'attached') expect(target).toBeUndefined();
+  });
+  it('keeps a programmatic host-ui open from being treated as a user toggle', async () => {
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3,
+        id: 'sim', name: 'Sim', kind: 'chip', entry: 'main.js', version: '1',
+        mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'board.html' }, { uri: 'ui://panel', file: 'panel.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board' },
+            { id: 'panel', title: 'Panel', resourceUri: 'ui://panel', scope: 'task' }] } } } };
+    installed.ghosts = [ghost];
+    await openPluginUiView('sim', 'board', null, undefined, undefined, { userInitiated: false });
+    expect(visibility).toHaveBeenCalledWith('open', { userInitiated: false });
+    await openPluginUiView('sim', 'panel', 'task-1', undefined, undefined, { userInitiated: false });
+    expect(routeSidebarCommand).toHaveBeenLastCalledWith({ type: 'open-plugin-task', sessionId: 'task-1',
+      instanceId: 'sim', resourceViewId: 'panel' }, { userInitiated: false });
   });
   it.each([true, false])('opens the selected worktree only with task context permission (%s)', async allowed => {
     installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },

@@ -1055,6 +1055,11 @@ interface LayoutRootProps {
   rightTabsCollapsed?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
+  rightTabsUserToggle?: boolean;
+  rightTabsPassiveReveal?: boolean;
+  rightTabsSessionKey?: string;
+  rightTabsRetractOnUnready?: boolean;
+  rightTabsTasklessRoute?: boolean;
   onRightTabsAutoCollapse?: () => void;
 }
 
@@ -1064,6 +1069,11 @@ export function LayoutRoot({
   rightTabsCollapsed = false,
   rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
+  rightTabsUserToggle = true,
+  rightTabsPassiveReveal = false,
+  rightTabsSessionKey = '',
+  rightTabsRetractOnUnready = true,
+  rightTabsTasklessRoute = false,
   onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
   registerBuiltinPanels();
@@ -1139,7 +1149,7 @@ export function LayoutRoot({
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
-    sidebarExpansionReady && expandsRight,
+    sidebarExpansionReady && expandsRight && !suppressNonChatPanels,
     () => sidebarExpansionWidth(layoutRootRef.current?.getBoundingClientRect().width ?? 0,
       expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => {
         const isRightTabs = entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs';
@@ -1157,6 +1167,11 @@ export function LayoutRoot({
               : undefined,
         };
       })),
+    rightTabsUserToggle,
+    rightTabsSessionKey,
+    rightTabsPassiveReveal,
+    rightTabsRetractOnUnready || !expandsRight,
+    rightTabsTasklessRoute,
     skipNextNativeCollapseRef,
     rightTabsWidthScope,
   );

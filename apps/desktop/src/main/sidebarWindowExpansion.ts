@@ -91,6 +91,11 @@ export class SidebarWindowExpansion {
     };
   }
 
+  settle(win: BrowserWindow): void {
+    const hadOwnedExpansion = this.expanded.delete(win);
+    if (hadOwnedExpansion) this.lastExpandedWidths.delete(win);
+  }
+
   update(
     win: BrowserWindow,
     requested: number,

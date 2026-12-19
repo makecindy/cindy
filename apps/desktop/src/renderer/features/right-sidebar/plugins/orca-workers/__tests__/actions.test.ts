@@ -121,6 +121,20 @@ describe('orca-workers tab actions', () => {
     off();
   });
 
+  it('reveal can forward a programmatic source so the window keeps its width', async () => {
+    const requests: unknown[] = [];
+    const off = onRequestRightSidebarVisibility((visibility, opts) => {
+      requests.push({ visibility, opts });
+    });
+
+    await revealOrcaWorkersTab('s1', { userInitiated: false });
+
+    expect(requests).toEqual([
+      { visibility: 'open', opts: { sessionId: 's1', userInitiated: false } },
+    ]);
+    off();
+  });
+
   it('patches a worker focus hint into the singleton tab state', async () => {
     await ensureOrcaWorkersTab('s1', { focusWorkerSessionId: 'worker-a' });
     const tab = getBucket('s1').tabs.find((candidate) => candidate.kind === 'orca-workers');
