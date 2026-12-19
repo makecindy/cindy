@@ -149,8 +149,12 @@ try {
     ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
     ['local-db:session-share:inspect', [{ start: true }]],
     ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
+    ['maker:compact-session', ['e2e-session', 'Keep the decision']],
     ['maker:cross-agent:convert', [[]]],
     ['maker:cross-agent:detect', [profile, 'codex']],
+    ['maker:fork', [{ version: 1, action: 'create', requestId: '6d3b8b1e-2f52-4d0a-9c5e-6f1d2a7b9c01',
+      sourceSessionId: 'e2e-session', messageClientId: 'e2e-message' }]],
+    ['maker:fork-strip-encrypted', ['e2e-session']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:get-session-tree', ['e2e-session']],
@@ -159,6 +163,7 @@ try {
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
     ['maker:rewind:preview', ['e2e-session', 'e2e-input']],
+    ['maker:side-chat:v1', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();

@@ -14,6 +14,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -707,7 +708,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     isCurrent?: (instance: string) => boolean,
     mainProcessArgs = false,
   ): Promise<unknown> {
-    const scope = documentPolicy.documentScope(entry.channel, args);
+    const draftBotCreate = entry.channel === 'local-db:bots:create' &&
+      args[0] != null && typeof args[0] === 'object' && !Array.isArray(args[0]) &&
+      'creationDraftToken' in args[0] &&
+      args[0].creationDraftToken !== undefined && args[0].creationDraftToken !== null && args[0].creationDraftToken !== '';
+    const scope = documentPolicy.documentScope(draftBotCreate ? 'local-db:bots:create:v2' : entry.channel, args);
     const connected = scope === 'connection';
     let stream = connected ? deps.modelConnection?.() : undefined;
     if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
@@ -739,11 +744,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     });
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
-    if (piPreRunHook || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
-      } else if (piPreRunHook) {
+      } else if (piPreRunHook || draftBotCreate) {
         throw unsupported(extended ?? entry);
       } else if (entry.access === 'write') {
         const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
@@ -1453,6 +1458,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'maker:provider:import:file' || entry.channel === 'maker:provider:import:confirm') {
         return invokeProviderImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'ghosts:card:action') {
+        return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));

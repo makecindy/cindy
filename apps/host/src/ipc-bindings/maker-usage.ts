@@ -357,6 +357,11 @@ const USAGE_HISTORY_ANOMALY_FIELDS = {
   trailing7DayAvg: 'required',
 } as const satisfies ResultFields<UsageHistoryPayload['anomaly']>;
 
+const USAGE_PROVIDER_COUNT_FIELDS = {
+  count: 'required',
+  partial: 'required',
+} as const satisfies ResultFields<NonNullable<UsageHistoryPayload['providersByYear']>[string]>;
+
 const USAGE_HISTORY_PAYLOAD_FIELDS = {
   currencies: 'optional',
   generatedAt: 'required',
@@ -371,6 +376,7 @@ const USAGE_HISTORY_PAYLOAD_FIELDS = {
   anomaly: 'required',
   devices: 'optional',
   activeComputersByYear: 'optional',
+  providersByYear: 'optional',
   devicesSyncing: 'optional',
   peerVersion: 'optional',
   taskDaily: 'optional',
@@ -457,6 +463,7 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result.anomaly': USAGE_HISTORY_ANOMALY_FIELDS,
     'result.anomaly.trailing7DayAvg': REGIONAL_MONEY_FIELDS,
     'result.devices[]': USAGE_DEVICE_SUMMARY_FIELDS,
+    'result.providersByYear[*]': USAGE_PROVIDER_COUNT_FIELDS,
     'result.taskDaily[]': USAGE_HISTORY_TASK_DAY_FIELDS,
     'result.tasks[]': USAGE_HISTORY_TASK_FIELDS,
   },

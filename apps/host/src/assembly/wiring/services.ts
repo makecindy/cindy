@@ -104,7 +104,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
@@ -533,6 +533,11 @@ export function batchOneSources(s: BatchSource, source: {
   type Queue = NonNullable<ReturnType<NonNullable<BatchOnePorts['sessions']>['queue']>>;
   const queue: Queue = { sessionControls: writer =>
     originalQueue.sessionControls(writer) };
+  const publish = (channel: string, payload: unknown) => {
+    if (!source.current()) missing();
+    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const builtinGhostsDir = (s.layout as { builtinGhostsDir?: string } | undefined)?.builtinGhostsDir;
   const market: NonNullable<BatchOnePorts['market']> = {
     profileDir: s.profileDir, admission: s.admission, sessionControlAdmission: s.sessionControlAdmission,
     layout: s.layout, hostWriteRefusal: s.hostWriteRefusal, serverApi: s.serverApi,
@@ -540,13 +545,22 @@ export function batchOneSources(s: BatchSource, source: {
     get accountUser() { return s.accountUser; }, get currentSessionToken() { return s.currentSessionToken; },
     inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
       profileHoldReason: () => originalQueue.profileHoldReason() },
+    publish,
+    idleUpgrade: {
+      readSyncGlobalBusy: () =>
+        isAppSessionBoundaryPending()
+        || s.taskWriteAdmission.isOwnerBoundaryPending()
+        || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
+        || originalQueue.hasRunningTurns()
+        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+    },
+    ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
+    hostLog: s.hostLog,
+    readTargetedConfirmations: () => s.targetedConfirmations,
+    accountEmail: () => s.accountUser?.email ?? null,
   };
   const graph = s.agentGraph;
   const token = () => s.currentSessionToken;
-  const publish = (channel: string, payload: unknown) => {
-    if (!source.current()) missing();
-    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
-  };
   const ssh = wireRemoteSsh(s);
   const database = getCurrentDbClientSnapshot();
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>

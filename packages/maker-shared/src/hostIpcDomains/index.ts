@@ -13,6 +13,7 @@ export { families as privacyConsent } from './privacy-consent.js';
 export { families as providerDirectory } from './provider-directory.js';
 export { families as safeStorage } from './safe-storage.js';
 export { families as sessionHistoryOps } from './session-history-ops.js';
+export { families as sessionMutations } from './session-mutations.js';
 export { families as sessionRecords } from './session-records.js';
 export { families as sessionShareImport } from './session-share-import.js';
 export { families as sessions } from './sessions.js';
