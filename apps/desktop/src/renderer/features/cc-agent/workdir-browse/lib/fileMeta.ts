@@ -49,3 +49,60 @@ export function toOsAbsolutePath(workdir: string, relPath: string): string {
   const sep = workdir.endsWith('/') ? '' : '/';
   return `${workdir}${sep}${relPath}`;
 }
+
+function normalizeFileDisplaySeparators(path: string): string {
+  return isWindowsPathLike(path) ? path.replace(/\\/g, '/') : path;
+}
+
+export function filePathBasename(path: string): string {
+  const normalized = normalizeFileDisplaySeparators(path);
+  return normalized.slice(normalized.lastIndexOf('/') + 1);
+}
+
+function fileDisplayDirectory(path: string): string {
+  const normalized = normalizeFileDisplaySeparators(path);
+  const split = normalized.lastIndexOf('/');
+  return split < 0 ? '.' : split === 0 ? '/' : normalized.slice(0, split);
+}
+
+export function fileDirectoryLabel(relPath: string, peers?: readonly string[]): string {
+  const directory = fileDisplayDirectory(relPath);
+  if (!peers) return directory;
+  const name = filePathBasename(relPath);
+  const otherDirectories = peers
+    .filter((peer) => peer !== relPath && filePathBasename(peer) === name)
+    .map(fileDisplayDirectory);
+  const parts = directory.split('/');
+  for (let depth = 1; depth < parts.length; depth++) {
+    const suffix = parts.slice(-depth).join('/');
+    if (!otherDirectories.some((other) => other === suffix || other.endsWith(`/${suffix}`))) {
+      return suffix;
+    }
+  }
+  return directory;
+}
+
+export function fileDisplayPath(workdir: string, relPath: string): string {
+  if (relPath.startsWith('/') || isWindowsPathLike(relPath)) return relPath;
+  return toOsAbsolutePath(workdir, relPath);
+}
+
+export function isTemplateRulePath(relPath: string): boolean {
+  return relPath === 'AGENTS.md' || relPath === 'CLAUDE.md';
+}
+
+export function hasCindyTemplateRule(relPath: string, recordContent: string): boolean {
+  if (!isTemplateRulePath(relPath)) return false;
+  try {
+    const record: unknown = JSON.parse(recordContent);
+    if (!record || typeof record !== 'object') return false;
+    const { version, files } = record as { version?: unknown; files?: unknown };
+    return typeof version === 'number' && Number.isInteger(version) && version > 0
+      && !!files && typeof files === 'object' && !Array.isArray(files)
+      && Object.hasOwn(files, relPath)
+      && typeof (files as Record<string, unknown>)[relPath] === 'string'
+      && /^[a-f0-9]{64}$/.test((files as Record<string, string>)[relPath]);
+  } catch {
+    return false;
+  }
+}

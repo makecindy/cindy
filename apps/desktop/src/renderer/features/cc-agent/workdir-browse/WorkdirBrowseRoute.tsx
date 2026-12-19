@@ -404,6 +404,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
               deviceId={deviceId}
               sessionId={sessionId}
               relPath={selectedPath}
+              fileIdentity="project"
               content={content}
               onSaved={setLocalContent}
               jumpQuery={searchParams.get('search') || null}
