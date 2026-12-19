@@ -20,7 +20,7 @@ import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-proj
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { requiresNativeOwnerEvent } from '../assembly/native-owner-events.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -115,6 +115,8 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import { forgetSessionLastLiveUsage } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
+import { ownerScopedPath as dataOwnerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { libraryGrantRevocationsPath } from '../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
@@ -13629,3 +13631,63 @@ test('session controls dispatch one ordinary compact only under its original acc
   await rejected;
   assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
 });
+
+async function revokedLibraryRestore(t, during) {
+  const reads = [];
+  const r = await modelChangeRuntime(t, { queue: {
+    readSessionExtraDirs: async id => {
+      const read = readSessionExtraDirsFromDb(id);
+      during?.();
+      read.then(dirs => reads.push(dirs), error => reads.push(error.message));
+      return read;
+    },
+    readSessionWritableDirs: readSessionWritableDirsFromDb,
+  } });
+  const userDir = path.join(r.db.root, 'user-read');
+  const libraryRoot = path.join(r.db.root, 'revoked-library');
+  mkdirSync(userDir, { recursive: true });
+  mkdirSync(libraryRoot, { recursive: true });
+  const ownerBase = dataOwnerScopedPath(realpathSync.native(getUserDataDir()), 'owner-recovery');
+  mkdirSync(ownerBase, { recursive: true });
+  writeFileSync(libraryGrantRevocationsPath(ownerBase), JSON.stringify({ version: 1, entries: [{
+    id: 'revoked-entry', ghostId: '_ns__local__alpha', ownerId: 'owner-recovery', root: libraryRoot, recordedAt: 1,
+    expectedBefore: { bindingGeneration: null, bindingRealPath: null, rootPhysicalId: null }, committed: true,
+  }] }), { mode: 0o600 });
+  await r.createTask('revoked-restore');
+  r.db.db.prepare('UPDATE sessions SET extra_dirs = ? WHERE id = ?')
+    .run(JSON.stringify([userDir, `cindy-library:${libraryRoot}`]), 'revoked-restore');
+  const started = [];
+  const create = r.h.maker.createSession.bind(r.h.maker);
+  r.h.maker.createSession = async (opts, ...rest) => { started.push(opts); return create(opts, ...rest); };
+  return { r, reads, started, userDir, libraryRoot };
+}
+
+test('cold restore keeps user directories and withholds a library whose revocation is still pending', async t => {
+  const { r, started, userDir, libraryRoot } = await revokedLibraryRestore(t);
+  const restored = await r.h.queue.restoreSession('revoked-restore', async () => {});
+  assert.deepEqual(restored.options.extraDirs, [userDir]);
+  assert.equal(started.length, 1);
+  assert.ok(!started[0].extraDirs.includes(libraryRoot));
+});
+
+for (const boundary of ['logout', 'account switch']) {
+  test(`cold restore whose directory read straddles a ${boundary} never starts a runtime with the revoked library`, async t => {
+    t = lifoCleanup(t);
+    const other = await recoveryDatabase(t);
+    const otherClient = getCurrentDbClientSnapshot().client;
+    let fired = false;
+    const fixture = await revokedLibraryRestore(t, () => {
+      if (fired) return;
+      fired = true;
+      if (boundary === 'logout') clearCurrentDbClient();
+      else setCurrentDbClient(otherClient, 'other-account');
+    });
+    await assert.rejects(fixture.r.h.queue.restoreSession('revoked-restore', async () => {}), /owner changed|DbClient not ready/);
+    assert.equal(fired, true);
+    assert.deepEqual(fixture.reads, ['session directories owner changed'], 'the straddling read is refused');
+    assert.deepEqual(fixture.started, [], 'no runtime starts for the previous owner');
+    assert.equal(fixture.r.h.maker.sessions.get('revoked-restore'), undefined);
+    await assertOwnerChangedDisposal(fixture.r.h.queue.dispose());
+    void other;
+  });
+}

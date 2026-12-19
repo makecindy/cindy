@@ -7,7 +7,13 @@ export function usesGhostDisplayLocale(channel: string): boolean {
 }
 
 export function usesHostUiLocale(channel: string): boolean {
-  return usesGhostDisplayLocale(channel) || channel === 'maker:remote-ssh:connect';
+  return usesGhostDisplayLocale(channel)
+    || channel === 'maker:remote-ssh:connect'
+    || channel === 'ghosts:library-delete'
+    || channel === 'ghosts:library-pick-location'
+    || channel === 'ghosts:library-reattach-legacy'
+    || channel === 'ghosts:library-relocate'
+    || channel === 'ghosts:library-revert-default';
 }
 
 export function readGhostDisplayLocale(value: unknown): SupportedLocale | undefined {

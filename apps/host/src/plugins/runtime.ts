@@ -123,11 +123,12 @@ import { throwHostPluginInstallError, throwHostPluginMutationError } from './rem
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
+import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
-import { getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -1773,6 +1774,34 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { token: credential.token, isCurrent: () => isTargetCurrent() && credential.isCurrent() };
     };
   };
+  if (canWritePluginProjection() && getCurrentDbClientSnapshot()?.userId === options.ownerId) {
+    try {
+      await drainPendingLibraryGrantRevocations({
+        profileDir: options.profileDir,
+        ownerId: options.ownerId,
+        signal: stopSignal.signal,
+        lockGhost: (ghostId, work) => withGhostInstallLock(ghostId, () => options.manager.runExclusiveMutation(work)),
+        assertWritable() {
+          assertPluginAvailable();
+          if (profileLeaseHeld()) throw holdError(profileLeaseHoldReason);
+          options.assertWritable?.();
+        },
+        session: key => options.getSession(key),
+        active: () => [],
+        terminateIfCurrent: async session => {
+          const closable = session as { close?: () => Promise<unknown> };
+          if (typeof closable.close === 'function') await closable.close();
+        },
+        changed: () => {},
+        report: event => log.warn('plugin library grant revocation recovery warning', event),
+      });
+    } catch (error) {
+      log.warn('plugin library grant revocation recovery deferred', {
+        ownerId: options.ownerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   return {
     nativeUi: { subscribe: nativeUi.subscribe },
     mountCardDelivery: cardDelivery.mount,
