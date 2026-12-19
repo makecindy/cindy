@@ -21,16 +21,17 @@ import { handleGhostModelsRequest } from '../../../desktop/src/main/cindy-brain/
 import { setRemoteBotSessionLookup } from '../../../desktop/src/main/device-link/remoteBotSessionBoundary.js';
 import { RemoteResourceRegistry } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readRemoteBotSessionAccess } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { pagePermissionGrants } from '../../../desktop/src/main/mcp-apps/pagePermissions.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { GhostPipeEventPush, GhostPipeToolCall } from '../../../desktop/src/shared/ghost.js';
-import { findInstalledGhostForDeliveryTarget, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { findInstalledGhostForDeliveryTarget, installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import { createWave4PluginInteractionCore } from '../agent/wave4/pluginInteractionCore.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
@@ -46,6 +47,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { wave4PluginInteraction } from './wave4-plugin-interaction.js';
 import { hostAssemblySources } from './wiring/index.js';
@@ -107,6 +109,10 @@ async function fixture(context: TestContext) {
     tamperRef: false,
     routeVerdict: { action: 'route', route: { ...localModelRoute, effort: 'high' }, reason: 'local-match' } as Record<string, unknown>,
     answerOk: true,
+    viaQueue: false, created: 0, closed: 0,
+    afterCreate: undefined as undefined | (() => void | Promise<void>),
+    enterRestore: undefined as undefined | (() => Promise<void>),
+    afterRestore: undefined as undefined | (() => Promise<void>),
     answerApproved: true,
     localAgents: ['codex'] as string[],
     onAnswerTool: undefined as (() => void) | undefined,
@@ -294,7 +300,34 @@ async function fixture(context: TestContext) {
   await runtime.reconcile();
 
   const liveSession = { id: localSessionId, instanceId: randomUUID(), agentKind: 'pi', workDir: null };
-  const getSession = (id: string) => id === localSessionId ? liveSession as never : undefined;
+  const maker = createFakeMaker();
+  const make = maker.createSession.bind(maker);
+  const close = maker.closeSessionIfCurrent.bind(maker);
+  maker.createSession = async opts => {
+    const next = await make(opts);
+    state.created++;
+    await state.afterCreate?.();
+    return next;
+  };
+  maker.closeSessionIfCurrent = async (...args) => {
+    const result = await close(...args);
+    if (result === 'closed') state.closed++;
+    return result;
+  };
+  const getSession = (id: string) => state.viaQueue ? maker.getSession(id) ?? undefined : id === localSessionId ? liveSession as never : undefined;
+  const preload = () => make({ id: localSessionId, agentKind: 'pi', model: 'test', workingDir: root, permissionMode: 'ask' });
+  const queue = createInputQueue({
+    getOwner: getCurrentDbClientSnapshot, getMaker: () => maker, sessionControlAdmission, hub: { publish() {} },
+    statDirectory: async () => ({ isDirectory: () => true }),
+    async readSession(id: string) {
+      const row = db.db.prepare('SELECT id, status, cleared_at AS clearedAt FROM sessions WHERE id=?').get(id);
+      assert.ok(row);
+      return { ...row, agentKind: 'pi', workingDir: root, model: 'test', permissionMode: 'ask' };
+    },
+    async admitLocalRoute() {}, async persistMessage() { assert.fail('not a task send'); },
+  });
+  t.after(() => queue.dispose());
+
   const pluginGateway = createHostPluginGateway({
     runtime,
     cards: {
@@ -330,7 +363,11 @@ async function fixture(context: TestContext) {
     },
     async restoreSession(id, check) {
       await check();
-      return getSession(id) ?? assert.fail('missing session');
+      if (!state.viaQueue) return getSession(id) ?? assert.fail('missing session');
+      await state.enterRestore?.();
+      const resolved = await queue.restoreSession(id, check);
+      await state.afterRestore?.();
+      return resolved;
     },
   });
   t.after(async () => { pagePermissionGrants.clearSession(localSessionId); await pluginGateway.close(); });
@@ -519,7 +556,7 @@ async function fixture(context: TestContext) {
   return {
     state, root, profile, db: db.db, ownerId, owner, manager, runtime, pluginGateway, services, route, openWindow,
     localSessionId, remoteSessionId, draftCallId, remoteCardCallId, liveCardCallId, mailInstance, routerInstance,
-    mailInstalled, pages, cardEvents, pushes, toolCalls, warnings, liveSession,
+    mailInstalled, pages, cardEvents, pushes, toolCalls, warnings, liveSession, maker, preload,
     invalidateSessionLease: () => invalidations.forEach(fn => fn()),
   };
 }
@@ -862,4 +899,121 @@ test('answer plugin call executes through gateway, survives post-commit hold, re
     assert.ok(trace && trace.first.some(ms => ms > 0));
     t.diagnostic('positive fs delay ms=' + Math.max(...trace.first));
   }
+});
+
+
+async function coldAnswer(t: TestContext) {
+  const f = await fixture(t);
+  f.state.viaQueue = true;
+  const a = await f.openWindow();
+  const submits = () => f.toolCalls.filter(call => call.tool === 'submit').length;
+  const answer = async (window = a, value = 'restore') => {
+    const res = await window.invoke(chAnswer, [f.localSessionId, { plugin: 'mail-helper', namespace: 'local', tool: 'submit', args: { value } }]);
+    const body = await res.json();
+    return { status: res.status, ok: res.status === 200 && body.result?.ok === true, calls: submits(), created: f.state.created, closed: f.state.closed };
+  };
+  return { f, a, answer, submits, live: () => f.maker.getSession(f.localSessionId) };
+}
+
+test('an approved unloaded local session restores on the first rich answer call and delivers once, then stays explicit', async t => {
+  const { f, answer, live } = await coldAnswer(t);
+  assert.equal(live(), null);
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 1, created: 1, closed: 0 });
+  const restored = live();
+  assert.ok(restored);
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 2, created: 1, closed: 0 });
+  assert.equal(live(), restored);
+  assert.equal(f.toolCalls.filter(call => call.tool === 'submit').map(call => call.args.value).join(), 'restore,restore');
+});
+
+test('a loaded local session keeps answering without creating a new instance', async t => {
+  const { f, answer } = await coldAnswer(t);
+  await f.preload();
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 1, created: 0, closed: 0 });
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 2, created: 0, closed: 0 });
+});
+
+for (const change of ['cleared', 'rebuilt'] as const) {
+  test('first restoration refuses a ' + change + ' record before delivery and the next explicit call recovers', async t => {
+    const { f, answer } = await coldAnswer(t);
+    f.state.afterCreate = () => {
+      f.db.prepare(change === 'cleared' ? 'UPDATE sessions SET cleared_at=9 WHERE id=?' : 'UPDATE sessions SET created_at=created_at+1 WHERE id=?')
+        .run(f.localSessionId);
+    };
+    const refused = await answer();
+    assert.notEqual(refused.status, 200);
+    assert.deepEqual([refused.calls, refused.created, refused.closed], [0, 1, 1]);
+    f.state.afterCreate = undefined;
+    assert.deepEqual(await answer(), { status: 200, ok: true, calls: 1, created: 2, closed: 1 });
+  });
+}
+
+test('an instance replaced after this request restored it is refused and is never adopted as the restored one', async t => {
+  const { f, answer, live } = await coldAnswer(t);
+  f.state.afterRestore = async () => {
+    f.state.afterRestore = undefined;
+    await f.maker.closeSession(f.localSessionId);
+    await f.preload();
+  };
+  const refused = await answer();
+  assert.notEqual(refused.status, 200);
+  assert.deepEqual([refused.calls, refused.created], [0, 1]);
+  const replacement = live();
+  assert.ok(replacement);
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 1, created: 1, closed: 0 });
+  assert.equal(live(), replacement);
+});
+
+test('concurrent first restorations deliver once; the request that did not create the instance is refused without closing it', async t => {
+  const { f, answer, live } = await coldAnswer(t);
+  const second = Promise.withResolvers<void>();
+  let entered = 0;
+  f.state.enterRestore = async () => {
+    entered++;
+    if (entered === 1) await second.promise;
+    else second.resolve();
+  };
+  const results = await Promise.all([answer(), answer()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.deepEqual([f.toolCalls.filter(call => call.tool === 'submit').length, f.state.created, f.state.closed], [1, 1, 0]);
+  const restored = live();
+  assert.ok(restored);
+  f.state.enterRestore = undefined;
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 2, created: 1, closed: 0 });
+  assert.equal(live(), restored);
+});
+
+const firstRestoreRefusals: Array<[string, (c: Awaited<ReturnType<typeof coldAnswer>>) => void | Promise<void>, boolean]> = [
+  ['a hold', ({ f }) => { f.state.held = true; f.state.generation++; }, true],
+  ['an approval withdrawal', async ({ f }) => {
+    assert.deepEqual(await f.manager.setEnabled(installedGhostPhysicalRelId(f.mailInstalled.ghost), false), { ok: true });
+    await f.runtime.reconcile();
+  }, false],
+  ['a retired document', async ({ a }) => { assert.equal((await a.retire()).status, 200); }, false],
+  ['an account switch', () => { commitVolatileAppSession('cloud', 'successor-owner', true); }, false],
+];
+for (const [name, change, recovers] of firstRestoreRefusals) {
+  test('first restoration is refused before delivery by ' + name, async t => {
+    const c = await coldAnswer(t);
+    c.f.state.afterCreate = () => change(c);
+    const refused = await c.answer();
+    assert.notEqual(refused.status, 200);
+    assert.deepEqual([refused.calls, refused.created], [0, 1]);
+    if (!recovers) return;
+    c.f.state.afterCreate = undefined;
+    c.f.state.held = false;
+    assert.deepEqual(await c.answer(), { status: 200, ok: true, calls: 1, created: c.f.state.created, closed: c.f.state.closed });
+    assert.ok(c.live());
+  });
+}
+
+test('a cold restoration that committed survives a late hold and refuses a late clear without resending', async t => {
+  const { f, answer } = await coldAnswer(t);
+  f.state.onAnswerTool = () => { f.state.held = true; f.state.generation++; };
+  assert.deepEqual(await answer(), { status: 200, ok: true, calls: 1, created: 1, closed: 0 });
+  f.state.held = false;
+  f.state.onAnswerTool = () => { f.db.prepare('UPDATE sessions SET cleared_at=10 WHERE id=?').run(f.localSessionId); };
+  const late = await answer();
+  assert.notEqual(late.status, 200);
+  assert.deepEqual([late.calls, late.created], [2, 1]);
 });
