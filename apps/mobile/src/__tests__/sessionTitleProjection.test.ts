@@ -37,9 +37,15 @@ describe('mobile 会话标题投影出口', () => {
   });
 
   it('两个重命名入口的「没改就不落库」判据都覆盖投影值', () => {
-    expect(sessionListActions).toContain(
-      "if (title === projectDraftSessionTitle(target.title, t('session.menu.unnamedTitle'))) return;",
-    );
+    const submit = sessionListActions.slice(sessionListActions.indexOf('const confirmRenameSession = useCallback'));
+    const saveAt = submit.indexOf('patchSession(');
+    expect(saveAt).toBeGreaterThan(0);
+    expect(submit.slice(0, saveAt).replace(/\r\n/g, '\n')).toContain([
+      "if (title === (target.title ?? '') || title === projectDraftSessionTitle(target.title, t('session.menu.unnamedTitle'))) {",
+      '      closeRenameSession();',
+      '      return;',
+      '    }',
+    ].join('\n'));
     expect(menuSheet).toContain('if (!next || next === session.title || next === renamePrefill) {');
   });
 });

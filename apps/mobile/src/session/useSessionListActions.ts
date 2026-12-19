@@ -154,7 +154,11 @@ export function useSessionListActions(options?: {
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
-  const [renameSessionTarget, setRenameSessionTarget] = useState<RemoteSession | null>(null);
+  const [renameEditor, setRenameEditor] = useState<{ target: RemoteSession } | null>(null);
+  const renameSessionTarget = renameEditor?.target ?? null;
+  const activeRenameEditor = useRef<typeof renameEditor>(null);
+  const pendingRenameEditor = useRef<typeof renameEditor>(null);
+  const [savingRenameEditor, setSavingRenameEditor] = useState<typeof renameEditor>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
@@ -691,7 +695,9 @@ export function useSessionListActions(options?: {
     if (action === 'rename') {
       discardRenameDraft(session.id);
       setRenameSessionDraft(projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')));
-      setRenameSessionTarget(session);
+      const editor = { target: session };
+      activeRenameEditor.current = editor;
+      setRenameEditor(editor);
       return;
     }
     if (action === 'aiRename') {
@@ -730,21 +736,38 @@ export function useSessionListActions(options?: {
   }, []);
 
   const closeRenameSession = useCallback(() => {
+    if (!renameEditor || activeRenameEditor.current !== renameEditor || pendingRenameEditor.current === renameEditor) return;
+    activeRenameEditor.current = null;
     discardRenameDraft();
-    setRenameSessionTarget(null);
-  }, [discardRenameDraft]);
+    setRenameEditor(null);
+  }, [discardRenameDraft, renameEditor]);
 
-  const confirmRenameSession = useCallback(() => {
-    const target = renameSessionTarget;
+  const confirmRenameSession = useCallback(async () => {
+    if (!renameEditor || activeRenameEditor.current !== renameEditor || pendingRenameEditor.current === renameEditor) return;
+    const { target } = renameEditor;
     const title = renameSessionDraft.trim();
-    if (!target || !title) return;
-    closeRenameSession();
-    if (title === (target.title ?? '')) return;
-    if (title === projectDraftSessionTitle(target.title, t('session.menu.unnamedTitle'))) return;
-    void patchSession(target, { title }).catch((err: unknown) => {
-      Alert.alert(t('devices.list.alert.renameFailed'), humanizeRemoteError(err));
-    });
-  }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
+    if (!title) return;
+    if (title === (target.title ?? '') || title === projectDraftSessionTitle(target.title, t('session.menu.unnamedTitle'))) {
+      closeRenameSession();
+      return;
+    }
+    discardRenameDraft();
+    pendingRenameEditor.current = renameEditor;
+    setSavingRenameEditor(renameEditor);
+    const stillEditing = () => mountedRef.current && activeRenameEditor.current === renameEditor;
+    let saved = false;
+    try {
+      saved = await patchSession(target, { title });
+    } catch (err) {
+      if (stillEditing()) Alert.alert(t('devices.list.alert.renameFailed'), humanizeRemoteError(err));
+    } finally {
+      if (pendingRenameEditor.current === renameEditor) {
+        pendingRenameEditor.current = null;
+        if (mountedRef.current) setSavingRenameEditor(null);
+      }
+    }
+    if (saved && stillEditing()) closeRenameSession();
+  }, [closeRenameSession, discardRenameDraft, patchSession, renameEditor, renameSessionDraft, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
     runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin');
@@ -1227,6 +1250,7 @@ export function useSessionListActions(options?: {
     handleSessionSheetAction,
     handleSessionSheetClosed,
     renameSessionDraft,
+    renameSessionSaving: renameEditor !== null && savingRenameEditor === renameEditor,
     renameSessionTarget,
     allowMenuAiRename: canGenerateTitle(actionSheetSession) && generatingFor === null,
     allowMenuFork: !!actionSheetSession && sessionAllowsListFork(actionSheetSession) && !!forkMenuScope.current?.()
