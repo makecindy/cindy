@@ -673,10 +673,11 @@ export function useRegisteredProjects(
       return;
     }
     let disposed = false;
+    const epoch = connectionEpoch ?? 0;
     const cached = readsRef.current.get(deviceId);
     const reusable = cached
       && !cached.failed
-      && (!cached.done || cached.epoch === (connectionEpoch ?? 0))
+      && (!cached.done || cached.epoch === epoch)
       ? cached
       : null;
     let read = reusable;
@@ -697,7 +698,7 @@ export function useRegisteredProjects(
         promise: Promise.resolve(),
         done: false,
         failed: false,
-        epoch: connectionEpoch ?? 0,
+        epoch,
         cancelled: false,
       };
       const pacing = pacingFor(deviceId);
@@ -731,10 +732,11 @@ export function useRegisteredProjects(
       readsRef.current.set(deviceId, created);
       read = created;
     }
-    const followUpIfDirty = () => {
+    const readFromPreviousConnection = read.epoch !== epoch;
+    const followUpIfNeeded = () => {
       if (disposed) return;
       const current = readsRef.current.get(deviceId);
-      if (!current?.dirty) return;
+      if (!current || current !== read || (!current.dirty && !readFromPreviousConnection)) return;
       current.dirty = false;
       readsRef.current.delete(deviceId);
       setRefreshToken((token) => token + 1);
@@ -742,7 +744,7 @@ export function useRegisteredProjects(
     const cacheScope = captureRegisteredProjectsScope();
     read.promise.then(
       (result) => {
-        if (!disposed) {
+        if (!disposed && !readFromPreviousConnection) {
           const strict = parseStrictHostRecentWorkdirs(result);
           if (strict.ok) {
             const complete = { rows: parseRegisteredProjects(strict.rows), allRows: strict.rows };
@@ -762,10 +764,14 @@ export function useRegisteredProjects(
             });
           }
         }
-        followUpIfDirty();
+        followUpIfNeeded();
       },
       (error) => {
         if (disposed) return;
+        if (readFromPreviousConnection) {
+          followUpIfNeeded();
+          return;
+        }
         if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
           lastCompleteRef.current.delete(deviceId);
           deleteCachedRegisteredProjectsDevice(deviceId);
@@ -779,11 +785,11 @@ export function useRegisteredProjects(
             lastReadFailed: false,
             unsupported: true,
           });
-          followUpIfDirty();
+          followUpIfNeeded();
           return;
         }
         setState((previous) => keepPreviousRows(previous, deviceId, true));
-        followUpIfDirty();
+        followUpIfNeeded();
       },
     );
     return () => {
