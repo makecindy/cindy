@@ -213,15 +213,65 @@ it('allows list-local-keys without an agent, then recovers via generate or refre
   await expect(f.run(f.event, loadEntry, [{ privateKeyPath: key.privateKeyPath }], f.caller))
     .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   expect(f.state.loads).toBe(0);
+  expect(f.state.phases).toEqual(['offer', 'settle']);
 
   await expect(f.run(f.event, generateEntry, [{ name: 'created' }], f.caller))
     .resolves.toMatchObject({ agentLoaded: true });
   expect(f.state.writes).toBe(1);
+  await expect(f.run(f.event, readPubkeyEntry, [{ pubkeyPath: key.pubkeyPath }], f.caller))
+    .resolves.toEqual({ content: 'ssh-ed25519 AAAA id_ed25519' });
+  await expect(f.run(f.event, loadEntry, [{ privateKeyPath: key.privateKeyPath }], f.caller))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(f.state.loads).toBe(1);
 
   await expect(f.run(f.event, listEntry, [], f.caller)).resolves.toMatchObject({ agentAvailable: true });
   await expect(f.run(f.event, loadEntry, [{ privateKeyPath: key.privateKeyPath }], f.caller))
     .resolves.toMatchObject({ result: { success: true } });
   expect(f.state.loads).toBe(2);
+});
+
+it('generates keys without an agent from a cold window or after listing and preserves listed read selections', async () => {
+  const cold = makeFixture();
+  cold.state.agentAvailable = false;
+  const generated = await cold.run(cold.event, generateEntry, [{ name: 'solo' }], cold.caller) as {
+    result: { privateKeyPath: string; pubkeyPath: string };
+    agentLoaded: boolean;
+    agentFailureReason: string | null;
+  };
+  expect(generated.agentLoaded).toBe(false);
+  expect(generated.agentFailureReason).toBe('agent_unavailable');
+  expect(cold.state.writes).toBe(1);
+  expect(cold.state.loads).toBe(0);
+  expect(cold.state.phases).toEqual(['offer', 'begin', 'settle']);
+  await expect(cold.run(cold.event, loadEntry, [{ privateKeyPath: generated.result.privateKeyPath }], cold.caller))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(cold.state.phases).toEqual(['offer', 'begin', 'settle', 'offer', 'settle']);
+
+  const listed = makeFixture();
+  const alpha = listed.writeKey('alpha');
+  listed.state.agentAvailable = false;
+  await expect(listed.run(listed.event, listEntry, [], listed.caller)).resolves.toMatchObject({ agentAvailable: false });
+  await expect(listed.run(listed.event, generateEntry, [{ name: 'beta' }], listed.caller))
+    .resolves.toMatchObject({ agentLoaded: false, agentFailureReason: 'agent_unavailable' });
+  await expect(listed.run(listed.event, readPubkeyEntry, [{ pubkeyPath: alpha.pubkeyPath }], listed.caller))
+    .resolves.toEqual({ content: 'ssh-ed25519 AAAA alpha' });
+  await expect(listed.run(listed.event, buildInstallCmdEntry, [{ id: 'h1', pubkeyPath: alpha.pubkeyPath }], listed.caller))
+    .resolves.toMatchObject({ command: `ssh-copy-id -i ${alpha.pubkeyPath}` });
+  await expect(listed.run(listed.event, loadEntry, [{ privateKeyPath: alpha.privateKeyPath }], listed.caller))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(listed.state.loads).toBe(0);
+
+  const dropped = makeFixture();
+  const existing = dropped.writeKey('existing');
+  await expect(dropped.run(dropped.event, listEntry, [], dropped.caller)).resolves.toMatchObject({ agentAvailable: true });
+  dropped.state.agentAvailable = false;
+  await expect(dropped.run(dropped.event, generateEntry, [{ name: 'after-drop' }], dropped.caller))
+    .resolves.toMatchObject({ agentLoaded: false, agentFailureReason: 'agent_unavailable' });
+  await expect(dropped.run(dropped.event, readPubkeyEntry, [{ pubkeyPath: existing.pubkeyPath }], dropped.caller))
+    .resolves.toEqual({ content: 'ssh-ed25519 AAAA existing' });
+  await expect(dropped.run(dropped.event, loadEntry, [{ privateKeyPath: existing.privateKeyPath }], dropped.caller))
+    .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(dropped.state.loads).toBe(0);
 });
 
 it('rejects superseded concurrent list, rejects list during writes, and cleans up on abort', async () => {

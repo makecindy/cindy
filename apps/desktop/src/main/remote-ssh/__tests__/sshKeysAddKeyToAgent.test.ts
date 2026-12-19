@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -79,5 +80,38 @@ describe('addKeyToAgent — missing private key path', () => {
     expect(result.success).toBe(false);
     expect(result.failureReason).toBe('no_such_file');
     expect(execFileMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('addKeyToAgent — stderr preservation and classification', () => {
+  it.each([
+    'Could not open a connection to your authentication agent.\n',
+    'Error connecting to agent: No such file or directory\n',
+    'Error connecting to agent: Connection refused\n',
+  ])('classifies %j from stderr even when the key path contains misleading keywords', async stderr => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bad-passphrase-not-found-'));
+    try {
+      const keyPath = path.join(root, 'bad passphrase id_ed25519');
+      await fs.writeFile(keyPath, 'inert');
+      let spawned = 0;
+      execFileMock.mockImplementationOnce((_command, _args, _options, done) => {
+        const child = new EventEmitter();
+        queueMicrotask(() => {
+          child.emit('spawn');
+          done(new Error(`Command failed: ssh-add ${keyPath}`), '', stderr);
+        });
+        return child;
+      });
+      const result = await addKeyToAgent({ privateKeyPath: keyPath }, undefined, () => { spawned++; });
+      expect(spawned).toBe(1);
+      expect(result).toEqual({
+        success: false,
+        failureReason: 'agent_unavailable',
+        errorHint: 'ssh-agent is not running / SSH_AUTH_SOCK unreachable',
+        stderr,
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

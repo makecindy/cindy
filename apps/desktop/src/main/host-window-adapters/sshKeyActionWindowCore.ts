@@ -81,6 +81,7 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
     readonly document: string;
     readonly owner: Owner;
     readonly signal: AbortSignal;
+    readonly hasVerifiedAgent: boolean;
     readonly core: ReturnType<typeof createSshKeyActionCore>;
     captured(): ReadonlyMap<string, SshKeySelection>;
     setEvent(event: E): void;
@@ -119,13 +120,14 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
     owner: Owner,
     caller: Caller,
     state: DocumentState,
+    initialCaptured?: ReadonlyMap<string, SshKeySelection>,
   ): DocumentSession {
     const sender = initialEvent.sender;
     const frame = initialEvent.senderFrame!;
     const signal = AbortSignal.any([caller.signal, stream.signal]);
     let activeEvent = initialEvent;
     let activeRun: RunHooks | undefined;
-    let captured = new Map<string, SshKeySelection>();
+    let captured = new Map<string, SshKeySelection>(initialCaptured);
     let retired = false;
     let core: ReturnType<typeof createSshKeyActionCore> | undefined;
     let handle: DocumentSession | undefined;
@@ -153,6 +155,7 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
 
     check();
     const agent = ports.captureAgent();
+    const hasVerifiedAgent = passes(agent);
     const keys: Keys = {
       directory: ports.keys.directory,
       async list(options) {
@@ -216,6 +219,7 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
       document: caller.id,
       owner,
       signal,
+      hasVerifiedAgent,
       core: built,
       captured: () => captured,
       setEvent(nextEvent) { activeEvent = nextEvent; },
@@ -372,12 +376,23 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
         existing.assertCurrent();
         session = existing;
       } else {
-        session = createSession(event, stream, owner, caller, state);
-        createdSession = true;
+        const sameSession = Boolean(reusable && existing.sessionMatches(ports.session()));
+        const fresh = createSession(event, stream, owner, caller, state, sameSession ? existing!.captured() : undefined);
+        if (sameSession && !existing!.hasVerifiedAgent && !fresh.hasVerifiedAgent) {
+          fresh.retire();
+          existing!.setEvent(event);
+          existing!.assertCurrent();
+          session = existing!;
+        } else {
+          session = fresh;
+          createdSession = true;
+        }
       }
 
       if (!session.sessionMatches(ports.session())) throwIpcError('PRECONDITION_FAILED', 'The Desktop login session changed');
-      if (!session.agentHealthy()) throwIpcError('PRECONDITION_FAILED', 'The SSH agent changed');
+      if ((action === 'load' || session.hasVerifiedAgent) && !session.agentHealthy()) {
+        throwIpcError('PRECONDITION_FAILED', 'The SSH agent changed');
+      }
 
       let begun: Promise<string> | undefined;
       session.setRun({
