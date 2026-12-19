@@ -499,6 +499,7 @@ export function useMobileLocalAttachments(
       try {
         const FileSystem = await import('expo-file-system/legacy');
         const info = await FileSystem.getInfoAsync(uri);
+        if (disposedRef.current || !isAttachmentScopeActive()) return;
         if (!info.exists || info.isDirectory) {
           optionsRef.current.onError(t('composer.upload.noFileRead'));
           return;
@@ -508,7 +509,7 @@ export function useMobileLocalAttachments(
         }
       } catch {
       }
-      if (!isAttachmentScopeActive()) return;
+      if (disposedRef.current || !isAttachmentScopeActive()) return;
       if (getRemainingSlots() <= 0) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
         return;

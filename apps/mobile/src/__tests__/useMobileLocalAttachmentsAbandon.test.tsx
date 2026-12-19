@@ -22,6 +22,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  getInfo: vi.fn(),
   deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
@@ -50,6 +51,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
   cacheDirectory: 'file:///cache/',
+  getInfoAsync: runtime.getInfo,
   deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
@@ -88,6 +90,7 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.getInfo.mockReset();
   runtime.deleteFile.mockReset();
   runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
@@ -138,6 +141,60 @@ const imageCandidate = (name: string, onAbandoned: () => void): MobileLocalAttac
 const flush = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
 describe('useMobileLocalAttachments abandonment on scope change', () => {
+  it.each(['stay', 'switch', 'unmount'] as const)(
+    'validates document ownership before showing a delayed missing-file error (%s)',
+    async (transition) => {
+      const harness = mount('session-a');
+      const uri = 'file:///cache/DocumentPicker/delayed.pdf';
+      runtime.pickDocument.mockResolvedValue({
+        canceled: false,
+        assets: [{ uri, name: 'delayed.pdf', size: 9 }],
+      });
+      let markStatStarted!: () => void;
+      const statStarted = new Promise<void>((resolve) => { markStatStarted = resolve; });
+      let finishStat!: (info: { exists: false }) => void;
+      const stat = new Promise<{ exists: false }>((resolve) => { finishStat = resolve; });
+      runtime.getInfo.mockImplementationOnce(() => {
+        markStatStarted();
+        return stat;
+      });
+
+      let picking!: Promise<void>;
+      await act(async () => {
+        picking = harness.first.addDocument();
+        await statStarted;
+      });
+      vi.mocked(harness.options.onError).mockClear();
+
+      if (transition === 'switch') {
+        act(() => harness.first.discardAllPendingUploadsForScopeChange());
+        harness.rerender('session-b');
+        act(() => harness.latest().enqueueUploads([imageCandidate('queued-b.png', vi.fn())], { token: 'token' }));
+        await act(async () => { await flush(); });
+      } else if (transition === 'unmount') {
+        act(() => root.unmount());
+      }
+
+      await act(async () => {
+        finishStat({ exists: false });
+        await picking;
+      });
+      if (transition === 'stay') {
+        expect(harness.options.onError).toHaveBeenCalledWith('composer.upload.noFileRead');
+      } else {
+        expect(harness.options.onError).not.toHaveBeenCalled();
+      }
+      expect(harness.options.onPicked).not.toHaveBeenCalled();
+      expect(runtime.getInfo).toHaveBeenCalledWith(uri);
+      const pickedCopyDeletes = runtime.deleteFile.mock.calls.filter((call: readonly unknown[]) => call[0] === uri);
+      expect(pickedCopyDeletes).toEqual([[uri, { idempotent: true }]]);
+      expect(runtime.uploads.map(({ name }) => name)).toEqual(transition === 'switch' ? ['queued-b.png'] : []);
+      if (transition === 'switch') {
+        expect(harness.latest().pendingUploads.map(({ name }) => name)).toEqual(['queued-b.png']);
+      }
+    },
+  );
+
   it.each(['paste', 'upload'])('reports %s input synchronously before React commits the tray', async kind => {
     const harness = mount('session-a');
     expect(harness.first.hasAttachmentInput()).toBe(false);
