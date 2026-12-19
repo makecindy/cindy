@@ -5,7 +5,11 @@ import {
   createPluginConfirmationWindowCapabilities,
   type HostPluginWindowPrompts,
 } from '../agent/wave4/pluginConfirmationsCore.js';
-import { createWave4WindowRegistrar, type createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import {
+  createWave4CaptureTrafficRegistrar,
+  createWave4WindowRegistrar,
+  type createWave4RuntimeOwners,
+} from '../agent/wave4/runtimeOwners.js';
 import { createHostConfirmations } from '../host-confirmations.js';
 import type { DomainAdmissionLease } from './domain-admission.js';
 import { createWave4GroupRoomWindowCapabilities } from './wave4-group-rooms-window.js';
@@ -44,6 +48,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
       ...groupRoomCapabilities(registration),
       ...pluginConfirmationCapabilities(registration),
     })),
+    onCaptureTrafficRegistered: createWave4CaptureTrafficRegistrar(ports.bindConfirmations),
   }));
   activeConfirmations = confirmations;
   const pluginWindowPrompts = createHostPluginWindowPrompts({
