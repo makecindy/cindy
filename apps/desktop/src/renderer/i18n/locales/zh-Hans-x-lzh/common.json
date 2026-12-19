@@ -2604,6 +2604,18 @@
       },
       "title": "仪容",
       "modeLabel": "显示之式",
+      "tarara": {
+        "title": "伴书 Tarara",
+        "hint": "示 Tarara 与诸友于输入栏上。若启宠物插件，则先显之。",
+        "peek": "探首",
+        "chin": "托腮",
+        "pat": "抚首",
+        "scarf": "雪中取暖",
+        "bump": "与猫碰拳",
+        "snow": "嗔掷雪球",
+        "friends": "逐线团",
+        "nap": "揉目小憩"
+      },
       "limitedAppearance": {
         "label": "界面之效",
         "mascot": "节庆之猫",

@@ -2639,6 +2639,18 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "tarara": {
+        "title": "Teman obrolan Tarara",
+        "hint": "Tampilkan Tarara dan teman-temannya di atas kotak pesan. Plugin hewan peliharaan aktif diutamakan.",
+        "peek": "Mengintip",
+        "chin": "Bertopang dagu",
+        "pat": "Usap kepala",
+        "scarf": "Menghangatkan diri",
+        "bump": "Adu tinju sapa dengan kucing",
+        "snow": "Lempar bola salju",
+        "friends": "Kejar benang wol",
+        "nap": "Kucek mata dan tidur"
+      },
       "limitedAppearance": {
         "label": "Efek antarmuka",
         "mascot": "Kucing liburan",

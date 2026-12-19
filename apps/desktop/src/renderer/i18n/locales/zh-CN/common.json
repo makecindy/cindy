@@ -2604,6 +2604,18 @@
       },
       "title": "外观",
       "modeLabel": "显示模式",
+      "tarara": {
+        "title": "输入框伙伴 Tarara",
+        "hint": "在输入框上方显示 Tarara 和朋友们。已启用的宠物插件优先显示。",
+        "peek": "悄悄探头",
+        "chin": "托腮撒娇",
+        "pat": "摸摸头",
+        "scarf": "雪天暖一暖",
+        "bump": "和猫碰拳",
+        "snow": "气鼓鼓扔雪球",
+        "friends": "追毛线球",
+        "nap": "揉眼睛，打个盹"
+      },
       "limitedAppearance": {
         "label": "界面特效",
         "mascot": "节日猫咪",

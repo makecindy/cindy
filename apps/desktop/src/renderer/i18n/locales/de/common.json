@@ -2642,6 +2642,18 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "tarara": {
+        "title": "Chatbegleitung Tarara",
+        "hint": "Tarara und Freunde über dem Eingabefeld anzeigen. Aktive Haustier-Plugins haben Vorrang.",
+        "peek": "Hervorlugen",
+        "chin": "Kinn aufstützen",
+        "pat": "Kopf streicheln",
+        "scarf": "Im Schnee aufwärmen",
+        "bump": "Faustgruß mit der Katze",
+        "snow": "Schneeball werfen",
+        "friends": "Wollknäuel jagen",
+        "nap": "Augen reiben und dösen"
+      },
       "limitedAppearance": {
         "label": "Oberflächeneffekte",
         "mascot": "Festtagskatze",
