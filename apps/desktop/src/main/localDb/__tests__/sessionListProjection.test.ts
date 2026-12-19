@@ -6,6 +6,7 @@ import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../
 import type { SessionRowWithCount } from '../mapper';
 import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
+import { serializeSessionListProjectionBackfill } from '../sessionListProjection';
 import {
   LATEST_VISIBLE_PREVIEW_FILTER_SQL,
   LIST_PREVIEW_EXTRACT_SQL,
@@ -283,6 +284,34 @@ describe('sessionToCamel list preview cache', () => {
 });
 
 describe('session list projection backfill SQL', () => {
+  it('sends only session IDs and still fills missing projections from current messages', () => {
+    const db = openPreviewDb();
+    try {
+      db.exec(`
+        INSERT INTO sessions (id) VALUES ('s1'), ('s2');
+        INSERT INTO messages (id, session_id, role, content, created_at)
+        VALUES ('m1', 's1', 'assistant', '"current"', 1);
+      `);
+      const payload = serializeSessionListProjectionBackfill([
+        { id: 's1', preview: 'outdated preview', role: 'user', count: 99 },
+      ]);
+      expect(JSON.parse(payload)).toEqual([{ id: 's1' }]);
+      db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(payload);
+      expect(
+        db
+          .prepare(
+            'SELECT id, list_preview, list_preview_role, list_message_count FROM sessions ORDER BY id',
+          )
+          .all(),
+      ).toEqual([
+        { id: 's1', list_preview: 'current', list_preview_role: 'assistant', list_message_count: 1 },
+        { id: 's2', list_preview: null, list_preview_role: null, list_message_count: null },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('recomputes NULL columns from messages and ignores stale payload values', () => {
     const db = openPreviewDb();
     db.prepare(
