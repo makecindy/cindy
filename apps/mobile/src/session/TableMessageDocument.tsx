@@ -148,16 +148,21 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   }
   const mountGeneration = generation.current.value;
   const revision = `${contentId}:${mountGeneration}:${layoutVersion.current.version}`;
-  const current = useRef({ mounted, revision, contentId, heightKey, width });
-  current.current = { mounted, revision, contentId, heightKey, width };
+  const selectionAllowed = selectable === true && !streaming;
+  const selectionPolicy = useRef({ allowed: selectionAllowed, version: 0 });
+  if (selectionPolicy.current.allowed !== selectionAllowed) {
+    selectionPolicy.current = { allowed: selectionAllowed, version: selectionPolicy.current.version + 1 };
+  }
+  const selectionRevision = selectionAllowed ? `${contentId}:${mountGeneration}:${selectionPolicy.current.version}:selection` : null;
+  const current = useRef({ mounted, revision, contentId, heightKey, width, selectionRevision });
+  current.current = { mounted, revision, contentId, heightKey, width, selectionRevision };
   const isCurrentMount = () => generation.current.mounted && generation.current.value === mountGeneration;
   const documentCss = useMemo(
     () => tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
     [colors, scale, layout, tableSurface, content.tableStyles],
   );
-  const payload: Document = { revision, html: content.html,
-    css: documentCss,
-    selectable: selectable === true && !streaming, links: displayStates };
+  const payload: Document = { revision, selectionRevision: selectionRevision ?? undefined, html: content.html,
+    css: documentCss, selectable: selectionAllowed, links: displayStates };
   const latestPayload = useRef(payload); latestPayload.current = payload;
   const sessionLinkTitles = useMarkdownSessionLinkTitles(text);
   const reportLink = useCallback((id: string, state: TableMessageLinkState, actions: LinkAction) => {
@@ -175,10 +180,10 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     row?.pin(row.key, false, contentId);
   }, [contentId]);
   useLayoutEffect(() => {
-    if (historyActive) return;
+    if (historyActive && selectionAllowed) return;
     setSelectionActive(false);
     row?.pin(row.key, false, contentId);
-  }, [historyActive, row?.key, row?.pin, contentId]);
+  }, [historyActive, selectionAllowed, row?.key, row?.pin, contentId]);
   useLayoutEffect(() => { onReadyChange?.(false); }, [mounted, contentId, onReadyChange]);
   useEffect(() => () => { row?.pin(row.key, false, contentId); }, [row?.key, row?.pin, contentId]);
   useEffect(() => {
@@ -241,7 +246,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
         onMessage={event => {
           const now = current.current;
           if (!isCurrentMount() || now.contentId !== contentId) return;
-          const value = parseTableMessageObservation(event.nativeEvent.data, now.revision, maxHeight);
+          const value = parseTableMessageObservation(event.nativeEvent.data, now.revision, maxHeight, now.selectionRevision);
           if (!value) return;
           if (value.kind === 'selection') {
             setSelectionActive(value.active); row?.pin(row.key, value.active, contentId); return;
