@@ -1591,6 +1591,8 @@
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
     "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
+    "listedAs": "在系統設定中找",
+    "revealInFinder": "在 Finder 中顯示",
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {

@@ -1591,6 +1591,8 @@
     "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
     "standbyDragHint": "{{app}} 앱이 없으면 안내 창이나 Finder에서 시스템 설정의 권한 목록으로 드래그한 다음 스위치를 켜세요.",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
+    "listedAs": "시스템 설정에서 찾을 항목",
+    "revealInFinder": "Finder에서 보기",
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
