@@ -1,5 +1,5 @@
 import { taskListResizeBounds, taskListWidth } from './taskListWidth';
-import { safeWindowRect, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
+import { keyboardControlRegion, safeWindowRect, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
 
 export function sessionPaneLayout(g: WindowGeometry, requestedWidth: number | null = null) {
   const safe = safeWindowRect(g);
@@ -15,4 +15,16 @@ export function sessionPaneLayout(g: WindowGeometry, requestedWidth: number | nu
   const sidebarGap = splitAtFold ? division!.second.x - safe.x - sidebarWidth : 0;
   const pane = { ...safe, x: safe.x + sidebarWidth + sidebarGap, width: safe.width - sidebarWidth - sidebarGap };
   return { persistent, sidebarWidth, sidebarGap, detail: pane, resizeBounds };
+}
+
+export function sessionComposerViewport(
+  g: WindowGeometry, keyboardHeight: number, measuredHeight: number | null, androidFrostedComposer: boolean,
+) {
+  const folded = androidFrostedComposer && g.regions.length > 0 && windowDivision(g) !== null;
+  const usable = measuredHeight !== null && Number.isFinite(measuredHeight) && measuredHeight > 0;
+  const keyboardAreaHeight = folded && !usable ? null : measuredHeight;
+  const parentHeight = folded ? keyboardAreaHeight ?? g.height : g.height;
+  const composerRegion = keyboardControlRegion(g, Math.max(keyboardHeight, g.height - parentHeight));
+  const bottom = parentHeight - composerRegion.y - composerRegion.height;
+  return { keyboardAreaHeight, composerRegion, composerViewportBottom: folded ? Math.max(0, bottom) : bottom };
 }
