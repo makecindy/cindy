@@ -175,8 +175,8 @@ export function createHostSessionControl(ports: {
     readSessionContextWindow: id => ports.readSessionContextWindow(id),
     commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
     detachSessionModelGroup: (id, beforeMutation) => ports.detachSessionModelGroup(id, beforeMutation),
-    setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
-      ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
+    setSessionPermissionMode: ({ sessionId, mode, beforeMutation, reportUnsupportedPiPermissionMode }) =>
+      ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation, reportUnsupportedPiPermissionMode),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,
       patch: typeof params.patch.agentDeviceId === 'string' && ports.isSelfDeviceId(params.patch.agentDeviceId)
         ? { ...params.patch, agentDeviceId: null }

@@ -936,14 +936,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getMakerIfReady: () => deps.getMakerIfReady(),
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
-  const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) =>
+  const commitSessionPermissionMode = (
+    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+  ) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
       syncBotLinkedLanePermissions: botPermissionSync.syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
-    }), sessionId, mode, remote, beforeMutation);
+    }), sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
     maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
@@ -1291,8 +1293,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return writeTaskRuntime(input, captureRouteOwner(), check,
         id => readAcpSessionRuntimeProfiles(id, sid => maker().getSession(sid), pendingSwitches.get(id)));
     },
-    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
-      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
+    commitSessionPermissionModeForControl: (
+      sessionId: string, mode: string, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+    ) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation, reportUnsupportedPiPermissionMode),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();

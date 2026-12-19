@@ -189,7 +189,12 @@ export interface SessionControlServiceDeps {
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   readQueueBlock(sessionId: string): Promise<SessionQueueBlock | undefined>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
-  setSessionPermissionMode?(params: { sessionId: string; mode: PermissionMode; beforeMutation?: () => Promise<void> }): Promise<unknown>;
+  setSessionPermissionMode?(params: {
+    sessionId: string;
+    mode: PermissionMode;
+    beforeMutation?: () => Promise<void>;
+    reportUnsupportedPiPermissionMode?: true;
+  }): Promise<unknown>;
   setSessionRuntime(params: {
     targetSessionId: string;
     expectedGeneration?: number;
@@ -678,6 +683,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      reportUnsupportedPiPermissionMode?: true;
       preserveModelGroupBinding?: boolean;
       builtinSourceOnly?: true;
       patch: {
@@ -757,7 +763,10 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         if (!result.ok) return result;
         try {
           await beforeMutation?.();
-          await deps.setSessionPermissionMode({ sessionId: params.targetSessionId, mode: permissionMode, beforeMutation });
+          await deps.setSessionPermissionMode({
+            sessionId: params.targetSessionId, mode: permissionMode, beforeMutation,
+            ...(!hasRuntimePatch && params.reportUnsupportedPiPermissionMode && { reportUnsupportedPiPermissionMode: true }),
+          });
         } catch (error) {
           if (!hasRuntimePatch) throw error;
           return { ok: false, errorCode: 'INTERNAL',

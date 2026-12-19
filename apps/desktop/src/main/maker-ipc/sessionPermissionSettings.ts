@@ -1,4 +1,5 @@
 import type { AgentEvent, Maker, PermissionMode, Session } from '@cindy/maker-core';
+import { matchSupportedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -28,6 +29,7 @@ export async function commitSessionPermissionModeWith(
   mode: string,
   remote = false,
   beforeMutation?: () => Promise<void>,
+  reportUnsupportedPiPermissionMode = false,
 ) {
   const {
     maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
@@ -59,6 +61,11 @@ export async function commitSessionPermissionModeWith(
     assertOwnerCurrent();
     const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    if (reportUnsupportedPiPermissionMode && !crossPluginTemp && sess?.agentKind === 'pi'
+        && sess.getStatus() === 'active' && !sess.hasStartedClosing() && isSessionPermissionMode(mode)
+        && matchSupportedPermissionMode(mode, sess.capabilities.permissionModes.map(option => option.id)) === null) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', `The live Pi session does not support permission mode '${mode}'.`);
+    }
     if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
     try {
