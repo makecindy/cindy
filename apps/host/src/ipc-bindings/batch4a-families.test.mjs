@@ -43,6 +43,7 @@ import { createPluginRegistry, resetPluginRegistry } from '../../../desktop/src/
 import {
   acceptSessionRuntimeMutation,
   clearSessionRuntimeControlState,
+  settlePendingSessionRuntimeMutation,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { createBotModelRouteReconciler } from '../../../desktop/src/main/maker-ipc/botModelRouteReconciler.ts';
 import { createBotRouteAppliedStore } from '../../../desktop/src/main/maker-ipc/botRouteAppliedStore.ts';
@@ -1033,7 +1034,7 @@ test('P1-4: maker:browser:open-for-login blocks Chrome start when profileHold or
   h.assertNoResultMismatch();
 });
 
-test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switch, model-group dryRun, and empty chain -> NOT_FOUND)', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('P1-5: Bot MCP preview follows fallback, pending switch, model-group dryRun and settled local ACP', { timeout: TEST_TIMEOUT_MS }, async t => {
   let activeSelection = {
     chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'xd', effort: 'high', fastMode: false }],
     followsCindyDefault: false,
@@ -1150,11 +1151,32 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
   activeSelection = { chain: [], followsCindyDefault: true };
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:list', {
-      agentKind: 'claude-code',
+      agentKind: 'acp',
       botSessionId: 'bot-preview-1',
     }),
     err => err.code === 'NOT_FOUND',
   );
+  const sessionId = 'bot-preview-1';
+  const list = () => h.invoke('maker:mcp:custom:list', { agentKind: 'codex', botSessionId: sessionId });
+  const profile = { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:example:engine', effort: null, fastMode: false };
+  activeSelection = { chain: [{ harness: 'pi', model: 'glm', providerId: 'xd', effort: '', fastMode: false }], followsCindyDefault: true };
+  const generation = acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile, deferred: true });
+  assert.equal((await list()).engineKind, 'acp');
+  await h.dbClient.drizzle.update(sessions).set(profile).where(eq(sessions.id, sessionId));
+  assert.equal(settlePendingSessionRuntimeMutation(sessionId, generation), true);
+  activeSelection = { chain: [], followsCindyDefault: true };
+  const first = await list();
+  assert.equal(first.agentKind, 'pi');
+  assert.equal(first.engineKind, 'acp');
+  assert.deepEqual(await list(), first);
+  pendingIntent = { targetAgentKind: 'codex', model: 'gpt-5', providerId: 'xd' };
+  assert.equal((await list()).agentKind, 'codex');
+  pendingIntent = undefined;
+  await h.dbClient.drizzle.update(sessions).set({ agentDeviceId: 'other-computer' }).where(eq(sessions.id, sessionId));
+  await assert.rejects(list, err => err.code === 'NOT_FOUND');
+  await h.dbClient.drizzle.update(sessions).set({ agentDeviceId: null }).where(eq(sessions.id, sessionId));
+  await h.dbClient.drizzle.update(botSessionLinks).set({ archivedAt: 2 }).where(eq(botSessionLinks.sessionId, sessionId));
+  await assert.rejects(list, err => err.code === 'NOT_FOUND');
   h.assertNoResultMismatch();
 });
 

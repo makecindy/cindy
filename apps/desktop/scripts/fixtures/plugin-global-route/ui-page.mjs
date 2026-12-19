@@ -26,7 +26,7 @@ const inert = Object.fromEntries([
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
   ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
   ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
-  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention'],
+  ['hooks/usePendingAlertAttention', 'usePendingAlertAttention,noteSessionTurnStartedForAlerts,refreshPendingAlerts'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],
   ['hooks/useSchemaDriftWarningToast', 'useSchemaDriftWarningToast'],
   ['hooks/useVoiceInputShortcutRecoveryToast', 'useVoiceInputShortcutRecoveryToast'],

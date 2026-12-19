@@ -2519,7 +2519,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             fileName: params.fileName,
             mimeType: params.mimeType,
             ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
-              ? { attachmentBytes: params.bytes, checkUpload: assertCurrent }
+              ? { attachmentBytes: params.fileStream ?? params.bytes, checkUpload: assertCurrent }
               : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
