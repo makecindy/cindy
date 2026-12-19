@@ -7143,6 +7143,293 @@ describe('native account assignment on the executing computer', () => {
     expect(h.bindings.get('native:old')?.accountId).toBe('default');
     expect(switchAgentLocation).not.toHaveBeenCalled();
   });
+
+  it('recovers Fable across omitted, explicit, and model-group routes onto healthy B while preserving Opus and old A bindings', async () => {
+    const now = Date.now();
+    const fableModel = 'claude-fable-5-2';
+    const opusModel = 'claude-opus-5-5';
+    const coolUntil = now + 4 * 86_400_000;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+        sevenDay: { utilization: dir.endsWith('default') ? 35 : 15, resetsAt: now / 1000 + 4 * 86400 },
+        scoped: [
+          {
+            modelDisplayName: 'Fable',
+            modelId: fableModel,
+            utilization: dir.endsWith('default') ? 100 : 6,
+            resetsAt: coolUntil / 1000,
+          },
+          {
+            modelDisplayName: 'Opus',
+            modelId: opusModel,
+            utilization: dir.endsWith('default') ? 20 : 12,
+            resetsAt: coolUntil / 1000,
+          },
+        ],
+      },
+    }));
+    h.bindings.set('native:old-fable', { providerId: 'anthropic', accountId: 'default' });
+    const config = normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')!;
+
+    for (const [entryLabel, entryProviderId] of [
+      ['omitted', null],
+      ['explicit-anthropic', 'anthropic'],
+      ['model-group-anthropic', 'anthropic'],
+    ] as const) {
+      const coolingWrite = vi.fn();
+      const directory = createProviderGroupDirectory({
+        listLocalProviders: async () => [{
+          id: 'anthropic',
+          name: 'Anthropic',
+          connected: true,
+          agents: ['claude-code'],
+          auth: { method: 'oauth', native: 'claude' },
+          models: {
+            'claude-code': [
+              { id: fableModel, name: fableModel, efforts: [], defaultEffort: null },
+              { id: opusModel, name: opusModel, efforts: [], defaultEffort: null },
+            ],
+          },
+          routing: { 'claude-code': {} },
+        } as unknown as ProviderView],
+        localDeviceName: () => 'local',
+        listDevices: async () => [],
+        readDeviceProviders: async () => [],
+        listReceivedShares: () => [],
+        isMobilePlatform: () => false,
+        readClaudeUsage: async () => (await readSubscriptionPoolUsage('anthropic'))?.claudeUsage ?? null,
+        now: () => now,
+      });
+      const bindings = new Map<string, ProviderGroupBinding>();
+      const router = createProviderGroupRouter({
+        directory,
+        readGroup: () => config,
+        listBindings: () => Object.fromEntries(bindings),
+        isTurnRunning: () => false,
+        now: () => now,
+        readPoolModelAvailability: async (_member, requested) => readSubscriptionPoolModelAvailability('anthropic', requested),
+        readPoolScheduling: (member, requested, options) => readSubscriptionPoolScheduling(member.providerId, requested, options),
+        coolingStore: {
+          read: (): ProviderGroupPersistedCooling => ({ anthropic: { local: { 'claude:fable': coolUntil } } }),
+          write: coolingWrite,
+        },
+      });
+      const service = createProviderGroupService({
+        router,
+        directory,
+        readGroup: () => config,
+        readBinding: (id) => bindings.get(id) ?? null,
+        writeBinding: async (id, binding) => {
+          if (binding) bindings.set(id, { providerId: binding.providerId, memberKey: binding.memberKey, at: now });
+          else bindings.delete(id);
+        },
+        isReleased: () => false,
+        markReleased: vi.fn(),
+        readSessionRow: async (id) => ({
+          agentKind: 'claude-code',
+          model: id.includes('opus') ? opusModel : fableModel,
+          providerId: entryProviderId,
+          agentDeviceId: null,
+          remoteHostId: null,
+          sdkSessionId: null,
+        }),
+        resolveImplicitProvider: async () => 'anthropic',
+        persistRoute: vi.fn(),
+        hasAssistantHistory: async () => false,
+        isFailoverEligible: async () => true,
+        leaseRecovery: () => ({}),
+        isLeaseCurrent: () => true,
+        rearmContinue: () => 2,
+        cancelContinue: vi.fn(),
+        switchAgentLocation: vi.fn(),
+        isTurnRunning: () => false,
+        hasLiveSession: () => false,
+        continueSession: async () => 'resumed',
+        fallback: vi.fn(),
+        readResetAt: () => null,
+        now: () => now,
+        sleep: async () => {},
+        log: { info: vi.fn(), warn: vi.fn() },
+      });
+
+      expect(await readSubscriptionPoolModelAvailability('anthropic', fableModel)).toBe(true);
+      const preview = await router.pick({
+        providerId: 'anthropic',
+        agentKind: 'claude-code',
+        model: fableModel,
+        localTask: true,
+        preview: true,
+      });
+      expect(preview).toMatchObject({ kind: 'member', member: { key: 'local' } });
+      expect(coolingWrite).not.toHaveBeenCalled();
+
+      const assigned = await service.assignBeforeStart({
+        sessionId: `new-fable-${entryLabel}`,
+        agentKind: 'claude-code',
+        model: fableModel,
+      });
+      expect(assigned).toMatchObject({ groupProviderId: 'anthropic', member: { key: 'local' } });
+      expect(router.coolingUntil('anthropic', 'local', fableModel)).toBeNull();
+      const lease = await acquireSubscriptionAccount('anthropic', fableModel, [`task:new-fable-${entryLabel}`]);
+      expect(lease?.account.configDir).toBe('anthropic/second');
+      lease?.release();
+
+      const opusAssigned = await service.assignBeforeStart({
+        sessionId: `new-opus-${entryLabel}`,
+        agentKind: 'claude-code',
+        model: opusModel,
+      });
+      expect(opusAssigned).toMatchObject({ member: { key: 'local' } });
+      const opusLease = await acquireSubscriptionAccount('anthropic', opusModel, [`task:new-opus-${entryLabel}`]);
+      expect(opusLease).not.toBeNull();
+      opusLease?.release();
+      expect(h.bindings.get('native:old-fable')?.accountId).toBe('default');
+    }
+  });
+
+  it('keeps Fable cooldown intact when both accounts are exhausted and emits cooling diagnostics when member cooling blocks routing', async () => {
+    const now = Date.now();
+    const fableModel = 'claude-fable-5-2';
+    const opusModel = 'claude-opus-5-5';
+    const coolUntil = Math.ceil(now / 1000) * 1000 + 4 * 86_400_000;
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+        sevenDay: { utilization: dir.endsWith('default') ? 35 : 15, resetsAt: now / 1000 + 4 * 86400 },
+        scoped: [
+          {
+            modelDisplayName: 'Fable',
+            modelId: fableModel,
+            utilization: 100,
+            resetsAt: coolUntil / 1000,
+          },
+          {
+            modelDisplayName: 'Opus',
+            modelId: opusModel,
+            utilization: 15,
+            resetsAt: coolUntil / 1000,
+          },
+        ],
+      },
+    }));
+    const config = normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')!;
+
+    const buildWiring = (
+      readUsage: Parameters<typeof createProviderGroupDirectory>[0]['readClaudeUsage'],
+    ) => {
+      const coolingWrite = vi.fn();
+      const directory = createProviderGroupDirectory({
+        listLocalProviders: async () => [{
+          id: 'anthropic',
+          name: 'Anthropic',
+          connected: true,
+          agents: ['claude-code'],
+          auth: { method: 'oauth', native: 'claude' },
+          models: {
+            'claude-code': [
+              { id: fableModel, name: fableModel, efforts: [], defaultEffort: null },
+              { id: opusModel, name: opusModel, efforts: [], defaultEffort: null },
+            ],
+          },
+          routing: { 'claude-code': {} },
+        } as unknown as ProviderView],
+        localDeviceName: () => 'local',
+        listDevices: async () => [],
+        readDeviceProviders: async () => [],
+        listReceivedShares: () => [],
+        isMobilePlatform: () => false,
+        readClaudeUsage: readUsage,
+        now: () => now,
+      });
+      const bindings = new Map<string, ProviderGroupBinding>();
+      const router = createProviderGroupRouter({
+        directory,
+        readGroup: () => config,
+        listBindings: () => Object.fromEntries(bindings),
+        isTurnRunning: () => false,
+        now: () => now,
+        readPoolModelAvailability: async (_member, requested) => readSubscriptionPoolModelAvailability('anthropic', requested),
+        readPoolScheduling: (member, requested, options) => readSubscriptionPoolScheduling(member.providerId, requested, options),
+        coolingStore: {
+          read: (): ProviderGroupPersistedCooling => ({ anthropic: { local: { 'claude:fable': coolUntil } } }),
+          write: coolingWrite,
+        },
+      });
+      const service = createProviderGroupService({
+        router,
+        directory,
+        readGroup: () => config,
+        readBinding: (id) => bindings.get(id) ?? null,
+        writeBinding: async (id, binding) => {
+          if (binding) bindings.set(id, { providerId: binding.providerId, memberKey: binding.memberKey, at: now });
+          else bindings.delete(id);
+        },
+        isReleased: () => false,
+        markReleased: vi.fn(),
+        readSessionRow: async (id) => ({
+          agentKind: 'claude-code',
+          model: id.includes('opus') ? opusModel : fableModel,
+          providerId: null,
+          agentDeviceId: null,
+          remoteHostId: null,
+          sdkSessionId: null,
+        }),
+        resolveImplicitProvider: async () => 'anthropic',
+        persistRoute: vi.fn(),
+        hasAssistantHistory: async () => false,
+        isFailoverEligible: async () => true,
+        leaseRecovery: () => ({}),
+        isLeaseCurrent: () => true,
+        rearmContinue: () => 2,
+        cancelContinue: vi.fn(),
+        switchAgentLocation: vi.fn(),
+        isTurnRunning: () => false,
+        hasLiveSession: () => false,
+        continueSession: async () => 'resumed',
+        fallback: vi.fn(),
+        readResetAt: () => null,
+        now: () => now,
+        sleep: async () => {},
+        log: { info: vi.fn(), warn: vi.fn() },
+      });
+      return { router, service, coolingWrite };
+    };
+
+    expect(await readSubscriptionPoolModelAvailability('anthropic', fableModel)).toBe(false);
+    const dual = buildWiring(async () => (await readSubscriptionPoolUsage('anthropic'))?.claudeUsage ?? null);
+    const dualPick = await dual.router.pick({
+      providerId: 'anthropic',
+      agentKind: 'claude-code',
+      model: fableModel,
+      localTask: true,
+    });
+    expect(dualPick).toMatchObject({ kind: 'unavailable', usageLimit: { resetAtMs: coolUntil } });
+    expect(dual.router.coolingUntil('anthropic', 'local', fableModel)).toBe(coolUntil);
+    expect(dual.coolingWrite).not.toHaveBeenCalled();
+    expect(
+      await dual.service.assignBeforeStart({
+        sessionId: 'opus-while-fable-dual-exhausted',
+        agentKind: 'claude-code',
+        model: opusModel,
+      }),
+    ).toMatchObject({ member: { key: 'local' } });
+
+    const coolingOnly = buildWiring(async () => null);
+    await expect(
+      coolingOnly.service.assignBeforeStart({
+        sessionId: 'fable-member-cooling-diagnostic',
+        agentKind: 'claude-code',
+        model: fableModel,
+      }),
+    ).rejects.toThrow(
+      `[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=${fableModel}\nresetAtMs=${coolUntil}`,
+    );
+    expect(coolingOnly.router.coolingUntil('anthropic', 'local', fableModel)).toBe(coolUntil);
+    expect(coolingOnly.coolingWrite).not.toHaveBeenCalled();
+  });
   it('continues a failed group task on another account of the same computer before giving up', async () => {
     const now = Date.now();
     const model = 'claude-sonnet-5-5';
