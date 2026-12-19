@@ -733,9 +733,14 @@ interface ActiveTurn {
   awaitingOpenTools?: boolean;
   awaitingOpenToolsStatus?: string;
   promptResponse?: Promise<AcpRecord>;
-  cancellation?: { kind: 'graceful' } | { kind: 'abort'; timer: ReturnType<typeof setTimeout> };
+  gracefulStopRequested?: boolean;
+  cancelTimer?: ReturnType<typeof setTimeout>;
   gate: TurnGate | null;
   compaction?: AcpCompaction;
+}
+
+function cancellationRequested(turn: ActiveTurn | null | undefined): boolean {
+  return Boolean(turn?.gracefulStopRequested || turn?.cancelTimer);
 }
 
 interface AcpCompaction {
@@ -1382,7 +1387,7 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancellation || turn.verification || turn.compaction
+    if (!turn || cancellationRequested(turn) || turn.verification || turn.compaction
       || this.waitingForInteractionAnswer > 0) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
@@ -1391,7 +1396,7 @@ export class AcpSession {
     const prompt = await this.toPrompt(message);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
-    if (this.turn !== turn || turn.cancellation || turn.verification || this.waitingForInteractionAnswer > 0) {
+    if (this.turn !== turn || cancellationRequested(turn) || turn.verification || this.waitingForInteractionAnswer > 0) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
@@ -1471,15 +1476,15 @@ export class AcpSession {
   async requestGracefulStop(opts?: { signal?: AbortSignal }): Promise<void> {
     opts?.signal?.throwIfAborted();
     const turn = this.turn;
-    if (!turn?.promptResponse || turn.settled || turn.cancellation?.kind === 'abort' || this.closing || this.connection.closed) {
+    if (!turn?.promptResponse || turn.settled || turn.cancelTimer || this.closing || this.connection.closed) {
       throw new Error('No active ACP prompt to stop');
     }
     if (turn.verification) {
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
       return;
     }
-    if (!turn.cancellation) {
-      turn.cancellation = { kind: 'graceful' };
+    if (!turn.gracefulStopRequested) {
+      turn.gracefulStopRequested = true;
       this.cancelPermissions();
       if (!this.connection.notify('session/cancel', { sessionId: this.id })) {
         throw new Error('ACP cancellation could not be sent');
@@ -1502,7 +1507,7 @@ export class AcpSession {
       if (this.hasBackgroundWork() && !this.connection.closed) this.connection.notify('session/cancel', { sessionId: this.id });
       return;
     }
-    if (turn.settled || turn.cancellation?.kind === 'abort') return;
+    if (turn.settled || turn.cancelTimer) return;
     if (turn.verification) {
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
       return;
@@ -1511,13 +1516,12 @@ export class AcpSession {
   }
 
   private cancelActiveTurn(turn: ActiveTurn): void {
-    if (turn.settled || turn.cancellation?.kind === 'abort') return;
-    const timer = setTimeout(() => {
+    if (turn.settled || turn.cancelTimer) return;
+    turn.cancelTimer = setTimeout(() => {
       this.logger?.warn('acp: agent did not settle a cancelled prompt in time', { graceMs: this.cancelGraceMs });
       this.retireEndpoint();
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
     }, this.cancelGraceMs);
-    turn.cancellation = { kind: 'abort', timer };
     this.cancelPermissions();
     this.connection.notify('session/cancel', { sessionId: this.id });
   }
@@ -2462,7 +2466,7 @@ export class AcpSession {
           }
         }
         const stopReason = normalizeStopReason(result);
-        if (!turn.cancellation && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
+        if (!cancellationRequested(turn) && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
             this.generationTiming.observeIntermediatePromptUsage(
               turn.usage,
@@ -2475,13 +2479,13 @@ export class AcpSession {
           }
           return;
         }
-        if (!turn.cancellation && stopReason === 'end_turn' && this.translator.licenseWarning()) {
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
           this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
-        const denialSummary = !turn.cancellation && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
+        const denialSummary = !cancellationRequested(turn) && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
           ? turn.pendingAutoDenial : undefined;
-        const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !turn.cancellation && !this.closing
+        const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !cancellationRequested(turn) && !this.closing
           && this.contextSelectionPending === 0 && turn.contextSelection === this.reportedSelection
           ? turn.contextSnapshot : undefined;
         this.finishTurn(turn.token, { stopReason, denialSummary, contextSnapshot });
@@ -2528,7 +2532,7 @@ export class AcpSession {
     turn.settled = true;
     this.clearInTurnTextIdleClose();
     turn.verification?.abort();
-    if (turn.cancellation?.kind === 'abort') clearTimeout(turn.cancellation.timer);
+    if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
     if (this.pendingOpaqueTools.size > 0 && this.turnChangeCapture) {
       this.turnChangeCapture.noteOpaqueWrite({
@@ -2561,7 +2565,7 @@ export class AcpSession {
       if (!this.turn) this.armOpenToolCap();
       return;
     }
-    this.backgroundPermission = turn.cancellation || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
+    this.backgroundPermission = cancellationRequested(turn) || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
@@ -3118,7 +3122,7 @@ export class AcpSession {
   }
 
   private async decidePermission(params: AcpRecord, signal: AbortSignal): Promise<AcpPermissionOutcome> {
-    if (signal.aborted || this.closing || this.turn?.cancellation || this.turn?.compaction) return { outcome: 'cancelled' };
+    if (signal.aborted || this.closing || cancellationRequested(this.turn) || this.turn?.compaction) return { outcome: 'cancelled' };
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
@@ -3270,12 +3274,12 @@ export class AcpSession {
     const allowDecision = async (): Promise<AcpPermissionOutcome> => {
       if (!allowOnce) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
-      if (signal.aborted || this.closing || this.turn?.cancellation) return { outcome: 'cancelled' };
+      if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
       return selected(allowOnce);
     };
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
-      if (signal.aborted || this.closing || this.turn?.cancellation) return { outcome: 'cancelled' };
+      if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
       if (!allowed) {
         this.reportPermissionDenial({
           source: 'system',
@@ -3351,7 +3355,7 @@ export class AcpSession {
             writableSnapshot,
             this.libraryRoot,
           );
-          if (signal.aborted || this.closing || this.turn?.cancellation) return { outcome: 'cancelled' };
+          if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
           if (!within) {
             verifiedWithin = false;
             break;
@@ -3367,7 +3371,7 @@ export class AcpSession {
       if (!writeOutsideAllowedDirs) {
         if (!allowOnce) return rejectMissingAllowOption();
         await this.captureBeforeAllowedToolCall(toolCall);
-        if (signal.aborted || this.closing || this.turn?.cancellation) return { outcome: 'cancelled' };
+        if (signal.aborted || this.closing || cancellationRequested(this.turn)) return { outcome: 'cancelled' };
         if (verifiedGeneration === undefined || this.directoryGeneration === verifiedGeneration) {
           return selected(allowOnce);
         }
@@ -3390,7 +3394,7 @@ export class AcpSession {
       const stopped = (): boolean => Boolean(
         signal.aborted
         || this.closing
-        || this.turn?.cancellation
+        || cancellationRequested(this.turn)
         || this.turn?.compaction
         || this.stopGeneration !== originalStop
         || this.turn !== originalTurn,
@@ -3585,7 +3589,7 @@ export class AcpSession {
   }
 
   private async handleElicitation(params: AcpRecord, signal: AbortSignal): Promise<AcpElicitationResult> {
-    if (signal.aborted || this.closing || this.turn?.cancellation || this.turn?.compaction) return { action: 'cancel' };
+    if (signal.aborted || this.closing || cancellationRequested(this.turn) || this.turn?.compaction) return { action: 'cancel' };
     const form = parseAcpElicitationForm(params);
     if (!form) {
       throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Unsupported ACP elicitation form');

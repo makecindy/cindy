@@ -1002,6 +1002,25 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  it('reports a license failure when a provider completes instead of confirming a graceful stop', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    try {
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: LICENSE_WARNING } });
+      const stop = session.requestGracefulStop();
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(stop).rejects.toThrow('not confirmed');
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error', data: { isTerminal: true, reason: 'acp-auth-required' },
+      }));
+      expect(events.some(event => event.type === 'done')).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('recognizes a lone license warning split by an idle text flush', async () => {
     vi.useFakeTimers();
     try {
