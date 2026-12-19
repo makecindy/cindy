@@ -2491,6 +2491,7 @@ export type SessionChatLightState = Pick<
 > & {
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  queueHeadClientId?: string;
   inputNotDispatched: boolean;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
@@ -10234,6 +10235,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
       ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
+    queueHeadClientId: queueHead?.clientId,
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
@@ -10306,6 +10308,7 @@ function lightStateEqualsExceptAgentStatus(
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
+    a.queueHeadClientId === b.queueHeadClientId &&
     a.inputNotDispatched === b.inputNotDispatched &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
@@ -10481,6 +10484,8 @@ function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
   return hasUnpausedQueuedInput({
+    queueHeadFailed: !!state.error && state.inputRecovery?.kind === 'queue-head'
+      && !!queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage),
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,

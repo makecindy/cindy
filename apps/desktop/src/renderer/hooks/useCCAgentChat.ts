@@ -176,6 +176,7 @@ interface UseCCAgentChatReturn {
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
   queueHeadRetry: boolean;
+  queueHeadClientId?: string;
   inputNotDispatched: boolean;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
@@ -934,6 +935,7 @@ export function useCCAgentChat(
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
+    queueHeadClientId: lightState.queueHeadClientId,
     inputNotDispatched: lightState.inputNotDispatched,
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,

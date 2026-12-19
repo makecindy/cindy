@@ -21,6 +21,7 @@ import { UserMessage } from './UserMessage';
 
 export interface PendingQueueBubbleProps {
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
+  sendFailed?: boolean;
   entry: QueuedMessage;
   sessionId?: string;
   viewerAccountId?: string | null;
@@ -100,6 +101,7 @@ function pendingTaskLetterOrigin({ origin, chatMessage, clientId, remoteDelivery
 
 export function PendingQueueBubble({
   pluginUi,
+  sendFailed,
   entry,
   sessionId,
   viewerAccountId,
@@ -131,8 +133,8 @@ export function PendingQueueBubble({
   const presentation = getPendingQueueRowPresentation(entry);
   const editing = editingClientId === entry.clientId;
   const holdRow = resolveQueueHoldRow(stopIndex, index, { held: entry.held === true, perMessage: holdPerMessage });
-  const heldStatus = holdPerMessage && holdRow.isHeld;
-  const queueStatus = t(heldStatus
+  const heldStatus = !sendFailed && holdPerMessage && holdRow.isHeld;
+  const queueStatus = t(sendFailed ? 'newChat.remoteOutbox.notSent' : heldStatus
     ? 'newChat.pendingQueue.heldStatus'
     : entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
   const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
@@ -214,7 +216,7 @@ export function PendingQueueBubble({
               aria-label={queueStatus}
               title={heldStatus ? t('newChat.pendingQueue.heldMessageHint') : undefined}
             >
-              {heldStatus ? <Pause size={14} /> : <ListEnd size={14} />}
+              {sendFailed ? <CircleAlert size={14} className="text-[var(--card-status-error)]" /> : heldStatus ? <Pause size={14} /> : <ListEnd size={14} />}
               <span>{queueStatus}</span>
               {!menuDisabled && <ChevronDown size={12} />}
             </button>

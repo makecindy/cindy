@@ -7,6 +7,10 @@ import {
 } from '@/features/cc-agent/lib/queuedInputStatus';
 
 describe('hasUnpausedQueuedInput', () => {
+  it('does not advertise a blocked queue as progressing when a second message is waiting', () => {
+    expect(hasUnpausedQueuedInput({ queuedCount: 2, queuePaused: false, queueHeadFailed: true })).toBe(false);
+  });
+
   it('treats an execution pause like a paused queue and ignores temporary interaction locks', () => {
     const queued = { queuedCount: 1, queuePaused: false, queueInteractionLocks: [] };
     expect(hasUnpausedQueuedInput(queued)).toBe(true);

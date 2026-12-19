@@ -61,7 +61,7 @@ import {
   type LocalManagedSkill,
 } from './projectFiles';
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
-import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
+import { DIRECT_STARTUP_TIMEOUT_MS, RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, RemoteStartupDeadlineError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -809,6 +809,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       readProviderGroupBinding: id => readProviderGroupBinding(id),
       startupSignal: attempt.signal,
+      failFastOnOffline: !shared,
       ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
@@ -1568,7 +1569,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
   return async (input: StartInput): Promise<AgentSessionHandle> => {
     if (!input.options.sessionId) throw new Error('remote agent sessions require a session id');
     liveDirectGuestSessions.get(input.options.sessionId)?.failedStartCleanup?.();
+    const shared = !!parseProviderShareAgentDeviceId(input.deviceId) || deps.isSharedProviderDevice?.(input.deviceId) === true;
     const attempt = registerPendingRemoteStart(input.options.sessionId);
+    const startupTimer = shared ? undefined : setTimeout(() => {
+      attempt.abort(new RemoteStartupDeadlineError(input.deviceId));
+    }, DIRECT_STARTUP_TIMEOUT_MS);
     let startup!: Promise<AgentSessionHandle>;
     let rejectCancelled!: (error: unknown) => void;
     const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
@@ -1592,6 +1597,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       }
       throw error;
     } finally {
+      clearTimeout(startupTimer);
       attempt.signal.removeEventListener('abort', onCancel);
       attempt.dispose();
     }

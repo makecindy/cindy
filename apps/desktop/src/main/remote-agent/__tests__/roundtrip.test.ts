@@ -38,7 +38,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupCleanupPendingError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -1996,6 +1996,139 @@ describe('remote agent round trip', () => {
       finishStart();
       host.dispose();
     }
+  });
+
+  it.each(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE'])('reports %s on the first probe and sends once after reconnection', async code => {
+    const delivered = vi.fn();
+    const host = createHost(undefined, undefined, input => ({
+      ...fakeHostedAgent(input),
+      async send(message) { delivered(message.content); },
+    }));
+    const { invoke } = makeDeps(host);
+    let online = false;
+    const offline = vi.fn(() => ({ ok: false, error: { code, message: 'offline' } }));
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => online
+        ? { ok: true, result: await invoke(args) }
+        : offline(),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const open = () => start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+      sessionId: 'recovered-device', workingDir: project, model: 'm',
+    } });
+    try {
+      await expect(open()).rejects.toThrow('[REMOTE_AGENT_OFFLINE]');
+      expect(offline).toHaveBeenCalledTimes(1);
+      expect(hostInputs).toHaveLength(0);
+      online = true;
+      const handle = await open();
+      try {
+        await handle.send({ type: 'user', content: 'run once' });
+        expect(hostInputs).toHaveLength(1);
+        expect(delivered).toHaveBeenCalledExactlyOnceWith('run once');
+      } finally { await handle.close({ reason: 'navigation' }); }
+    } finally { await host.dispose(); }
+  });
+
+  it.each(['confirmed', 'legacy', 'rpc-failure', 'native-failure', 'deferred-success', 'deferred-failure'])('fences late remote startup cleanup: %s', async mode => {
+    const nativeClose = Promise.withResolvers<void>();
+    const receipt = Promise.withResolvers<void>();
+    const hostReplied = vi.fn();
+    const gate = Promise.withResolvers<void>();
+    const closed = vi.fn();
+    const host = createHost(undefined, undefined, async input => {
+      await gate.promise;
+      if (mode.startsWith('deferred-')) {
+        closed();
+        throw new AgentStartupCleanupPendingError('native cleanup pending', {
+          cause: new Error('startup stopped'), whenStopped: nativeClose.promise,
+        });
+      }
+      const agent = fakeHostedAgent(input);
+      return { ...agent, async close() {
+        closed();
+        await nativeClose.promise;
+        await agent.close();
+        if (mode === 'native-failure') throw new Error('native close unconfirmed');
+      } };
+    });
+    const { invoke } = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_device, _channel, args) => {
+        const request = args[0] as { op: string; confirmStartupStop?: boolean };
+        const result = await invoke(args);
+        if (request.op === 'close' && request.confirmStartupStop) {
+          hostReplied();
+          await receipt.promise;
+          if (mode === 'rpc-failure') throw new Error('close reply lost');
+          if (mode === 'legacy') return { ok: true, result: {} };
+        }
+        return { ok: true, result };
+      },
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'late-start', workingDir: project, model: 'm',
+      } });
+      const rejected = result.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(hostInputs).toHaveLength(1), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(120_000);
+      const error = await rejected;
+      if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
+      expect(error.message).toContain('[REMOTE_AGENT_TIMEOUT]');
+      const settled = vi.fn();
+      const cleanup = error.whenStopped.then(() => settled(true), () => settled(false));
+      vi.useRealTimers();
+      expect(settled).not.toHaveBeenCalled();
+      gate.resolve();
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+      expect(settled).not.toHaveBeenCalled();
+      expect(hostReplied).not.toHaveBeenCalled();
+      if (mode === 'deferred-failure') nativeClose.reject(new Error('cleanup failed'));
+      else nativeClose.resolve();
+      await vi.waitFor(() => expect(hostReplied).toHaveBeenCalledTimes(1));
+      expect(host.limitUsage().total).toBe(0);
+      expect(settled).not.toHaveBeenCalled();
+      receipt.resolve();
+      await cleanup;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(mode === 'confirmed' || mode === 'deferred-success');
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(hostSends).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+      nativeClose.resolve();
+      receipt.resolve();
+      await host.dispose();
+    }
+  });
+
+  it('cancels remote startup after 120 seconds even when the first RPC never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const invoked = Promise.withResolvers<void>();
+      const start = createDeviceAgentStarter({
+        remoteInvoke: async () => { invoked.resolve(); return new Promise<never>(() => {}); },
+        rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+        captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+      });
+      const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'startup-timeout', workingDir: project, model: 'm',
+      } });
+      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 120s.');
+      await invoked.promise;
+      const settled = vi.fn();
+      void result.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(hostSends).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('brings this computer\'s plugin roster, even an empty one, to the agent computer', async () => {

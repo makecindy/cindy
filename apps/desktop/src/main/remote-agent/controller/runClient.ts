@@ -76,6 +76,14 @@ const MAX_REPLY_DELIVER_ATTEMPTS = 30;
 const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
+export const DIRECT_STARTUP_TIMEOUT_MS = 120_000;
+
+export class RemoteStartupDeadlineError extends Error {
+  constructor(readonly deviceId: string) {
+    super(`[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after ${DIRECT_STARTUP_TIMEOUT_MS / 1000}s.`);
+  }
+}
+
 export class RemoteAgentRemoteError extends Error {
   constructor(readonly info: RemoteAgentErrorInfo, readonly phase?: 'start') {
     super(info.message || info.code);
@@ -141,6 +149,7 @@ async function waitForStreamResult<T>(result: Promise<T>, timeout: Error, signal
 
 export class RemoteAgentRunClient implements PolledRun {
   private closed = false;
+  private openRequested = false;
   private registered = false;
   private readonly drained: Promise<void>;
   private markDrained!: () => void;
@@ -331,6 +340,7 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
+          this.openRequested = true;
           const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
           if (!writeGuard) return invoke(args);
           let written = false;
@@ -523,12 +533,21 @@ export class RemoteAgentRunClient implements PolledRun {
     }
   }
 
-  async close(mode: 'close' | 'detach', reason: RemoteAgentTeardownReason): Promise<void> {
-    if (this.closed) return;
+  async close(mode: 'close' | 'detach', reason: RemoteAgentTeardownReason, confirmStartupStop = false): Promise<void> {
+    if (confirmStartupStop && !this.openRequested) {
+      this.finish('closed');
+      return;
+    }
+    if (this.closed && !confirmStartupStop) return;
     this.modelGeneration += 1;
     let delivered = false;
     try {
-      await this.invoke([{ op: 'close', runId: this.runId, mode, reason }]);
+      const receipt = await this.invoke([{ op: 'close', runId: this.runId, mode, reason,
+        ...(confirmStartupStop ? { confirmStartupStop: true } : {}),
+      }]);
+      if (confirmStartupStop && (receipt as { startupStopped?: unknown } | null)?.startupStopped !== true) {
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] Remote startup stop was not confirmed.');
+      }
       delivered = true;
     } finally {
       if (this.registered && delivered) await Promise.race([this.drained, sleep(CLOSE_DRAIN_MS)]);

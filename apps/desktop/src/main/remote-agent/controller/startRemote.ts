@@ -97,7 +97,7 @@ import {
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
-import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
+import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, RemoteStartupDeadlineError, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
 
@@ -182,6 +182,7 @@ export interface StartRemoteAgentDeps {
   recoverSharedReconnect?: boolean;
   sendDiagnosticHop?: RemoteSendHop;
   startupSignal?: AbortSignal;
+  failFastOnOffline?: boolean;
   assertStartupCurrent?(): void;
   onStartupOpenRequest?(): void;
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
@@ -1440,6 +1441,9 @@ async function prepareAndStartRemoteAgentSession(
           return RemoteAgentRunClient.caps(!reconnect && assertQuotaReopenOffer
             ? (args, options) => deps.invoke(args, { ...options, cancelBeforeWrite: signal })
             : deps.invoke);
+        }, {
+          shouldRetry: error => reconnect || !deps.failFastOnOffline
+            || !(error instanceof Error && error.message.startsWith('[REMOTE_AGENT_OFFLINE]')),
         }),
       );
       requireOpen();
@@ -1659,6 +1663,7 @@ async function prepareAndStartRemoteAgentSession(
     },
   };
 
+  let deadlineStop: Promise<void> | undefined;
   const cancelStart = () => {
     if (linkState === 'closed') return;
     linkState = 'closed';
@@ -1669,7 +1674,10 @@ async function prepareAndStartRemoteAgentSession(
     });
     active = null;
     if (client) {
-      void client.close('close', 'navigation').catch(() => undefined);
+      const deadline = signal.reason instanceof RemoteStartupDeadlineError;
+      const closing = client.close('close', 'navigation', deadline);
+      if (deadline) deadlineStop = closing;
+      void closing.catch(() => undefined);
       client.abandon('start-cancelled');
     }
     void disposeLocal().catch(error => {
@@ -1789,6 +1797,7 @@ async function prepareAndStartRemoteAgentSession(
     });
   } catch (error) {
     await disposeLocal();
+    await deadlineStop;
     if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw localizeRemoteError(error);
   } finally {

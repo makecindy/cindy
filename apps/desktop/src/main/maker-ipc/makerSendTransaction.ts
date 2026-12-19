@@ -76,7 +76,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
-  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION,
+  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION, REMOTE_STARTUP_CLEANUP,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
@@ -85,7 +85,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
-import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
+import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteStartupDeadlineError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -855,6 +855,20 @@ function startupFailureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function startupAdmissionFailure(
+  code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED',
+  message: string,
+  admission: NonNullable<ReturnType<typeof startupAdmissionForError>>,
+  error: unknown,
+) {
+  const outcome = createHostSendFailure(code, message, { startupAdmission: admission });
+  if (error instanceof AgentStartupCleanupPendingError && error.cause instanceof RemoteStartupDeadlineError) {
+    outcome.remoteAgentDeviceId = error.cause.deviceId;
+    Object.defineProperty(outcome, REMOTE_STARTUP_CLEANUP, { value: error.whenStopped });
+  }
+  return toCompatibleMakerSendResult(outcome);
+}
+
 function codexAccountReadDeferredSendResult(code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED', error: CodexAccountReadDeferred) {
   const outcome = createHostSendFailure(code, error.message, { accountReadRetryAt: error.retryAt });
   if (error.identity) codexAccountReadRetryIdentities.set(outcome, error.identity);
@@ -1144,9 +1158,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
-        ) };
+        return { kind: 'failure', result: startupAdmissionFailure('REHYDRATE_FAILED', err.message, admission, startupError) };
       }
       if (err instanceof ProviderGroupUsageLimitError) throw err;
       if (isCredentialModeSwitchBusyError(err)) {
@@ -1284,9 +1296,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
-        ) };
+        return { kind: 'failure', result: startupAdmissionFailure('LAZY_CREATE_FAILED', err.message, admission, startupError) };
       }
       if (err instanceof ProviderGroupUsageLimitError) throw err;
       if (isCredentialModeSwitchBusyError(err)) {

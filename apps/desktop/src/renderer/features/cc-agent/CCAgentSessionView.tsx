@@ -1920,6 +1920,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    queueHeadClientId,
     inputNotDispatched,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
@@ -2779,7 +2780,8 @@ function CCAgentSessionContent({
     active.set(clientId, cancel);
     return sendQueuedSteer(clientId).catch(() => false);
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
-  const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
+  const queueHeadFailed = queueHeadRetry && !!error;
+  const waitingRemoteStart = Boolean(!queueHeadFailed && statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
   const visiblePendingQueue = useMemo(
     () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
@@ -2799,6 +2801,7 @@ function CCAgentSessionContent({
     backgroundTasksActive,
     hasRunningWorkflow: runningWorkflow !== null,
     hasQueuedInput: hasUnpausedQueuedInput({
+      queueHeadFailed,
       queuedCount: visiblePendingQueue.length,
       queuePaused,
       queueInteractionLocks,
@@ -6725,6 +6728,7 @@ function CCAgentSessionContent({
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
+      sendFailed={queueHeadFailed && queueHeadClientId === entry.clientId}
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
