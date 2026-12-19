@@ -53,6 +53,12 @@ const GIB_BYTES = 1024 ** 3;
 
 type FixedCacheDirKey = 'legacyImages' | 'chatAttachments';
 
+function cacheClearButtonProps(bytes: number | undefined) {
+  return bytes === 0
+    ? { disabled: true, tone: 'quiet' as const }
+    : { disabled: false, tone: 'danger' as const };
+}
+
 const FIXED_CACHE_DIRS: readonly {
   key: FixedCacheDirKey;
   labelKey: string;
@@ -602,7 +608,7 @@ export function StorageManagementCard() {
                   <Button
                     data-settings-search-action="Clear this local media cache directory"
                     variant="secondary"
-                    tone="danger"
+                    {...cacheClearButtonProps(fixedCaches?.[dir.key].bytes)}
                     size="sm"
                     compact
                     onClick={() => void clearFixedCacheDir(dir)}
@@ -630,7 +636,7 @@ export function StorageManagementCard() {
                 <Button
                   data-settings-search-action="Clear remote IM media cache files"
                   variant="secondary"
-                  tone="danger"
+                  {...cacheClearButtonProps(stats?.remoteMedia?.bytes)}
                   size="sm"
                   compact
                   onClick={handleClearRemoteMedia}
@@ -1446,8 +1452,8 @@ function DatabaseCleanupDialog({
                     <ReportLine
                       visible
                       text={t('settings.about.storage.dbSlimmingReportMessages', {
-                        count: scanned.messageCount,
-                        size: formatBytes(scanned.estimatedMessageBytes),
+                        count: scanned.messageCount + (scanned.auxReclaimableCount ?? 0),
+                        size: formatBytes(scanned.estimatedMessageBytes + (scanned.auxReclaimableBytes ?? 0)),
                       })}
                     />
                     <ReportLine
@@ -1484,7 +1490,7 @@ function DatabaseCleanupDialog({
                       tone="danger-solid"
                       ref={confirmButtonRef}
                       type="button"
-                      disabled={insufficientSpace || scanned.messageCount === 0}
+                      disabled={insufficientSpace || scanned.messageCount + (scanned.auxReclaimableCount ?? 0) === 0}
                       onClick={onConfirm}
                       className="min-w-[96px]"
                     >

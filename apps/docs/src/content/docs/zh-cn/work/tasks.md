@@ -4,6 +4,13 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/state/newMakerDraft.ts"
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -21,6 +28,7 @@ sources:
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -40,9 +48,10 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-18
+verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -56,13 +65,19 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
 
-桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
+本机 Claude Code 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。如果 GitHub 查询不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
+
+在桌面端选择 Git 仓库里的子目录时，Cindy 默认直接在所选目录工作。若这个目录包含多个独立仓库，想隔离修改，请先选择要修改的仓库根目录，再打开 **新建独立副本**。在子目录上主动打开这个开关，会为所属仓库创建副本，副本里只包含所选提交中的内容。
+
+桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。选择远程仓库根目录且未设置过该项目时，沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
 
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
 
-手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
+在手机收件箱里左滑置顶、仍绑定聊天或有自动化跟进的任务，点 **完成**。如果电脑上已有新进展，Cindy 会刷新列表，保留任务和新回复的未读标记，并在列表底部短暂提示。查看最新内容后，仍想标为已处理时，再点一次 **完成**。
+
+手机与电脑断开连接时也可以点 **完成**。重连后，Cindy 会保留有新进展的任务。多个任务有新进展时，提示会显示总数。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 
@@ -82,7 +97,7 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 
 在电脑或手机上打开同一个任务，直接从任务界面发送消息时，Cindy 会先为仍处于只读查询阶段的 Git 项目准备独立工作区。仅打开任务不会触发创建。
 
-开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
+开启工作区自动清理后，超过所选闲置天数的已处理任务可能会休眠。Cindy 只会回收独占、没有未提交改动且能验证恢复的工作区。下次在原聊天中发消息或为任务切换引擎时，Cindy 会先恢复工作区。恢复失败时会停止执行，保留恢复信息。
 
 ## 在同一任务里切换模型
 
@@ -102,7 +117,7 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 
 ## 恢复已归档任务的 worktree
 
-打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 
 ## 回到之前的一轮提问
 
@@ -132,3 +147,7 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
 - 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 置顶伙伴
+
+在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。

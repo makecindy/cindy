@@ -2,6 +2,7 @@ import type { WebviewTag } from 'electron';
 import type { BrowserReleaseReason } from '../../../../shared/rsbBrowserBridge';
 
 import { BROWSER_PARTITION } from './browserPartition';
+import { releaseBrowserAudio } from './browserWebviewAudio';
 
 export type BrowserWebviewGuestFailure =
   | { kind: 'render-process-gone'; reason: string }
@@ -291,6 +292,7 @@ class BrowserWebviewPoolImpl {
     e.activeOwner = null;
     this.setRetained(tabId, false);
     if (this.foreground === tabId) this.foreground = null;
+    releaseBrowserAudio(e.webview);
     e.wrapper.remove();
     this.entries.delete(tabId);
     if (this.pinned.delete(tabId)) {

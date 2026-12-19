@@ -20,7 +20,9 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'remote-computer-group': { about: 'A single remote computer group with a capacity-weighted quota tooltip', data: { remoteGroup: true } },
     'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
+    'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
     'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
@@ -50,16 +52,39 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.remoteGroup) {
+      const map = page.getByTestId('model-groups-map');
+      const group = map.locator('[data-model-group-node^="source:"]');
+      await group.locator('[data-model-group-node-left]').getByText('67%', { exact: true }).waitFor();
+      assert.equal(await group.count(), 1);
+      assert.equal(await map.locator('[data-model-group-node^="account:"]').count(), 0);
+      assert.equal(await map.locator('[data-model-group-fold]').count(), 1);
+      assert.deepEqual(await page.evaluate(() => [...new Set(window.overviewFixture.calls.remoteReads)].sort()),
+        ['group-host:openai', 'group-member:openai']);
+      await ui.capture('compact-group');
+      await group.hover();
+      const tip = page.locator('[data-side] > [data-testid="quota-hover-card"]:visible, [data-side] > [data-model-group-tip-rows] > [data-testid="quota-hover-card"]:visible')
+        .filter({ hasText: 'demo-0@example.com' });
+      await tip.waitFor();
+      assert.match(await tip.textContent(), /demo-0@example\.com/);
+      assert.match(await tip.textContent(), /demo-1@example\.com/);
+      await ui.capture('group-tooltip');
+      await page.mouse.move(4, 4);
+      await group.click();
+      assert.deepEqual(await page.evaluate(() => window.overviewFixture.calls.opened), ['provider:group-host:openai']);
+      return;
+    }
     if (ui.data.recoveredTask) {
       const pill = page.locator('[data-source-route-member="0"] [data-provider-tasks-pill] button');
       const key = 'settings.providers.tasksInUse';
-      const before = ui.role === 'before';
-      await pill.getByText(await ui.t(`${key}.count.${before ? 'error' : 'idle'}`, { count: 1 }), { exact: true }).waitFor();
-      await ui.capture('recovered-source-entry');
+      const status = ui.role === 'before' && ui.data.readFailedTask ? 'error' : 'idle';
+      const capture = ui.data.readFailedTask ? 'read-failed-source' : 'recovered-source';
+      await pill.getByText(await ui.t(`${key}.count.${status}`, { count: 1 }), { exact: true }).waitFor();
+      await ui.capture(`${capture}-entry`);
       await pill.click();
       const row = page.getByRole('dialog').locator('.provider-task-row');
-      await row.getByText(await ui.t(`${key}.status.${before ? 'error' : 'idle'}`), { exact: true }).waitFor();
-      await ui.capture('recovered-source-list');
+      await row.getByText(await ui.t(`${key}.status.${status}`), { exact: true }).waitFor();
+      await ui.capture(`${capture}-list`);
       return;
     }
     if (ui.data.remoteCredits) {

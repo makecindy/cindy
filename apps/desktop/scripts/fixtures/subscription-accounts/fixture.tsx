@@ -62,6 +62,7 @@ const codex = (primary: number, secondary: number): SubscriptionAccountUsage => 
   },
 });
 
+const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const PLUGIN_PROVIDER = 'acp-plugin:zcode-plugin:zcode';
 const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage => ({
   plugin: { updatedAt: now, windows: [
@@ -148,6 +149,9 @@ void mountPage({
       };
     }
     if (ctx.case.startsWith('codex-no-usage')) view.accounts[1].usage = undefined;
+    if (ctx.case === 'codex-login-unconfirmed') {
+      view.accounts = [{ ...view.accounts[1], status: 'signed-out', usage: undefined }];
+    }
     if (ctx.case.startsWith('plugin-engine'))
       view = {
         providerId: PLUGIN_PROVIDER,
@@ -168,6 +172,15 @@ void mountPage({
             status: 'limited', running: 0, limit: 2, limitSet: true, weight: 1, paused: false, usage: pluginUsage(0, 44) },
         ],
       };
+    if (ctx.case === 'plugin-engine-mismatch') {
+      view.providerId = AGY_PROVIDER;
+      view.pluginEngine = {
+        engineKey: '_root__cindy-antigravity-acp:agy',
+        methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }],
+      };
+      view.accounts = [{ ...view.accounts[0], identity: 'work@example.test', plan: undefined, usage: undefined,
+        status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'studio@example.test', running: 0 }];
+    }
     let retryCount = 0;
     if (ctx.case.startsWith('plugin-engine-capacity')) {
       view.accounts = [{
@@ -268,6 +281,8 @@ void mountPage({
             throw new Error(
               '[SUBSCRIPTION_CODEX_PROVIDER_AUTH] The active Codex provider does not expose a ChatGPT account',
             );
+          if (ctx.case === 'codex-login-unconfirmed' && command.action === 'login')
+            throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] codex_login_unconfirmed');
           if (ctx.case === 'identity-unknown' && command.action === 'login')
             throw new Error('[SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN] Account identity is unknown');
           if (command.action === 'configure')
@@ -305,6 +320,7 @@ void mountPage({
           onCancel={() => undefined}
         />
       ) : (
+        ctx.case === 'plugin-engine-mismatch' ? <SubscriptionAccountsSection providerId={AGY_PROVIDER} providerName="Antigravity" /> :
         <Section
           codexPool={ctx.case.startsWith('codex') || ctx.case === 'narrow-weight' || ctx.case === 'provider-auth'}
           signedOut={ctx.case === 'empty'}

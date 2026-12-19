@@ -34,11 +34,13 @@ function deliver(windows: Fixture[], overrides: Overrides = {}): number {
 }
 
 describe('deliverHostPluginPush', () => {
-  it('routes import progress only to trusted windows in the active account generation', () => {
-    const channel = SESSION_IMPORT_PROGRESS_CHANNEL;
+  const importJob: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
+  it.each([
+    [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
+    ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
+  ])('routes %s only to trusted windows in the active account generation', (channel, payload) => {
     expect(isHostActiveOwnerPush(channel)).toBe(true);
     expect(isHostActiveOwnerPush(channel + ':other')).toBe(false);
-    const payload: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
     const main = windowFixture(true);
     const secondary = windowFixture(true);
     const untrusted = windowFixture(false);
@@ -176,6 +178,20 @@ describe('deliverHostPluginPush', () => {
     expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(secondary.webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
     expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps bot-group outbox changes in the matching trusted window owner scope', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    const event = {
+      channel: 'maker:bot-group:outbox-changed',
+      payload: { owner: { dataOwnerId: activeOwner.dataOwnerId, generation: activeOwner.ownerGeneration }, instanceId: 'host-1', revision: 2 },
+    };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
 });
 

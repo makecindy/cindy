@@ -8,19 +8,36 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/PreviewChrome.tsx"
+  - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
+  - "apps/mobile/src/device-link/videoRangeCache.ts"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
+  - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
+verified: 2026-12-18
+verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -29,6 +46,8 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
+
+用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
 
@@ -39,6 +58,32 @@ verifiedRevision: f3ac0549883bfa414b46dec3869dce7d3a1a5606
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在手机上试玩电脑里的游戏
+
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+
+支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
+
+随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
+
+预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 连续查看图片、视频和文稿
+
+点开消息或输入框中的附件。视频在消息里播放时，点下方的**打开预览**。如果顶部显示页码，向左滑看下一项，向右滑回上一项，也可以点文件名两侧的箭头。轻点画面可以重新显示隐藏的操作栏。
+
+放大图片后，拖动会平移图片。先缩回整张图片或退出标注，再滑动翻页。查看 PDF 或 3D 模型时，可以在顶部文件名上左右滑动，保留文档和模型本身的拖动操作。
+
+用 iPhone 在消息里播放 Mac 上的视频时，如果网络较慢，部分 MP4 会先用较小的文件播放。要看原画，点视频下方的**当前为流畅预览，播放原画**。切换后会从头加载，可能需要多等一会儿。要保存原片，直接点**下载视频**，无需先切换画质。
+
+在预览里看视频时，横竖屏切换会保留播放位置。再打开电脑上的同一段视频时，手机会尽量复用已缓存的内容。电脑仍需在线，以便核对文件版本和读取缺少的片段。
+
+## 在手机上保存群聊附件
+
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+
+如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 
 ## 在 Apple Watch 上派活
 

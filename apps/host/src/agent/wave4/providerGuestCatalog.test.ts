@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { providerShareHostPeer } from '@cindy/device-link';
+import type { HostShareDirectoryDeps } from '../provider-share-directory.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -56,7 +58,7 @@ function close(server: http.Server) {
   return new Promise<void>(resolve => server.close(() => resolve()));
 }
 
-async function fixture(t: TestContext, boot = true) {
+async function fixture(t: TestContext, boot = true, native = false) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'guest-catalog-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
@@ -102,13 +104,35 @@ async function fixture(t: TestContext, boot = true) {
   type Hook = () => void | Promise<void>;
   const life = new AbortController();
   const state = {
+    closes: 0, guarded: 0, detached: false,
     realm: 'global' as 'global' | 'cn', policy: 0, encrypted: false, epoch: 0, sent: 0, prepared: 0,
     changes: [] as string[], foreign: undefined as DocumentRegistration | undefined, remote: false, missing: false,
     sending: undefined as Hook | undefined, reading: undefined as Hook | undefined, prepare: undefined as Hook | undefined,
     committed: undefined as Hook | undefined, reply: undefined as Hook | undefined, lease, stamp: owner(),
   };
   const docs = new Map<string, DocumentRegistration>(), queued = Promise.withResolvers<void>();
+  const revocation: NonNullable<ReturnType<HostShareDirectoryDeps['revocation']>> = {
+    capture: target => ({ state: 'current', target, stamp: String(state.closes) }),
+    assertCurrent(capture) {
+      if (capture.state !== 'current' || capture.stamp !== String(state.closes)) throw new Error('revoked');
+    },
+  };
+  const link = {
+    settingsRevocation: revocation,
+    async invokeGuardedDeviceRead(read: Parameters<HostShareDirectoryDeps['read']>[0]) {
+      assert.equal(read.peer, providerShareHostPeer('a', 'owner-mac-a'));
+      assert.equal(read.channel, 'maker:provider:list');
+      assert.equal(read.revocationStamp, String(state.closes));
+      assert.deepEqual(read.args, [{ capabilities: ['test'] }]);
+      await state.sending?.();
+      read.assertCurrent();
+      state.guarded++;
+      await state.reading?.();
+      return { ok: true as const, result: { providers: [{ id: 'anthropic', name: 'guarded' }] } };
+    },
+  };
   const service = createProviderGuestCatalog({
+    deviceLink: native ? () => state.detached ? null : link : undefined,
     lifetime: life.signal, holdGeneration: () => generation, sessionControl: { profile, current: () => state.lease },
     captureDocument(ctx, read, admission) {
       const capture = controllers.captureDocument(ctx, read, admission);
@@ -219,6 +243,7 @@ async function fixture(t: TestContext, boot = true) {
     const ticket = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
     assert.equal(typeof ticket, 'string');
     return { doc, connection: headers['x-cindy-model-connection'],
+      guarded: () => post(catalog, { args: [{ capabilities: ['test'] }], documentTicket: ticket }),
       read: (includeCatalog = true) => post(catalog, { args: [{ includeCatalog }], documentTicket: ticket }),
       command: (raw: object, connection?: string, web = false) => post(command, { args: [raw], documentTicket: ticket }, connection, web),
       retire: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
@@ -402,4 +427,26 @@ for (const cause of ['policy', 'db', 'lease', 'realm', 'owner', 'retire', 'close
       assert.equal(f.state.changes.length, phase === 'reply' ? 1 : 0);
     });
   }
+}
+
+test('native share directory binds the confirmed member and never falls back to general invoke', async t => {
+  const f = await fixture(t, true, true);
+  assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
+  assert.match(JSON.stringify(await f.b.command({ action: 'received-snapshot' })), /owner-mac-a/);
+  f.state.detached = true;
+  await assert.rejects(f.b.guarded());
+  assert.equal(f.state.guarded, 1);
+  assert.equal(f.state.sent, 0);
+});
+
+for (const phase of ['sending', 'reading', 'reply'] as const) {
+  test('native share directory rejects close and reopen at ' + phase, async t => {
+    const f = await fixture(t, true, true);
+    f.state[phase] = () => { f.state.closes++; };
+    await assert.rejects(f.a.guarded());
+    assert.equal(f.state.guarded, phase === 'sending' ? 0 : 1);
+    assert.equal(f.state.sent, 0);
+    f.state[phase] = undefined;
+    assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
+  });
 }

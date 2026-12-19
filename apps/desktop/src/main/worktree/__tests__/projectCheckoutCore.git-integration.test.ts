@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { commitVolatileAppSession } from '../../appSessionState';
+import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
@@ -186,6 +186,8 @@ it('discards a reserved project without creating or deleting a real branch', asy
   await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
   expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  const { readRecycleRecord } = await import('../recycleJournal');
+  expect(await readRecycleRecord(meta.path)).toBeNull();
 }, 30_000);
 
 it('refuses to resume or activate a modified reservation and leaves the replacement in place', async () => {
@@ -718,6 +720,82 @@ it('Desktop worktree:create runs post-checkout through Git checkout', async () =
   } finally {
     if (previousTrace === undefined) delete process.env.GIT_TRACE;
     else process.env.GIT_TRACE = previousTrace;
+  }
+}, 30_000);
+
+it('Desktop current-size measures a borrowed registered checkout without accepting a renderer path', async () => {
+  const { id, repo } = await initProject();
+  const linked = path.join(repo, '.cindy-worktrees', 'size-checkout');
+  const borrower = randomUUID();
+  git(repo, 'worktree', 'add', '-qb', 'cindy/size-checkout', linked);
+  await registerWorktree(id, {
+    sessionId: id, path: linked, baseRepo: repo, name: 'size-checkout',
+    branch: 'cindy/size-checkout', sourceBranch: 'main', createdAt: new Date().toISOString(),
+  });
+  const trust = await import('../../security/trustedAppRenderer');
+  const trusted = vi.spyOn(trust, 'assertTrustedAppRendererEvent').mockImplementation(() => {});
+  const load = vi.spyOn(os, 'loadavg').mockReturnValue([0, 0, 0]);
+  const { registerWorktreeIpc } = await import('../index');
+  const ipc = { handle: vi.fn(), removeHandler: vi.fn() };
+  registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
+  const handler = ipc.handle.mock.calls.find(([channel]) => channel === 'worktree:current-size:v1')?.[1];
+  if (!handler) throw new Error('Missing Desktop worktree:current-size:v1 handler');
+
+  try {
+    await withOwnedWorkerReceiver(async (_receiver, db) => {
+      const insert = db.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, project_dir) VALUES (?, ?, ?, ?, ?)');
+      insert.run(id, 'active', linked, linked, repo);
+      insert.run(borrower, 'active', linked, null, linked);
+      const event = { sender: { id: 1 } };
+      const measure = (sessionId: string, viewId: string) => handler(event, { sessionId, viewId });
+      await expect(handler(event, { sessionId: borrower, viewId: 'untrusted', path: linked }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      const borrowed = await measure(borrower, 'borrowed');
+      expect(borrowed?.bytes).toBeGreaterThan(0);
+      expect(await measure(id, 'registered')).toEqual(borrowed);
+      const projectDir = path.join(repo, 'apps', 'first');
+      await fs.mkdir(projectDir, { recursive: true });
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
+      expect(await measure(id, 'subproject')).toEqual(borrowed);
+      expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
+      const finishBoundary = beginAppSessionBoundary();
+      try {
+        expect(await measure(borrower, 'owner-boundary')).toBeNull();
+      } finally {
+        finishBoundary();
+      }
+
+      db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(repo, borrower);
+      expect(await measure(borrower, 'unregistered')).toBeNull();
+      db.prepare('UPDATE sessions SET working_dir = ?, project_dir = NULL WHERE id = ?').run(linked, borrower);
+      expect(await measure(borrower, 'no-project')).toEqual(borrowed);
+      const { getUserDataDir } = await import('../../userDataPath');
+      const registryPath = path.join(getUserDataDir(), 'worktrees.json');
+      const previousRegistry = await fs.readFile(registryPath, 'utf8');
+      const parsed = JSON.parse(previousRegistry) as { worktrees: Record<string, unknown> };
+      const validEntry = parsed.worktrees[id] as Record<string, unknown>;
+      const shadowedEntries = {
+        'shadow-quarantined': { ...validEntry, sessionId: 'shadow-quarantined', quarantinePath: linked + '-quarantine' },
+        'shadow-foreign': { ...validEntry, sessionId: 'shadow-foreign', ownerStamp: { dataOwnerId: 'other-owner' } },
+        'shadow-null-stamp': { ...validEntry, sessionId: 'shadow-null-stamp', ownerStamp: null },
+      };
+      for (const sid of Object.keys(shadowedEntries)) insert.run(sid, 'active', linked, linked, repo);
+      try {
+        await fs.writeFile(registryPath, JSON.stringify({ worktrees: { ...shadowedEntries, ...parsed.worktrees } }));
+        expect(await measure(borrower, 'shadowed-borrowed')).toEqual(borrowed);
+        const withoutValid: Record<string, unknown> = { ...shadowedEntries, ...parsed.worktrees };
+        delete withoutValid[id];
+        await fs.writeFile(registryPath, JSON.stringify({ worktrees: withoutValid }));
+        expect(await measure(borrower, 'shadowed-invalid-only')).toBeNull();
+      } finally {
+        await fs.writeFile(registryPath, previousRegistry);
+      }
+      db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(id);
+      expect(await measure(borrower, 'archived-owner')).toBeNull();
+    });
+  } finally {
+    load.mockRestore();
+    trusted.mockRestore();
   }
 }, 30_000);
 

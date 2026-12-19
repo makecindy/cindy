@@ -319,7 +319,14 @@ import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, 
   refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
-import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, requiresSessionLink } from './linkRecovery';
+import {
+  ensureInvokeLinkReady,
+  invokeWithClosedLinkRecovery,
+  isMemberLinkInvoke,
+  recoverMemberInboundLink,
+  requiresSessionLink,
+  type AcceptedRemoteHandshake,
+} from './linkRecovery';
 import { noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
 import { invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import {
@@ -804,7 +811,7 @@ type OpenLinkInFlightEntry = {
 };
 const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 const revokedByRemote = new Set<string>();
-const acceptedHandshakeByPeer = new Map<string, symbol>();
+const acceptedHandshakeByPeer = new Map<string, AcceptedRemoteHandshake>();
 let peerAccessRevision = 0;
 
 export function getPeerAccessRevision(deviceId?: string): string {
@@ -1535,7 +1542,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         else if (error.statusCode === 401) activityRejectedAuthToken = token;
       }
     }
-  });
+  }, () => lastActivityUpload?.at);
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
   taskActivityShareChanged = taskActivityPublisher.changed;
   onQuit('task-activity-push', () => {
@@ -2698,6 +2705,17 @@ export function getDeviceLinkStatus(): DeviceLinkStatus {
   return client?.getStatus() ?? 'stopped';
 }
 
+export function hasDirectDesktopFilePath(deviceId: string): boolean {
+  if (!client || linkTornDown || isAppSessionBoundaryPending() || isDelegatedToLiveDaemon() || isScopedPeer(deviceId))
+    return false;
+  const connection = client.connectionFor(deviceId);
+  if (primaryUsesEncryptedTransport && connection === client) {
+    const route = agentNetPeerSnapshot(deviceId);
+    return route?.path === 'direct' && route.pathPreference !== 'relay';
+  }
+  return connection.isLinkReady(deviceId) && connection.getPeerPath(deviceId) === 'direct';
+}
+
 export function getDeviceLinkPeerLinks(includeTraffic = false): DeviceLinkPeerLinksSnapshot {
   if (isAppSessionBoundaryPending()) return { links: [], relayRttMs: null };
   const traffic = includeTraffic ? { traffic: currentLinkTraffic().snapshot() } : {};
@@ -3351,7 +3369,7 @@ export async function openRemoteLink(
   };
   const recordAcceptance = (): boolean => {
     assertCurrent();
-    if (!isScopedPeer(deviceId)) acceptedHandshakeByPeer.set(deviceId, Symbol());
+    if (!isScopedPeer(deviceId)) acceptedHandshakeByPeer.set(deviceId, {});
     if (!revokedByRemote.delete(deviceId)) return false;
     peerAccessRevision++;
     return true;
@@ -3493,7 +3511,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   assertRemoteControlTargetEnabled(deviceId);
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
@@ -3508,7 +3526,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; requestTimeoutMs?: number },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3607,7 +3625,7 @@ async function remoteInvokeLive(
     );
     return invokeClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   };
-  const run = (): Promise<InvokeResultPayload> =>
+  const invokeWithRecovery = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(
       invoke,
       () => {
@@ -3620,6 +3638,31 @@ async function remoteInvokeLive(
       () => assertRemoteControlTargetEnabled(deviceId),
       () => closeRemoteLink(deviceId),
     );
+  const run = async (): Promise<InvokeResultPayload> => {
+    const handshake = !isScopedPeer(deviceId) && isMemberLinkInvoke(channel, args)
+      ? acceptedHandshakeByPeer.get(deviceId)
+      : undefined;
+    if (!handshake) return invokeWithRecovery();
+    const owner = activeOwnerScopeKey();
+    const openingClient = client;
+    const delegated = isDelegatedToLiveDaemon();
+    const bridge = delegated ? getActiveRemoteDaemonBridge() : null;
+    const bridgeEpoch = bridge?.currentConnectionEpoch;
+    const result = await invokeWithRecovery();
+    if (acceptedHandshakeByPeer.get(deviceId) !== handshake) return result;
+    const assertRecoveryCurrent = (): void => {
+      preSend();
+      options?.cancelWait?.throwIfAborted();
+      assertNotStandby();
+      if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending() || openingClient !== client
+        || isDelegatedToLiveDaemon() !== delegated
+        || (delegated && (getActiveRemoteDaemonBridge() !== bridge || bridge?.currentConnectionEpoch !== bridgeEpoch))) {
+        throw new DeviceLinkError('NOT_CONNECTED', 'remote link target changed');
+      }
+    };
+    return recoverMemberInboundLink(result, handshake, assertRecoveryCurrent,
+      () => openRemoteLink(deviceId, { observed: false, preSend: assertRecoveryCurrent }));
+  };
   if (!responsivenessTracker) return run();
   return responsivenessTracker.guardInvoke(deviceId, channel, run);
 }
@@ -3864,7 +3907,7 @@ export async function remoteSubscribe(
       channel: DL_SUBSCRIBE_CHANNEL,
       args: [{ topics: liveTopics, controllerName: deviceName(), capabilities: [...CONTROLLER_CAPABILITIES] }],
     };
-    let sentHandshake: symbol | undefined;
+    let sentHandshake: AcceptedRemoteHandshake | undefined;
     const send = async (): Promise<InvokeResultPayload> => {
       preSend();
       if (listing) sentHandshake = acceptedHandshakeByPeer.get(deviceId);

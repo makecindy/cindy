@@ -82,6 +82,9 @@ describe('mobile structured diagnostics wiring', () => {
     const { DIAGNOSTIC_QUEUE_STORAGE_KEY } = await import('@cindy/maker-shared/diagnostic-events');
     const saved = '{"v":1,"entries":[{"id":"e1","buildVersion":"1.20.0","clientSessionId":"old","accountScope":"acct-1","event":{"ts":1,"level":"error","category":"runtime-error","message":"uncaught error"}}]}';
     env.store.set(DIAGNOSTIC_QUEUE_STORAGE_KEY, saved);
+    const local = await import('./mobileDebugLog');
+    const status = vi.fn();
+    local.setMobileDebugSink(status);
     const stop = wiring.startMobileStructuredDiagnostics();
     try {
       await vi.dynamicImportSettled();
@@ -99,7 +102,12 @@ describe('mobile structured diagnostics wiring', () => {
         const recorded = persisted.entries.find((entry) => entry.id !== 'e1');
         expect(recorded?.buildVersion).toBe('1.20.0 (2026121401)');
       });
+      expect(status).toHaveBeenCalledWith('info', 'lifecycle', [
+        'automatic diagnostics status', expect.objectContaining({ configured: true, enabled: true }),
+      ]);
+      expect(JSON.stringify(status.mock.calls)).not.toContain('acct-1');
     } finally {
+      local.setMobileDebugSink(undefined);
       stop();
     }
     expect(env.removeAppState).toHaveBeenCalledTimes(1);

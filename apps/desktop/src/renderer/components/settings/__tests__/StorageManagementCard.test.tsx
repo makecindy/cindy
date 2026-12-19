@@ -149,6 +149,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('StorageManagementCard fixed cache directories', () => {
+  it('disables only empty caches and updates the action after clearing attachments', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    const stats = await storageApi().stats();
+    vi.mocked(api.stats).mockResolvedValueOnce({
+      ...stats,
+      fixedCaches: {
+        legacyImages: { bytes: 0, fileCount: 0 },
+        chatAttachments: { bytes: 1024, fileCount: 1 },
+      },
+      remoteMedia: { bytes: 0, fileCount: 0 },
+    });
+    render(<StorageManagementCard />);
+    const button = (key: string) =>
+      screen.getByRole('button', { name: 'settings.about.storage.' + key }) as HTMLButtonElement;
+    await waitFor(() => expect(button('legacyImagesClearButton').disabled).toBe(true));
+    expect(button('legacyImagesOpenButton').disabled).toBe(false);
+    expect(button('remoteMediaClearButton').disabled).toBe(true);
+    expect(button('chatAttachmentsClearButton').disabled).toBe(false);
+    fireEvent.click(button('chatAttachmentsClearButton'));
+    await waitFor(() => expect(button('chatAttachmentsClearButton').disabled).toBe(true));
+  });
+
   it('scans only remote image copies and requires confirmation before clearing that scope', async () => {
     const api = window.electronAPI.cindyMediaStorage;
     vi.mocked(api.scan).mockResolvedValue({
@@ -1051,6 +1073,39 @@ describe('StorageManagementCard database cleanup', () => {
         percent: 200,
         threshold: 2,
       });
+    });
+  });
+
+  it('enables database slimming confirmation and sums auxiliary reclaimable counts when archived messageCount is zero', async () => {
+    vi.mocked(window.electronAPI.localDb.maintenance.scan).mockResolvedValueOnce({
+      scanId: 'scan-aux-only',
+      archiveAgeMonths: '7-days',
+      includeActiveTasks: false,
+      scannedAt: 1_000,
+      archivedBeforeMs: 500,
+      activeTaskCount: 0,
+      deletedTaskCount: 0,
+      archivedTaskCount: 0,
+      messageCount: 0,
+      estimatedMessageBytes: 0,
+      auxReclaimableCount: 15,
+      auxReclaimableBytes: 32_768,
+      databaseBytes: 1_000,
+      temporaryBytesRequired: 2_000,
+      databaseVolumeFreeBytes: 10_000,
+    });
+    render(<StorageManagementCard />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+    const confirmButton = await screen.findByRole('button', {
+      name: 'settings.about.storage.dbSlimmingConfirmButton',
+    });
+    expect((confirmButton as HTMLButtonElement).disabled).toBe(false);
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.dbSlimmingReportMessages', {
+      count: 15,
+      size: '32.0 KB',
     });
   });
 });

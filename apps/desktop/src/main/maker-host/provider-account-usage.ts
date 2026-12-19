@@ -41,6 +41,7 @@ import {
   mimoTokenPlanUsageEndpoint,
   parseMimoTokenPlanUsage,
 } from '../../shared/mimoTokenPlanUsage.js';
+import { MINIMAX_PLAN_ORIGINS, isMiniMaxPlanProvider, minimaxPlanUsageEndpoint, parseMiniMaxPlanUsage } from '../../shared/minimaxPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
@@ -63,6 +64,7 @@ const quotaRefSecret = randomUUID();
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
+  'minimax-plan-quota-v1': { kind: 'minimax-plan-quota', origins: MINIMAX_PLAN_ORIGINS },
   'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
   'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
   'opencode-go-quota-v1': {
@@ -124,6 +126,7 @@ export function isZhipuCodingPlanProvider(provider: Provider | undefined | null)
 }
 
 export interface ProviderAccountUsageResolution {
+  outbound?: typeof fetch;
   integrationId: ProviderAccountUsageIntegrationId;
   endpoint: string;
   agent: AgentKind;
@@ -418,7 +421,7 @@ function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): 
 }
 
 function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: number): number[] {
-  const raw = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
+  const raw = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota' || snapshot.kind === 'minimax-plan-quota'
     ? snapshot.windows.map(window => window.resetsAt)
     : snapshot.kind === 'stepfun-plan-quota'
       ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > now)
@@ -441,7 +444,7 @@ function isPersistedProviderUsageSnapshot(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const snapshot = value as { kind?: unknown; windows?: unknown; buckets?: unknown };
   if (snapshot.kind !== expectedKind) return false;
-  if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota') {
+  if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota' || expectedKind === 'minimax-plan-quota') {
     return Array.isArray(snapshot.windows) && snapshot.windows.every(isObjectRecord);
   }
   if (expectedKind === 'stepfun-plan-quota') {
@@ -579,11 +582,13 @@ export function parseDeepSeekAccountUsage(
 export function resolveProviderAccountUsage(
   providerId: string,
   agent?: AgentKind,
+  readers = { providerReader, copilotCredentialReader, keyReader, oauthReader },
 ): ProviderAccountUsageResolution | null {
-  const provider = providerReader(providerId);
+  const { providerReader: providerFor, copilotCredentialReader: copilot, keyReader: api, oauthReader: oauth } = readers;
+  const provider = providerFor(providerId);
   if (provider && isCopilotUsageProvider(provider, agent)) {
     const runtime = agent ?? PROVIDER_ACCOUNT_USAGE_AGENTS.find(value => isCopilotUsageProvider(provider, value));
-    const credential = copilotCredentialReader(provider);
+    const credential = copilot(provider);
     return runtime && credential
       ? { integrationId: 'copilot-quota-v1', endpoint: provider.auth.oauth ? copilotUsageEndpoint(provider.auth.oauth) : COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
       : null;
@@ -591,6 +596,7 @@ export function resolveProviderAccountUsage(
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
+  const onlyMiniMax = !onlyStepFun && !onlyMimo && isMiniMaxPlanProvider(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   for (const agent of agents) {
     const upstream = provider.routing[agent]?.upstream;
@@ -608,6 +614,9 @@ export function resolveProviderAccountUsage(
       IntegrationView,
     ][]) {
       if ((onlyStepFun && integrationId !== 'stepfun-plan-quota-v1') || (onlyMimo && integrationId !== 'mimo-token-plan-quota-v1') || !integration.origins.includes(origin)) continue;
+      if (onlyMiniMax && integrationId !== 'minimax-plan-quota-v1') continue;
+      const minimaxEndpoint = integrationId === 'minimax-plan-quota-v1' ? minimaxPlanUsageEndpoint(upstream) : null;
+      if (integrationId === 'minimax-plan-quota-v1' && (!onlyMiniMax || !minimaxEndpoint)) continue;
       if (integrationId === 'stepfun-plan-quota-v1' && !stepFunPlanUsageEndpoint(upstream)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
@@ -620,11 +629,11 @@ export function resolveProviderAccountUsage(
       ) {
         continue;
       }
-      const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, agent)?.trim();
-      if (!key) continue;
-      const endpoint = integration.endpointFor
+      const key = (provider.auth.method === 'oauth' ? oauth : api)(providerId, agent)?.trim();
+      if (!key || (minimaxEndpoint && key.startsWith('sk-api-'))) continue;
+      const endpoint = minimaxEndpoint ?? (integration.endpointFor
         ? integration.endpointFor(origin)
-        : integration.endpoint!;
+        : integration.endpoint!);
       return { integrationId, endpoint, agent, key };
     }
   }
@@ -653,6 +662,7 @@ function matchesAnyIntegration(upstream: string): boolean {
   return Object.values(INTEGRATIONS).some((integration) => {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
+    if (view.origins.includes(MINIMAX_PLAN_ORIGINS[0])) return minimaxPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes(STEP_FUN_ORIGIN)) return stepFunPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
     if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
@@ -810,11 +820,12 @@ async function fetchAccountJson<T>(
     ) {
       headers.Accept = 'application/json';
     }
+    if (resolution.integrationId === 'minimax-plan-quota-v1') headers['Content-Type'] = 'application/json';
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
       headers['Content-Type'] = 'application/json';
       headers['Accept-Language'] = 'en-US,en';
     }
-    const response = await fetchImpl(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
+    const response = await (resolution.outbound ?? fetchImpl)(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
     const now = accountUsageNow();
     const retryAfter = response.headers.get('retry-after');
     let retryAt = parseRetryAfterMs(retryAfter, now);
@@ -851,6 +862,13 @@ async function fetchAccountJson<T>(
       payload = JSON.parse(text);
     } catch {
       throw new AccountUsageRequestError('invalid-response');
+    }
+    if (resolution.integrationId === 'minimax-plan-quota-v1' && payload && typeof payload === 'object' && 'base_resp' in payload) {
+      const envelope = payload.base_resp;
+      if (envelope && typeof envelope === 'object' && 'status_code' in envelope
+        && (envelope.status_code === 1004 || envelope.status_code === 2049)) {
+        throw new AccountUsageRequestError('auth');
+      }
     }
     try {
       return parse(payload, accountUsageNow());
@@ -907,11 +925,13 @@ export async function readProviderAccountUsage(
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   if (!resolution) {
     if (hasKimiRoute) kimiIdentities.delete(scope);
+    if (isMiniMaxPlanProvider(provider, request.agent)) return { status: 'unsupported' };
     return providerAccountUsageSupported(request.providerId)
       ? { status: 'unavailable', error: 'no-credentials' }
       : { status: 'unsupported' };
   }
   const { integrationId, endpoint, key } = resolution;
+  if (integrationId === 'minimax-plan-quota-v1' && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const kimi = integrationId === 'kimi-coding-quota-v1';
   const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
@@ -990,6 +1010,34 @@ export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageReq
   return snapshot?.kind === 'deepseek-balance' ? snapshot : null;
 }
 
+export async function readScopedProviderUsage(
+  request: ProviderAccountUsageRequest,
+  readers: NonNullable<Parameters<typeof resolveProviderAccountUsage>[2]>,
+  scope: { current(): void; outbound: typeof fetch; identity: string },
+): Promise<ProviderAccountUsageResult> {
+  scope.current();
+  const resolve = () => resolveProviderAccountUsage(request.providerId, request.agent, readers);
+  const resolution = resolve();
+  if (!resolution) return { status: 'unsupported' };
+  const digest = createHmac('sha256', quotaRefSecret).update(JSON.stringify([scope.identity, resolution])).digest('hex');
+  const current = () => {
+    try {
+      scope.current();
+      return JSON.stringify(resolve()) === JSON.stringify(resolution);
+    } catch { return false; }
+  };
+  const result = await readResolvedAccountUsage(request, { ...resolution, outbound: scope.outbound }, digest,
+    current, () => 0, false, false);
+  scope.current();
+  if (!current()) throw new Error('Provider usage changed');
+  const dashboardUrl = getProviderAccountUsageDashboardUrl(resolution.endpoint);
+  return {
+    ...result,
+    ...(dashboardUrl ? { dashboardUrl } : {}),
+    ...(result.status === 'unavailable' ? { usageKind: INTEGRATIONS[resolution.integrationId].kind } : {}),
+  };
+}
+
 async function readResolvedAccountUsage(
   request: ProviderAccountUsageRequest,
   resolution: ProviderAccountUsageResolution,
@@ -1001,7 +1049,7 @@ async function readResolvedAccountUsage(
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
   let record = cache.get(cacheKey);
-  if (!record && canReadPersistedUsageSnapshots()) {
+  if (!record && !resolution.outbound && canReadPersistedUsageSnapshots()) {
     const expectedKind = INTEGRATIONS[resolution.integrationId].kind;
     const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistedProviderUsageKey(resolution), {
       now: accountUsageNow,
@@ -1027,6 +1075,7 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'command-code-quota-v1'
     || resolution.integrationId === 'stepfun-plan-quota-v1'
     || resolution.integrationId === 'mimo-token-plan-quota-v1'
+    || resolution.integrationId === 'minimax-plan-quota-v1'
     || resolution.integrationId === 'copilot-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
@@ -1082,6 +1131,8 @@ async function readResolvedAccountUsage(
         ? await fetchZhipuCodingPlanQuota(resolution)
         : resolution.integrationId === 'mimo-token-plan-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMimoTokenPlanUsage)
+        : resolution.integrationId === 'minimax-plan-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMiniMaxPlanUsage)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
@@ -1102,7 +1153,7 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
-    void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
+    if (!resolution.outbound) void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -1119,7 +1170,7 @@ async function readResolvedAccountUsage(
         retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
         ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
-      void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
+      if (!resolution.outbound) void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
       return { status: 'unavailable', error: code };
     }
     log.warn(

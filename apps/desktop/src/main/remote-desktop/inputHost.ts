@@ -16,6 +16,7 @@ import type {
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { encodeNativeJsonLine } from '../utils/nativeJson.js';
+import { WindowsEditableClick } from './windowsEditable';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -102,10 +103,14 @@ async function resolveBinary(): Promise<string> {
     if (process.platform === 'win32') {
       digest.update(windowsCargoTarget());
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'clipboard.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'mute.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'editable.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'standby.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'verify.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'scroll.rs')));
       digest.update(
         await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'selection.rs')),
       );
@@ -328,6 +333,10 @@ export async function requestDesktopInputPermission(
 }
 
 export class DesktopInputHost {
+  readonly windowsEditable = new WindowsEditableClick(
+    () => this.runtime.resolveBinary(), undefined, undefined,
+    (stage, code) => log.warn('Windows editable query failed', { operation: 'editableClick', stage, code }),
+  );
   private linuxX11: LinuxDesktopInput | null = null;
   private windows: WindowsDesktopConnection | null = null;
   private queuedBytes = 0;
@@ -341,6 +350,7 @@ export class DesktopInputHost {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
+  private captionArmed = false;
   private x11Geometry: string[] | null = null;
   private x11Layout: string | null = null;
   private linuxPoint: ((x: number, y: number) => { x: number; y: number }) | null = null;
@@ -360,6 +370,7 @@ export class DesktopInputHost {
     },
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
     private readonly onWindowDisplay?: (id: string, serial: number) => void,
+    private readonly setRemoteCaptionDrag?: (enabled: boolean, finalPoint?: { x: number; y: number }) => void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
     this.stop();
@@ -610,6 +621,7 @@ export class DesktopInputHost {
       const mapped = process.platform === 'win32' ? screen.dipToScreenPoint(point) : point;
       return { ...event, ...mapped };
     });
+    if (process.platform === 'win32') this.windowsEditable.record(this.displayId, events, native);
     return this.write(
       this.followingDisplay && sequence !== undefined
         ? native.map((event) => ({ ...event, windowSequence: sequence }))
@@ -618,6 +630,11 @@ export class DesktopInputHost {
       points,
       events.some((event) => event.kind === 'scroll'),
     );
+  }
+  private finishCaptionDrag(point?: { x: number; y: number }): void {
+    if (!this.captionArmed) return;
+    this.captionArmed = false;
+    this.setRemoteCaptionDrag?.(false, point);
   }
   private checkX11Geometry(): void {
     if (
@@ -641,6 +658,7 @@ export class DesktopInputHost {
     const queueLimit = this.x11Geometry ? 262_144 : 32_768;
     if (this.queuedBytes + bytes > queueLimit || (!linuxX11 && !connection && (!child || child.stdin.destroyed))) {
       batch?.complete();
+      this.finishCaptionDrag();
       this.onFailure();
       return Promise.resolve(false);
     }
@@ -657,6 +675,23 @@ export class DesktopInputHost {
             : undefined;
         try {
           this.checkX11Geometry();
+          let finalPoint: { x: number; y: number } | undefined;
+          if (this.setRemoteCaptionDrag && (this.runtime.platform ?? process.platform) === 'win32') {
+            for (const event of events as DesktopInput[]) {
+              if (event.kind === 'release') {
+                this.finishCaptionDrag();
+                finalPoint = undefined;
+              } else if (event.kind === 'button' && event.button === 0) {
+                if (event.down) {
+                  this.captionArmed = true;
+                  this.setRemoteCaptionDrag(true);
+                  finalPoint = undefined;
+                } else {
+                  finalPoint = { x: event.x, y: event.y };
+                }
+              }
+            }
+          }
           if (linuxX11) {
             linuxX11.input(events as DesktopInput[]);
             await linuxX11.settled();
@@ -679,6 +714,8 @@ export class DesktopInputHost {
               });
             });
           }
+          if (generation === this.generation && finalPoint)
+            this.finishCaptionDrag(applied ? finalPoint : undefined);
         } finally {
           settled?.();
         }
@@ -688,7 +725,10 @@ export class DesktopInputHost {
     };
     return (batch ? batch.ready.then(send) : send())
       .catch(() => {
-        if (generation === this.generation) this.onFailure();
+        if (generation === this.generation) {
+          this.finishCaptionDrag();
+          this.onFailure();
+        }
         return false;
       })
       .finally(() => {
@@ -721,7 +761,9 @@ export class DesktopInputHost {
     };
   }
   stop(): void {
+    this.windowsEditable.reset();
     this.generation++;
+    this.finishCaptionDrag();
     this.followingDisplay = false;
     this.privacyPaused = false;
     this.window = null;

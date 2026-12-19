@@ -473,6 +473,10 @@ function measuredPanePx(node: LayoutNode): number | null {
   return width !== null && width > 0 ? width : null;
 }
 
+function shareRoomAboveFloor(entry: SplitChildEntry): number {
+  return Math.max(0, entry.share - MIN_SPLIT_CHILD_FRACTION);
+}
+
 function rawPanePx(node: LayoutNode): number | null {
   const selector =
     node.type === 'pane'
@@ -495,14 +499,15 @@ function alignExpandedPaneFractions(layout: Layout, available: number): Layout |
   if (widths.some(({ width }) => width === null)) return null;
   const next = structuredClone(layout);
   if (next.content.type !== 'split') return null;
+  const floor = MIN_SPLIT_CHILD_FRACTION * ledger.scale;
   let used = 0;
   for (const { entry, width } of widths) {
-    const fraction = Math.max(MIN_SPLIT_CHILD_FRACTION, width! / available * ledger.scale);
+    const fraction = Math.max(floor, width! / available * ledger.scale);
     next.content.children[entry.treeIndex].fraction = fraction;
     used += fraction;
   }
   const remaining = ledger.scale - used;
-  if (remaining < MIN_SPLIT_CHILD_FRACTION) return null;
+  if (remaining < floor) return null;
   next.content.children[chat.treeIndex].fraction = remaining;
   return next;
 }
@@ -615,6 +620,7 @@ function RootDivider({
   const commit = (amountToLeft: number, relay: RelayPlan | null, baseLayout?: Layout) => {
     const treeAmount = amountToLeft * shareScale;
     if (treeAmount === 0) return;
+    const minFraction = MIN_SPLIT_CHILD_FRACTION * shareScale;
     const compressingChat =
       relay !== null && (relay.receiver === right.treeIndex ? treeAmount < 0 : treeAmount > 0);
     try {
@@ -627,10 +633,11 @@ function RootDivider({
             relay!.sources,
             relay!.receiver,
             Math.abs(treeAmount),
+            minFraction,
           )
         : treeAmount > 0
-          ? transferSplitFraction(current, splitId, right.treeIndex, left.treeIndex, treeAmount)
-          : transferSplitFraction(current, splitId, left.treeIndex, right.treeIndex, -treeAmount);
+          ? transferSplitFraction(current, splitId, right.treeIndex, left.treeIndex, treeAmount, minFraction)
+          : transferSplitFraction(current, splitId, left.treeIndex, right.treeIndex, -treeAmount, minFraction);
       if (!op.applied) return;
       const involvesRightTabs = [left, right].some(
         (entry) => entry.node.type === 'pane' && entry.node.panelKind === 'right-tabs',
@@ -715,7 +722,7 @@ function RootDivider({
     const measured = measuredPanePx(entry.node);
     const basisPx = measured ?? Math.min(ledgerPx, fallbackPx ?? ledgerPx);
     const pxRoom = basisPx - minPx;
-    const floorRoom = shareScale > 0 ? (entry.fraction - MIN_SPLIT_CHILD_FRACTION) / shareScale : 0;
+    const floorRoom = shareRoomAboveFloor(entry);
     return Math.max(0, Math.min(pxRoom / available, floorRoom));
   };
 
@@ -729,8 +736,7 @@ function RootDivider({
     const chatMin = effectiveChatMinPx(available, nonChatFloorPx);
     const measured = rawPanePx(chatEntry.node);
     if (measured === null || measured <= 0) return null;
-    const floorRoom = (entry: SplitChildEntry): number =>
-      shareScale > 0 ? Math.max(0, (entry.fraction - MIN_SPLIT_CHILD_FRACTION) / shareScale) : 0;
+    const floorRoom = (entry: SplitChildEntry): number => shareRoomAboveFloor(entry);
     let sourcesRoom = floorRoom(chatEntry);
     const idleSources: number[] = [];
     for (const sibling of siblings) {
@@ -925,12 +931,13 @@ function ColumnDivider({
   const commit = (amountToTop: number) => {
     const treeAmount = amountToTop * shareScale;
     if (treeAmount === 0) return;
+    const minFraction = MIN_SPLIT_CHILD_FRACTION * shareScale;
     try {
       const current = window.electronAPI.layout.getStateSync().layout;
       const op =
         treeAmount > 0
-          ? transferSplitFraction(current, splitId, bottom.treeIndex, top.treeIndex, treeAmount)
-          : transferSplitFraction(current, splitId, top.treeIndex, bottom.treeIndex, -treeAmount);
+          ? transferSplitFraction(current, splitId, bottom.treeIndex, top.treeIndex, treeAmount, minFraction)
+          : transferSplitFraction(current, splitId, top.treeIndex, bottom.treeIndex, -treeAmount, minFraction);
       if (!op.applied) return;
       onCommitted(op.layout);
       void window.electronAPI.layout.set(op.layout).catch(() => undefined);
@@ -951,14 +958,14 @@ function ColumnDivider({
       0,
       Math.min(
         startTop - paneMinHeightPx(top.node) / available,
-        shareScale > 0 ? (top.fraction - MIN_SPLIT_CHILD_FRACTION) / shareScale : 0,
+        shareRoomAboveFloor(top),
       ),
     );
     const bottomRoom = Math.max(
       0,
       Math.min(
         startBottom - paneMinHeightPx(bottom.node) / available,
-        shareScale > 0 ? (bottom.fraction - MIN_SPLIT_CHILD_FRACTION) / shareScale : 0,
+        shareRoomAboveFloor(bottom),
       ),
     );
     let lastDelta = 0;

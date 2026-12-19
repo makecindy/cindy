@@ -83,7 +83,7 @@ import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
-import { buildMacOSUpdateScript } from './updateScriptMacOS';
+import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
   checkDebianManagedInstallation,
@@ -178,6 +178,7 @@ const STARTUP_MANIFEST_TIMEOUT_MS = 8_000;
 
 let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
+let interruptedMacUpdate: { version: string; channelEpoch: number; applyAttempts: number } | undefined;
 let downloadingVersion: string | undefined;
 let readyFilePath: string | undefined;
 let readyChannelEpoch: number | undefined;
@@ -331,8 +332,22 @@ function canApplyUnattendedAppUpdateNow(): boolean {
   return systemDebSupportsUnattendedUpdate(exePath);
 }
 
+function getInterruptedMacApplyAttempts(version: string | undefined, channelEpoch: number | undefined): number | undefined {
+  const interrupted = interruptedMacUpdate;
+  return interrupted && interrupted.version === version && interrupted.channelEpoch === channelEpoch
+    ? interrupted.applyAttempts
+    : undefined;
+}
+
+function rememberInterruptedMacUpdate(version: string, channelEpoch: number, applyAttempts: number | undefined): void {
+  const knownAttempts = getInterruptedMacApplyAttempts(version, channelEpoch) ?? 1;
+  const recordedAttempts = applyAttempts !== undefined && Number.isSafeInteger(applyAttempts) ? applyAttempts : 1;
+  interruptedMacUpdate = { version, channelEpoch, applyAttempts: Math.max(knownAttempts, recordedAttempts) };
+}
+
 function hasUserActionInstallBlocker(): boolean {
-  return lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
+  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined
+    || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
 
@@ -733,6 +748,35 @@ export function clearReloginFlag(): void {
   }
 }
 
+function readPatchInfo(updatesDir: string): PatchInfo | undefined {
+  try {
+    const raw = fs.readFileSync(path.join(updatesDir, PATCH_INFO_FILE), 'utf-8');
+    const patchInfo = JSON.parse(raw) as PatchInfo | null;
+    if (
+      typeof patchInfo?.version !== 'string' ||
+      !patchInfo.version ||
+      typeof patchInfo.fileName !== 'string' ||
+      !patchInfo.fileName
+    ) {
+      return undefined;
+    }
+    return patchInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+function restoreInterruptedMacUpdate(): void {
+  const patchInfo = readPatchInfo(path.join(app.getPath('userData'), 'updates'));
+  const applyAttempts = patchInfo?.applyAttempts;
+  if (!patchInfo || patchInfo.enableBeta !== observedEnableBeta
+    || typeof applyAttempts !== 'number' || !Number.isSafeInteger(applyAttempts) || applyAttempts <= 0
+    || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return;
+
+  rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, applyAttempts);
+  log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
+}
+
 function checkExistingPatch(): {
   action: 'relaunch' | 'check' | 'none';
   version?: string;
@@ -740,23 +784,8 @@ function checkExistingPatch(): {
 } {
   if (isCindyPersonalRuntime()) return { action: 'none' };
   const updatesDir = getUpdatesDir();
-  const infoPath = path.join(updatesDir, PATCH_INFO_FILE);
-
-  let patchInfo: PatchInfo;
-  try {
-    const raw = fs.readFileSync(infoPath, 'utf-8');
-    patchInfo = JSON.parse(raw) as PatchInfo;
-    if (
-      typeof patchInfo.version !== 'string' ||
-      !patchInfo.version ||
-      typeof patchInfo.fileName !== 'string' ||
-      !patchInfo.fileName
-    ) {
-      throw new Error('invalid patch-info');
-    }
-  } catch {
-    return { action: 'check' };
-  }
+  const patchInfo = readPatchInfo(updatesDir);
+  if (!patchInfo) return { action: 'check' };
 
   const patchFilePath = path.join(updatesDir, patchInfo.fileName);
   if (!fs.existsSync(patchFilePath)) {
@@ -794,7 +823,10 @@ function checkExistingPatch(): {
   }
 
   const attempts = patchInfo.applyAttempts ?? 0;
-  if (attempts >= 3) {
+  if (process.platform === 'darwin' && attempts > 0) {
+    rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, attempts);
+    log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
+  } else if (attempts >= 3) {
     log.error(
       'Patch v%s failed to apply %d times — giving up, clearing patch',
       patchInfo.version, attempts,
@@ -1012,17 +1044,20 @@ function clearStagedPatch(): void {
   discardStagedPatchFiles();
 }
 
-function incrementApplyAttempts(): void {
+function incrementApplyAttempts(): number | undefined {
   const infoPath = path.join(getUpdatesDir(), PATCH_INFO_FILE);
+  let applyAttempts: number | undefined;
   try {
     const raw = fs.readFileSync(infoPath, 'utf-8');
     const info = JSON.parse(raw) as PatchInfo;
-    info.applyAttempts = (info.applyAttempts ?? 0) + 1;
+    applyAttempts = (info.applyAttempts ?? 0) + 1;
+    info.applyAttempts = applyAttempts;
     fs.writeFileSync(infoPath, JSON.stringify(info));
-    log.info('applyAttempts incremented to %d for v%s', info.applyAttempts, info.version);
+    log.info('applyAttempts incremented to %d for v%s', applyAttempts, info.version);
   } catch (err) {
     log.error('incrementApplyAttempts failed:', err);
   }
+  return applyAttempts;
 }
 
 function sweepStaleUpdateTempDirs(): void {
@@ -1329,12 +1364,14 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
     const requireRelogin = manifest.app.requireRelogin === true
       && compareAppUpdateVersions(latestVersion, currentVersion) === 'newer';
+    const applyAttempts = getInterruptedMacApplyAttempts(latestVersion, channelEpochAtStart);
     writePatchInfo({
       version: latestVersion,
       fileName,
       sha256: asset.sha256.toLowerCase(),
       requireRelogin,
       enableBeta: channelEnableBetaAtStart,
+      ...(applyAttempts === undefined ? {} : { applyAttempts }),
       ...(targetArch ? { targetArch } : {}),
     });
     if (requireRelogin) {
@@ -1398,8 +1435,8 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
 function handleApplyFailure(reason: string): void {
   cancelStartupUpdateMarkers();
-  log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
-  removePatchInfo();
+  log.error('Update apply failed (reason=%s), notifying renderer', reason);
+  if (!reason.startsWith('mac_handoff_')) removePatchInfo();
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
@@ -1539,13 +1576,9 @@ function forceQuit(): void {
   process.exit(0);
 }
 
-function prepareMacOSUpdate(zipPath: string): StartUpdater {
+function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
   const appPath = path.dirname(path.dirname(path.dirname(app.getAppPath())));
   const appName = path.basename(appPath, '.app');
-  const tmpDir = os.tmpdir();
-  const ts = Date.now();
-  const extractDir = path.join(tmpDir, `xdt-maker-update-${ts}`);
-  const scriptPath = path.join(tmpDir, `xdt-maker-update-${ts}.sh`);
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
   fs.mkdirSync(logDir, { recursive: true });
@@ -1564,21 +1597,22 @@ function prepareMacOSUpdate(zipPath: string): StartUpdater {
     log.error('pre-update stat failed:', err);
   }
 
-  const script = buildMacOSUpdateScript({
-    pid, appPath, appName, extractDir, zipPath, lockFilePath, scriptPath, logPath,
-  });
-
-  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-
-  return () => spawn('/bin/bash', [scriptPath], {
-    detached: true,
-    stdio: 'ignore',
-  });
+  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
 }
 
-function executeUpdateMacOS(zipPath: string): void {
-  const start = prepareMacOSUpdate(zipPath);
-  start().unref();
+async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
+  const version = readyVersion;
+  const channelEpoch = readyChannelEpoch;
+  try {
+    await prepareMacOSUpdate(zipPath)();
+  } catch (err) {
+    if (version !== undefined && channelEpoch !== undefined) {
+      rememberInterruptedMacUpdate(version, channelEpoch, applyAttempts);
+    }
+    handleApplyFailure(`mac_handoff_${err instanceof MacUpdateHandoffError ? err.stage : 'prepare'}`);
+    return;
+  }
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
   forceQuit();
 }
 
@@ -1970,16 +2004,17 @@ async function executeRelaunchUnguarded(
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
-  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
+  if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
       executeUpdateWindows(readyFilePath, theme);
       break;
-    case 'darwin':
-      incrementApplyAttempts();
-      executeUpdateMacOS(readyFilePath);
+    case 'darwin': {
+      const applyAttempts = incrementApplyAttempts();
+      await executeUpdateMacOS(readyFilePath, applyAttempts);
       break;
+    }
     case 'linux':
       executeUpdateLinux(readyFilePath, linuxInstallation);
       break;
@@ -2050,12 +2085,12 @@ export async function prepareBetaRelease(): Promise<{ version: string; schema: n
   }
 }
 
-function prepareReleaseUpdater(release: PreparedBetaRelease): StartUpdater {
+function prepareReleaseUpdater(release: PreparedBetaRelease): () => Promise<void> {
   if (process.platform === 'darwin') return prepareMacOSUpdate(release.file);
   if (process.platform === 'win32') {
     const start = prepareWindowsUpdate(release.file, resolvedRelaunchTheme);
     if (typeof start !== 'function') throw new Error(start);
-    return start;
+    return () => startReleaseUpdater(start);
   }
   if (process.platform === 'linux') {
     const installation = findLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
@@ -2063,7 +2098,7 @@ function prepareReleaseUpdater(release: PreparedBetaRelease): StartUpdater {
       : !hasLinuxPkexec()) throw new Error('release_unsupported');
     const start = prepareLinuxUpdate(release.file, installation, release.version, release.sha256, release.size);
     if (typeof start !== 'function') throw new Error(start);
-    return start;
+    return () => startReleaseUpdater(start);
   }
   throw new Error('release_unsupported');
 }
@@ -2139,8 +2174,9 @@ export async function installBetaRelease(
     await assertReleaseIdle();
     assertUnchanged();
     isRelaunching = true;
-    prepareRemoteDaemonForDesktopUpgrade(version);
-    await startReleaseUpdater(start);
+    if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
+    await start();
+    if (process.platform === 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
   } catch (err) {
     isRelaunching = false;
     await clearSubagentLaunchFence();
@@ -2830,6 +2866,10 @@ export function initUpdateService({
     return;
   }
 
+  observedEnableBeta = readObservedEnableBetaFromDisk();
+  startedWithBeta ||= observedEnableBeta;
+  if (process.platform === 'darwin' && app.isPackaged) restoreInterruptedMacUpdate();
+
   startAutoRelaunchPoller();
   powerMonitor.on('suspend', handlePowerMonitorSuspend);
   powerMonitor.on('resume', handlePowerMonitorActivity);
@@ -2851,8 +2891,6 @@ export function initUpdateService({
     }, POLL_INTERVAL_MS);
   }, FIRST_CHECK_DELAY_MS);
 
-  observedEnableBeta = readObservedEnableBetaFromDisk();
-  startedWithBeta ||= observedEnableBeta;
   log.info('Initialized — first check in 10s, polling every 30min');
 }
 

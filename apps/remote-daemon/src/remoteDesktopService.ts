@@ -1,3 +1,7 @@
+import { DesktopFileHost } from '../../desktop/src/main/remote-desktop/desktopFilesTransportCore.js';
+import type { ExplorerFiles } from '../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
+import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../../desktop/src/main/remote-desktop/fileClipboardCore.js';
+import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
   selectDesktopAnswerIce,
@@ -16,6 +20,7 @@ import {
   RemoteDesktopController,
   type DesktopStopReason,
 } from '../../desktop/src/main/remote-desktop/controller.js';
+import type { SessionPrivacy } from './platform/windowsPrivacy.js';
 import type { RemoteCredentialProvider } from './credentials/credentialProvider.js';
 import type { ActiveRemoteDesktopSummary, RemoteDaemonSettings } from './protocol.js';
 import {
@@ -55,6 +60,8 @@ export interface ExternalVideoSink {
 }
 
 export interface PlatformDesktopAdapter {
+  privacy?: SessionPrivacy;
+  clipboard?: StandbyClipboard;
   canCapture?: () => Promise<boolean>;
   hostMute?: {
     available(): Promise<boolean>;
@@ -65,6 +72,10 @@ export interface PlatformDesktopAdapter {
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  editableAvailable?(): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  dropFolder?(displayId: string, point: { x: number; y: number }): Promise<string>;
+  explorerFiles?: ExplorerFiles;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -89,6 +100,7 @@ export interface PlatformDesktopAdapter {
 }
 
 export interface RemoteDesktopServiceOptions {
+  directFiles?(peer: string): boolean;
   adapter: PlatformDesktopAdapter;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   getSettings: () => RemoteDaemonSettings;
@@ -138,9 +150,9 @@ export class RemoteDesktopService {
       new NativeMediaClient({
         binaryPath: options.mediaBinaryPath,
         callbacks: {
-          onInput: (lease, sequence, events) => {
+          onInput: (lease, sequence, events, unordered) => {
             try {
-              this.controller.input(lease, sequence, events);
+              this.controller.input(lease, sequence, events, unordered);
             } catch {
             }
           },
@@ -154,7 +166,7 @@ export class RemoteDesktopService {
             void this.handleMediaChannelRequest(lease, id, request);
           },
           onKeyframeNeeded: (lease) => {
-            this.adapter.requestKeyframe?.(lease);
+            if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
           onStopped: (lease) => {
             const offer = this.mediaOffer;
@@ -166,7 +178,34 @@ export class RemoteDesktopService {
         },
       });
 
+    const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
+    const clipboard = this.adapter.clipboard;
+    const nativeFileBoard = clipboard && this.adapter.platform === 'win32'
+      ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
+    let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
+      directFiles: options.directFiles,
+      files: fileClipboardSupported && this.adapter.platform === process.platform && this.adapter.injectInput
+        ? new DesktopFileHost(
+          (args, check) => (clipboardAvailable && nativeFileBoard ? nativeFileBoard : fileClipboard)(args, check),
+          this.adapter.dropFolder,
+          this.adapter.explorerFiles,
+        ) : undefined,
+      ...(privacy ? {
+        privacyScreen: (enabled: boolean, current: () => boolean) =>
+          privacy.set(enabled, current, (local) => {
+            if (!current()) return;
+            const ending = local
+              ? this.controller.stopPrivacyByUser()
+              : this.controller.privacyFailed(true);
+            void ending.catch(() => console.warn('[cindy-remote-daemon] privacy stop failed'));
+          }),
+        stopPrivacyScreen: () => { void privacy.stop(); },
+      } : {}),
+      get clipboard() { return clipboardAvailable ? clipboard?.ports.clipboard : undefined; },
+      get clipboardContent() { return clipboardAvailable ? clipboard?.ports.clipboardContent : undefined; },
+      get clipboardVersion() { return clipboardAvailable ? clipboard?.ports.clipboardVersion : undefined; },
+      stopClipboardVersion: clipboard?.ports.stopClipboardVersion,
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
@@ -179,11 +218,18 @@ export class RemoteDesktopService {
         const enabled = settings.remoteControlEnabled && settings.remoteDesktopEnabled;
         const displays = enabled ? await this.adapter.listDisplays() : [];
         const canControl = enabled ? await this.adapter.canControl() : false;
+        clipboardAvailable = !!(canControl && await clipboard?.supported());
         return {
           version: 1,
           enabled,
           canControl,
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
+          ...(privacy && canControl && displays.length && await privacy.available()
+            ? {
+                privacyScreen: true,
+                privacyScreenOnStart: Boolean(this.adapter.startInput && this.adapter.injectInput &&
+                  (await this.adapter.canCapture?.() ?? true)),
+              } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -199,6 +245,12 @@ export class RemoteDesktopService {
           channelRequests: true,
           signalingContinuity: true,
           viewerHidden: true,
+          ...(clipboardAvailable ? {
+            clipboardText: true,
+            clipboardContent: true,
+            clipboardSync: true,
+            clipboardInline: true,
+          } : {}),
         };
       },
       frame: async (displayId, cursorOverlay) => {
@@ -209,6 +261,8 @@ export class RemoteDesktopService {
         hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
         stopHostMute: () => this.adapter.hostMute!.set(false),
       } : {}),
+      editableAvailable: this.adapter.editableAvailable,
+      editableAt: this.adapter.editableAt,
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {
@@ -220,6 +274,7 @@ export class RemoteDesktopService {
         return this.adapter.injectInput(events);
       },
       stopInput: () => {
+        clipboard?.stop();
         this.adapter.stopInput?.();
       },
       releaseInput: this.adapter.releaseInput
@@ -282,12 +337,15 @@ export class RemoteDesktopService {
           replacedNativeLease = null;
           requireCurrentMedia();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
+            const current = (target: string) => target === offer.lease &&
+              this.mediaOffer === offer && this.controller.hasLease(target);
             const sink: ExternalVideoSink = {
               pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
-                this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
-              pushH264Frame: (targetLease, data, durationMs, cursor) =>
-                this.media.pushH264Frame(targetLease, data, durationMs, cursor),
-              updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+                current(targetLease) && this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
+              pushH264Frame: (targetLease, data, durationMs, cursor) => {
+                if (current(targetLease)) this.media.pushH264Frame(targetLease, data, durationMs, cursor);
+              },
+              updateCursor: (targetLease, cursor) => current(targetLease) && this.media.updateCursor(targetLease, cursor),
               canAcceptVideoUpdate: () => this.media.canAcceptVideoUpdate(),
               onVideoDrain: (listener) => this.media.onVideoDrain(listener),
             };

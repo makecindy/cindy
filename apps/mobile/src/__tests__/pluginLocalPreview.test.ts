@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { gzipSync } from 'node:zlib';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createPreviewTransfer, type PreviewReader } from '../plugins/pluginPreviewTransfer';
+import { afterEach, describe, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({
   listener: undefined as
     ((event: { token: string; id: string; path: string }) => void) | undefined,
@@ -7,8 +10,8 @@ const native = vi.hoisted(() => ({
     async (_token: string, _id: string, _path: string | null) => true,
   ),
   stop: vi.fn(async () => {}),
-  addListener: vi.fn((_, listener) => {
-    native.listener = listener;
+  addListener: vi.fn((event, listener) => {
+    if (event === "resourceRequest") native.listener = listener;
     return { remove: vi.fn() };
   }),
 }));
@@ -98,8 +101,8 @@ describe("computer preview on the existing native resource viewer", () => {
         200,
       ),
     );
-    expect(read.mock.calls[0]).toEqual([source, 0, undefined]);
-    expect(read.mock.calls[1]).toEqual([source, 49152, "revision"]);
+    expect(read.mock.calls[0]).toEqual([source, 0, undefined, { revalidate: true, acceptGzip: true }, expect.any(AbortSignal)]);
+    expect(read.mock.calls[1]).toEqual([source, 49152, "revision", undefined, expect.any(AbortSignal)]);
     const html = disk.files.get("0") as string;
     expect(html).toContain("Content-Security-Policy");
     expect(html).toContain("http://127.0.0.1:8080/course/app.js");
@@ -107,5 +110,110 @@ describe("computer preview on the existing native resource viewer", () => {
     await preview.close();
     expect(native.stop).toHaveBeenCalledWith(token);
     expect(disk.removed).toEqual([`file:///cache/html-previews/${token}`]);
+  });
+});
+
+describe('remote preview transfer', () => {
+  const url = 'http://localhost:7321/game.js';
+  const scope = { deviceId: 'computer', pluginId: 'studio' };
+  const part = (text: string) => ({
+    base64: Buffer.from(text).toString('base64'), status: 200, mime: 'application/javascript', revision: 'v1',
+  });
+  afterEach(() => { vi.useRealTimers(); setMobileAuthOwner(null); });
+
+  it('only loads a same-directory cover for a game and ignores oversized posters', async () => {
+    const onPoster = vi.fn();
+    const read = vi.fn<PreviewReader>().mockResolvedValue({ ...part('image'), mime: 'image/webp' });
+    const start = (query: string) => preparePluginLocalPreview(
+      'http://localhost:7321/game/index.html?' + query, read, new AbortController().signal, { ...scope, onPoster },
+    );
+    for (const query of ['cindyPoster=cover.webp', 'cindyView=immersive&cindyPoster=..%2Fcover.webp']) {
+      const preview = await start(query);
+      await preview.close();
+    }
+    expect(read).not.toHaveBeenCalled();
+    const game = await start('cindyView=immersive&cindyPoster=cover.webp');
+    await vi.waitFor(() => expect(onPoster).toHaveBeenCalledWith('data:image/webp;base64,' + btoa('image')));
+    expect(read.mock.calls[0][0]).toBe('http://localhost:7321/game/cover.webp');
+    await game.close();
+    read.mockResolvedValueOnce({ ...part('large'), mime: 'image/webp', transferSize: 307201 });
+    const oversized = await start('cindyView=immersive&cindyPoster=cover.webp');
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await oversized.close();
+    expect(onPoster).toHaveBeenCalledOnce();
+  });
+
+  it('revalidates compressed bytes on reopen and never reuses them after switching computers or accounts', async () => {
+    setMobileAuthOwner('one');
+    const sha256 = 'ab'.repeat(32);
+    const read = vi.fn<PreviewReader>()
+      .mockResolvedValueOnce({ ...part(''), sha256, encoding: 'gzip', base64: gzipSync('play()').toString('base64') })
+      .mockResolvedValueOnce({ ...part(''), sha256, notModified: true })
+      .mockResolvedValueOnce({ ...part('updated()'), sha256: 'cd'.repeat(32) })
+      .mockResolvedValue(part('other()'));
+    const fetch = (deviceId = scope.deviceId) => createPreviewTransfer(read, { ...scope, deviceId })(url, new AbortController().signal);
+    expect(new TextDecoder().decode((await fetch()).bytes)).toBe('play()');
+    expect(new TextDecoder().decode((await fetch()).bytes)).toBe('play()');
+    expect(read.mock.calls[1][3]?.ifSha256).toBe(sha256);
+    expect(new TextDecoder().decode((await fetch()).bytes)).toBe('updated()');
+    await fetch('another');
+    setMobileAuthOwner('two');
+    await fetch();
+    expect(read.mock.calls[3][3]?.ifSha256).toBeUndefined();
+    expect(read.mock.calls[4][3]?.ifSha256).toBeUndefined();
+  });
+
+  it('limits concurrent chunks across resources and assembles out-of-order replies by offset', async () => {
+    const stride = 49152;
+    const data = Buffer.concat([1, 2, 3, 4, 5].map(value => Buffer.alloc(stride, value)));
+    let active = 0, peak = 0;
+    const gates = new Map<number, () => void>();
+    const read = vi.fn<PreviewReader>(async (_, offset) => {
+      peak = Math.max(peak, ++active);
+      if (offset > 0 && offset < stride * 4) await new Promise<void>(resolve => gates.set(offset, resolve));
+      active--;
+      return { ...part(''), base64: data.subarray(offset, offset + stride).toString('base64'),
+        transferSize: data.length, nextOffset: offset + stride < data.length ? offset + stride : undefined };
+    });
+    const transfer = createPreviewTransfer(read);
+    const result = transfer(url, new AbortController().signal);
+    await vi.waitFor(() => expect(gates.size).toBe(3));
+    const other = transfer(url + '?second', new AbortController().signal);
+    for (const resolve of [...gates.values()].reverse()) resolve();
+    expect(Buffer.compare(Buffer.from((await result).bytes), data)).toBe(0);
+    await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(9));
+    for (const resolve of gates.values()) resolve();
+    await other;
+    expect(peak).toBe(3);
+  });
+
+  it('retries a transient read once but never accepts a changed chunk, truncated gzip or unbacked cache hit', async () => {
+    vi.useFakeTimers();
+    const read = vi.fn<PreviewReader>().mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'))
+      .mockResolvedValueOnce(part('ok')).mockResolvedValueOnce({ ...part('a'), nextOffset: 1 })
+      .mockResolvedValueOnce({ ...part('b'), revision: 'v2' })
+      .mockResolvedValueOnce({ ...part(''), encoding: 'gzip', base64: gzipSync('abc').subarray(0, -6).toString('base64') })
+      .mockResolvedValueOnce({ ...part(''), notModified: true });
+    const fetch = () => createPreviewTransfer(read)(url, new AbortController().signal);
+    const pending = fetch();
+    await vi.runAllTimersAsync();
+    expect(new TextDecoder().decode((await pending).bytes)).toBe('ok');
+    for (let i = 0; i < 3; i++) await expect(fetch()).rejects.toThrow('INVALID_PREVIEW_RESPONSE');
+    expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  it('deduplicates overlapping requests and reports a missing startup module without disclosing a URL', async () => {
+    native.resolveRequest.mockClear();
+    const onFailure = vi.fn();
+    const read = vi.fn<PreviewReader>(async path => path.endsWith('missing.js') ? { ...part(''), status: 403 } : part('run()'));
+    const preview = await preparePluginLocalPreview(url, read, new AbortController().signal, { ...scope, onFailure });
+    const token = native.startOnDemand.mock.calls.at(-1)![2];
+    native.listener!({ token, id: '1', path: 'app.js' });
+    native.listener!({ token, id: '2', path: 'app.js' });
+    native.listener!({ token, id: '3', path: 'private/missing.js' });
+    await vi.waitFor(() => expect(native.resolveRequest).toHaveBeenCalledTimes(3));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(onFailure).toHaveBeenCalledWith('missing.js', false);
+    await preview.close();
   });
 });
