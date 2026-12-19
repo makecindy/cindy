@@ -3776,7 +3776,7 @@ describe('group settings', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  it('lets an owner with other human members transfer ownership and leave in one step', async () => {
+  async function openOwnershipTransfer() {
     const data = group({
       serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, supportsGroupLeave: true, revision: 5,
       members: [
@@ -3791,9 +3791,64 @@ describe('group settings', () => {
     expect(byId('botGroup.settings.leave')?.disabled).toBe(false);
     await click('botGroup.settings.leave');
     expect(byId('botGroup.settings.transferCandidate.admin-1')?.getAttribute('aria-checked')).toBe('true');
+    return data;
+  }
+
+  it('lets an owner with other human members transfer ownership and leave in one step', async () => {
+    await openOwnershipTransfer();
     await click('botGroup.settings.transferLeaveConfirm');
     expect(h.chat.act).toHaveBeenCalledWith('leave', { transferToActorId: 'admin-1' });
     expect(h.leave).toHaveBeenCalledOnce();
+  });
+
+  it.each(['member-1', 'admin-1'])('requires a new transfer choice when %s disappears from the group', async target => {
+    h.platform.OS = 'android';
+    const data = await openOwnershipTransfer();
+    const remaining = target === 'member-1' ? 'admin-1' : 'member-1';
+    if (target === 'member-1') await click('botGroup.settings.transferCandidate.member-1');
+    const updated = { ...data, revision: 6, members: data.members.filter(member => member.actorId !== target) };
+    h.management.group = updated;
+    await render(updated);
+    const confirm = 'botGroup.settings.transferLeaveConfirm';
+    const other = `botGroup.settings.transferCandidate.${remaining}`;
+    expect(byId(confirm)?.disabled).toBe(true);
+    expect(byId(other)?.getAttribute('aria-checked')).toBe('false');
+    await click(confirm);
+    expect(h.chat.act).not.toHaveBeenCalled();
+    expect(h.leave).not.toHaveBeenCalled();
+
+    h.management.group = { ...data, revision: 7 };
+    await render(h.management.group);
+    expect(byId(confirm)?.disabled).toBe(true);
+    await click(other);
+    await click(confirm);
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('leave', { transferToActorId: remaining });
+    expect(h.leave).toHaveBeenCalledOnce();
+  });
+
+  it('closes the transfer choice when group leave support is withdrawn', async () => {
+    h.platform.OS = 'android';
+    const data = await openOwnershipTransfer();
+    const updated = { ...data, revision: 6, supportsGroupLeave: false };
+    h.management.group = updated;
+    await render(updated);
+    expect(byId('botGroup.settings.transferLeaveConfirm')).toBeNull();
+    expect(byId('botGroup.settings.leave')).toBeNull();
+    expect(h.chat.act).not.toHaveBeenCalled();
+    expect(h.leave).not.toHaveBeenCalled();
+  });
+
+  it('retains the selected transfer recipient by actor when the roster is reordered', async () => {
+    const data = await openOwnershipTransfer();
+    await click('botGroup.settings.transferCandidate.member-1');
+    const newcomer = { ...data.members[2], actorId: 'admin-2', botId: 'admin-2', name: 'New Admin' };
+    const updated = { ...data, revision: 6, members: [newcomer, ...data.members] };
+    h.management.group = updated;
+    await render(updated);
+    expect(byId('botGroup.settings.transferCandidate.admin-2')?.getAttribute('aria-checked')).toBe('false');
+    expect(byId('botGroup.settings.transferCandidate.member-1')?.getAttribute('aria-checked')).toBe('true');
+    await click('botGroup.settings.transferLeaveConfirm');
+    expect(h.chat.act).toHaveBeenCalledExactlyOnceWith('leave', { transferToActorId: 'member-1' });
   });
 
   it('lets a sole human owner with own companions leave and dissolve directly from main settings', async () => {
