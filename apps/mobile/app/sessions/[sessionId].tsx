@@ -13533,7 +13533,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </View>
         </SessionChromeLayer>
         {sharedTaskExit.dialog}
-        {taskPlugins.overlay}
         <MountOnFirstOpen open={settingsOpen}>{() =>
               currentSession ? (
           <SessionMenuSheet
@@ -15360,6 +15359,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         />
         ) : null}
       </MessageHistoryOverlay>
+      {taskPlugins.overlay ? (
+        <MessageHistoryOverlay>
+          {taskPlugins.overlay}
+        </MessageHistoryOverlay>
+      ) : null}
     </View>
     </ConversationTaskDrawerGesture>
   );
