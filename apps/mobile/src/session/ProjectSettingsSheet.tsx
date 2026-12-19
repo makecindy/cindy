@@ -1378,6 +1378,13 @@ export function ProjectSettingsSheet({
     </>
   );
 }
+
+const iconTargetSize = 44;
+const iconCell = {
+  width: "16.666666%",
+  minWidth: iconTargetSize + 2,
+  alignItems: "center",
+} as const;
 const styles = StyleSheet.create({
   content: { gap: spacing.lg, paddingBottom: spacing.lg },
   hero: {
@@ -1506,10 +1513,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  colorCell: { width: "16.666666%", alignItems: "center" },
+  colorCell: iconCell,
   colorTarget: {
-    width: 44,
-    height: 44,
+    width: iconTargetSize,
+    height: iconTargetSize,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1525,13 +1532,12 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: "row", gap: spacing.xs },
   grid: { flexDirection: "row", flexWrap: "wrap" },
   cell: {
-    width: "16.666666%",
-    alignItems: "center",
+    ...iconCell,
     paddingVertical: spacing.xs,
   },
   choice: {
-    width: 44,
-    height: 44,
+    width: iconTargetSize,
+    height: iconTargetSize,
     borderRadius: radius.container,
     borderWidth: 1,
     alignItems: "center",
