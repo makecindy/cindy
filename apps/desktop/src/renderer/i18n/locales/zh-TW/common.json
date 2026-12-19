@@ -12520,6 +12520,7 @@
     "monthlyLimitLabel": "本週期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任務 {{cost}}",
+    "sessionEstimateLabel": "本任務估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",

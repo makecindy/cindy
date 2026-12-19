@@ -12583,6 +12583,7 @@
     "monthlyLimitLabel": "Abrechnungszeitraum {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "Aufgabe {{cost}}",
+    "sessionEstimateLabel": "Schätzwert {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
