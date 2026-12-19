@@ -4,6 +4,9 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createContextOverflowRollover } from '../../../maker-ipc/contextOverflowRollover.js';
+import { withholdAccountMemoryIndexInSharedConversation } from '../../../maker-host/shared-conversation-memory.js';
+
 const state = vi.hoisted(() => ({ dir: '' }));
 vi.mock('../../../ownerContext.js', async () => {
   const nodePath = await import('node:path');
@@ -135,6 +138,137 @@ describe('channel shared sessions', () => {
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
     forgetNotedChannelSessionsForTest();
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
+  });
+
+  it('reuses the clean Codex thread of a plugin group across turns and ledger reload', async () => {
+    const sessionId = 'plugin-group';
+    const row = { agentKind: 'codex', sdkSessionId: 'old-unverified-thread', remoteHostId: null };
+    await noteSharedChannelSession(sessionId);
+    forgetNotedChannelSessionsForTest();
+
+    const getPromptIndex = vi.fn();
+    const commitRebuild = vi.fn(async () => { row.sdkSessionId = ''; });
+    const createRollover = () => createContextOverflowRollover({
+      getSessionRow: async () => ({ ...row, status: 'active', clearedAt: null }),
+      getLiveSession: () => undefined,
+      getRuntimeSession: () => undefined,
+      listMessages: async () => [
+        { role: 'user', clientId: 'u1', content: 'Synthetic group question', createdAt: 1 },
+        { role: 'assistant', clientId: 'a1', content: 'Synthetic group answer', createdAt: 2 },
+      ],
+      needsSharedAccountIndexRebuild: sharedNativeSessionNeedsAccountIndexScrub,
+      drainPersistQueue: async () => {},
+      closeSession: vi.fn(),
+      findLatestRebuildMeta: async () => null,
+      commitRebuild,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: vi.fn(),
+      withCloseSuppressed: async (_, run) => run(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const startFresh = async () => {
+      const noteStartSucceeded = await withholdAccountMemoryIndexInSharedConversation(sessionId, {
+        workingDir: state.dir, makerMemoryEnabled: false, makerMemoryIndexSnapshot: '',
+      }, {
+        isSharedSession: isSharedChannelSession,
+        manager: { getPromptIndex },
+        warn: vi.fn(),
+        noteStart: noteSessionStartAccountIndex,
+      });
+      expect(isNativeSessionCleanOfAccountIndex(sessionId)).toBe(false);
+      row.sdkSessionId = 'fresh-group-thread';
+      await noteStartSucceeded?.();
+    };
+    let rollover = createRollover();
+    const rebuilt: boolean[] = [];
+    for (let turn = 0; turn < 4; turn += 1) {
+      if (turn === 2) {
+        forgetNotedChannelSessionsForTest();
+        rollover = createRollover();
+      }
+      rebuilt.push(await rollover.prepareUnhealthySession(sessionId));
+      if (!row.sdkSessionId) await startFresh();
+      expect(row.sdkSessionId).toBe('fresh-group-thread');
+    }
+    expect(rebuilt).toEqual([true, false, false, false]);
+    expect(commitRebuild).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      expect.stringContaining('Synthetic group answer'),
+      expect.objectContaining({ reason: 'native-session-recovery' }),
+      expect.any(AbortSignal),
+    );
+    expect(getPromptIndex).not.toHaveBeenCalled();
+
+    expect(sharedNativeSessionNeedsAccountIndexScrub('other-group', row, true)).toBe(true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('private-chat', row)).toBe(false);
+  });
+
+  it.each([
+    { makerMemoryIndexSnapshot: 'untrusted snapshot' },
+    { makerMemoryEnabled: true },
+    { makerMemoryScopeKey: 'bot:teammate' },
+    { workingDir: undefined },
+    { resumeSessionId: 'unverified-thread' },
+    { remoteHostId: 'remote-host' },
+  ])('does not certify a start that fails the empty-index boundary: %j', async (override) => {
+    const sessionId = 'plugin-group';
+    await noteSharedChannelSession(sessionId);
+    const getPromptIndex = vi.fn();
+    const noteStartSucceeded = await withholdAccountMemoryIndexInSharedConversation(sessionId, {
+      workingDir: state.dir, makerMemoryEnabled: false, makerMemoryIndexSnapshot: '', ...override,
+    }, {
+      isSharedSession: isSharedChannelSession,
+      manager: { getPromptIndex },
+      warn: vi.fn(),
+      noteStart: noteSessionStartAccountIndex,
+    });
+    expect(noteStartSucceeded).toBeUndefined();
+    expect(isNativeSessionCleanOfAccountIndex(sessionId)).toBe(false);
+    expect(getPromptIndex).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed start and a different account out of the clean ledger', async () => {
+    const sessionId = 'plugin-group';
+    const row = { agentKind: 'codex', sdkSessionId: 'native-thread', remoteHostId: null };
+    await noteSharedChannelSession(sessionId);
+    const noteStartSucceeded = await withholdAccountMemoryIndexInSharedConversation(sessionId, {
+      workingDir: state.dir, makerMemoryEnabled: false, makerMemoryIndexSnapshot: '',
+    }, {
+      isSharedSession: isSharedChannelSession,
+      manager: { getPromptIndex: vi.fn() },
+      warn: vi.fn(),
+      noteStart: noteSessionStartAccountIndex,
+    });
+    expect(sharedNativeSessionNeedsAccountIndexScrub(sessionId, row)).toBe(true);
+    await noteStartSucceeded?.();
+    expect(sharedNativeSessionNeedsAccountIndexScrub(sessionId, row)).toBe(false);
+
+    const firstAccount = state.dir;
+    const secondAccount = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-sessions-'));
+    try {
+      state.dir = secondAccount;
+      expect(isNativeSessionCleanOfAccountIndex(sessionId)).toBe(false);
+      expect(sharedNativeSessionNeedsAccountIndexScrub(sessionId, row, true)).toBe(true);
+    } finally {
+      state.dir = firstAccount;
+      rmSync(secondAccount, { recursive: true, force: true });
+    }
+    writeFileSync(path.join(state.dir, 'channel-shared-sessions.json'), '{ not json', 'utf8');
+    expect(sharedNativeSessionNeedsAccountIndexScrub(sessionId, row)).toBe(true);
+  });
+
+  it('revokes previous clean evidence for an unverified start and persists the revocation', async () => {
+    const row = { agentKind: 'codex', sdkSessionId: 'replacement-thread', remoteHostId: null };
+    await noteSessionStartAccountIndex('group', false, { shared: true });
+    await noteSessionStartAccountIndex('group', true, { resumed: true });
+    expect(sharedNativeSessionNeedsAccountIndexScrub('group', row)).toBe(true);
+    forgetNotedChannelSessionsForTest();
+    expect(sharedNativeSessionNeedsAccountIndexScrub('group', row)).toBe(true);
+
+    await noteSessionStartAccountIndex('group', false, { shared: true });
+    await noteSessionStartAccountIndex('group', false, { shared: false });
+    forgetNotedChannelSessionsForTest();
+    expect(sharedNativeSessionNeedsAccountIndexScrub('group', row)).toBe(true);
   });
 
   it('keeps sessions and cleanNativeSessions intact under concurrent atomic updates and ignores orphan clean entries', async () => {

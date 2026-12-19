@@ -22,10 +22,20 @@ export async function withholdAccountMemoryIndexInSharedConversation(
       options?: { resumed?: boolean; shared?: boolean },
     ): void | Promise<void>;
   },
-): Promise<void> {
+): Promise<(() => Promise<void>) | undefined> {
   const resumed = Boolean(opts.resumeSessionId);
+  const disabledWithEmptySnapshot = !opts.remoteHostId
+    && opts.makerMemoryEnabled === false
+    && opts.makerMemoryIndexSnapshot === ''
+    && opts.makerMemoryScopeKey === undefined;
+  const noteWithoutAccountIndex = async (shared: boolean) => {
+    await deps.noteStart?.(sessionId, false, { resumed, shared: shared && resumed });
+    if (shared && !resumed && deps.noteStart) {
+      return async () => { await deps.noteStart?.(sessionId, false, { resumed: false, shared: true }); };
+    }
+  };
   if (
-    opts.makerMemoryIndexSnapshot !== undefined
+    (opts.makerMemoryIndexSnapshot !== undefined && !disabledWithEmptySnapshot)
     || opts.makerMemoryScopeKey?.startsWith('bot:')
     || !opts.workingDir
   ) {
@@ -34,8 +44,7 @@ export async function withholdAccountMemoryIndexInSharedConversation(
   }
   const shared = deps.isSharedSession(sessionId);
   if (opts.makerMemoryEnabled === false) {
-    await deps.noteStart?.(sessionId, false, { resumed, shared });
-    return;
+    return noteWithoutAccountIndex(shared);
   }
   if (!shared) {
     await deps.noteStart?.(sessionId, true, { resumed, shared: false });
@@ -51,5 +60,5 @@ export async function withholdAccountMemoryIndexInSharedConversation(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  await deps.noteStart?.(sessionId, false, { resumed, shared: true });
+  return noteWithoutAccountIndex(true);
 }

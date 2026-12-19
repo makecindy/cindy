@@ -47,12 +47,13 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
   const run = async (opts: SharedConversationMemoryOpts, shared: boolean, source = manager) => {
     const warn = vi.fn();
     noteStart.mockClear();
-    await withholdAccountMemoryIndexInSharedConversation('task-1', opts, {
+    const noteStartSucceeded = await withholdAccountMemoryIndexInSharedConversation('task-1', opts, {
       isSharedSession: () => shared,
       manager: source,
       warn,
       noteStart,
     });
+    await noteStartSucceeded?.();
     return warn;
   };
 
