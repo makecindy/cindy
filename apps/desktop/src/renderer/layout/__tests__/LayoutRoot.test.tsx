@@ -68,7 +68,7 @@ function renderLayoutRoot() {
 
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
-    (el) => el.getAttribute('data-testid') ?? '?',
+    (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
   );
 }
 
@@ -138,10 +138,7 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
         </div>
       </BuiltinPanelBridgeProvider>,
     );
-    const ids = [...screen.getByTestId('layout-root-content').children].map(
-      (el) => el.getAttribute('data-testid') ?? '?',
-    );
-    expect(ids).toEqual(['p-chat']);
+    expect(rowChildTestIds()).toEqual(['p-chat']);
   });
 
   it('live resize 停稳后只在 120px clamp 命中时自愈份额账本', async () => {
@@ -625,6 +622,35 @@ it('expands the saved standalone window when the initial session restores an ope
 });
 
 describe('LayoutRoot · 窄副窗多面板下限让步', () => {
+  it('浏览器放大期间不自动收起，还原后再次缩窄窗口仍可自动收起', () => {
+    const onAutoCollapse = vi.fn();
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (maximized: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsMaximized={maximized} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+      let width = 1000;
+      root.getBoundingClientRect = () => ({ width, height: 600 }) as DOMRect;
+      act(() => window.dispatchEvent(new Event('resize')));
+      rendered.rerender(view(true));
+      width = window.innerWidth = 650;
+      act(() => window.dispatchEvent(new Event('resize')));
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+      width = window.innerWidth = 1000;
+      rendered.rerender(view(false));
+      width = window.innerWidth = 650;
+      act(() => window.dispatchEvent(new Event('resize')));
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+    } finally {
+      window.innerWidth = originalWidth;
+    }
+  });
+
   it('effectiveChatMinPx 在宽窗保持 400px，窄窗按兄弟下限之和让步且不小于 0', () => {
     expect(effectiveChatMinPx(800, 121)).toBe(400);
     expect(effectiveChatMinPx(521, 121)).toBe(400);

@@ -63,7 +63,7 @@ const poolMocks = vi.hoisted(() => ({
   entryCreatedListeners: new Set<(tabId: string) => void>(),
   currentEntry: null as MockPoolEntry | null,
   fireRelease(tabId: string) {
-    this.currentEntry = null;
+    if (tabId === 'tab-a') this.currentEntry = null;
     for (const cb of [...this.releaseListeners]) cb(tabId);
   },
   fireEntryCreated(tabId: string) {
@@ -78,6 +78,9 @@ const bridgeMocks = vi.hoisted(() => ({
 
 vi.mock('../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
+    canAcquire: () => true,
+    protectVisible: () => () => undefined,
+    onAdmissionChange: () => () => undefined,
     acquire: vi.fn(() => {
       if (poolMocks.currentEntry) return poolMocks.currentEntry;
       const entry: MockPoolEntry = {

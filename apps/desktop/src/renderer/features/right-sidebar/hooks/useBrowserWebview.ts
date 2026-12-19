@@ -63,7 +63,7 @@ export interface UseBrowserWebviewResult {
   canGoBack: boolean;
   canGoForward: boolean;
   isAudible: boolean;
-  crash: { reason: string; cause?: 'resource-memory' } | null;
+  crash: { reason: string; cause?: 'resource-memory' | 'resource-cpu' } | null;
   resourceAlert: { cpuPercent: number } | null;
 
   navigate: (url: string) => void;
@@ -88,7 +88,7 @@ export function useBrowserWebview(
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [isAudible, setIsAudible] = useState(false);
-  const [crash, setCrash] = useState<{ reason: string; cause?: 'resource-memory' } | null>(
+  const [crash, setCrash] = useState<{ reason: string; cause?: 'resource-memory' | 'resource-cpu' } | null>(
     null,
   );
   const [resourceAlert, setResourceAlert] = useState<{ cpuPercent: number } | null>(null);
@@ -128,6 +128,10 @@ export function useBrowserWebview(
 
   useEffect(() => {
     if (!enabled) return;
+    const retryAdmission = () => {
+      if (visibleRef.current && !browserWebviewPool.peek(tabId) && browserWebviewPool.canAcquire()) setEntryEpoch((e) => e + 1);
+    };
+    const unsubAdmission = browserWebviewPool.onAdmissionChange(retryAdmission);
     const unsubRelease = browserWebviewPool.onRelease((releasedTabId) => {
       if (releasedTabId !== tabId) return;
       finishNavigation();
@@ -141,6 +145,7 @@ export function useBrowserWebview(
       setEntryEpoch((e) => e + 1);
     });
     return () => {
+      unsubAdmission();
       pendingNavigation.current = null;
       unsubRelease();
       unsubEntryCreated();
@@ -178,8 +183,12 @@ export function useBrowserWebview(
     }
     const existing = browserWebviewPool.peek(tabId);
     if (!existing && visible !== true) return;
-    const entry = visible === true ? browserWebviewPool.acquire(tabId) : existing;
+    let entry = existing;
+    try { if (visible === true) entry = browserWebviewPool.acquire(tabId); }
+    catch { setCrash({ reason: 'capacity-protected' }); return; }
+    if (crashRef.current?.reason === 'capacity-protected') setCrash(null);
     if (!entry) return;
+    const releaseVisibility = visible === true ? browserWebviewPool.protectVisible(tabId) : () => undefined;
     const observingNewWebview = webviewRef.current !== entry.webview;
     if (observingNewWebview) {
       finishNavigation();
@@ -206,7 +215,7 @@ export function useBrowserWebview(
         : null;
       const restored = {
         reason: entry.guestFailure.reason,
-        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : {}),
+        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : cause === 'cpu' ? { cause: 'resource-cpu' as const } : {}),
       };
       crashRef.current = restored;
       setCrash(restored);
@@ -284,7 +293,7 @@ export function useBrowserWebview(
       const cause = consumePendingKillCause(tabId);
       const next = {
         reason: e.details.reason,
-        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : {}),
+        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : cause === 'cpu' ? { cause: 'resource-cpu' as const } : {}),
       };
       crashRef.current = next;
       setCrash(next);
@@ -312,7 +321,7 @@ export function useBrowserWebview(
         setResourceAlert({ cpuPercent: event.cpuPercent });
       } else if (event.kind === 'kill-notice' && crashRef.current) {
         consumePendingKillCause(tabId);
-        const upgraded = { ...crashRef.current, cause: 'resource-memory' as const };
+        const upgraded = { ...crashRef.current, cause: event.cause === 'cpu' ? 'resource-cpu' as const : 'resource-memory' as const };
         crashRef.current = upgraded;
         setCrash(upgraded);
       }
@@ -336,11 +345,18 @@ export function useBrowserWebview(
       entry.webview.removeEventListener('unresponsive', onUnresponsive);
       entry.webview.removeEventListener('responsive', onResponsive);
       unsubResourceEvent();
+      releaseVisibility();
     };
   }, [enabled, tabId, sessionId, publishCommittedUrl, entryEpoch, visible, isWebviewLive, finishNavigation]);
 
+  const getActionWebview = useCallback(() => {
+    const current = browserWebviewPool.peek(tabId)?.webview;
+    return current && current === webviewRef.current ? current : null;
+  }, [tabId]);
+
   const navigate = useCallback((nextUrl: string) => {
-    const wv = webviewRef.current;
+    const wv = getActionWebview();
+    if (!wv) return;
     if (navigationFuseTrippedRef.current) return;
     const now = Date.now();
     const attempts = navigationAttemptsRef.current.filter(
@@ -389,14 +405,14 @@ export function useBrowserWebview(
     } catch (reason) {
       onLoadRejected(reason, true);
     }
-  }, [beginNavigation, displayUrl, finishNavigation, interruptNavigation, isWebviewLive, publishCommittedUrl, reconcileGuestUrl]);
+  }, [beginNavigation, displayUrl, finishNavigation, getActionWebview, interruptNavigation, isWebviewLive, publishCommittedUrl, reconcileGuestUrl]);
   const reload = useCallback(() => {
+    const wv = interruptNavigation();
+    if (!wv) return;
     navigationAttemptsRef.current = [];
     navigationFuseTrippedRef.current = false;
     setCrash(null);
     setResourceAlert(null);
-    const wv = interruptNavigation();
-    if (!wv) return;
     const operation = beginNavigation('reload');
     callWebviewSafely(() => wv.reload(), () => finishNavigation(operation));
   }, [beginNavigation, finishNavigation, interruptNavigation]);

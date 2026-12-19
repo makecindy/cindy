@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "rsb-browser-bridge:retention",
+  "row": "| `rsb-browser-bridge:retention` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 两次快照都未注册（按需注册或未走到） | 0 | `rsb-browser-bridge/ipc.ts` |",
+  "retiredDebt": false
+}
