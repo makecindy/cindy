@@ -1023,7 +1023,8 @@ const sessionMakerTurnRunning = new Map<string, boolean>();
 const sessionHostTurns = createHostTurnTracker();
 const sessionDeviceIndex = new Map<string, string>();
 const pendingRefreshSessions = new Map<string, object>();
-const reseedHandlers = new Map<string, Set<() => void>>();
+type ReseedHandler = (reason?: 'projection') => void;
+const reseedHandlers = new Map<string, Set<ReseedHandler>>();
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
@@ -6007,7 +6008,8 @@ export const remoteSessionStore = {
     if (channel === 'local-db:sessions:created') {
       bumpDeviceSessionListMutationEpoch(deviceId);
       bumpDeviceSessionListMembershipEpoch(deviceId);
-      reseedHandlers.get(deviceId)?.forEach((handler) => handler());
+      const projection = isRecord(payload) && Object.keys(payload).length === 0;
+      reseedHandlers.get(deviceId)?.forEach((handler) => projection ? handler('projection') : handler());
       return;
     }
     if (channel === 'maker:session-model-pref:changed') {
@@ -6912,7 +6914,7 @@ export const remoteSessionStore = {
     emit();
   },
 
-  registerReseedHandler(deviceId: string, handler: () => void): () => void {
+  registerReseedHandler(deviceId: string, handler: ReseedHandler): () => void {
     let set = reseedHandlers.get(deviceId);
     if (!set) {
       set = new Set();
