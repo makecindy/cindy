@@ -109,7 +109,76 @@ const ghostModelRoute = object({
   fastMode: optional(fastMode),
 });
 
+const cardModelSelection = object({
+  agentKind: choice('cc', 'codex', 'pi', 'acp'),
+  providerId: id128,
+  model: id256,
+  effort: { type: 'string', maxLength: 32 },
+  fastMode,
+  agentDeviceId: optional(id128),
+  modelGroup: optional(id128),
+});
+
+const cardFormValues = { type: 'record', values: { type: 'string', maxLength: 200_000 } } as const;
+
+const cardMailFileSelection = object({
+  document: id256,
+  file: { type: 'string', nonBlank: true, maxLength: 32768 },
+  dev: id128,
+  ino: id128,
+  ctime: id128,
+  size: id128,
+});
+
+const cardActionEnvelope = {
+  type: 'oneOf',
+  variants: [
+    object({
+      phase: choice('dispatch'),
+      callId: id128,
+      actionId: id128,
+      prompt: optional({ type: 'string', maxLength: 2000 }),
+      formValues: optional(cardFormValues),
+      formChange: optional(flag),
+      modelSelection: optional(cardModelSelection),
+    }),
+    object({
+      phase: choice('begin-mail-pick'),
+      callId: id128,
+      actionId: id128,
+      formValues: optional(cardFormValues),
+    }),
+    object({
+      phase: choice('cancel-mail-pick'),
+      ticket: id128,
+    }),
+    object({
+      phase: choice('commit-mail-pick'),
+      ticket: id128,
+      selection: cardMailFileSelection,
+      callId: id128,
+      actionId: id128,
+      prompt: optional({ type: 'string', maxLength: 2000 }),
+      formValues: optional(cardFormValues),
+      modelSelection: optional(cardModelSelection),
+    }),
+  ],
+} as const;
+
 export const WAVE4_PLUGIN_INTERACTION_IPC = [
+  {
+    ...write,
+    channel: 'ghosts:card:action',
+    timeoutMs: 180_000,
+    params: [cardActionEnvelope],
+    result: {
+      type: 'oneOf',
+      variants: [
+        object({ ok: flag }),
+        object({ ticket: text, inline: flag }),
+      ],
+    },
+  },
   {
     ...read,
     channel: 'ghosts:card:get-remote',

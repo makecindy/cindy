@@ -22,6 +22,10 @@ export const wave4PluginInteraction = {
   family: 'wave4-plugin-interaction',
   ports: { captureLibraryOverview: 'lazy', capturePluginInteraction: 'lazy' },
   resultFields: {
+    'ghosts:card:action': {
+      'result|0': shape('ok'),
+      'result|1': shape('ticket inline'),
+    },
     'ghosts:card:get-remote': {
       result: shape('card', 'unsupported failed'),
       'result.card': shape('ghostId html height revision externalLinks', 'mailUpload pending'),
@@ -66,6 +70,7 @@ export const wave4PluginInteraction = {
       return bound;
     };
     return {
+      'ghosts:card:action': (args, request) => interaction(request).cardAction(args[0]),
       'ghosts:card:get-remote': (args, request) => interaction(request).cardGetRemote(args),
       'ghosts:card:pending-snapshot': (_args, request) => interaction(request).cardPendingSnapshot(),
       'ghosts:library-overview': (args, request) => {
