@@ -367,8 +367,9 @@ function AskUserQuestionForm({
   const voiceShortcutLabel = formatVoiceInputShortcut(voiceSettings.shortcut);
   const voiceStarting = dictation.state === 'listening' && !dictation.captureReady;
 
-  const [slideDirection, setSlideDirection] = useState<'left' | 'right' | null>(null);
-  const [isAnimating, setIsAnimating] = useState(false);
+  const [slide, setSlide] = useState<{ from: number; to: number } | null>(null);
+  const isAnimating = slide !== null;
+  const leavingQuestion = slide?.from === currentIndex;
   const buttonsSnapshotRef = useRef<React.ReactNode>(null);
 
   const existingAnswer = currentQ ? answers[answerKey(currentQ)] : undefined;
@@ -630,6 +631,22 @@ function AskUserQuestionForm({
     [computeSelectionForIndex, currentIndex, isAnimating, syncDraftBeforeLeave, totalQuestions],
   );
 
+  const slideToQuestion = useCallback((target: number, updatedAnswers: Record<string, string>) => {
+    snapshotButtons();
+    const transition = { from: currentIndex, to: target };
+    setSlide(transition);
+    setTimeout(() => {
+      const next = computeSelectionForIndex(target, updatedAnswers);
+      setSelectedLabels(next.labels);
+      setCustomInput(next.custom);
+      setShowCustomInput(next.showCustom);
+      setCurrentIndex(target);
+      requestAnimationFrame(() => {
+        setSlide((current) => current === transition ? null : current);
+      });
+    }, 200);
+  }, [computeSelectionForIndex, currentIndex, snapshotButtons]);
+
   const advance = useCallback(
     (answer: string, submitAttachments?: AttachedFile[], isExplicitSkip = false) => {
       const hasImages = imageAttachmentsEnabled && (submitAttachments?.length ?? 0) > 0;
@@ -685,20 +702,7 @@ function AskUserQuestionForm({
         }
         emitAnswer(updated, nextSkipped, hasImages ? submitAttachments : undefined);
       } else {
-        snapshotButtons();
-        setSlideDirection(nextIdx > currentIndex ? 'left' : 'right');
-        setIsAnimating(true);
-        setTimeout(() => {
-          const nextState = computeSelectionForIndex(nextIdx, updated);
-          setSelectedLabels(nextState.labels);
-          setCustomInput(nextState.custom);
-          setShowCustomInput(nextState.showCustom);
-          setCurrentIndex(nextIdx);
-          requestAnimationFrame(() => {
-            setIsAnimating(false);
-            setSlideDirection(null);
-          });
-        }, 200);
+        slideToQuestion(nextIdx, updated);
       }
     },
     [
@@ -715,14 +719,14 @@ function AskUserQuestionForm({
       findNextUnaddressedIndex,
       emitAnswer,
       computeSelectionForIndex,
-      snapshotButtons,
+      slideToQuestion,
       t,
     ],
   );
 
   const handleSingleSelect = useCallback(
     (label: string) => {
-      if (voiceSubmitRef.current) return;
+      if (voiceSubmitRef.current || leavingQuestion) return;
       markStarted();
       if (singleSelectDraftMode) {
         setSelectedLabels((prev) => (prev.has(label) ? new Set<string>() : new Set([label])));
@@ -730,11 +734,11 @@ function AskUserQuestionForm({
       }
       advance(label);
     },
-    [advance, markStarted, singleSelectDraftMode],
+    [advance, leavingQuestion, markStarted, singleSelectDraftMode],
   );
 
   const handleToggle = useCallback((label: string) => {
-    if (voiceSubmitRef.current) return;
+    if (voiceSubmitRef.current || leavingQuestion) return;
     markStarted();
     setSelectedLabels((prev) => {
       const next = new Set(prev);
@@ -742,7 +746,7 @@ function AskUserQuestionForm({
       else next.add(label);
       return next;
     });
-  }, [markStarted]);
+  }, [leavingQuestion, markStarted]);
 
   const submitWithDictation = useCallback(async (encode: (text: string) => string | null) => {
     if (voiceSubmitRef.current || isAnimating) return;
@@ -781,35 +785,20 @@ function AskUserQuestionForm({
     ++voiceRevision.current;
     setVoiceFeedback('hint');
     setValidationError(null);
-    const updatedAnswers = syncDraftBeforeLeave();
-    snapshotButtons();
-    setSlideDirection('right');
-    setIsAnimating(true);
-    setTimeout(() => {
-      const prevIdx = currentIndex - 1;
-      const prevState = computeSelectionForIndex(prevIdx, updatedAnswers);
-      setSelectedLabels(prevState.labels);
-      setCustomInput(prevState.custom);
-      setShowCustomInput(prevState.showCustom);
-      setCurrentIndex(prevIdx);
-      requestAnimationFrame(() => {
-        setIsAnimating(false);
-        setSlideDirection(null);
-      });
-    }, 200);
-  }, [currentIndex, isAnimating, computeSelectionForIndex, snapshotButtons, syncDraftBeforeLeave]);
+    slideToQuestion(currentIndex - 1, syncDraftBeforeLeave());
+  }, [currentIndex, isAnimating, slideToQuestion, syncDraftBeforeLeave]);
 
   const handleSkip = useCallback(() => {
-    if (voiceSubmitRef.current) return;
+    if (voiceSubmitRef.current || leavingQuestion) return;
     if (isCompletingBatch) discardImageAttachments();
     advance('', undefined, true);
-  }, [advance, discardImageAttachments, isCompletingBatch]);
+  }, [advance, discardImageAttachments, isCompletingBatch, leavingQuestion]);
 
   const handleCustomOptionClick = useCallback(() => {
-    if (voiceSubmitRef.current || currentQ?.answerConstraints?.choices) return;
+    if (voiceSubmitRef.current || leavingQuestion || currentQ?.answerConstraints?.choices) return;
     setShowCustomInput(true);
     setTimeout(() => inputRef.current?.focus(), 0);
-  }, [currentQ]);
+  }, [currentQ, leavingQuestion]);
 
   const beginVoiceInput = useCallback((): boolean => {
     if (voiceBridge || currentQ?.answerConstraints?.choices) return false;
@@ -1176,8 +1165,8 @@ function AskUserQuestionForm({
     isWithdrawn, onAnswer, requestId,
   ]);
 
-  const slideClass = isAnimating
-    ? slideDirection === 'left'
+  const slideClass = slide
+    ? slide.to > slide.from
       ? 'translate-x-[-20px] opacity-0'
       : 'translate-x-[20px] opacity-0'
     : 'translate-x-0 opacity-100';
