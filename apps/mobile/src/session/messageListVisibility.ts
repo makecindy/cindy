@@ -79,13 +79,15 @@ export function useRowVisibilitySnapshot(store: MessageListVisibility | null, ke
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+type ScrollMessageLayout = { y: number; height: number };
+
 export class ScrollViewMessageVisibility extends MessageListVisibility {
   private readable = new MessageListVisibility();
   isReadable(key: string): boolean { return this.readable.isVisible(key); }
   subscribeReadable(key: string, listener: () => void): () => void { return this.readable.subscribe(key, listener); }
   layoutFor(key: string) { return this.layouts.get(key); }
 
-  private layouts = new Map<string, { y: number; height: number }>();
+  private layouts = new Map<string, ScrollMessageLayout>();
   private offsetY = 0;
   private height = 0;
   private active = true;
@@ -110,7 +112,7 @@ export class ScrollViewMessageVisibility extends MessageListVisibility {
     this.refresh();
   }
 
-  setLayout(key: string, layout: { y: number; height: number }): void {
+  setLayout(key: string, layout: ScrollMessageLayout): void {
     this.layouts.set(key, layout);
     this.refresh();
   }
@@ -121,18 +123,22 @@ export class ScrollViewMessageVisibility extends MessageListVisibility {
     this.refresh();
   }
 
+  private viewableLayouts(test: (layout: ScrollMessageLayout) => boolean) {
+    const viewable: { key: string; isViewable: true }[] = [];
+    if (!this.active) return viewable;
+    this.layouts.forEach((layout, key) => {
+      if (layout.height > 0 && test(layout)) viewable.push({ key, isViewable: true });
+    });
+    return viewable;
+  }
+
   private refresh(): void {
-    this.readable.update([...this.layouts].map(([key, layout]) => ({
-      key,
-      isViewable: this.active && hasReadableGroupMention(
-        Math.max(0, Math.min(this.offsetY + this.height, layout.y + layout.height) - Math.max(this.offsetY + this.topInset, layout.y)),
-        layout.height, this.height - this.topInset),
-    })));
-    this.update([...this.layouts].map(([key, layout]) => ({
-      key,
-      isViewable: this.active && this.height > this.topInset && layout.height > 0
-        && layout.y < this.offsetY + this.height && layout.y + layout.height > this.offsetY + this.topInset,
-    })));
+    this.readable.update(this.viewableLayouts(layout => hasReadableGroupMention(
+      Math.max(0, Math.min(this.offsetY + this.height, layout.y + layout.height) - Math.max(this.offsetY + this.topInset, layout.y)),
+      layout.height, this.height - this.topInset,
+    )));
+    this.update(this.viewableLayouts(layout => this.height > this.topInset
+      && layout.y < this.offsetY + this.height && layout.y + layout.height > this.offsetY + this.topInset));
   }
 }
 

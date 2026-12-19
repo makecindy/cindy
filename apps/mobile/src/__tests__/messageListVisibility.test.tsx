@@ -124,3 +124,35 @@ it('only reports rows exposed below the floating header when scrolling or resizi
   scroll.setActive(true, 80);
   expect(scroll.isVisible('failure')).toBe(false);
 });
+
+it('does not revisit collapsed layout coordinates on each group scroll or split resize', () => {
+  const scroll = new ScrollViewMessageVisibility();
+  const offscreenY = vi.fn(() => 0);
+  scroll.setActive(true, 48);
+  scroll.setViewport(0, 250);
+  for (let i = 0; i < 40; i++) {
+    scroll.setLayout('unmounted-' + i, { get y() { return offscreenY(); }, height: 0 });
+  }
+  scroll.setLayout('live', { y: 100, height: 80 });
+  const visible = vi.fn(), readable = vi.fn();
+  scroll.subscribe('live', visible);
+  scroll.subscribeReadable('live', readable);
+  expect(scroll.isVisible('live')).toBe(true);
+  expect(scroll.isReadable('live')).toBe(true);
+  offscreenY.mockClear();
+
+  scroll.setViewport(170, 100);
+  scroll.setHeight(120);
+  expect(scroll.isVisible('live')).toBe(false);
+  expect(scroll.isReadable('live')).toBe(false);
+  expect(visible).toHaveBeenCalledTimes(1);
+  expect(readable).toHaveBeenCalledTimes(1);
+
+  scroll.setViewport(25, 270);
+  expect(scroll.isVisible('live')).toBe(true);
+  expect(scroll.isReadable('live')).toBe(true);
+  expect(visible).toHaveBeenCalledTimes(2);
+  expect(readable).toHaveBeenCalledTimes(2);
+  expect(scroll.layoutFor('unmounted-0')?.height).toBe(0);
+  expect(offscreenY).not.toHaveBeenCalled();
+});
