@@ -80,6 +80,9 @@ test('provider probes keep cancellation, partial listings, protocol attempts and
   const attempt = { baseUrl: 'local', wireProtocol: 'openai-chat', decision: 'blocked', status: 403 };
   contract('maker:provider:test-connection', cancelled, { ok: false });
   contract('maker:provider:test-connection', { ...cancelled, attempts: [attempt] }, { ...cancelled, selected: attempt });
+  const admissionRejected = { ok: false, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', latencyMs: 12 };
+  contract('maker:provider:test-connection', admissionRejected,
+    { ...admissionRejected, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED_OTHER' });
   contract('maker:provider:models-auto-refresh', { ok: true }, { ok: false });
   contract('maker:provider:models-refresh', { ok: true, providerId: 'xd' }, { ok: true });
   const failure = { kind: 'network', at: 'time' };

@@ -1975,6 +1975,8 @@ describe('automatic Pi protocol connection test', () => {
     [402, { error: { message: 'insufficient_quota' } }, 'QUOTA_EXCEEDED'],
     [429, { error: { message: 'rate limit' } }, 'RATE_LIMITED'],
     [404, { error: { code: 'model_not_found', message: 'model not found' } }, 'MODEL_NOT_FOUND'],
+    [403, { error: { message: 'This account only allows Codex official clients' } }, 'PROVIDER_CLIENT_ADMISSION_REJECTED'],
+    [422, { error: { message: 'This account only allows Codex official clients' } }, 'PROVIDER_CLIENT_ADMISSION_REJECTED'],
   ])('stops on actionable upstream error %i', async (status, body, code) => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
     expect(await probeProviderProtocols(spec, true, fetcher)).toMatchObject({ ok: false, decision: 'blocked', code });
