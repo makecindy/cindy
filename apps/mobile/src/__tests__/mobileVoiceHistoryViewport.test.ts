@@ -69,3 +69,33 @@ it('blocks the other pane, top chrome and controls without exposing a stale rota
   expect(voiceHistoryTouchShields(root, viewport, 840, 640, 276)?.[1]).toMatchObject({ y: 364, height: 276 });
   expect(voiceHistoryTouchShields(root, viewport, 840, 640, 600)).toBeNull();
 });
+
+it('allows minimize while a viewport lease is active and requires a fresh measure after reopening the same run', () => {
+  const onAction = vi.fn();
+  const input = { sessionId: 'run-a', tapMode: true, historyScope: owner, minimizeSupported: true, limitSeconds: 180, startedAt: 123, strings, onAction };
+  expect(voice.presentMobileVoiceOverlay(input)).toBe(true);
+  const old = voice.registerMobileVoiceHistoryViewport(owner, 'run-a')!;
+  const previous = old.beginMeasure()!;
+  old.publish(previous, viewport);
+  voice.chooseMobileVoiceOverlayAction('run-a', 'minimize');
+  expect(onAction).toHaveBeenCalledExactlyOnceWith('minimize');
+  expect(voice.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(voice.readMobileVoiceHistoryViewport('run-a')).toBeNull();
+  expect(voice.presentMobileVoiceOverlay(input)).toBe(true);
+  old.publish(previous, viewport);
+  expect(voice.readMobileVoiceHistoryViewport('run-a')).toBeNull();
+  const fresh = voice.registerMobileVoiceHistoryViewport(owner, 'run-a')!;
+  const resized = { ...viewport, windowHeight: 570 };
+  fresh.publish(fresh.beginMeasure()!, resized);
+  old.release();
+  expect(voice.readMobileVoiceHistoryViewport('run-a')).toEqual(resized);
+  expect(voice.getMobileVoiceOverlaySnapshot()?.startedAt).toBe(123);
+});
+
+it('does not let hold-to-talk use the minimize action', () => {
+  const onAction = vi.fn();
+  voice.presentMobileVoiceOverlay({ sessionId: 'hold', tapMode: false, minimizeSupported: true, historyScope: owner, limitSeconds: 180, strings, onAction });
+  voice.chooseMobileVoiceOverlayAction('hold', 'minimize');
+  expect(onAction).not.toHaveBeenCalled();
+  expect(voice.getMobileVoiceOverlaySnapshot()?.sessionId).toBe('hold');
+});

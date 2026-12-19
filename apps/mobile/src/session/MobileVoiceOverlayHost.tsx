@@ -12,7 +12,7 @@ import {
   type ScrollViewInstance,
   type ViewInstance,
 } from 'react-native';
-import { ArrowUp, Pencil, X } from 'lucide-react-native';
+import { ArrowUp, ChevronDown, Pencil, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, Ellipse, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { Text } from '@/components/AppText';
@@ -97,7 +97,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     const frame = requestAnimationFrame(measureRootFrame);
     return () => { cancelAnimationFrame(frame); ++rootMeasureRevisionRef.current; };
   }, [measureRootFrame, state.historyScope]);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(() => (Date.now() - state.startedAt) / 1000);
   const [waveSamples, setWaveSamples] = useState<number[]>(
     () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
   );
@@ -124,7 +124,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, [measureZones, state.sessionId, windowWidth]);
 
   useEffect(() => {
-    setElapsedSeconds(0);
     setWaveSamples(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06));
   }, [state.sessionId]);
 
@@ -172,12 +171,13 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   const transcriptEmpty = state.settled.length === 0 && state.pending.length === 0;
   const cancelling = state.zone === 'cancel';
   const interactiveTap = state.tapMode && !state.closing;
+  const canMinimize = interactiveTap && state.minimizeSupported;
   const hint = useMemo(
     () => resolveOverlayHint(state, elapsedSeconds),
     [elapsedSeconds, state],
   );
 
-  const handleChoose = useCallback((action: 'send' | 'edit' | 'cancel') => {
+  const handleChoose = useCallback((action: 'send' | 'edit' | 'cancel' | 'minimize') => {
     if (!interactiveTap) return;
     playHaptic('selection');
     chooseMobileVoiceOverlayAction(state.sessionId, action);
@@ -230,7 +230,34 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
           importantForAccessibility="no-hide-descendants" style={[styles.scrollShield, { left: x, top: y, width, height }]} />
       ))}
       <View pointerEvents={historyShields ? 'box-none' : undefined} style={styles.content}>
-        <View pointerEvents={historyShields ? 'none' : undefined} style={styles.spacer} />
+        {canMinimize && !historyShields ? (
+          <Pressable
+            accessible={false}
+            onPress={() => handleChoose('minimize')}
+            style={styles.spacer}
+            testID="mobileVoiceOverlay.minimizeBackdrop"
+          />
+        ) : <View pointerEvents={historyShields ? 'none' : undefined} style={styles.spacer} />}
+        {canMinimize ? (
+          <View pointerEvents={historyShields ? 'box-none' : undefined} style={styles.minimizeRow}>
+            {!historyShields ? (
+              <Pressable
+                accessible={false}
+                onPress={() => handleChoose('minimize')}
+                style={StyleSheet.absoluteFill}
+              />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => handleChoose('minimize')}
+              style={styles.minimize}
+              testID="mobileVoiceOverlay.minimize"
+            >
+              <ChevronDown color={colors.textPrimary} size={iconSize.sm} />
+              <Text style={styles.minimizeLabel}>{state.strings.minimize}</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {showBubble ? (
           <View
             style={[
@@ -439,6 +466,31 @@ function makeStyles(colors: ThemeColors) {
     spacer: {
       flex: 1,
       minHeight: 80,
+    },
+    minimizeRow: {
+      alignItems: 'center',
+      alignSelf: 'stretch',
+      position: 'relative',
+    },
+    minimize: {
+      alignItems: 'center',
+      alignSelf: 'center',
+      backgroundColor: colors.surfaceElevated,
+      borderColor: colors.border,
+      borderRadius: radius.pill,
+      borderWidth: 0.5,
+      boxShadow: [{ offsetX: 0, offsetY: 6, blurRadius: 18, color: colors.voiceOverlayShadow }],
+      flexDirection: 'row',
+      gap: 4,
+      marginBottom: 10,
+      minHeight: 34,
+      paddingHorizontal: 12,
+    },
+    minimizeLabel: {
+      color: colors.textPrimary,
+      fontSize: typeScale.footnote,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
     },
     bubble: {
       alignSelf: 'center',

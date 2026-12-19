@@ -85,7 +85,8 @@ export interface CompanionCloudHostPorts {
   applyLegacyTodos?: CompanionMaterializeHost['applyLegacyTodos'];
   upgradeArrived?: CompanionCloudHost['upgradeArrived'];
   commitImages(sessionId: string, urls: string[], fence: CompanionWriteFence): Promise<{ failed: number }>;
-  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown }, fence: CompanionWriteFence): Promise<unknown>;
+  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown },
+    fence: CompanionWriteFence, expectedClearBoundaryMs: number | null): Promise<unknown>;
   flushAssistantSamplingMetadata(sessionId: string): Promise<boolean>;
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
@@ -318,6 +319,27 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))
       .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId,
         ...(row.rewindAt !== null || row.role === 'message_tombstone' ? { removed: true } : {}) })),
+    sessionClearedAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
+    },
+    latestContextRebuildAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ createdAt: messages.createdAt })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          inArray(messages.role, ['context_rebuild', 'agent_switch']),
+          eq(messages.role, 'context_rebuild'),
+        ))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      return typeof row?.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : null;
+    },
     insertHistory: async (sessionId, row, fence) => {
       fence.assertCurrent();
       const files = row.attachments ?? [];
@@ -329,7 +351,8 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         fence.assertCurrent();
       }
       await input.insertHistory(sessionId, { clientId: row.clientId, role: row.role, createdAt: row.createdAt,
-        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) }, fence);
+        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) },
+      fence, row.expectedClearBoundaryMs ?? null);
     },
     rebuildContext: input.rebuildContext,
   };

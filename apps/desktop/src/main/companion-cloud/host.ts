@@ -55,7 +55,8 @@ export function createCompanionCloudHost(input: DesktopPorts) {
       await carryLegacyTodos(botId, ownerScopedUserDataPath(), todos, fence.assertCurrent);
     },
     commitImages: (sessionId, urls) => commitChatImageUrls({ sessionId, urls }),
-    insertHistory: (sessionId, body) => createMessage(sessionId, body),
+    insertHistory: (sessionId, body, fence, expectedClearBoundaryMs) =>
+      createMessage(sessionId, body, { expectedClearBoundaryMs, assertCommit: fence.assertCurrent }),
     onLocalChange: onBotRemoteResourceChanged, onWorkbenchChanged: broadcastBotLinkedProjectsChanged,
     onProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
     removeRetiredCompanion: async (botId, disposition, assertCurrent) => {

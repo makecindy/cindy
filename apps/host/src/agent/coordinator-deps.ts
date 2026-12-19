@@ -29,6 +29,7 @@ import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
+  instanceId?: string;
   agentKind?: string;
   workDir?: string | null;
   remoteHostId?: string | null;
@@ -40,8 +41,28 @@ type LiveSession = {
   getObservedCurrentTurnTerminal?(): ReturnType<NonNullable<Deps['getObservedCurrentTurnTerminal']>>;
 };
 
+export interface HostPluginTaskLifecycleHooks {
+  onAccepted(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    execution: { instanceId: string; generation: number },
+  ): Promise<void>;
+  onDiscarded(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    status: 'cancelled' | 'failed',
+  ): void;
+  onSettled(
+    sessionId: string,
+    execution: { instanceId: string; generation: number },
+    outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
+    outputMessageId: string | undefined,
+  ): void;
+}
+
 export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
+  getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
   readSession(sessionId: string): Promise<{
@@ -98,6 +119,7 @@ export interface HostCoordinatorExecutor {
 }
 
 export interface HostCoordinatorContext {
+  pluginTaskLifecycle?: () => HostPluginTaskLifecycleHooks | null;
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
@@ -255,6 +277,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition) => {
       executor.onUndispatchedUserTurn(id, item, disposition);
+      if (item.clientId.startsWith('plugin-task:')) {
+        ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, disposition === 'failed' ? 'failed' : 'cancelled');
+      }
       if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
       ctx.autoResume.autoResumeBookkeeping.rollbackReplacementPreview(id, item.clientId);
       const autoResume = item.autoResume === true;
@@ -315,6 +340,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
+      if (item.clientId.startsWith('plugin-task:') && item.sourcePlugin) {
+        const hooks = ctx.pluginTaskLifecycle?.();
+        const generation = liveSession?.getTurnGeneration?.();
+        if (!hooks || !liveSession?.instanceId || typeof generation !== 'number' || restoredFromSnapshot) {
+          throw new Error('Plugin task authorization is no longer active');
+        }
+        await hooks.onAccepted(id, item, { instanceId: liveSession.instanceId, generation });
+      }
     },
     transferQueueAttachments: (id, from, to) => {
       ctx.attachmentOwnership.transferCurrent(id, from, to);
@@ -339,6 +372,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
       finalizeUndispatchedClaimedRetry(id, item, 'cancelled');
       if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
+      if (!opts?.mergedInto && item.clientId.startsWith('plugin-task:')) {
+        ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, opts?.admissionFailed ? 'failed' : 'cancelled');
+      }
       discarded?.onDiscarded();
     },
 
@@ -410,6 +446,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       return resolveAgentSessionReadHint({
         agentKind,
         remoteHostId: live.remoteHostId,
+        selfDeviceId: deps.getLocalDeviceId?.(),
         supportsRemote: false,
         supportsTaskDigest: false,
         hasHelperMcp: agentKind === 'acp'

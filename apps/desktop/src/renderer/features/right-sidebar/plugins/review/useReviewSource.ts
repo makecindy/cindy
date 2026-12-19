@@ -134,7 +134,14 @@ export function useReviewSource(
     workdir,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
-  const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
+  const lastTurnFilter = useLastTurnFilter(
+    gitSessionId,
+    gitState.data?.scope.repoRoot ?? null,
+    remoteHostId,
+    enabled && deviceLinkDeviceId !== undefined,
+    gitDeviceLinkDeviceId,
+  );
+  const { paths: lastTurnPaths, refresh: refreshLastTurn } = lastTurnFilter;
   const rawUnstaged = gitState.data?.diffs.unstaged ?? [];
   const rawStaged = gitState.data?.diffs.staged ?? [];
   const worktreeCapped = gitState.data?.diffs.capped ?? null;
@@ -297,8 +304,11 @@ export function useReviewSource(
     gitState.refresh();
     if (descriptor.kind === 'commit') commitState.refresh();
     if (descriptor.kind === 'branch') branchState.refresh();
-    if (descriptor.kind === 'last-turn') lastTurnHydratedState.refresh();
-  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState]);
+    if (descriptor.kind === 'last-turn') {
+      lastTurnHydratedState.refresh();
+      if (lastTurnFilter.partial) refreshLastTurn();
+    }
+  }, [branchState, commitState, descriptor.kind, gitState, lastTurnHydratedState, lastTurnFilter.partial, refreshLastTurn]);
 
   if (descriptor.kind === 'turn-set') {
     const currentTurnState =
@@ -353,7 +363,7 @@ export function useReviewSource(
       : descriptor.kind === 'branch'
         ? branchState.loading
         : descriptor.kind === 'last-turn'
-          ? lastTurnHydratedState.loading
+          ? lastTurnFilter.loading || lastTurnHydratedState.loading
           : gitState.loading;
   const error =
     descriptor.kind === 'commit'
@@ -380,7 +390,7 @@ export function useReviewSource(
     loading,
     error,
     refresh: refreshGitSource,
-    isPartial: false,
+    isPartial: descriptor.kind === 'last-turn' && lastTurnFilter.partial,
     rawDiffCount,
     lastTurnCount:
       lastTurnCapped?.stats.fileCount ??

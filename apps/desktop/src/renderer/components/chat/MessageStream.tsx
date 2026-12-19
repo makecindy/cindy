@@ -1818,7 +1818,12 @@ export function buildRenderItems(
     }
     if (!opts?.botSessionId) {
       for (const changeSet of changeSets) {
-        if (!hasReviewableTurnChanges(changeSet)) continue;
+        if (
+          !hasReviewableTurnChanges(changeSet) &&
+          !changeSet.incompleteReasons.includes('outside-workspace')
+        ) {
+          continue;
+        }
         items.push({
           type: 'turn_changes',
           key: `turnchanges-${changeSet.id}`,
@@ -2358,6 +2363,7 @@ export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
+  historyClearedAtMs = null,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2370,6 +2376,7 @@ export function buildMessageStreamRenderProjection({
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
+  historyClearedAtMs?: number | null;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2429,7 +2436,7 @@ export function buildMessageStreamRenderProjection({
                 };
               })
             : [...rows];
-          const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, null);
+          const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, historyClearedAtMs ?? null);
           const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
@@ -3359,7 +3366,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3420,6 +3427,7 @@ export function MessageStream({
     historyView,
     historySnapshot,
     historyLiveMessages,
+    historyClearedAtMs,
     handoff,
     isSessionStreaming,
     taskUpdates,

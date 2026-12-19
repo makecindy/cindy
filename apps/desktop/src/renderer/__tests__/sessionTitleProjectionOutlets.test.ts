@@ -12,7 +12,7 @@ function read(relPath: string): string {
 const railNav = read('features/cc-agent/sidebar/RailNav.tsx');
 const linkChip = read('components/chat/SessionLinkChip.tsx');
 const waitBanner = read('components/chat/CredentialSwitchWaitBanner.tsx');
-const sidebarUpper = read('features/cc-agent/CCAgentSidebarUpper.tsx');
+const notifications = read('features/cc-agent/SessionNotificationProvider.tsx');
 const draftRoute = read('features/cc-agent/NewMakerDraftRoute.tsx');
 
 describe('desktop 会话标题投影出口', () => {
@@ -100,15 +100,15 @@ describe('desktop 会话标题投影出口', () => {
   });
 
   it('系统通知 / 飞书 / 手机推送的标题过投影,且语言走 ref 不被钉在首次渲染', () => {
-    expect(sidebarUpper).toContain(
+    expect(notifications).toContain(
       'const title = projectDraftSessionTitle(session.title, unnamedLabelRef.current);',
     );
-    expect(sidebarUpper).toContain('if (await isReviewSessionNotificationTarget(sessionId)) return;');
-    expect(sidebarUpper).toContain('const botTitle = await botOwnedSessionNotificationTitle(sessionId);');
-    expect(sidebarUpper).toContain('if (botTitle === BOT_GROUP_LANE_SESSION) return;');
-    expect(sidebarUpper).toContain(
+    expect(notifications).toContain('if (await isReviewSessionNotificationTarget(sessionId)) return;');
+    expect(notifications).toContain('const botTitle = await botOwnedSessionNotificationTitle(sessionId);');
+    expect(notifications).toContain('if (botTitle === BOT_GROUP_LANE_SESSION) return;');
+    expect(notifications).toContain(
       'sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind, options);',
     );
-    expect(sidebarUpper).toContain("unnamedLabelRef.current = t('ccAgent.common.unnamedSession');");
+    expect(notifications).toContain("unnamedLabelRef.current = t('ccAgent.common.unnamedSession');");
   });
 });
