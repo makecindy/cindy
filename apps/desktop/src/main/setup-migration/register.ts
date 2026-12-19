@@ -19,6 +19,7 @@ import {
   type SetupSnapshotPlugin,
   type SetupSnapshotRequest,
   type SetupSnapshotSkill,
+  type SetupTransferRequest,
   type SetupTransferSecretsRequest,
 } from '@cindy/device-link';
 import { isByokProviderId, isOrganizationManagedProvider } from '@cindy/model-providers';
@@ -45,6 +46,7 @@ import {
   createWindowGhostInstallConsentPrompt,
   getGhostManager,
   getGhostSetupAssessment,
+  getPluginSessionInstallationKey,
   hasAllGhostUserSecretsForSetup,
   readGhostUserSecretsForSetup,
   hasGhostUserSecretsForSetup,
@@ -90,6 +92,7 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
+import { computeFolderHash } from '../skillhub/folderHash.js';
 import { currentLocalSkillImportIdentity, importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
 import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
@@ -106,7 +109,7 @@ import {
 import { SETUP_SETTINGS_GROUPS } from './settingsGroups.js';
 import { pluginItemKey, type TargetCatalogFact, type TargetGhostFact } from './plan.js';
 import type { SourceProviderFact } from './snapshot.js';
-import { createSetupTransferSource, requestSetupTransfer } from './transfer.js';
+import { createSetupTransferSource, negotiateSetupTransfer, requestSetupTransfer } from './transfer.js';
 import { confirmSetupTransfer } from './transferPrompt.js';
 import { BUILTIN_SECRET_NAMES } from '../../shared/setupMigration.js';
 
@@ -220,14 +223,42 @@ function findGhost(ghostId: string, namespace: string | null): InstalledGhost | 
   );
 }
 
-function ghostRef(ghost: InstalledGhost) {
+export function projectSetupGhostRef(ghost: InstalledGhost, sessionInstallationKey?: string) {
+  let pluginId = ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined;
+  if (
+    !pluginId &&
+    (ghost.installationSource?.kind === 'third-party' ||
+      ghost.installationSource?.kind === 'organization' ||
+      ghost.installationSource?.kind === 'market') &&
+    sessionInstallationKey
+  ) {
+    try {
+      const parsed = JSON.parse(sessionInstallationKey) as unknown;
+      if (
+        Array.isArray(parsed) &&
+        (parsed[0] === 'market' || parsed[0] === 'market-installation') &&
+        typeof parsed[2] === 'string' &&
+        parsed[2].length > 0
+      ) {
+        pluginId = parsed[2];
+      }
+    } catch {
+    }
+  }
   return {
     instanceKey: installedGhostStoragePart(ghost),
     enabled: ghost.enabled,
     version: ghost.manifest.version,
-    pluginId: ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined,
+    pluginId,
     approval: ghostInstallApprovalToken(ghost.approval),
   };
+}
+
+function ghostRef(ghost: InstalledGhost) {
+  return projectSetupGhostRef(
+    ghost,
+    ghost.publishingSource?.kind === 'public-market' ? undefined : getPluginSessionInstallationKey(ghost),
+  );
 }
 
 function isUserProvider(id: string): boolean {
@@ -651,15 +682,18 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           throw Object.assign(new Error('The signed-in account changed'), { code: 'SETUP_PLAN_EXPIRED' });
         }
       };
+      const invokeTransfer = async (target: string, request: SetupTransferRequest) => {
+        const reply = await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
+        if (reply.ok) return reply.result;
+        throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+      };
       return {
+        negotiateTransfer: (input) =>
+          negotiateSetupTransfer({ invoke: invokeTransfer }, { deviceId, ...input }),
         transfer: (input) =>
           requestSetupTransfer(
             {
-              invoke: async (target, request) => {
-                const reply = await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
-                if (reply.ok) return reply.result;
-                throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
-              },
+              invoke: invokeTransfer,
               randomId: () => randomUUID(),
             },
             { deviceId, ...input },
@@ -706,7 +740,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
               throw Object.assign(new Error(imported.errorCode), { code: `SKILL_${imported.errorCode}` });
             }
             broadcastSkillsChanged();
-            return { absolutePath: imported.absolutePath };
+            const folderHash = (await computeFolderHash(imported.absolutePath).catch(() => null)) || null;
+            return { absolutePath: imported.absolutePath, version: imported.version, folderHash };
           } finally {
             await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
           }
@@ -768,7 +803,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           throw Object.assign(new Error(result.errorCode), { code: `SKILL_${result.errorCode}` });
         }
         broadcastSkillsChanged();
-        return { absolutePath: result.absolutePath };
+        const folderHash = (await computeFolderHash(result.absolutePath).catch(() => null)) || null;
+        return { absolutePath: result.absolutePath, version: result.version, folderHash };
       },
       setSkillEnabled,
       findSkill: async (name) => {
@@ -777,8 +813,18 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           (candidate) => (candidate.registrySkillName ?? candidate.name) === name,
         );
         if (getSkillInstallLockOwner(name)) throw new Error('Skill busy');
-        return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false,
-          version: skill.registryEntry?.version ?? null, catalogScope: skill.registryEntry?.catalogScope ?? null } : null;
+        if (!skill) return null;
+        const folderHash =
+          skill.registryEntry?.folderHash ||
+          (await computeFolderHash(skill.absolutePath).catch(() => null)) ||
+          null;
+        return {
+          absolutePath: skill.absolutePath,
+          enabled: skill.cindyEnabled !== false,
+          version: skill.registryEntry?.version ?? null,
+          catalogScope: skill.registryEntry?.catalogScope ?? null,
+          folderHash,
+        };
       },
       pluginSetupMissing,
     },

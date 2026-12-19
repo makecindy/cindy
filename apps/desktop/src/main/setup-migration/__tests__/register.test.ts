@@ -80,6 +80,7 @@ vi.mock('../transfer.js', () => ({
     h.transferSourceDeps = deps;
     return h.blocked;
   },
+  negotiateSetupTransfer: h.blocked,
   requestSetupTransfer: h.blocked,
 }));
 
@@ -93,6 +94,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   createWindowGhostInstallConsentPrompt: h.blocked,
   getGhostManager: () => ({ list: h.ghosts }),
   getGhostSetupAssessment: h.blocked,
+  getPluginSessionInstallationKey: () => undefined,
   hasAllGhostUserSecretsForSetup: h.blocked,
   readGhostUserSecretsForSetup: h.blocked,
   hasGhostUserSecretsForSetup: h.blocked,
@@ -126,6 +128,7 @@ vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.assertTrustedRenderer }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
+vi.mock('../../skillhub/folderHash.js', () => ({ computeFolderHash: h.blocked }));
 vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
 vi.mock('../../skillhub/installService.desktop.js', () => ({ install: h.blocked }));
 vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked }));
@@ -477,4 +480,46 @@ it('sends a client configuration import to the Host with the selected installati
   await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
   expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
   expect(h.blocked).not.toHaveBeenCalled();
+});
+
+it('projects verified market pluginId for custom-market installations whose publishingSource is unavailable', async () => {
+  const { projectSetupGhostRef } = await import('../register.js');
+  const baseGhost = {
+    manifest: { id: 'off-plugin', name: 'off-plugin', version: '1.2.0' },
+    dir: '/tmp/off-plugin',
+    namespace: null,
+    enabled: true,
+    approval: { state: 'approved' as const, revision: 'rev-1', digest: 'd', approvedAt: 1 },
+  } as unknown as Parameters<typeof projectSetupGhostRef>[0];
+
+  const customMarket = projectSetupGhostRef(
+    {
+      ...baseGhost,
+      publishingSource: { kind: 'unavailable' },
+      installationSource: { kind: 'third-party' },
+    },
+    JSON.stringify(['market', null, 'custom:acme/off-plugin', 'git:acme', 'k1', 's1']),
+  );
+  expect(customMarket.pluginId).toBe('custom:acme/off-plugin');
+  expect(customMarket.version).toBe('1.2.0');
+
+  const customMarketFallbackKey = projectSetupGhostRef(
+    {
+      ...baseGhost,
+      publishingSource: { kind: 'unavailable' },
+      installationSource: { kind: 'third-party' },
+    },
+    JSON.stringify(['market-installation', null, 'custom:acme/off-plugin', 'git:acme', 'rev-1']),
+  );
+  expect(customMarketFallbackKey.pluginId).toBe('custom:acme/off-plugin');
+
+  const localGhost = projectSetupGhostRef(
+    {
+      ...baseGhost,
+      publishingSource: { kind: 'local', source: 'manual' },
+      installationSource: { kind: 'local' },
+    },
+    JSON.stringify(['market', null, 'custom:acme/off-plugin', 'git:acme']),
+  );
+  expect(localGhost.pluginId).toBeUndefined();
 });

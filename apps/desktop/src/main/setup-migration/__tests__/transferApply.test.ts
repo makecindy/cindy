@@ -1,8 +1,15 @@
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SetupTransferApplyDeps } from '../transferApply.js';
 import { applySetupPlan, type SetupApplyDeps } from '../apply.js';
 import { buildSetupPlan } from '../plan.js';
+import { captureSetupExecution, type SetupExecution } from '../setupExecutionCore.js';
+import { negotiateSetupTransfer, requestSetupTransfer } from '../transfer.js';
 import { planInputs, plugin, snapshot } from './fixtures.js';
 
 const source = snapshot({
@@ -504,5 +511,438 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
         { key: 'ssh:db', outcome: 'done' },
       ]),
     );
+  });
+});
+
+async function runWithExecution<T>(
+  dir: string,
+  sourceId: string,
+  work: (execution: SetupExecution) => Promise<T>,
+): Promise<T> {
+  const execute = await captureSetupExecution(() => dir, () => {});
+  return execute(sourceId, async () => async (finish) => {
+    finish?.();
+  }, async (execution) => {
+    const value = await work(execution);
+    await execution.finishSummary(async (publishLocked) => {
+      await publishLocked(() => {});
+    });
+    return value;
+  });
+}
+
+function readLedgerEffects(dir: string) {
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, 'setup-migration-apply.json'), 'utf8')) as {
+    current: { effects: Array<{ key: string; result: string }> };
+    interrupted?: { effects: Array<{ key: string; result: string }> };
+    outstanding?: Array<{ effects: Array<{ key: string; result: string }> }>;
+  };
+  return [
+    ...raw.current.effects,
+    ...(raw.interrupted?.effects ?? []),
+    ...(raw.outstanding ?? []).flatMap((entry) => entry.effects),
+  ];
+}
+
+describe('setup transfer ledger recovery invariants', () => {
+  it('releases pre-dispatch caps failures without poisoning retry or generating SSH keys', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-caps-'));
+    try {
+      const src = snapshot({
+        transfer: 2,
+        providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+        sshHosts: [{ id: 'web', displayName: 'Web', hostname: 'web.example.com', port: 22, user: 'deploy', hostKey: null }],
+        skills: [{ name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: true }],
+      });
+      const plan = buildSetupPlan(planInputs({ snapshot: src }));
+
+      let capsMode: 'timeout' | 'v1' | 'v2' = 'timeout';
+      const invoke = vi.fn(async (_deviceId: string, request: { action: string }) => {
+        if (request.action === 'caps') {
+          if (capsMode === 'timeout') throw new Error('Request timed out');
+          return { setupTransfer: capsMode === 'v1' ? 1 : 2 };
+        }
+        return {
+          publicKey: null,
+          sealed: null,
+          ssh: [{ host: 'web', outcome: 'added' }],
+          skills: [{ name: 'local-ok', outcome: 'approved' }],
+        };
+      });
+
+      const firstDeps = setup({
+        negotiateTransfer: (input) => negotiateSetupTransfer({ invoke }, { deviceId: 'dev-old', ...input }),
+        transfer: (input) => requestSetupTransfer({ invoke, randomId: () => 'req-1' }, { deviceId: 'dev-old', ...input }),
+      }, src);
+
+      const first = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:or', 'secrets', 'ssh:web']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...firstDeps.applyDeps, execution },
+        ),
+      );
+      expect(firstDeps.deps.generateSshKey).not.toHaveBeenCalled();
+      expect(first.results).toEqual(
+        expect.arrayContaining([
+          { key: 'secrets', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+          { key: 'provider:or', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+          { key: 'ssh:web', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+        ]),
+      );
+      const summaryHash = createHash('sha256').update('summary').digest('hex');
+      expect(readLedgerEffects(dir).filter((entry) => entry.key !== summaryHash)).toEqual([]);
+
+      capsMode = 'v1';
+      const v1OnlyDeps = setup({
+        transfer: (input) => requestSetupTransfer({ invoke, randomId: () => 'req-2' }, { deviceId: 'dev-old', ...input }),
+      }, src);
+      const outdated = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['skill:local-ok']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...v1OnlyDeps.applyDeps, execution },
+        ),
+      );
+      expect(outdated.results).toEqual([{ key: 'skill:local-ok', outcome: 'failed', code: 'SETUP_SOURCE_OUTDATED' }]);
+      expect(readLedgerEffects(dir).filter((entry) => entry.key !== summaryHash)).toEqual([]);
+
+      capsMode = 'v2';
+      const retryDeps = setup({
+        negotiateTransfer: (input) => negotiateSetupTransfer({ invoke }, { deviceId: 'dev-old', ...input }),
+        transfer: async () => ({
+          secrets: {
+            providers: [{ id: 'or', config: { id: 'or', runtimes: {} }, keys: { codex: 'sk-test' } }],
+            mcpServers: [],
+            builtinKeys: [],
+            plugins: [],
+          },
+          ssh: [{ host: 'web', outcome: 'added' }],
+        }),
+      }, src);
+      const retried = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:or', 'secrets', 'ssh:web']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...retryDeps.applyDeps, execution },
+        ),
+      );
+      expect(retried.results).toEqual(
+        expect.arrayContaining([
+          { key: 'secrets', outcome: 'done' },
+          { key: 'provider:or', outcome: 'done' },
+          { key: 'ssh:web', outcome: 'done' },
+        ]),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes secret transfer receipts per resource so an unknown provider A never blocks provider B or drops credentials', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-per-secret-'));
+    try {
+      const src = snapshot({
+        transfer: 2,
+        providers: [
+          { id: 'a', name: 'Provider A', auth: 'apiKey', config: { id: 'a', runtimes: {} } },
+          { id: 'b', name: 'Provider B', auth: 'apiKey', config: { id: 'b', runtimes: {} } },
+        ],
+      });
+      const plan = buildSetupPlan(planInputs({ snapshot: src }));
+
+      const firstDeps = setup({
+        transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
+          throw new Error('SETUP_SOURCE_UNAVAILABLE');
+        }),
+      }, src);
+      const first = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:a', 'secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...firstDeps.applyDeps, execution },
+        ),
+      );
+      expect(first.results).toEqual(
+        expect.arrayContaining([
+          { key: 'secrets', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+          { key: 'provider:a', outcome: 'failed', code: 'SETUP_SOURCE_UNAVAILABLE' },
+        ]),
+      );
+
+      const retryATransfer = vi.fn<SetupTransferApplyDeps['transfer']>();
+      const retryADeps = setup({ transfer: retryATransfer }, src);
+      const retryA = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:a', 'secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...retryADeps.applyDeps, execution },
+        ),
+      );
+      expect(retryATransfer).not.toHaveBeenCalled();
+      expect(retryA.handledKeys).toEqual(['provider:a']);
+      expect(retryA.results).toEqual(
+        expect.arrayContaining([
+          { key: 'provider:a', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+          { key: 'secrets', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        ]),
+      );
+
+      const retryBothTransfer = vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: {
+          providers: [{ id: 'b', config: { id: 'b', runtimes: {} }, keys: { codex: 'sk-b' } }],
+          mcpServers: [],
+          builtinKeys: [],
+          plugins: [],
+        },
+        ssh: null,
+      }));
+      const retryBothDeps = setup({ transfer: retryBothTransfer }, src);
+      const retryBoth = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:a', 'provider:b', 'secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...retryBothDeps.applyDeps, execution },
+        ),
+      );
+      expect(retryBothTransfer).toHaveBeenCalledTimes(1);
+      expect(retryBothTransfer.mock.calls[0][0].secrets?.providers).toEqual(['b']);
+      expect(retryBothDeps.writes).toEqual(['provider:b:codex']);
+      expect(retryBoth.handledKeys).toEqual(['provider:a', 'provider:b']);
+      expect(retryBoth.results).toEqual(
+        expect.arrayContaining([
+          { key: 'provider:a', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+          { key: 'provider:b', outcome: 'done' },
+          { key: 'secrets', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        ]),
+      );
+
+      const retryBOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-b-only-'));
+      try {
+        await runWithExecution(retryBOnlyDir, 'dev-old', (execution) =>
+          applySetupPlan(
+            {
+              plan,
+              snapshot: src,
+              keys: new Set(['provider:a', 'secrets']),
+              approvedPluginKeys: new Set(),
+              emit: () => {},
+            },
+            { ...firstDeps.applyDeps, execution },
+          ),
+        );
+        const retryBTransfer = vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+          secrets: {
+            providers: [{ id: 'b', config: { id: 'b', runtimes: {} }, keys: { codex: 'sk-b' } }],
+            mcpServers: [],
+            builtinKeys: [],
+            plugins: [],
+          },
+          ssh: null,
+        }));
+        const retryBDeps = setup({ transfer: retryBTransfer }, src);
+        const retryB = await runWithExecution(retryBOnlyDir, 'dev-old', (execution) =>
+          applySetupPlan(
+            {
+              plan,
+              snapshot: src,
+              keys: new Set(['provider:b', 'secrets']),
+              approvedPluginKeys: new Set(),
+              emit: () => {},
+            },
+            { ...retryBDeps.applyDeps, execution },
+          ),
+        );
+        expect(retryBTransfer).toHaveBeenCalledTimes(1);
+        expect(retryBTransfer.mock.calls[0][0].secrets?.providers).toEqual(['b']);
+        expect(retryBDeps.writes).toEqual(['provider:b:codex']);
+        expect(retryB.handledKeys).toEqual(['provider:b']);
+        expect(retryB.results).toEqual(
+          expect.arrayContaining([
+            { key: 'provider:b', outcome: 'done' },
+            { key: 'secrets', outcome: 'done' },
+          ]),
+        );
+      } finally {
+        fs.rmSync(retryBOnlyDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates pending builtin and plugin secret receipts from unrelated providers and from plugin install reconciliation', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-unkeyed-secret-'));
+    try {
+      const src = snapshot({
+        transfer: 2,
+        providers: [{ id: 'b', name: 'Provider B', auth: 'apiKey', config: { id: 'b', runtimes: {} } }],
+        plugins: [plugin({ ghostId: 'gmail', version: '1.0.0', hasUserSecrets: true })],
+        hints: { builtinKeys: ['brave'], imChannels: [], sshHostCount: 0 },
+      });
+      const plan = buildSetupPlan(
+        planInputs({
+          snapshot: src,
+          ghosts: [{ ghostId: 'gmail', namespace: null, instanceKey: '_root__gmail', enabled: true, builtin: false }],
+        }),
+      );
+
+      const firstDeps = setup({
+        transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
+          throw new Error('SETUP_SOURCE_UNAVAILABLE');
+        }),
+        hasBuiltinKey: () => false,
+      }, src);
+      await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...firstDeps.applyDeps, execution },
+        ),
+      );
+
+      const secondTransfer = vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: {
+          providers: [{ id: 'b', config: { id: 'b', runtimes: {} }, keys: { codex: 'sk-b' } }],
+          mcpServers: [],
+          builtinKeys: [{ id: 'brave', value: 'BSA-unsolicited' }],
+          plugins: [{ ghostId: 'gmail', namespace: null, secrets: { api_key: 'unsolicited' } }],
+        },
+        ssh: null,
+      }));
+      const secondDeps = setup({
+        transfer: secondTransfer,
+        hasBuiltinKey: () => false,
+      }, src);
+      secondDeps.applyDeps.findGhost = () => ({
+        instanceKey: '_root__gmail',
+        pluginId: 'plg_gmail',
+        version: '1.0.0',
+        enabled: true,
+        approval: 'approved:1',
+      });
+
+      const second = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:b', 'secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...secondDeps.applyDeps, execution },
+        ),
+      );
+
+      expect(secondTransfer).toHaveBeenCalledTimes(1);
+      expect(secondTransfer.mock.calls[0][0].secrets).toEqual({
+        providers: ['b'],
+        mcpServers: [],
+        builtinKeys: [],
+        plugins: [],
+      });
+      expect(secondDeps.writes).toEqual(['provider:b:codex']);
+      expect(second.handledKeys).toEqual(['provider:b']);
+      expect(second.results).toEqual(
+        expect.arrayContaining([
+          { key: 'provider:b', outcome: 'done' },
+          { key: 'secrets', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        ]),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on legacy transfer|secrets receipts for credential-bearing items without blocking credential-less providers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-legacy-secrets-'));
+    try {
+      const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+      fs.writeFileSync(
+        path.join(dir, 'setup-migration-apply.json'),
+        JSON.stringify({
+          current: {
+            run: randomUUID(),
+            source: hash('dev-old'),
+            effects: [{ key: hash('transfer|secrets'), result: 'unknown' }],
+            settled: true,
+          },
+        }),
+      );
+      const src = snapshot({
+        transfer: 2,
+        providers: [
+          { id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } },
+          { id: 'local', name: 'Local', auth: 'none', config: { id: 'local', runtimes: {} } },
+        ],
+        mcpServers: [
+          { id: 'docs', name: 'Docs', transport: 'http', url: 'https://example.test/mcp', headers: {}, hasToken: true },
+        ],
+      });
+      const plan = buildSetupPlan(planInputs({ snapshot: src }));
+      const transferFn = vi.fn<SetupTransferApplyDeps['transfer']>();
+      const deps = setup({ transfer: transferFn }, src);
+      const result = await runWithExecution(dir, 'dev-old', (execution) =>
+        applySetupPlan(
+          {
+            plan,
+            snapshot: src,
+            keys: new Set(['provider:or', 'provider:local', 'mcp:docs', 'secrets']),
+            approvedPluginKeys: new Set(),
+            emit: () => {},
+          },
+          { ...deps.applyDeps, execution },
+        ),
+      );
+
+      expect(transferFn).not.toHaveBeenCalled();
+      expect(result.handledKeys).toEqual(['provider:or', 'mcp:docs']);
+      expect(result.results).toEqual(
+        expect.arrayContaining([
+          { key: 'secrets', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+          { key: 'provider:or', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+          { key: 'mcp:docs', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+        ]),
+      );
+      expect(result.results.some((entry) => entry.key === 'provider:local')).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

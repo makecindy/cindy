@@ -18,13 +18,28 @@ export type SetupRecordedWrites = { has(name: string): boolean };
 export type SetupStep = 'ssh-key' | 'transfer';
 const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
 
+export type SetupReconcileState = {
+  unconfirmed: boolean;
+  canResumeDisable: boolean;
+  targetVerified: boolean;
+};
+
+export type SetupReconcileDecision = boolean | 'resume';
+
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
   reconcile(key: string, target: string,
-    readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
-  effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
-  step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
+    readBack: (recorded: SetupRecordedWrites | null, state: SetupReconcileState) => Promise<SetupReconcileDecision> | SetupReconcileDecision): Promise<boolean>;
+  commitDeferred?(key: string): Promise<void>;
+  effect<T>(
+    key: string,
+    work: (writer: SetupWriter) => T | Promise<T>,
+    target?: string,
+    initialWritten?: readonly string[],
+  ): Promise<T>;
+  step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>,
+    shouldRelease?: (error: unknown) => boolean): Promise<T>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
 };
 type Receipt = {
@@ -234,21 +249,45 @@ export async function captureSetupExecution(root: () => string, current: () => v
       publish();
       let open = true;
       let finished = false;
-      const reserve = async (keys: readonly string[], previous: (key: string) => unknown[], target?: string) => {
+      const deferred = new Map<string, Set<Receipt['effects'][number]>>();
+      const reserve = async (
+        keys: readonly string[],
+        previous: (key: string) => Receipt['effects'],
+        target?: string,
+        initialWritten?: readonly string[],
+      ) => {
         await execution.check();
         const ids = keys.map(digest);
-        if (!ids.length || new Set(ids).size !== ids.length || keys.some(key => previous(key).length) ||
+        const deferredBase = keys.length === 1 && keys[0].startsWith('disable:')
+          ? keys[0].slice('disable:'.length) : null;
+        const deferredEntries = deferredBase ? deferred.get(deferredBase) : undefined;
+        const hasUnexpectedPrior = keys.some(key => {
+          const prior = previous(key);
+          return deferredEntries ? prior.some(entry => !deferredEntries.has(entry)) : prior.length > 0;
+        });
+        if (!ids.length || new Set(ids).size !== ids.length || hasUnexpectedPrior ||
             run.effects.some(entry => ids.includes(entry.key))) blocked();
+        if (deferredEntries && deferredBase) {
+          for (const old of history) old.effects = old.effects.filter(entry => !deferredEntries.has(entry));
+          deferred.delete(deferredBase);
+        }
+        if (initialWritten && initialWritten.length > maxWritten) stale();
+        const written = initialWritten?.length ? [...new Set(initialWritten.map(digest))].sort() : undefined;
         const entries = ids.map(id => {
           const entry: Receipt['effects'][number] = { key: id, result: 'pending' };
           if (target !== undefined) entry.target = digest(target);
+          if (written) entry.written = written;
           return entry;
         });
         run.effects.push(...entries);
         publish();
         return entries;
       };
-      const perform = async <T>(entries: Receipt['effects'], task: (writer: SetupWriter) => T | Promise<T>) => {
+      const perform = async <T>(
+        entries: Receipt['effects'],
+        task: (writer: SetupWriter) => T | Promise<T>,
+        shouldRelease?: (error: unknown) => boolean,
+      ) => {
         await execution.check();
         unchanged();
         let active = true;
@@ -297,7 +336,15 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await settle('returned');
           return value;
         } catch (error) {
-          await settle('unknown');
+          if (shouldRelease?.(error)) {
+            active = false;
+            await execution.check();
+            const released = new Set(entries);
+            run.effects = run.effects.filter(entry => !released.has(entry));
+            publish();
+          } else {
+            await settle('unknown');
+          }
           throw error;
         }
       };
@@ -309,19 +356,54 @@ export async function captureSetupExecution(root: () => string, current: () => v
         },
         pending: key => matches(key).length > 0 || unconfirmedSteps(key).length > 0,
         async reconcile(key, target, readBack) {
-          const pending = new Set([...matches(key), ...unconfirmedSteps(key)]);
+          const itemMatches = matches(key);
+          const stepMatches = unconfirmedSteps(key);
+          const pending = new Set([...itemMatches, ...stepMatches]);
           if (!pending.size) return false;
           const expected = digest(target);
           if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
           await execution.check();
-          const recorded = [...pending].every(entry => entry.written)
-            ? new Set([...pending].flatMap(entry => entry.written!)) : null;
-          const confirmed = await readBack(recorded && { has: name => recorded.has(digest(name)) });
+          const itemId = digest(key);
+          const disableId = digest('disable:' + key);
+          const installConfirmed = itemMatches.some(entry => entry.key === itemId && entry.result === 'returned');
+          const disableReturned = itemMatches.some(entry => entry.key === disableId && entry.result === 'returned');
+          const hasUnresolvedStep = stepMatches.some(entry => entry.result !== 'returned');
+          const itemSet = new Set(itemMatches);
+          const itemUnconfirmed = history.some(old =>
+            old.source === run.source && old.effects.some(entry =>
+              itemSet.has(entry) && (!old.settled || entry.result !== 'returned')));
+          const disableUnconfirmed = history.some(old =>
+            old.source === run.source && old.effects.some(entry =>
+              entry.key === disableId && itemSet.has(entry) && (!old.settled || entry.result !== 'returned')));
+          const unconfirmed = !disableReturned && history.some(old =>
+            old.source === run.source && old.effects.some(entry =>
+              pending.has(entry) && (!old.settled || entry.result !== 'returned')));
+          const canResumeDisable =
+            (installConfirmed || disableUnconfirmed) && !disableReturned && !hasUnresolvedStep && itemUnconfirmed;
+          const targetVerified = [...pending].every(entry => entry.target !== undefined);
+          const recorded = itemMatches.length > 0 && itemMatches.every(entry => entry.written)
+            ? new Set(itemMatches.flatMap(entry => entry.written!)) : null;
+          const decision = await readBack(
+            recorded && { has: name => recorded.has(digest(name)) },
+            { unconfirmed, canResumeDisable, targetVerified },
+          );
           await execution.check();
-          if (confirmed !== true) blocked();
+          if (decision !== true && decision !== 'resume') blocked();
+          if (decision === 'resume') {
+            deferred.set(key, pending);
+            return true;
+          }
           for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));
           publish();
           return true;
+        },
+        async commitDeferred(key) {
+          const pending = deferred.get(key);
+          if (!pending) return;
+          await execution.check();
+          for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));
+          deferred.delete(key);
+          publish();
         },
         async finishSummary(save) {
           const [entry] = await reserve(['summary'], () => [], run.run);
@@ -345,11 +427,11 @@ export async function captureSetupExecution(root: () => string, current: () => v
             available = false;
           }
         },
-        async effect(key, task, target) {
-          return perform(await reserve([key], matches, target), task);
+        async effect(key, task, target, initialWritten) {
+          return perform(await reserve([key], matches, target, initialWritten), task);
         },
-        async step(name, items, task) {
-          return perform(await reserve(items.map(item => stepKey(name, item)), unconfirmed), task);
+        async step(name, items, task, shouldRelease) {
+          return perform(await reserve(items.map(item => stepKey(name, item)), unconfirmed), task, shouldRelease);
         },
       };
       let result: T;
