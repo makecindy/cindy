@@ -307,7 +307,7 @@ export function createImWindowRegistrationCore(
       return;
     }
     if (status === 'cancelled') {
-      if (run.cancelledEmitted) return;
+      if (run.cancelledEmitted || run.phase !== 'cancelling') return;
       run.cancelledEmitted = true;
       sendFeishuDocumentPush(session, run.registration, payload, () => {
         assertFeishuDelivery(session);
@@ -499,13 +499,14 @@ export function createImWindowRegistrationCore(
           service,
           assertWritable: assertRunWritable,
         }) as { ok?: unknown; runId?: unknown };
+        if (run.abort.signal.aborted) unavailable('Feishu registration cancelled');
         if (result?.ok !== true || !Number.isSafeInteger(result.runId)) {
           finishFeishuRun(session, run, true);
           ctx.deliver();
           return result;
         }
         run.runId = result.runId as number;
-        run.phase = 'polling';
+        if (run.phase === 'starting') run.phase = 'polling';
         ctx.scope.signal.removeEventListener('abort', onReqAbort);
         ctx.deliver();
         return result;

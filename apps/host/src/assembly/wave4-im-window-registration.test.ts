@@ -97,6 +97,7 @@ interface FeishuSimController {
   activeRuns: Map<number, { service: string; emitStatus: (payload: unknown) => void }>;
   emitStatus: (runId: number, payload: unknown) => void;
   cancels: Array<number | undefined>;
+  afterBegin?: () => void;
 }
 
 async function createProductionFixture(context: TestContext) {
@@ -117,6 +118,7 @@ async function createProductionFixture(context: TestContext) {
 
   let held = false;
   let holdGen = 0;
+  let nextHoldRead: (() => void) | null = null;
   let confirmationsActive = true;
   const holdListeners = new Set<() => void>();
   const ownerStopListeners = new Set<() => void>();
@@ -180,7 +182,12 @@ async function createProductionFixture(context: TestContext) {
   t.after(session.dispose);
 
   const assertWritable = () => lease.assertCurrent();
-  const profileHoldGeneration = () => holdGen;
+  const profileHoldGeneration = () => {
+    const hook = nextHoldRead;
+    nextHoldRead = null;
+    hook?.();
+    return holdGen;
+  };
   const taskWriteAdmission = {
     assertWritable,
     profileHoldGeneration,
@@ -440,6 +447,7 @@ async function createProductionFixture(context: TestContext) {
               service: input.service ?? 'feishu',
               emitStatus: payload => runInContext(() => host.ipc.broadcast('feishuBot:registration-status', payload)),
             });
+            feishuSim.afterBegin?.();
             return {
               ok: true,
               deviceCode: `dev-${runId}`,
@@ -456,6 +464,9 @@ async function createProductionFixture(context: TestContext) {
             feishuSim.cancels.push(input?.runId);
             if (input?.runId !== undefined) feishuSim.activeRuns.delete(input.runId);
             else feishuSim.activeRuns.clear();
+            if (input?.runId === undefined || input.runId === feishuSim.runCounter) {
+              host.ipc.broadcast('feishuBot:registration-status', { status: 'cancelled', runId: feishuSim.runCounter });
+            }
             return { ok: true };
           });
         },
@@ -688,6 +699,9 @@ async function createProductionFixture(context: TestContext) {
     },
     triggerOwnerStop() {
       for (const listener of ownerStopListeners) listener();
+    },
+    onNextHoldRead(hook: () => void) {
+      nextHoldRead = hook;
     },
   };
 }
@@ -1001,4 +1015,57 @@ test('Feishu registration and provider-open-action enforce hold, recovery, owner
   const businessElapsedMs = Number((performance.now() - businessStart).toFixed(3));
   const slowFsState = (globalThis as Record<symbol, { seed: number; min: number; max: number; first: number[] } | undefined>)[Symbol.for('cindy.testSlowFs')];
   t.diagnostic(`[slow-fs window-reg] seed=${slowFsState?.seed ?? 'off'} waits=${slowFsState?.first.length ?? 0} businessElapsedMs=${businessElapsedMs}`);
+});
+
+test('Feishu begin ignores a replaced run cancel and never reports a run that retired while its provider call returned', async t => {
+  const f = await createProductionFixture(t);
+  const streamA = await f.connectWindowStream();
+  const streamB = await f.connectWindowStream();
+  const docA = await streamA.openDocument('replace-doc-a');
+  const docB = await streamB.openDocument('replace-doc-b');
+  const statuses = (stream: { receivedEvents: Array<Record<string, unknown>> }) => stream.receivedEvents
+    .filter(e => e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status')
+    .map(e => (e.payload as { value?: Record<string, unknown> }).value);
+
+  const replaced = await docA.run('feishuBot:registration-begin', { service: 'feishu' });
+  const replacedRunId = replaced.runId as number;
+  const replacement = await docB.call('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(replacement.ok, true, JSON.stringify(replacement));
+  const replacementRunId = (replacement.result as { runId: number }).runId;
+  assert.notEqual(replacementRunId, replacedRunId);
+  assert.deepEqual(f.feishuSim.cancels, [replacedRunId]);
+  const replacementSuccess = { status: 'success', runId: replacementRunId, appId: FEISHU_APP_ID, ownerOpenId: 'ou_replacement_owner', verdict: 'connected' };
+  f.feishuSim.emitStatus(replacementRunId, replacementSuccess);
+  await until(() => statuses(streamB).some(s => s?.status === 'success'), () => JSON.stringify(statuses(streamB)));
+  assert.deepEqual(statuses(streamB), [replacementSuccess]);
+  assert.deepEqual(statuses(streamA), []);
+
+  let ownerStopped = false;
+  const stopOwnerAtCoreWriteCheck = () => {
+    if (!new Error().stack?.includes('imWindowRegistrationCore')) {
+      f.onNextHoldRead(stopOwnerAtCoreWriteCheck);
+      return;
+    }
+    ownerStopped = true;
+    f.triggerOwnerStop();
+  };
+  f.feishuSim.afterBegin = () => {
+    f.feishuSim.afterBegin = undefined;
+    f.onNextHoldRead(stopOwnerAtCoreWriteCheck);
+  };
+  const lost = await docA.call('feishuBot:registration-begin', { service: 'feishu' });
+  assert.equal(ownerStopped, true);
+  assert.equal(lost.ok, false, JSON.stringify(lost));
+  assert.equal((lost.error as { code?: string })?.code, 'PRECONDITION_FAILED');
+  const lostRunId = f.feishuSim.runCounter;
+  f.feishuSim.emitStatus(lostRunId, { status: 'success', runId: lostRunId, appId: FEISHU_APP_ID, ownerOpenId: 'ou_lost_run', verdict: 'connected' });
+
+  const next = await docA.run('feishuBot:registration-begin', { service: 'feishu' });
+  const nextRunId = next.runId as number;
+  assert.notEqual(nextRunId, lostRunId);
+  const nextSuccess = { status: 'success', runId: nextRunId, appId: FEISHU_APP_ID, ownerOpenId: 'ou_next_owner', verdict: 'connected' };
+  f.feishuSim.emitStatus(nextRunId, nextSuccess);
+  await until(() => statuses(streamA).some(s => s?.status === 'success'), () => JSON.stringify(statuses(streamA)));
+  assert.deepEqual(statuses(streamA), [nextSuccess]);
+  assert.deepEqual(statuses(streamB), [replacementSuccess]);
 });
