@@ -207,6 +207,29 @@ describe('remote task shortcuts', () => {
     expect(host.invoke).not.toHaveBeenCalled();
   });
 
+  it('keeps a task busy while a refresh removes and restores its button', async () => {
+    const host = stub();
+    const page = Promise.withResolvers<unknown>();
+    host.interaction.mockReturnValueOnce(page.promise);
+    render(<Header />);
+    await tick();
+    fireEvent.click(screen.getByRole('button'));
+    await tick();
+    host.get.mockResolvedValueOnce(resource([]));
+    host.push();
+    await tick(200);
+    expect(screen.queryByRole('button')).toBeNull();
+    host.push();
+    await tick(200);
+    const restored = screen.getByRole<HTMLButtonElement>('button');
+    expect(restored.disabled).toBe(true);
+    fireEvent.click(restored);
+    page.resolve({ result: { pageId: 'page' } });
+    await tick();
+    expect(host.click).toHaveBeenCalledTimes(1);
+    expect(restored.disabled).toBe(false);
+  });
+
   it('offers a choice for multiple games and dispatches only the selected revision', async () => {
     const host = stub();
     host.get.mockResolvedValue(resource([card(), card('two', 'Rally')]));

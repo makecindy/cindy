@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Gamepad2, Globe, LoaderCircle, PanelsTopLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -11,18 +11,31 @@ import type { RemoteTaskShortcut, useRemoteTaskShortcuts } from './useRemoteTask
 
 const icons = { gamepad: Gamepad2, globe: Globe, panel: PanelsTopLeft };
 
+// A refresh can unmount the button while its action is still in flight, so the
+// duplicate-click guard is kept per device and task, outside the component.
+const sending = new Set<string>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+const setSending = (key: string, value: boolean) => {
+  if (value) sending.add(key);
+  else sending.delete(key);
+  listeners.forEach(listener => listener());
+};
+
 export function RemoteTaskShortcutButton({ shortcuts, className }: {
   shortcuts: NonNullable<ReturnType<typeof useRemoteTaskShortcuts>>;
   className?: string;
 }) {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const sending = useRef(false);
   const { items, isCurrent, refresh } = shortcuts;
+  const key = JSON.stringify([items[0].deviceId, items[0].sessionId]);
+  const busy = useSyncExternalStore(subscribe, () => sending.has(key));
   const open = async (item: RemoteTaskShortcut) => {
-    if (sending.current || !isCurrent()) return;
-    sending.current = true;
-    setBusy(true);
+    if (sending.has(key) || !isCurrent()) return;
+    setSending(key, true);
     try {
       const result = await dispatchRemoteTaskShortcut(item, isCurrent);
       if (!result.ok && isCurrent()) {
@@ -30,8 +43,7 @@ export function RemoteTaskShortcutButton({ shortcuts, className }: {
         refresh();
       }
     } finally {
-      sending.current = false;
-      setBusy(false);
+      setSending(key, false);
     }
   };
   const single = items.length === 1;
