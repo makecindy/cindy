@@ -173,7 +173,72 @@ it.each(['close', 'resume'])('keeps pause authority with the parent until %s', a
   }
 });
 
-it.each(['close first', 'teardown first'])('relays teardown and one final save with %s', async order => {
+it.each([
+  { patch: { cindy: { window: { focused: false } } }, expectedTheme: 'dark', flush: false },
+  { patch: windowContext(false).params, expectedTheme: 'dark', flush: true },
+  { patch: { theme: 'light' }, expectedTheme: 'light', flush: false },
+])('merges paused context patches in order (theme=$expectedTheme, flush=$flush)', async ({ patch, expectedTheme, flush }) => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const pause = (paused: boolean) => receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused } });
+  const visible = windowContext(true);
+  const first = { ...visible, params: { ...visible.params, theme: 'dark' } };
+  const second = { ...visible, params: patch };
+  const merged = { ...visible, params: { ...first.params, ...patch, theme: expectedTheme } };
+  pause(true);
+  f.pending.shift()!(Response.json([{ seq: 1, message: first }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  pause(true);
+  f.pending.shift()!(Response.json([{ seq: 2, message: second }]));
+  await vi.advanceTimersByTimeAsync(0);
+  if (flush) expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(merged, resourceOrigin);
+  else expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  pause(false);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(merged, resourceOrigin);
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith(merged, '*');
+});
+
+it('drops an in-flight batch from the previous document after the frame initializes again', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const fromPage = (method: string) => receive({
+    source: f.frame.contentWindow, origin: resourceOrigin, data: { jsonrpc: '2.0', method },
+  });
+  fromPage('ui/notifications/initialized');
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  fromPage('ui/initialize');
+  const fresh = windowContext(false);
+  f.pending[0](Response.json([
+    { seq: 1, generation: 0, message: windowContext(true) },
+    { seq: 2, generation: 0, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 40 } },
+    { seq: 3, generation: 1, message: fresh },
+  ]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(fresh, resourceOrigin);
+});
+
+it('drops deferred context and teardown when the Host connection fails', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const pause = (paused: boolean) => receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused } });
+  pause(true);
+  f.pending.shift()!(Response.json([
+    { seq: 1, message: windowContext(true) },
+    { seq: 2, message: { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41 } },
+  ]));
+  await vi.advanceTimersByTimeAsync(0);
+  f.pending.shift()!(new Response(null, { status: 500 }));
+  await vi.advanceTimersByTimeAsync(0);
+  pause(false);
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-close-retained' } });
+  expect(vi.getTimerCount()).toBe(0);
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each(['close first', 'teardown first', 'ordinary close after resume'])('relays teardown and one final save with %s', async order => {
   const f = fixture();
   const receive = f.handlers.get('message')!;
   const origin = 'cindy-mcp-app://view-view';
@@ -189,12 +254,13 @@ it.each(['close first', 'teardown first'])('relays teardown and one final save w
     f.pending.shift()!(Response.json(events));
     await vi.advanceTimersByTimeAsync(0);
   };
-  if (order === 'teardown first') {
+  if (order !== 'close first') {
     await deliver([
       { seq: 1, generation: 1, message: { ...teardown, id: 99 } },
-      { seq: 2, generation: 0, message: teardown },
-      { seq: 3, generation: 0, message: teardown },
-      { seq: 4, message: hidden },
+      { seq: 2, message: hidden },
+      ...(order === 'ordinary close after resume' ? [{ seq: 3, message: windowContext(true) }] : []),
+      { seq: 4, generation: 0, message: teardown },
+      { seq: 5, generation: 0, message: teardown },
     ]);
     expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(hidden, origin);
   } else {
@@ -204,24 +270,30 @@ it.each(['close first', 'teardown first'])('relays teardown and one final save w
   receive({ source: {}, origin, data: close });
   receive({ source: f.parent, data: { ...close, extra: true } });
   await vi.advanceTimersByTimeAsync(0);
-  expect(f.fetch).toHaveBeenCalledOnce();
+  expect(f.fetch).toHaveBeenCalledTimes(order === 'ordinary close after resume' ? 2 : 1);
   receive({ source: f.parent, data: close });
   receive({ source: f.parent, data: close });
   await vi.advanceTimersByTimeAsync(0);
-  await deliver([
-    { seq: 5, message: teardown },
-    { seq: 6, message: otherReply },
-    { seq: 7, message: teardown },
-  ]);
+  if (order === 'close first') {
+    await deliver([
+      { seq: 6, message: teardown },
+      { seq: 7, message: otherReply },
+      { seq: 8, message: teardown },
+    ]);
+  } else {
+    expect(f.frame.contentWindow.postMessage.mock.calls).toEqual([[hidden, origin], [teardown, origin]]);
+    await deliver([{ seq: 8, message: otherReply }]);
+  }
   expect(f.frame.contentWindow.postMessage.mock.calls).toEqual([[hidden, origin], [teardown, origin]]);
   const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 42, params: { state: { draft: 'last' } } };
   fromPage({ jsonrpc: '2.0', method: 'tools/call', id: 17, params: {} });
   fromPage({ jsonrpc: '2.0', id: 17, result: {} });
-  fromPage(save, 'null');
+  fromPage({ ...save, id: 90 }, 'null');
+  expect(f.fetch.mock.calls.map(([, request]) => JSON.parse(request.body).op)).toEqual(['poll', 'poll', 'poll']);
   fromPage(save);
   fromPage({ ...save, id: 43 });
   const saveReply = { jsonrpc: '2.0', id: 42, result: {} };
-  await deliver([{ seq: 8, message: saveReply }]);
+  await deliver([{ seq: 9, message: saveReply }]);
   expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(saveReply, origin);
   const reply = { jsonrpc: '2.0', id: 41, result: {} };
   fromPage(reply);

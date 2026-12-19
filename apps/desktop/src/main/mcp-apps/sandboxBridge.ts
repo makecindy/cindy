@@ -199,7 +199,7 @@ async function poll(){
     if(event.generation!==undefined&&event.generation!==generation)continue;
     await invoke({op:'link-result',linkId:event.openLink.id,success});
   }else{
-   const reply=event.message;
+   let reply=event.message;
    if(['ui/notifications/tool-result','ui/notifications/tool-cancelled'].includes(reply?.method)){
     localNotice('${mcpAppSandboxNotice.resultDelivered}');
     if(event.generation===generation&&firstToolStartUntil===undefined){
@@ -207,9 +207,11 @@ async function poll(){
      if(initialToolId!==undefined)toolActivity(true);
     }
    }
-   if(reply?.method==='${mcpAppSandboxNotice.hostContextChanged}'&&typeof reply.params?.cindy?.window?.visible==='boolean'){
-    hiddenContextDelivered=reply.params.cindy.window.visible===false;
-    if(windowPaused&&!hiddenContextDelivered){
+   if(reply?.method==='${mcpAppSandboxNotice.hostContextChanged}'){
+    const visible=reply.params?.cindy?.window?.visible;
+    if(typeof visible==='boolean')hiddenContextDelivered=!visible;
+    if(pendingVisibleContext)reply={...reply,params:{...pendingVisibleContext.params,...reply.params}};
+    if(windowPaused&&visible!==false&&(visible===true||pendingVisibleContext)){
      pendingVisibleContext=reply;
      continue;
     }

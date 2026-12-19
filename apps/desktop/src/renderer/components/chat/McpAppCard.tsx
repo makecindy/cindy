@@ -425,6 +425,9 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setCanFullscreen(false);
     let disposed = false;
     let closeRetainedWindow = false;
+    let navigationLost = false;
+    let sandboxWindowPaused = false;
+    let closingPausedShell: McpAppSandboxShell | undefined;
     let revealedFrame = false;
     let initialized = false;
     let resultDelivered = Boolean(source || sessionId === null);
@@ -484,7 +487,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       });
       pageReady.current?.(true);
     };
-    setSandboxWindowPaused.current = paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused });
+    const pauseSandboxWindow = (paused: boolean) => {
+      if (!shell) return;
+      sandboxWindowPaused = paused;
+      shell.send({ type: mcpAppSandboxCommand.windowPaused, paused });
+    };
+    setSandboxWindowPaused.current = pauseSandboxWindow;
     const paintFrameBackdrop = () => {
       if (!petSurface) shell?.paintBackdrop(findMcpAppBackdropColor(element));
     };
@@ -510,13 +518,26 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           });
         })
       : undefined;
-    const invoke: AppInvoker = (id, input) =>
-      window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
+    const invoke: AppInvoker = (id, input) => {
+      const resumingShell = input.op === 'resume' && sandboxWindowPaused ? shell : undefined;
+      const result = window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
         : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true }
         : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
+      if (!resumingShell) return result;
+      return result.then(value => {
+        if (closingPausedShell === resumingShell && shell === resumingShell &&
+            !navigationLost && isDataOwnerGenerationCurrent(draftOwner)) {
+          closingPausedShell = undefined;
+          resumingShell.send({ type: mcpAppSandboxCommand.closeRetained });
+        }
+        return value;
+      });
+    };
     const visibilityDelivery = retentionV2 ? createMcpAppCardVisibilityDelivery(invoke) : undefined;
     const fail = (error: unknown) => {
-      if (!disposed && !composerActionId && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
+      const lost = error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED';
+      if (lost) navigationLost = true;
+      if (!disposed && !composerActionId && lost) {
         if (retentionV2) {
           if (pendingNavigationClose.current?.controller === controller) return;
           pendingNavigationClose.current = { key: navigationRecoveryKey, controller };
@@ -622,6 +643,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setError(undefined);
     if (!restoreFullscreen) setMode('inline');
     const receiveNotification = (message: McpAppSandboxNotification) => {
+      if (message.method === mcpAppSandboxNotice.failed && message.params?.code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED')
+        navigationLost = true;
       if (message.method === mcpAppSandboxNotice.interaction) {
         if (localPlugin && !disposed && visibleRef.current && revealedRef.current) lastInteractionAt.current = Date.now();
         return;
@@ -792,7 +815,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
             controller, viewId: localViewId, owner: draftOwner, setRetained,
             deliverVisibility: visibilityDelivery.deliver,
             isVisible: () => visibleRef.current,
-            pauseWindow: paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused }),
+            pauseWindow: pauseSandboxWindow,
             waitForRelease: entry => window.electronAPI.maker.mcpApps(sessionId, {
               op: 'wait-for-retention-release', viewId: entry.viewId, offscreenSince: entry.offscreenSince,
               lastInteractionAt: entry.lastInteractionAt, ...(entry.windowHidden ? { windowHidden: true } : {}),
@@ -817,7 +840,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     });
     const sizeObserver = new ResizeObserver(update);
     sizeObserver.observe(element);
-    function dispose() {
+    function dispose(ordinaryCleanup = false) {
       if (disposed) return;
       disposed = true;
       disconnectPet?.();
@@ -841,6 +864,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           shell?.send({ type: mcpAppSandboxCommand.closeRetained });
         }
       }
+      if (ordinaryCleanup && sandboxWindowPaused && !closeRetainedWindow) closingPausedShell = shell;
       controller.prepareNativeClose();
       unsubscribeContext?.();
       pendingContext = undefined;
@@ -857,7 +881,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           shell = undefined;
         });
     }
-    return dispose;
+    return () => dispose(true);
   }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, petSurface, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey, navigationRecoveryKey, retentionV2]);
 
   useLayoutEffect(() => {
@@ -886,7 +910,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }).catch(() => release());
     } else {
       void controller.resume().then(() => {
-        if (visibleRef.current) { setSandboxWindowPaused.current?.(false); updateContextRef.current?.(); }
+        if (controllerRef.current === controller && visibleRef.current) {
+          setSandboxWindowPaused.current?.(false);
+          updateContextRef.current?.();
+        }
       }).catch(() => {
         forgetRetainedLocalView(retentionKey); setRetained(false); setVisible(false);
       });
