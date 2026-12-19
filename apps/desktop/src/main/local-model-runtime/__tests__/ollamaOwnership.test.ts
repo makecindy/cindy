@@ -14,6 +14,11 @@ import { registerLocalModelHandlers } from '../ipc.js';
 import { createPausedPullStore } from '../pausedPullStore.js';
 import { createLocalModelService } from '../service.js';
 
+vi.mock('node:os', async importOriginal => {
+  const os = await importOriginal<typeof import('node:os') & { default: typeof import('node:os') }>();
+  const homedir = () => process.env.HOME || os.homedir();
+  return { ...os, homedir, default: { ...os.default, homedir } };
+});
 vi.mock('../../lifecycle.js', () => ({ onQuit: vi.fn() }));
 vi.mock('../../maker-host/custom-provider-store.js', () => ({ getCustomProvider: async () => null }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
