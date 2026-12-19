@@ -484,14 +484,15 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
   }
 });
 
-it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
-  'saves queue-edit dictation provenance through the page lifecycle (%s)', async (scenario) => {
+it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'leave-during-save'] as const)(
+  'keeps the personal draft and dictation provenance through queue editing (%s)', async (scenario) => {
     const currentSession = { id: 'task', agentKind: 'cc', workingDir: '/repo', permissionMode: 'ask' } as RemoteSession;
     const original = buildQueuedTextMessage(currentSession, 'original typed message', new Date(), 'queue-1', {
       voiceDictation: scenario === 'original-dictation',
     });
     const other = buildQueuedTextMessage(currentSession, 'another typed message', new Date(), 'queue-2');
     const stashed = textComposerDocument('personal dictated draft');
+    const stored = { document: stashed, text: composerDocumentProjectedText(stashed) };
     const composerDocumentRef = { current: stashed };
     const draftRef = { current: composerDocumentProjectedText(stashed) };
     const voiceDictationMarks = createComposerVoiceDictationMarks();
@@ -511,7 +512,9 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
       acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
       queueAvailabilityReason: null, queueBusy: false, pendingUploads: [], attachments: [],
       setQueueEditing: vi.fn(), setQueueSelectedClientId: vi.fn(), setAttachments: vi.fn(), setAttachmentError: vi.fn(),
-      makeQueueEditLockCallback: () => vi.fn(), discardQueueEditTransientAttachments: vi.fn(), saveComposerDocumentDraft: vi.fn(), saveComposerDraft: vi.fn(),
+      makeQueueEditLockCallback: () => vi.fn(), discardQueueEditTransientAttachments: vi.fn(),
+      saveComposerDocumentDraft: (id: string, doc: ComposerDocument) => { if (id === 'task') stored.document = doc; },
+      saveComposerDraft: (id: string, text: string) => { if (id === 'task') stored.text = text; },
       setError: vi.fn(), t: (key: string) => key,
     };
     bindings.voiceDictationScope = pageCallback('voiceDictationScope', bindings);
@@ -556,9 +559,19 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
       setMediaAssetAttachments: vi.fn(), setAttachmentPreviews: vi.fn(),
       finishQueueEditSave: pageCallback('finishQueueEditSave', bindings), formatRemoteError: (err: unknown) => String(err),
     };
+    if (scenario === 'leave-during-save') {
+      updateContent.mockImplementationOnce(async () => {
+        sendBindings.outboxSessionAliveRef.current = 'another-task';
+        (bindings.queueEditingRef as { current: unknown }).current = null;
+        return { pendingQueue: [] };
+      });
+    }
     await pageCallback('send', sendBindings)();
     expect(bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
     expect(updateContent).toHaveBeenCalledOnce();
+    expect(stored.document).toEqual(stashed);
+    expect(stored.text).toBe(composerDocumentProjectedText(stashed));
+    if (scenario === 'leave-during-save') return;
     const updated = updateContent.mock.calls[0][2];
     expect(updated.text).toBe(scenario === 'dictated-save' ? 'dictated edit' : 'pure typed replacement');
     expect(updated.voiceDictation === true).toBe(scenario === 'dictated-save' || scenario === 'original-dictation');
