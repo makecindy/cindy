@@ -20,6 +20,7 @@ sources:
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
   - "apps/desktop/src/renderer/components/chat/SystemCard.tsx"
   - "apps/desktop/src/main/maker-ipc/agentHandoff.ts"
+  - "apps/desktop/src/renderer/components/settings/StreamFadeSection.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/AutoContinueNotice.tsx"
   - "apps/mobile/app/sessions/new.tsx"
@@ -151,3 +152,7 @@ verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 ## 置顶伙伴
 
 在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。
+
+## 选择任务运行时的状态动画
+
+在桌面端打开 **设置 → 外观**，找到 **状态动画**。选 **手绘笔触** 可以看到逐笔绘制的状态图标和文字；选 **跟随主题** 会采用当前主题推荐的样式。手动选定样式后，切换主题也会保留你的选择。

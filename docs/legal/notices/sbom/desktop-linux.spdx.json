@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/4f21938b6532974905565e8d41e55b9f24212bb58d3c60f87a3265d6b7704d92",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/6afa3256879eca5fe34de005d75d857b56e665fd1aaf809ff0ff94859784e4b5",
   "creationInfo": {
-    "created": "2026-12-15T11:47:00Z",
+    "created": "2026-12-16T06:19:12Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -99,6 +99,16 @@
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "LXGW WenKai (status text subset)",
+      "SPDXID": "SPDXRef-Package-474f5e1491bfa9c0",
+      "versionInfo": "bundled",
+      "downloadLocation": "https://github.com/lxgw/LxgwWenKai",
+      "filesAnalyzed": false,
+      "licenseConcluded": "OFL-1.1",
+      "licenseDeclared": "OFL-1.1",
       "copyrightText": "NOASSERTION"
     },
     {
@@ -16229,6 +16239,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-82458194310410e0"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-474f5e1491bfa9c0"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

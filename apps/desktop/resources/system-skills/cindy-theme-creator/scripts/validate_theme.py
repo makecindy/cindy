@@ -116,7 +116,7 @@ def number(value: object, low: float, high: float, name: str) -> None:
 
 
 def validate_appearance(value: object, resources: dict[str, dict]) -> None:
-    if not isinstance(value, dict) or set(value) - {"uiFont", "codeFont", "bodyFont", "terminalFont", "wallpaper", "reading", "contentStyle", "density", "motion"}:
+    if not isinstance(value, dict) or set(value) - {"uiFont", "codeFont", "bodyFont", "terminalFont", "wallpaper", "reading", "contentStyle", "density", "motion", "runningIndicatorStyle"}:
         raise ValueError("appearance contains unsupported fields; arbitrary CSS and plugin declarations are not supported.")
 
     def reference(raw: object, kinds: set[str], name: str) -> None:
@@ -166,6 +166,8 @@ def validate_appearance(value: object, resources: dict[str, dict]) -> None:
             fields = closed_object(value[section], set(limits), section)
             for field, n in fields.items():
                 number(n, *limits[field], f"{section}.{field}")
+    if "runningIndicatorStyle" in value and value["runningIndicatorStyle"] not in ("sparkle", "orb", "matrix", "cat", "ink"):
+        raise ValueError("Unsupported appearance.runningIndicatorStyle.")
     for field, bounds in {"density": (0.75, 1.25), "motion": (0, 2)}.items():
         if field in value:
             number(value[field], *bounds, field)
