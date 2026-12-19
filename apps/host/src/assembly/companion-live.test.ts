@@ -100,8 +100,8 @@ async function resources(context: TestContext) {
     db.insert(botSessionLinks).values({ id: id + '-link', botId: id, sessionId, role: 'canonical', createdAt: 1 }).run();
   }
   const write = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
-  await write('ada-main', { clientId: 'first', role: 'user', content: 'question' });
-  await write('ada-main', { clientId: 'answer', role: 'assistant', content: '🐝'.repeat(8001) });
+  await write('ada-main', { clientId: 'first', createdAt: 2, role: 'user', content: 'question' });
+  await write('ada-main', { clientId: 'answer', createdAt: 3, role: 'assistant', content: '🐝'.repeat(8001) });
   const tracker = createHostSessionActivityTracker({ emit() {}, minIntervalMs: 0 });
   const broker = createInteractionBroker({ hub: { publish() {} } });
   const request = { kind: 'permission' as const, requestId: 'ask', toolName: 'Bash', input: {} };
