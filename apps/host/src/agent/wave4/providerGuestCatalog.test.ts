@@ -33,7 +33,10 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime,
   from '../../../../desktop/src/main/appSessionState.js';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostServerApi } from '../../server-api.js';
+import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createProviderGuestCatalog } from './providerGuestCatalog.js';
+import { createProviderShareRunLimitsLocal } from './providerShareRunLimitsLocalCore.js';
 
 const catalog = 'maker:provider-share:received-catalogs';
 const command = 'provider-share:command';
@@ -109,6 +112,7 @@ async function fixture(t: TestContext, boot = true, native = false) {
     changes: [] as string[], foreign: undefined as DocumentRegistration | undefined, remote: false, missing: false,
     sending: undefined as Hook | undefined, reading: undefined as Hook | undefined, prepare: undefined as Hook | undefined,
     committed: undefined as Hook | undefined, reply: undefined as Hook | undefined, lease, stamp: owner(),
+    runLimits: undefined as ReturnType<typeof createProviderShareRunLimitsLocal> | undefined,
   };
   const docs = new Map<string, DocumentRegistration>(), queued = Promise.withResolvers<void>();
   const revocation: NonNullable<ReturnType<HostShareDirectoryDeps['revocation']>> = {
@@ -162,6 +166,8 @@ async function fixture(t: TestContext, boot = true, native = false) {
     },
     changed(stamp, action) { assert.deepEqual(stamp, owner()); state.changes.push(action); },
     local(doc, action) {
+      const limits = state.runLimits?.(doc, action);
+      if (limits) return state.foreign ? { ...limits, registration: state.foreign } : limits;
       if (action !== fast.action && action !== 'get-fast-policy') return;
       const epoch = state.epoch;
       return {
@@ -429,6 +435,59 @@ for (const cause of ['policy', 'db', 'lease', 'realm', 'owner', 'retire', 'close
   }
 }
 
+for (const cause of ['permission', 'lease', 'retire', 'hold', 'resumed']) {
+  for (const action of ['set-run-limits', 'reset-run-limits'] as const) {
+    test(action + ' refuses ' + cause + ' that lands while waiting for the limits file lock', { timeout: 60_000 }, async t => {
+      const f = await fixture(t);
+      let checks = 0, retried = 0;
+      const retrying = Promise.withResolvers<void>();
+      const count = () => { checks++; if (retried && checks >= retried) retrying.resolve(); };
+      const committing = Promise.withResolvers<void>();
+      const usage = { total: 1, devices: 1, largestDevice: 1 };
+      f.state.runLimits = createProviderShareRunLimitsLocal({
+        limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+        usage: () => usage,
+        assertCurrent() { count(); assert.equal(f.state.epoch, 0); },
+      });
+      await f.a.command({ action: 'set-run-limits', limits: { perDevice: 3 } });
+      f.state.runLimits = createProviderShareRunLimitsLocal({
+        limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+        usage: () => { committing.resolve(); return usage; },
+        assertCurrent() { count(); assert.equal(f.state.epoch, 0); },
+      });
+      const file = ownerScopedUserDataPath('remote-agent-limits.json');
+      const before = fs.readFileSync(file);
+      let notified = 0;
+      t.after(onRemoteAgentLimitsChanged(() => { notified++; }));
+      const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      const holder = withCrossProcessLock(file + '.lock', { label: 'fixture-limits', waitMs: 10_000 }, async status => {
+        assert.ok(status.held);
+        locked.resolve();
+        await release.promise;
+      });
+      await locked.promise;
+      const pending = assert.rejects(f.a.command(action === 'set-run-limits' ? { action, limits: { perDevice: 4 } } : { action }));
+      await committing.promise;
+      const waiting = checks;
+      retried = waiting + 2;
+      if (checks >= retried) retrying.resolve();
+      await retrying.promise;
+      if (cause === 'permission') f.state.epoch++;
+      if (cause === 'lease') f.state.lease = { ...f.state.lease };
+      if (cause === 'retire') await f.a.retire();
+      if (cause === 'hold' || cause === 'resumed') f.hold();
+      if (cause === 'resumed') f.resume();
+      release.resolve();
+      await holder;
+      await pending;
+      assert.ok(checks >= waiting + 2, 'the write rechecked the transaction while it waited for the lock');
+      assert.deepEqual(fs.readFileSync(file), before);
+      assert.equal(notified, 0);
+      assert.deepEqual(f.state.changes, ['set-run-limits']);
+    });
+  }
+}
+
 test('native share directory binds the confirmed member and never falls back to general invoke', async t => {
   const f = await fixture(t, true, true);
   assert.match(JSON.stringify(await f.a.guarded()), /guarded/);
@@ -450,3 +509,44 @@ for (const phase of ['sending', 'reading', 'reply'] as const) {
     assert.match(JSON.stringify(await f.b.guarded()), /guarded/);
   });
 }
+
+test('run limits go through the Host local core, the real limits file and the original document only', async t => {
+  const f = await fixture(t);
+  let usage: { total: number; devices: number; largestDevice: number } | null = { total: 1, devices: 1, largestDevice: 1 };
+  f.state.runLimits = createProviderShareRunLimitsLocal({
+    limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+    usage: () => usage,
+    assertCurrent: () => assert.equal(f.state.epoch, 0),
+  });
+  const file = ownerScopedUserDataPath('remote-agent-limits.json');
+  const set = { action: 'set-run-limits', limits: { perDevice: 2 } };
+  assert.deepEqual(await f.a.command(set), {
+    ...readRemoteAgentLimitsState(), usage: { total: 1, devices: 1, largestDevice: 1 },
+  });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).perDevice, 2);
+  assert.equal((await f.b.command({ action: 'get-run-limits' }) as { value: { perDevice: number } }).value.perDevice, 2);
+  assert.deepEqual(f.state.changes, ['set-run-limits']);
+  const before = fs.readFileSync(file, 'utf8');
+  const reset = { action: 'reset-run-limits' };
+  f.state.remote = true;
+  await assert.rejects(f.a.command(reset), /PERMISSION_DENIED/);
+  f.state.remote = false;
+  await assert.rejects(f.a.command(reset, f.b.connection), /403/);
+  await f.b.read(false);
+  f.state.foreign = f.docs.get(f.b.doc);
+  await assert.rejects(f.a.command(reset));
+  f.state.foreign = undefined;
+  f.state.epoch++;
+  await assert.rejects(f.a.command(reset));
+  f.state.epoch = 0;
+  usage = null;
+  await assert.rejects(f.a.command(reset), /PRECONDITION_FAILED/);
+  f.state.runLimits = createProviderShareRunLimitsLocal({
+    limits: { read: readRemoteAgentLimitsState, save: saveRemoteAgentLimits },
+    usage: () => { f.hold(); return { total: 0, devices: 0, largestDevice: 0 }; },
+    assertCurrent() {},
+  });
+  await assert.rejects(f.a.command(reset));
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(f.state.changes, ['set-run-limits']);
+});
