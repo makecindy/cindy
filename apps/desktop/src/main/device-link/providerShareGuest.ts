@@ -239,6 +239,10 @@ export async function sendProviderShareRequest(link: string | ProviderShareInvit
   if (state.status === 'pending') {
     rt.pending.set(state.requestId, { state, preview, timer: null, cross });
     pollRequest(rt, state.requestId);
+  } else if (state.status === 'approved') {
+    if (region) await refreshProviderShareCrossRegion(region).catch(() => undefined);
+    else await refreshReceivedShares('approved').catch(() => undefined);
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
   }
   return state;
 }

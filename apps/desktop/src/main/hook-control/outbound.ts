@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
+import { TELEGRAM_LOCAL_LIMIT, ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
 import type { AttachmentUpload } from './attachmentUpload.js';
 import { withVideoCopy } from './attachmentVideoCopy.js';
 import path from 'node:path';
@@ -26,7 +26,7 @@ const MAX_X_IMAGES = 4;
 const SHRINKABLE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SHRINK_INPUT_BYTES = 48 * 1024 * 1024;
 
-export function buildHookPromptNote(im: string | undefined = 'slack', upload = false): string {
+export function buildHookPromptNote(im: string | undefined = 'slack', upload = false, maxBytes?: number): string {
   const platform =
     im === 'telegram'
       ? 'Telegram'
@@ -38,7 +38,9 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
             ? 'Discord'
             : im === 'wecom'
               ? '企业微信'
-              : 'Slack';
+              : im === 'dingtalk'
+                ? '钉钉'
+                : 'Slack';
   const feishuToolNote =
     im === 'feishu'
       ? '回复会自动发回当前飞书 / Lark 对话;不要用 cindy_feishu_bot 的 send_message_to_user、send_file_to_user 发送(它们发往用户另行配置的个人机器人),除非用户明确要求通过它们发送。'
@@ -49,7 +51,11 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
           ? '回复会自动发回当前企业微信对话;不要用 cindy_im 的个人企业微信机器人(channel=wecom、transport=personal)发送或读取这条对话' +
             '(那是用户另行配置的个人机器人,与当前对话无关),官方企业微信组织机器人暂不支持主动外发;' +
             '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
-          : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
+          : im === 'dingtalk'
+            ? '回复会自动发回当前钉钉对话;不要用 cindy_im 的个人钉钉机器人(channel=dingtalk、transport=personal)发送或读取这条对话' +
+              '(那是用户另行配置的个人机器人,与当前对话无关),官方钉钉组织机器人暂不支持主动外发;' +
+              '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
+            : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
   const attachmentNote =
     '[渠道说明] 以下为系统每轮自动追加的投递与格式规范,不是用户发来的消息;' +
     '回复时不要把它当作用户的请求,也不要引用、复述或据此臆测用户意图。' +
@@ -62,9 +68,11 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
     'SVG 等其它格式先转成 PNG。' +
     'xdt-file 文件必须位于当前工作目录内;无法读取、超限或目录外的附件不会发送,' +
     '最终回复会明确显示附件发送不完整。' +
-    feishuToolNote + (im === 'feishu' || im === 'discord' || im === 'slack'
+    feishuToolNote + (im === 'feishu' || im === 'discord' || im === 'slack' || (upload && (im === 'wecom' || im === 'dingtalk'))
       ? '\n在最终回复中用 `[说明](工具返回的 cindy-media:// 地址)` 列出要发送的音视频和模型。' +
-        (upload ? '单个附件上限为' + (im === 'slack' ? ' 1 GB' : ' ' + ATTACHMENT_LIMITS[im] / 1024 ** 2 + ' MiB') +
+        (upload ? (im === 'discord'
+          ? `单个附件受目标频道额度限制，当前连接最多 ${Math.ceil((maxBytes ?? ATTACHMENT_LIMITS.discord) / 1024 ** 2)} MiB，含正文和表单的请求合计不得超过 25 MiB`
+          : '单个附件上限为' + (im === 'slack' ? ' 1 GB' : ' ' + ATTACHMENT_LIMITS[im] / 1024 ** 2 + ' MiB')) +
           '，超限视频会尝试生成压缩副本，请保留原片。' : '旧版连接每轮最多 8 个附件、合计 30 MiB。')
       : '');
   if (im === 'x') {
@@ -107,11 +115,20 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
       '不要在最终正文中复述过程。'
     );
   }
+  if (im === 'dingtalk') {
+    return (
+      `${attachmentNote}\n` +
+      '[钉钉回复格式] 最终回复以卡片流式呈现,使用常用 Markdown 结构' +
+      '(短段落、标题、加粗、列表、引用、链接和 fenced code block);不要依赖表格,需要对比时改用列表。' +
+      '已发出的内容不能再修改;不要输出原始 HTML;工具调用和思考进度由系统单独呈现,' +
+      '不要在最终正文中复述过程。'
+    );
+  }
   if (im !== 'telegram') return attachmentNote;
   return (
     `${attachmentNote}\n` +
     '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的图片、视频、音频和 GLB 模型用 `[说明](原始 cindy-media:// 地址)` 列出要发送的附件,无需另行发送。' +
-    (upload ? '单个附件可发 50 MiB,超限视频会尝试发送压缩副本,请保留原片。\n'
+    (upload ? '单个附件可发 ' + (maxBytes === TELEGRAM_LOCAL_LIMIT ? '2,000 MB' : '50 MiB') + ',超限视频会尝试发送压缩副本,请保留原片。\n'
       : '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n') +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
     '(短段落、标题、列表、引用、链接、表格和 fenced code block)。' +
@@ -325,8 +342,9 @@ export async function collectOutboundAttachments(
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
   const provider = deps.provider;
   const telegram = provider === 'telegram';
-  const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ? provider : null;
-  const limit = channel ? ATTACHMENT_LIMITS[channel] : 0;
+  const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ||
+    (deps.uploadAttachment && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
+  const limit = channel ? deps.uploadAttachment?.maxBytes ?? ATTACHMENT_LIMITS[channel] : 0;
   const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
   const shouldAttachLink = (url: string) => deps.provider === 'x' || (channel && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
@@ -411,7 +429,7 @@ export async function collectOutboundAttachments(
             return false;
           }
           const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
-          const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
+          const send = (file: string) => upload(file, report, undefined, deps.signal);
           const large = info.size > limit;
           const copyName = path.parse(fileName).name + '.compressed.mp4';
           deps.signal?.throwIfAborted();
@@ -422,7 +440,7 @@ export async function collectOutboundAttachments(
             id = await withVideoCopy(absPath, limit, send, deps.signal);
           }
           if (!id) {
-            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit / 1024 ** 2));
+            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit === TELEGRAM_LOCAL_LIMIT ? 2000 : Math.ceil(limit / 1024 ** 2)));
             return false;
           }
           uploadCount++;

@@ -68,7 +68,8 @@ import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
 import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
-import { readPersonalChannelChoice, type PersonalChannel } from './shared/personalChannelStore';
+import { imChatMemberSettingsBotId } from './shared/guestGate';
+import type { PersonalChannel } from './shared/personalChannelStore';
 import { regionalClientGate } from './regionalClientHandoff.js';
 
 const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
@@ -80,8 +81,7 @@ const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
 };
 
 function personalChatMembersAllowed(channel: 'feishu' | 'discord' | 'wecom', botId: string, chatId: string): boolean {
-  if (readPersonalChannelChoice(channel).companionBotId) return false;
-  return imChatMembersAllowed(channel, botId, chatId);
+  return imChatMembersAllowed(channel, imChatMemberSettingsBotId(channel, botId), chatId);
 }
 
 const log = createLogger('im/host');

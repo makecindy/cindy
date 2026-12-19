@@ -114,6 +114,7 @@ export function OrcaWorkerPanel({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,
@@ -134,6 +135,7 @@ export function OrcaWorkerPanel({
     onFocusWorkerSessionIdConsumed,
     onSelectionIntentCleared,
   });
+  const restoreEditFocus = useRef<(() => void) | undefined>(undefined);
   const lastAgentIslandPayloadRef = useRef<string | string[] | null>(null);
   const [splitWorkerId, setSplitWorkerId] = useState<string | null>(null);
   useEffect(() => {
@@ -146,6 +148,12 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const handlePanelSwitchFocus = useCallback((workerId: string) => {
+    if (shownWorker && secondaryWorker?.workerId === workerId) {
+      setSplitWorkerId(shownWorker.workerId);
+    }
+    handleSwitchFocus(workerId);
+  }, [handleSwitchFocus, secondaryWorker, shownWorker]);
   const handleToggleSplitWorker = useCallback(() => {
     if (secondaryWorker) {
       setSplitWorkerId(null);
@@ -244,15 +252,19 @@ export function OrcaWorkerPanel({
           worker={selectedWorkerRecord ?? focusedWorker}
           workers={workers}
           selectedWorkerId={selectedWorkerId}
+          focusSync={focusSync}
           activeWorkerCount={activeWorkerCount}
           softLimit={softLimit}
           hardLimit={hardLimit}
-          onSwitchFocus={handleSwitchFocus}
+          onSwitchFocus={handlePanelSwitchFocus}
           onOpenCreate={() => void openCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
           onArchiveWorker={handleArchiveWorker}
-          onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
+          onEditWorker={canEditWorker ? (workerId, restoreFocus) => {
+            restoreEditFocus.current = restoreFocus;
+            handleOpenEditWorker(workerId);
+          } : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
           trailingActions={
             !isSidebarWindow() && workers.length >= 2 ? (
@@ -450,6 +462,7 @@ export function OrcaWorkerPanel({
         open={!!editWorker}
         worker={editWorker}
         onClose={handleCloseEditWorker}
+        restoreFocus={restoreEditFocus.current}
         onSave={handleUpdateWorker}
       />
     </div>

@@ -130,18 +130,20 @@ export function isDayKey(value: unknown): value is string {
 export interface UsageDeviceRowsRequest {
   sinceDay: string | null;
   tasksBase?: string | null;
+  modelsOnly?: boolean;
 }
 
 export function parseUsageDeviceRowsRequest(arg: unknown): UsageDeviceRowsRequest | null {
   if (arg === undefined || arg === null) return { sinceDay: null };
   if (typeof arg !== 'object' || Array.isArray(arg)) return null;
-  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown };
+  const raw = arg as { sinceDay?: unknown; tasksBase?: unknown; modelsOnly?: unknown };
   const sinceDay = raw.sinceDay;
   if (sinceDay !== undefined && sinceDay !== null && !isDayKey(sinceDay)) return null;
   const tasksBase = isTaskBaseToken(raw.tasksBase) ? raw.tasksBase : undefined;
   return {
     sinceDay: sinceDay ?? null,
     ...(tasksBase ? { tasksBase } : {}),
+    ...(raw.modelsOnly === true ? { modelsOnly: true } : {}),
   };
 }
 
@@ -152,22 +154,25 @@ export async function readUsageDeviceRows(
   const todayKey = deps.todayKey();
   const sinceDay = request.sinceDay;
   const [spendDays, modelRows, sessionUsage] = await Promise.all([
-    deps.getAllSpendDays(),
+    request.modelsOnly ? [] : deps.getAllSpendDays(),
     deps.getModelUsageSince(sinceDay ?? '0000-01-01'),
-    deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
+    request.modelsOnly ? { tasks: [], rows: [] } : deps.getSessionUsageSince(sinceDay ?? '0000-01-01'),
   ]);
-  const visible = await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
+  const visible = request.modelsOnly ? new Set<string>() : await deps.remoteVisibleTaskIds(sessionUsage.tasks.map((task) => task.sessionId));
   const visibleTasks = sessionUsage.tasks.filter((task) => visible.has(task.sessionId));
-  const encodedTasks = deps.taskDeltaCache
+  const encodedTasks = !request.modelsOnly && deps.taskDeltaCache
     ? deps.taskDeltaCache.encode(
         deps.scopeKey?.() ?? 'default',
         sinceDay ? request.tasksBase : null,
         visibleTasks,
       )
     : { tasks: visibleTasks, tasksToken: undefined, tasksDelta: undefined };
-  const rows: UsageDeviceRows = {
+  const rows = {
     spendDays: sinceDay ? spendDays.filter((row) => row.day >= sinceDay) : spendDays,
-    modelRows,
+    modelRows: request.modelsOnly
+      ? modelRows.map(({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }) =>
+          ({ day, agentKind, model, inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens }))
+      : modelRows,
     sessionRows: sessionUsage.rows.filter((row) => visible.has(row.sessionId)),
     tasks: encodedTasks.tasks,
   };

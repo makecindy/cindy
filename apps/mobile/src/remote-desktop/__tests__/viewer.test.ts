@@ -2249,6 +2249,305 @@ it("reports both landscape directions even when viewport dimensions stay identic
   }
 });
 
+describe("mobile keyboard camera", () => {
+  function desktop(mode = "touch", native = true, portrait = false) {
+    const v = viewer(false, true, native);
+    const { stage, image } = v.elements;
+    stage.clientWidth = portrait ? 400 : 800;
+    stage.clientHeight = portrait ? 800 : 400;
+    v.send({ type: "init", epoch: "camera", width: 1920, height: 1080, fillHeight: !portrait });
+    v.send({ type: "mode", mode });
+    v.send({ type: "control", enabled: true });
+    if (native) v.send({ type: "nativeVideo", epoch: "camera", active: true });
+    const tick = () => { for (let i = 0; i < 24; i++) v.frame(20); };
+    const rect = () => ({
+      x: parseFloat(image.style.left), y: parseFloat(image.style.top),
+      width: parseFloat(image.style.width), height: parseFloat(image.style.height),
+    });
+    const tap = (y: number) => {
+      v.pointer("pointerdown", 1, stage.clientWidth / 2, y);
+      v.pointer("pointerup", 1, stage.clientWidth / 2, y);
+      v.flush();
+      const input = v.messages.findLast(m => m.fieldTap);
+      expect(input?.fieldTap).toBe(true);
+      v.ack();
+      return input?.events?.at(-1);
+    };
+    const cursor = (y: number) => v.send({
+      type: "nativeCursor", epoch: "camera",
+      cursor: { x: 0.5, y, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" },
+    });
+    const keyboard = (bottom: number, duration = 0, resized = false) => v.send({
+      type: "mouseButtons",
+      keyboardActive: bottom > 0,
+      keyboardOpen: bottom > 0 && !resized,
+      bottomInset: resized ? 0 : bottom,
+      keyboardMotionMs: duration,
+    });
+    const resize = (height: number) => { stage.clientHeight = height; v.resize(); tick(); };
+    const pinch = (y: number) => {
+      v.pointer("pointerdown", 1, 320, y);
+      v.pointer("pointerdown", 2, 480, y);
+      v.pointer("pointermove", 1, 240, y);
+      v.pointer("pointermove", 2, 560, y);
+      v.frame();
+      v.frame(40);
+      v.pointer("pointerup", 1, 240, y);
+      v.pointer("pointerup", 2, 560, y);
+      tick();
+    };
+    tick();
+    return { v, rect, tap, tick, keyboard, cursor, resize, pinch };
+  }
+  it.each([true, false])("reveals a fitted tap and maps a second tap through the shifted picture (native=%s)", (native) => {
+    const { v, rect, tap, tick, keyboard, cursor } = desktop("touch", native);
+    const original = rect();
+    tap(320);
+    cursor(0.1);
+    keyboard(240, 200);
+    v.frame(80);
+    expect(rect().y).toBeLessThan(0);
+    expect(rect().y).toBeGreaterThan(-240);
+    tick();
+    expect(rect()).toEqual({ ...original, y: -240 });
+    if (native) expect(v.messages.findLast(m => m.type === "nativeViewport")).toMatchObject(rect());
+    expect(tap(80)).toMatchObject({ x: 0.5, y: 0.8 });
+    keyboard(0, 200);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it.each(["touch", "pointer"])("tracks the clicked field through changing keyboard heights in %s mode", mode => {
+    const { rect, keyboard, tap, cursor, tick } = desktop(mode);
+    cursor(0.65);
+    tap(260);
+    cursor(0.1);
+    for (const [bottom, expected] of [[80, 0], [200, -160], [240, -180], [200, -160], [0, 0]]) {
+      keyboard(bottom);
+      tick();
+      expect(rect().y).toBeCloseTo(expected);
+    }
+  });
+  it("limits the lift to the bottom of the desktop and leaves an unobscured field alone", () => {
+    const { rect, tap, keyboard, tick } = desktop();
+    tap(380);
+    keyboard(200);
+    tick();
+    expect(rect().y).toBeCloseTo(-200);
+    keyboard(0);
+    tick();
+    tap(90);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBe(0);
+  });
+  it("leaves reading room when the field touches the keyboard or the bottom edge", () => {
+    for (const y of [160, 398]) {
+      const { rect, tap, keyboard } = desktop();
+      tap(y);
+      keyboard(240);
+      expect(rect().y + y).toBeCloseTo(148);
+      keyboard(0);
+      expect(rect().y).toBe(0);
+    }
+  });
+  it("animates a system resize and reverses smoothly when the keyboard is reopened", () => {
+    const { v, rect, tap, tick, keyboard } = desktop();
+    tap(320);
+    keyboard(240, 200, true);
+    v.elements.stage.clientHeight = 160;
+    v.resize();
+    v.frame(50);
+    expect(rect().y).toBeLessThan(0);
+    expect(rect().y).toBeGreaterThan(-240);
+    tick();
+    expect(rect().y).toBe(-240);
+    keyboard(0, 200);
+    v.frame(60);
+    const partial = rect();
+    keyboard(240, 200, true);
+    expect(rect()).toEqual(partial);
+    tick();
+    expect(rect().y).toBe(-240);
+    expect(rect().height).toBe(400);
+  });
+  it("preserves the fitted image through rotation and keeps panning available", () => {
+    const { v, rect, tap, keyboard, resize, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    v.elements.stage.clientWidth = 400;
+    v.send({ type: "viewport", fillHeight: false });
+    resize(800);
+    keyboard(400, 0, true);
+    resize(400);
+    expect(rect().height).toBeCloseTo(225);
+    expect(rect().y).toBeCloseTo(175);
+    v.pointer("pointerdown", 1, 200, 270);
+    v.pointer("pointermove", 1, 200, 240);
+    v.pointer("pointerup", 1, 200, 240);
+    tick();
+    expect(rect().y).toBeCloseTo(145);
+  });
+  it("ignores an old tap and uses the current cursor when opening from the toolbar", () => {
+    const { v, rect, tap, keyboard, cursor } = desktop();
+    tap(320);
+    v.frame(5100);
+    cursor(0.2);
+    keyboard(240);
+    expect(rect().y).toBe(0);
+  });
+  it("does not shrink fitted displays when keyboard insets replace the toolbar", () => {
+    const { v, rect, tap, tick } = desktop();
+    const panel = (keyboardActive: boolean) => v.send({
+      type: "mouseButtons", fitToInsets: true, topInset: 20,
+      bottomInset: keyboardActive ? 240 : 20, keyboardActive,
+    });
+    panel(false);
+    tick();
+    const original = rect();
+    tap(320);
+    panel(true);
+    tick();
+    expect(rect().height).toBe(original.height);
+    expect(rect().y + 320 - original.y).toBeLessThan(160);
+    panel(false);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it("freezes the scale across system resize, overlay handoff and delayed restoration", () => {
+    const { v, rect, tap, keyboard, resize, tick } = desktop("touch", false);
+    const original = rect();
+    tap(320);
+    keyboard(240, 0, true);
+    resize(160);
+    expect(rect()).toEqual({ ...original, y: -240 });
+    keyboard(200);
+    expect(rect().y).toBeCloseTo(-240);
+    expect(v.messages.findLast(m => m.type === "viewportChanged")).toMatchObject({ height: 400 });
+    resize(400);
+    expect(rect()).toEqual({ ...original, y: -200 });
+    keyboard(240, 0, true);
+    resize(160);
+    keyboard(0);
+    expect(rect().height).toEqual(original.height);
+    resize(400);
+    tick();
+    expect(rect()).toEqual(original);
+  });
+  it("tracks a partial keyboard slide and cancels it without changing the tap anchor", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240, 150);
+    tick();
+    v.send({ type: "keyboardSlide", fraction: 0.5 });
+    expect(rect().y).toBeCloseTo(-120);
+    v.send({ type: "keyboardSlide", fraction: 0, settle: true });
+    tick();
+    expect(rect().y).toBeCloseTo(-240);
+    v.send({ type: "keyboardSlide", fraction: 1, settle: true });
+    tick();
+    expect(rect().y).toBe(0);
+    keyboard(0);
+    v.send({ type: "keyboardSlide", fraction: 0.5 });
+    expect(rect().y).toBe(0);
+  });
+  it("keeps portrait fit and brings the bottom edge above a tall keyboard", () => {
+    const { rect, tap, keyboard, resize } = desktop("touch", true, true);
+    const original = rect();
+    tap(490);
+    keyboard(400, 0, true);
+    resize(400);
+    expect(rect()).toEqual({ ...original, y: 175 });
+    resize(800);
+    keyboard(0);
+    expect(rect()).toEqual(original);
+  });
+  it("lets a fitted swipe pan without dragging remotely and removes only the automatic lift", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    tick();
+    v.messages.length = 0;
+    v.pointer("pointerdown", 1, 400, 60);
+    v.pointer("pointermove", 1, 400, 110);
+    v.pointer("pointerup", 1, 400, 110);
+    tick();
+    v.flush();
+    expect(v.messages.flatMap(m => m.events ?? []).some(e => e.kind === "button")).toBe(false);
+    expect(rect().y).toBeCloseTo(-190);
+    keyboard(0);
+    tick();
+    expect(rect().y).toBeCloseTo(50);
+  });
+  it.each([true, false])("keeps the manual offset when refocusing a visible field after dismissal (native=%s)", native => {
+    const { v, rect, tap, keyboard, tick } = desktop("touch", native);
+    tap(320);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 424, 79);
+    v.pointer("pointerup", 1, 424, 79);
+    tick();
+    keyboard(0, 180);
+    tick();
+    const manual = rect();
+    expect(manual.y).toBeCloseTo(-31);
+    expect(tap(89)).toMatchObject({ y: 0.3 });
+    v.frame(90);
+    expect(rect()).toEqual(manual);
+    keyboard(240, 180);
+    tick();
+    expect(rect()).toEqual(manual);
+    keyboard(0, 180);
+    tick();
+    expect(rect()).toEqual(manual);
+    tap(289);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeLessThan(manual.y);
+    keyboard(0);
+    tick();
+    expect(rect()).toEqual(manual);
+    v.send({ type: "fit" });
+    tick();
+    expect(rect().y).toBeCloseTo(0);
+  });
+  it("undoes keyboard movement after zoom and preserves a pinch made while typing", () => {
+    const { rect, tap, pinch, keyboard, tick } = desktop();
+    pinch(200);
+    const original = rect();
+    tap(320);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeCloseTo(original.y - 240);
+    keyboard(0);
+    tick();
+    expect(rect()).toEqual(original);
+    tap(320);
+    keyboard(240);
+    tick();
+    pinch(80);
+    const changed = rect();
+    expect(changed.height).toBeGreaterThan(original.height);
+    keyboard(0);
+    tick();
+    expect(rect().height).toBe(changed.height);
+    expect(rect().y).toBeCloseTo(changed.y + 240);
+  });
+  it("cancels a partial lift on a quick dismissal and forgets the tap on a display change", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240, 200);
+    v.frame(50);
+    keyboard(0, 120);
+    tick();
+    expect(rect().y).toBe(0);
+    v.send({ type: "displayGeometry", width: 1920, height: 1080, restore: true });
+    keyboard(160);
+    tick();
+    expect(rect().y).toBe(0);
+  });
+});
+
 describe("portrait keyboard positioning", () => {
   it.each([48, 96, 128])(
     "centers below %s points of top controls and restores after closing",

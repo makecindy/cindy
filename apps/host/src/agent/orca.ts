@@ -30,7 +30,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getWorkerDefaultsFromNewMaker } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
-import { hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks, hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { assertCollabProjectEnabled, readCollabEnableState } from '../../../desktop/src/main/maker-ipc/collabProjectPolicy.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import { createOrcaTeamEnd } from '../../../desktop/src/main/maker-ipc/orcaTeamEnd.js';
@@ -442,7 +442,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const queueReorder = createQueueReorderAdapter({
     getCoordinator: coordinator,
     getLiveSession: id => maker().getSession(id),
-    hasSendToSessionLock: hasSessionRouteLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
   });
   async function closeWorker(id: string, assertCurrent?: () => Promise<void>) {
     await assertCurrent?.();
@@ -479,12 +479,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     replaceQueuedMessage: (id, clientId, next, expected) =>
       (!expected || coordinator().hasQueuedItemWhere(id, item => item === expected)) && coordinator().replaceQueuedMessage(id, clientId, next),
     mergeQueuedMessages: (id, ids, build) => coordinator().mergeQueuedMessagesAtomically(id, ids, build).merged,
-    getWorkerQueueHeld: id => coordinator().getProjection(id).pendingQueue.some(item => item.held === true),
     holdQueuedMessage: (id, clientId, gate) => ports.input.setHold(id, clientId, gate),
-    releaseQueueHold: (id, gate) => ports.input.setHold(id, null, gate),
+    releaseQueueHold: (id, gate, clientId) => ports.input.setHold(id, null, clientId === undefined ? gate : { ...gate, releaseClientId: clientId }),
   } satisfies Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
     'removeQueuedMessage' | 'replaceQueuedMessage' | 'mergeQueuedMessages' |
-    'getWorkerQueueHeld' | 'holdQueuedMessage' | 'releaseQueueHold'>;
+    'holdQueuedMessage' | 'releaseQueueHold'>;
   function workerDispatchResult(result: DispatchOrcaInterAgentMessageResult) {
     return result.ok ? { ...result, targetTitle: result.targetTitle ?? null,
       targetLastUserSendAt: result.targetLastUserSendAt ?? null } : result;

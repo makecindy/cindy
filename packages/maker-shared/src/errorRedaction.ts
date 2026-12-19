@@ -5,6 +5,8 @@ export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE =
+  'The safety policy blocked the original response. Claude Code tried a fallback model, but the provider could not serve it (model_not_found).';
 
 const SAFETY_REFUSAL_CODES = new Set([
   'content_policy_violation',
@@ -54,7 +56,7 @@ export function isSafetyRefusalStopReason(value: unknown): boolean {
 }
 
 const UPSTREAM_ERROR_WRAPPER_SINGLE_PREFIX_RE =
-  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
+  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|(?:Anthropic|cindy)\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
 
 const UPSTREAM_STATUS_SUFFIX_BODY_RE =
   /^\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)$/i;
@@ -216,7 +218,7 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
 const SAFE_REFUSAL_CATEGORY_RE = /^[a-z0-9_.-]{1,64}$/i;
 const DETAILS_BRACKET_CATEGORY_RE = /\bDetails:\s*`?\[([a-z0-9_.-]{1,64})\]`?/i;
 
-function normalizeRefusalCategory(raw: unknown): string | undefined {
+export function normalizeRefusalCategory(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toLowerCase();
   return SAFE_REFUSAL_CATEGORY_RE.test(trimmed) ? trimmed : undefined;
@@ -357,7 +359,7 @@ export function isAcpSignInRequiredStartupError(message: string): boolean {
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
   if (reason === ACP_ACTION_REQUIRED_REASON) return false;
-  if (reason === PROVIDER_SAFETY_REFUSAL_REASON) return true;
+  if (reason === PROVIDER_SAFETY_REFUSAL_REASON || message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
   return isParsedSafetyEnvelope(sample, 0);
@@ -464,7 +466,8 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 }
 
 export interface NonSecretErrorSignals {
-  errorStatus?: 400 | 401 | 402 | 403 | 404 | 429 | 529;
+  errorStatus?: number;
+  reason?: 'item_not_found' | 'route_not_found' | 'model_unavailable' | 'upstream-http-error';
   usageLimit: boolean;
 }
 
@@ -548,9 +551,26 @@ export function isAccountUsageLimitReachedText(input: string): boolean {
   return ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS.some((pattern) => pattern.test(input));
 }
 
+function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignals['reason'] {
+  if (status === 400 || status === 404) {
+    try {
+      const payload = body.startsWith(`${status} `) ? body.slice(4) : body;
+      const error = JSON.parse(payload);
+      const code = error?.error?.code ?? error?.code ?? (error?.error ?? error)?.type;
+      if (code === 'model_not_found') return 'model_unavailable';
+      if (status === 404 && (code === 'item_not_found' || code === 'route_not_found')) return code;
+    } catch {
+      return 'upstream-http-error';
+    }
+  }
+  return 'upstream-http-error';
+}
+
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
+  const cindyApiStatus = /^cindy API error \(([45]\d{2})\):\s*/.exec(input);
   const statusMatch =
-    /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
+    cindyApiStatus
+    ?? /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
     ?? /^OpenAI API error \((401)\):/.exec(input)
     ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
@@ -562,11 +582,13 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
     );
 
   const errorStatus = statusMatch
-    && !(statusMatch[1] === '403' && /permission denied/i.test(input))
-    ? Number(statusMatch[1]) as NonSecretErrorSignals['errorStatus']
+    && (cindyApiStatus || !(statusMatch[1] === '403' && /permission denied/i.test(input)))
+    ? Number(statusMatch[1])
     : undefined;
   return {
     ...(errorStatus !== undefined ? { errorStatus } : {}),
+    ...(cindyApiStatus && errorStatus !== undefined
+      ? { reason: cindyApiErrorReason(errorStatus, input.slice(cindyApiStatus[0].length)) } : {}),
     usageLimit,
   };
 }
