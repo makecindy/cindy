@@ -7,7 +7,7 @@ import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './Unif
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Search, X } from 'lucide-react-native';
-import { Animated, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, Dimensions, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { Text, TextInput } from '@/components/AppText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -248,6 +248,11 @@ function LegacyModelPickerSheetBody({
     (next: ModelPickerSheetView) => {
       if (Platform.OS === 'ios') { setView(next); return; }
       if (secondaryAnimatingRef.current) return;
+      const search = searchInputRef.current;
+      if (next.kind === 'options' && Platform.OS === 'android' && search?.isFocused()) {
+        const screen = Dimensions.get('screen');
+        if (Math.min(screen.width, screen.height) >= 600) search.blur();
+      }
       secondaryAnimatingRef.current = true;
       setSecondarySnap('half');
       setView(next);

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({
   budgetDisabled: false,
   menu: true,
+  screen: { width: 400, height: 800 },
+  window: { width: 400, height: 800 },
   menus: new Map<
     string,
     {
@@ -118,7 +120,8 @@ vi.mock("react-native", async () => {
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
     Easing: { bezier: () => (t: number) => t },
     View,
-    useWindowDimensions: () => ({ height: 800, width: 400 }),
+    Dimensions: { get: (kind: string) => kind === 'screen' ? native.screen : native.window },
+    useWindowDimensions: () => native.window,
   };
 });
 vi.mock("react-native-safe-area-context", () => ({
@@ -179,10 +182,17 @@ vi.mock("@/components/AppText", async () => {
       value,
       onChangeText,
       onFocus,
+      ref,
       testID,
       accessibilityLabel,
     }: AnyProps) =>
       el("input", {
+        ref: (input: HTMLInputElement | null) => {
+          if (ref) ref.current = input ? {
+            blur: () => input.blur(),
+            isFocused: () => document.activeElement === input,
+          } : null;
+        },
         "aria-label": accessibilityLabel,
         "data-testid": testID,
         onChange: (event: { target: { value: string } }) =>
@@ -343,6 +353,8 @@ let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
   native.menu = true;
+  native.screen = { width: 400, height: 800 };
+  native.window = { ...native.screen };
   native.menus.clear();
   native.onClosed = undefined;
   native.layouts.clear();
@@ -1135,6 +1147,44 @@ describe("Android legacy model sheet exposes permissions as a standalone row lik
       ),
     );
     expect(byId("modelSheet.permissionTrigger")).toBeNull();
+  });
+
+  it.each([
+    { name: 'split-screen Android tablet', tablet: true },
+    { name: 'Android phone', tablet: false },
+  ])('keeps the query but only blurs the hidden model search on $name', ({ tablet }) => {
+    if (tablet) {
+      native.screen = { width: 1200, height: 800 };
+      native.window = { width: 540, height: 580 };
+    }
+    const props = sheetProps({
+      providersReady: false, providersUnsupported: true, activeModelId: 'relay-model',
+      flatOptions: [{ id: 'relay-model', label: 'Relay model', efforts: ['low', 'high'], defaultEffort: 'high' }],
+    });
+    render(createElement(ModelPickerSheet, props as never));
+    const search = byId('modelSheet.search') as HTMLInputElement;
+    act(() => {
+      search.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Relay');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe('Relay');
+    if (tablet) {
+      native.window = { width: 540, height: 390 };
+      render(createElement(ModelPickerSheet, props as never));
+      expect(document.activeElement).toBe(search);
+      expect(search.value).toBe('Relay');
+    }
+    click('modelSheet.option.optionsButton');
+    expect(byId('modelSheet.optionsSheet')).not.toBeNull();
+    expect(document.activeElement === search).toBe(!tablet);
+    expect(props.onSelectFlatModel).not.toHaveBeenCalled();
+
+    click('modelSheet.optionsSheet.back');
+    expect(byId('modelSheet.optionsSheet')).toBeNull();
+    expect(byId('modelSheet.search')).toBe(search);
+    expect(search.value).toBe('Relay');
   });
 
   it("adds a clear action to the search field", () => {
