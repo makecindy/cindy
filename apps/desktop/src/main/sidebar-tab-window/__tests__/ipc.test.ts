@@ -22,6 +22,7 @@ vi.mock('../../deepLink.js', () => ({
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
@@ -110,6 +111,29 @@ describe('sidebar-tab-window IPC', () => {
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(2);
   });
+  it('only accepts complete Subagent focus pairs from the active main window', async () => {
+    const controller = makeController();
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    const pair = { selectedRunId: 'child', selectedProvider: 'acp' };
+    const send = (statePatch: unknown, sender = mainSender) => call(focus, { sender }, 'tab-a', { statePatch });
+    for (const patch of [
+      { selectedProvider: 'acp' }, { selectedRunId: 'child' },
+      { ...pair, selectedRunId: ' ' }, { ...pair, selectedRunId: 'a'.repeat(513) },
+      { ...pair, selectedProvider: 'unknown' }, { ...pair, filter: 'mine' },
+    ]) await expect(send(patch)).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(send(pair, otherSender)).rejects.toThrow(/PERMISSION_DENIED/);
+    const finish = beginAppSessionBoundary();
+    try {
+      await send(pair);
+      expect(controller.focus).not.toHaveBeenCalled();
+    } finally {
+      finish();
+    }
+    await send(pair);
+    expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', { userInitiated: true, statePatch: pair });
+  });
+
   it('validates optional focus intent and preserves legacy foreground requests', async () => {
     const controller = makeController();
     register(controller);

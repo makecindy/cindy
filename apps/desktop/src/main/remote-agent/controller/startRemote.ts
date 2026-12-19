@@ -933,9 +933,21 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
-      onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
-        && isNativeSessionId(controller.handle.id)
-        && deps.onReadInterrupted?.(runId, position, controller.handle.id, controller.forkReadProjection()) === true,
+      onReadInterrupted: (position) => {
+        const nativeId = controller?.handle.id;
+        const reason = !opened ? 'run-not-open'
+          : !isCurrent() ? 'stale-run'
+            : !controller?.hasActiveTurn() ? 'no-active-turn'
+              : !isNativeSessionId(nativeId) ? 'missing-native-session'
+                : !deps.onReadInterrupted ? 'unwired-recovery' : undefined;
+        if (reason) {
+          deps.log?.info('remote read recovery declined', {
+            sessionRef: opts.sessionId?.slice(0, 8), runRef: runId.slice(0, 8), reason,
+          });
+          return false;
+        }
+        return deps.onReadInterrupted?.(runId, position, nativeId!, controller!.forkReadProjection()) === true;
+      },
       onReadRestored: () => deps.onReadRestored?.(runId),
       onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
       onEvent: (event) => {

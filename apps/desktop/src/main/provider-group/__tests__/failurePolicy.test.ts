@@ -11,6 +11,8 @@ import {
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupCoolingError,
+  ProviderGroupUsageLimitError,
   providerGroupFailureSignals,
   providerGroupUnavailableError,
   type ProviderGroupFailurePhase,
@@ -263,6 +265,17 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     for (const phase of PHASES) {
       expect(decideProviderGroupFailure({ message: error.message }, phase)).toEqual(stay('group-unavailable'));
     }
+    const coolingError = providerGroupUnavailableError({
+      cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+    });
+    expect(coolingError).toBeInstanceOf(ProviderGroupCoolingError);
+    expect(coolingError).not.toBeInstanceOf(ProviderGroupUsageLimitError);
+    expect(coolingError.message).toContain('[REMOTE_AGENT_GROUP_COOLING]');
+    expect(coolingError.message).toContain('\nmodel=claude-fable-5-2\nresetAtMs=1900000000000');
+    expect(coolingError.message).not.toContain('usage_limit_reached');
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ message: coolingError.message }, phase)).toEqual(stay('group-unavailable'));
+    }
   });
 
   it('the task itself cannot be switched right now (start / target only)', () => {
@@ -319,4 +332,17 @@ describe('mixedPoolRecoveryDisposition', () => {
     expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
+});
+
+it('preserves the model and the exact reset time for a local provider group cooling diagnosis', () => {
+  const error = providerGroupUnavailableError({ cooling: { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 } });
+  expect(error.message).toBe('[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=team/model-x:preview\nresetAtMs=1900000000000');
+});
+
+it('omits unsafe cooling metadata from both the error text and the attached object', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\nresetAtMs=1', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const error = providerGroupUnavailableError({ cooling: { model, resetAtMs: 1_900_000_000_000 } });
+    expect(error.message).not.toContain(model);
+    expect(JSON.stringify(error)).not.toContain(model);
+  }
 });

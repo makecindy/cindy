@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { LocalAgentModel } from './catalog.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { LocalAgentInstanceInfo } from '../../shared/localAgent.js';
 
@@ -916,6 +917,24 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     throw new LocalAgentError('DISCOVERY_UNAVAILABLE', '未能保存本机应用连接信息。');
   }
+  const captureGrantAuthority = (id?: string) => {
+    const scope = deps.scope();
+    const selected = () => grants.filter(g => g.scope === scope && (id === undefined || g.id === id));
+    const original = selected();
+    return () => {
+      if (!scope || closing || deps.scope() !== scope) return false;
+      const current = selected();
+      if ((id && !original.length) || current.length !== original.length || original.some((g, i) => g !== current[i])) return false;
+      try {
+        const bytes = readBoundedFileNoFollowSync(discoveryFile, 4096);
+        if (!bytes) return false;
+        const live = JSON.parse(bytes.toString('utf8'));
+        return live.protocol === 1 && live.port === address.port && live.instance === instanceId;
+      } catch {
+        return false;
+      }
+    };
+  };
   const sweep = setInterval(() => {
     if (unsaved) {
       unsaved = false;
@@ -938,6 +957,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     base,
     rpc: Object.freeze({ protocol: 1 as const, port: address.port, instance: instanceId }),
     discoveryFile,
+    captureGrantAuthority,
     connections: () =>
       grants
         .filter((g) => g.scope === deps.scope())
@@ -947,8 +967,11 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           clientId: g.client.id,
           ...(g.createVisibleSessions === true ? { createVisibleSessions: true } : {}),
         })),
-    setCreateVisibleSessions(connectionId: string, enabled: boolean) {
+    setCreateVisibleSessions(connectionId: string, enabled: boolean, assertCaller?: () => void) {
+      const authorized = captureGrantAuthority(connectionId);
       const operation = preferenceChanges.then(async () => {
+        assertCaller?.();
+        if (!authorized()) return false;
         const grant = grants.find((g) => g.id === connectionId && g.scope === deps.scope());
         if (!grant || closing) return false;
         const previous = grant.createVisibleSessions;

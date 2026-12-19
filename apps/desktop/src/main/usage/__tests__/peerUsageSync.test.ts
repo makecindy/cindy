@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -130,6 +131,29 @@ describe('usage device rows wire format', () => {
     });
     expect(parseUsageDeviceRowsRequest({ sinceDay: 'yesterday' })).toBeNull();
     expect(parseUsageDeviceRowsRequest('2026-09-25')).toBeNull();
+  });
+
+  it('can request all model days without reading tasks or sending account and billing fields', async () => {
+    const req = parseUsageDeviceRowsRequest({ modelsOnly: true });
+    expect(req).toEqual({ sinceDay: null, modelsOnly: true });
+    const unexpected = async (): Promise<never> => { throw new Error('unexpected read'); };
+    const reply = await readUsageDeviceRows({
+      getModelUsageSince: async since => {
+        expect(since).toBe('0000-01-01');
+        return [{ ...rowsFor(['2026-01-01']).modelRows[0], providerId: 'private' }];
+      },
+      getSessionUsageSince: unexpected,
+      getAllSpendDays: unexpected,
+      remoteVisibleTaskIds: unexpected,
+      todayKey: () => '2026-12-19',
+    }, req!);
+    if (!('rowsGz' in reply)) throw new Error('no rows');
+    const rows = JSON.parse(gunzipSync(Buffer.from(reply.rowsGz, 'base64')).toString());
+    expect(rows.modelRows[0].day).toBe('2026-01-01');
+    expect(rows.modelRows[0]).not.toHaveProperty('money');
+    expect(rows.modelRows[0]).not.toHaveProperty('providerId');
+    expect(rows.tasks).toEqual([]);
+    expect(rows.sessionRows).toEqual([]);
   });
 
   it('rejects malformed responses and drops malformed rows', async () => {

@@ -52,6 +52,7 @@ const status = 'maker:android:status';
 const sources = 'setup-migration:sources';
 const dismiss = 'setup-migration:dismiss';
 const reset = 'task-export-directory:reset';
+const taskManagement = 'task-management:request';
 const entries = HOST_IPC_FAMILIES['wave4-device-ops'];
 
 async function fixture(context: TestContext) {
@@ -452,6 +453,40 @@ test('native proxy does not replay a committed dismissal after losing the respon
   assert.equal(dropped, 1);
   assert.equal(f.transport.writes, 1);
   assert.equal((await read(f.migration)).suggestionDismissed, true);
+});
+
+test('task-management:request handles read, update, protect, reset and blocks wrong owner or hold over HTTP', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const stamp = { ownerId: f.owner.dataOwnerId!, ownerGeneration: f.owner.ownerGeneration };
+
+  assert.deepEqual(await ok(a.invoke(taskManagement, { operation: 'read' })), { enabled: true, days: 7 });
+  assert.deepEqual(await ok(a.invoke(taskManagement, {
+    operation: 'update',
+    owner: stamp,
+    patch: { enabled: false, days: 12 },
+  })), { enabled: false, days: 12 });
+  assert.equal(await ok(a.invoke(taskManagement, {
+    operation: 'protect',
+    value: { ...stamp, viewed: ['task-1'], drafts: [] },
+  })), undefined);
+  await rejected(a.invoke(taskManagement, {
+    operation: 'reset',
+    owner: { ownerId: 'wrong-owner', ownerGeneration: stamp.ownerGeneration },
+  }));
+  f.hold();
+  await rejected(a.invoke(taskManagement, { operation: 'read' }));
+  await rejected(a.invoke(taskManagement, { operation: 'reset', owner: stamp }));
+  f.state.held = false;
+  assert.deepEqual(await ok(a.invoke(taskManagement, { operation: 'reset', owner: stamp })), { enabled: true, days: 7 });
+
+  const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(slow);
+    const sample = slow.first.find(ms => ms > 0);
+    assert.ok(sample);
+    t.diagnostic('seed=' + slow.seed + ' positive_ms=' + sample);
+  }
 });
 
 async function setupWindows(t: TestContext) {
