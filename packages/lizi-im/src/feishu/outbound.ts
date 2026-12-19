@@ -2383,7 +2383,7 @@ async function sendFileSourceToTarget(
   }
 }
 
-export async function uploadImage(absPath: string): Promise<string | null> {
+export async function uploadImage(absPath: string): Promise<string | { asFile: true } | null> {
   const log = getLog();
   try {
     if (!fs.existsSync(absPath)) {
@@ -2391,6 +2391,9 @@ export async function uploadImage(absPath: string): Promise<string | null> {
       return null;
     }
     const stat = fs.statSync(absPath);
+    if (stat.isFile() && isFeishuImageExt(absPath) && stat.size > FEISHU_IMAGE_MAX_BYTES && stat.size <= FEISHU_FILE_SIZE_LIMIT) {
+      return { asFile: true };
+    }
     if (stat.size === 0 || stat.size > FEISHU_IMAGE_MAX_BYTES) {
       log.warn(`[feishu/outbound] uploadImage size ineligible ${stat.size} for ${absPath}`);
       return null;

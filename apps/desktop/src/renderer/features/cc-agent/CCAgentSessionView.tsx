@@ -393,6 +393,7 @@ import {
   type QueuedMessage,
 } from '@/lib/makerChatStore';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { LiveCompanionAvatar, type LiveCompanionAvatarCompanion } from '@/features/bots/animated-avatar/LiveCompanionAvatar';
@@ -3605,7 +3606,7 @@ function CCAgentSessionContent({
       if (payload.command === 'workflows') {
         if (!sessionId) return;
         const latest = findLatestWorkflowTask(taskUpdatesRef.current);
-        void openBackgroundTasksTab(sessionId, latest ? { focusTaskId: latest.taskId } : {});
+        void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, latest ? { focusTaskId: latest.taskId } : {}));
         return;
       }
     });

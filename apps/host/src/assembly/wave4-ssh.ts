@@ -2,6 +2,7 @@ import { sshAccessFields } from './ssh-access.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { SSH_DIRECTORY_LEASE_CHANNELS, type SshDirectoryLeaseChannel } from '../agent/wave4/sshDirectoryLeaseCore.js';
+import { SSH_KEY_ACTION_CHANNELS, type SshKeyActionChannel } from '../agent/wave4/sshKeyActionGrantCore.js';
 import { sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -11,6 +12,7 @@ declare module './family-ports.js' {
   interface HostFamilySources {
     readonly wave4SshDirectories: ReturnType<typeof wireWave4Ssh>['wave4SshDirectories'];
     readonly wave4SshRead: ReturnType<typeof wireWave4Ssh>['wave4SshRead'];
+    readonly wave4SshKeyActions: ReturnType<typeof wireWave4Ssh>['wave4SshKeyActions'];
     readonly wave4SshOwner: Wave4SshServices['captureWave4'];
   }
 }
@@ -20,10 +22,16 @@ const [stat, list, mkdir] = SSH_DIRECTORY_LEASE_CHANNELS;
 const draftGit = 'git-context:get-for-ssh-draft';
 const dismiss = 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade';
 const generate = 'worktree:generate-name';
+const [generateKey, loadKey] = SSH_KEY_ACTION_CHANNELS;
+const keyActionResult = {
+  'result|0': { requestId: 'required' },
+  'result|1': { requestId: 'required', begun: 'required' },
+  'result|2': { requestId: 'required', settled: 'required' },
+} as const;
 
 export const wave4SshAssembly = {
   family: 'wave4-ssh',
-  ports: { wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy' },
+  ports: { wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy', wave4SshKeyActions: 'lazy' },
   resultFields: {
     [access]: sshAccessFields,
     [stat]: {
@@ -50,6 +58,8 @@ export const wave4SshAssembly = {
     [draftGit]: { result: { kind: 'required', branch: 'required', shortSha: 'required' } },
     [dismiss]: { result: { ok: 'required' } },
     [generate]: { result: { name: 'required' } },
+    [generateKey]: keyActionResult,
+    [loadKey]: keyActionResult,
   },
   bind(ctx) {
     const bind = (name: typeof access | typeof draftGit | typeof dismiss | typeof generate): HostIpcBinding => async ([input], req) => {
@@ -74,6 +84,11 @@ export const wave4SshAssembly = {
       if (!owner) throwIpcError('PRECONDITION_FAILED', 'Local document unavailable');
       return ctx.wave4SshRead(name, req, owner.scope, input);
     };
+    const keyAction = (name: SshKeyActionChannel): HostIpcBinding => async ([input, step], req) => {
+      const owner = ctx.wave4SshOwner(req);
+      if (!owner) throwIpcError('PRECONDITION_FAILED', 'Local document unavailable');
+      return ctx.wave4SshKeyActions(name, req, owner.scope, input, step);
+    };
     const directory = (name: SshDirectoryLeaseChannel): HostIpcBinding => (args, req) => {
       const dispatch = ctx.wave4SshDirectories?.[name];
       if (!dispatch) throwIpcError('PRECONDITION_FAILED', 'Original SSH window unavailable');
@@ -83,6 +98,7 @@ export const wave4SshAssembly = {
       [access]: bind(access),
       [stat]: directory(stat), [list]: directory(list), [mkdir]: directory(mkdir),
       [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate),
+      [generateKey]: keyAction(generateKey), [loadKey]: keyAction(loadKey),
       [sshReads.list]: read(sshReads.list),
       [sshReads.read]: read(sshReads.read),
       [sshReads.display]: read(sshReads.display),

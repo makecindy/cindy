@@ -349,9 +349,10 @@ it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
   const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
   const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
+    const useMemo = compute => compute();
     const companionEntry = { ready, canCompose: true }, sessionOperationLayout = { canUseComposer: true }, sessionResourceCards = { blocked: false };
     const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false, loading = false;
-    ${code}
+    ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText}
     return { canUseComposer, remoteRealtimeControlsUnavailable, outboxConnectionState };
   `)(ready, status ? { status } : undefined, cancelling);
   expect(gates.canUseComposer).toBe(!cancelling && status !== 'create-failed');

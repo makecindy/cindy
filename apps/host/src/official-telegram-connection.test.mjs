@@ -7,7 +7,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import {
-  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+  ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_PROVIDER_WECOM, HOOK_FEATURE_PROVIDER_DINGTALK,
   makePong, makeProviderBindState, makeProviderBindUpdate, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
@@ -389,7 +389,7 @@ test('the Host links the official WeCom (organization) lane by code only and acc
       const frame = parsed.message;
       wecomFrames.push(frame);
       if (frame.type === 'hello') {
-        assert.deepEqual([...frame.payload.features].sort(), [...wecomFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...wecomFeatures, ATTACHMENT_UPLOAD_FEATURE].sort());
         sendWecom(socket, makeWelcome({ serverName: 'Fixture WeCom', features: wecomFeatures }));
         sendWecom(socket, makeProviderBindState(unbound));
         wecomRelay.emit('fixture-welcomed', socket);
@@ -489,7 +489,7 @@ test('the Host links the official DingTalk (organization) lane by code only and 
       const frame = parsed.message;
       dingtalkFrames.push(frame);
       if (frame.type === 'hello') {
-        assert.deepEqual([...frame.payload.features].sort(), [...dingtalkFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...dingtalkFeatures, ATTACHMENT_UPLOAD_FEATURE].sort());
         sendDingtalk(socket, makeWelcome({ serverName: 'Fixture DingTalk', features: dingtalkFeatures }));
         sendDingtalk(socket, makeProviderBindState(unbound));
         dingtalkRelay.emit('fixture-welcomed', socket);
