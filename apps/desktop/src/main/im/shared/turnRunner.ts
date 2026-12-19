@@ -4400,7 +4400,7 @@ export function createTurnRunner(
   function beginOutboundTurnFor(turn: TurnState): void {
     if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
-      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId, turn.userMessageId ?? undefined);
     } catch (err) {
       log.warn(
         `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,

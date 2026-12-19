@@ -1,6 +1,7 @@
 
 import { mediaDisplayName, mp4Metadata, readMovieMetadata } from '../media.js';
 import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload, type FileDeliveryReceipt } from './fileDeliveryLedger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
@@ -13,7 +14,7 @@ import type * as Lark from '@larksuiteoapi/node-sdk';
 import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
+import { createFeishuRestHttp, createFeishuTenantRest, hasRedactedMessageReceipt, missingFeishuPermissions } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -323,6 +324,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    roundAnchors: new Map<string, RoundAnchor>(),
     legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
@@ -344,6 +346,7 @@ function sameBoundAccount(next: BotCredentials): boolean {
 function clearAccountScopedOutboundState(): void {
   S().questionRespondents.clear();
   S().laneAnchors.clear();
+  S().roundAnchors.clear();
   S().patchableOpeners.clear();
   S().openerTriggers.clear();
   S().threadReplyUnsupported.clear();
@@ -624,6 +627,72 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
   return state.held ? { messageId: state.held, replyInThread: false } : null;
 }
 
+interface RoundAnchor {
+  userId: string;
+  messageId: string | null;
+  epoch: number;
+  claimed: boolean;
+}
+
+const MAX_ROUND_ANCHORS = 256;
+
+function dropQueuedAnchor(state: LaneAnchorState, messageId: string): boolean {
+  const index = state.queue.indexOf(messageId);
+  if (index < 0) return false;
+  state.queue.splice(index, 1);
+  return true;
+}
+
+export function beginRoundAnchor(userId: string, sourceMessageId?: string): string {
+  const token = `feishu-turn:${randomUUID()}`;
+  const lane = decodeLaneUserId(userId);
+  const queued = sourceMessageId !== undefined && lane !== null && !lane.threadId &&
+    (S().laneAnchors.get(userId)?.queue.includes(sourceMessageId) ?? false);
+  const rounds = S().roundAnchors;
+  rounds.set(token, { userId, messageId: queued ? sourceMessageId : null, epoch: S().accountEpoch, claimed: false });
+  while (rounds.size > MAX_ROUND_ANCHORS) {
+    const oldest = rounds.keys().next().value;
+    if (oldest === undefined) break;
+    rounds.delete(oldest);
+  }
+  return token;
+}
+
+export function claimRoundAnchor(userId: string, token: string | undefined): ReplyPin | undefined {
+  if (token === undefined) return undefined;
+  const lane = decodeLaneUserId(userId);
+  if (!lane || lane.threadId) return undefined;
+  const round = S().roundAnchors.get(token);
+  if (!round || round.userId !== userId || round.epoch !== S().accountEpoch || !round.messageId || round.claimed) {
+    return { chatId: lane.chatId };
+  }
+  round.claimed = true;
+  const state = S().laneAnchors.get(userId) ?? {
+    queue: [],
+    held: null,
+    quotedHeld: false,
+    inThreadReply: false,
+  };
+  dropQueuedAnchor(state, round.messageId);
+  state.held = round.messageId;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = true;
+  state.inThreadReply = false;
+  S().laneAnchors.set(userId, state);
+  return { messageId: round.messageId, replyInThread: false };
+}
+
+export function endRoundAnchor(token: string): void {
+  const round = S().roundAnchors.get(token);
+  if (!round?.messageId || round.epoch !== S().accountEpoch) return;
+  const state = S().laneAnchors.get(round.userId);
+  if (!state || !dropQueuedAnchor(state, round.messageId) || state.held !== null) return;
+  state.held = round.messageId;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = true;
+  state.inThreadReply = false;
+}
+
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
 
 async function resolveExplicitReplyTarget(
@@ -848,7 +917,18 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
+export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
+  if (!('messageId' in pin) || pin.replyInThread) return;
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(error)) return;
+  const code = rejectedMessagePost(error)?.code;
+  if (code !== FEISHU_MESSAGE_RECALLED_CODE && code !== FEISHU_MESSAGE_DELETED_CODE) return;
+  const lane = decodeLaneUserId(userId);
+  if (lane && !lane.threadId) return { chatId: lane.chatId };
+}
 
 interface GroupTopicMessage {
   message_id?: string;

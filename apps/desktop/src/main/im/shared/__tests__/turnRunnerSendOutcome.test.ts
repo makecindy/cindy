@@ -6040,7 +6040,7 @@ describe('issue #1558: 回挂目标按逻辑 turn 归属(beginOutboundTurn / end
     const onTurnComplete = vi.fn();
     await runDefaultTurn(onTurnComplete);
     expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
-    expect(beginOutboundTurn).toHaveBeenCalledWith('ou_user');
+    expect(beginOutboundTurn).toHaveBeenCalledWith('ou_user', 'msg-user');
     expect(endOutboundTurn).not.toHaveBeenCalled();
 
     h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
