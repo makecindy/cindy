@@ -30,6 +30,8 @@ export const databaseMaintenanceAssembly = {
         archivedTaskCount: 'required',
         messageCount: 'required',
         estimatedMessageBytes: 'required',
+        auxReclaimableCount: 'optional',
+        auxReclaimableBytes: 'optional',
         databaseBytes: 'required',
         temporaryBytesRequired: 'required',
         databaseVolumeFreeBytes: 'required',

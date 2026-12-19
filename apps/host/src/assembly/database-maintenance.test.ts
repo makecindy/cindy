@@ -17,6 +17,7 @@ import { ownerDatabasePath } from '../profile-path.mjs';
 import { createD4ProfileOccupancy, startD4WindowIpcServer } from '../test-support/d4-window-fixture.js';
 import { databaseMaintenanceAssembly } from './database-maintenance.js';
 import { wireDatabaseMaintenance } from './wiring/database-maintenance.js';
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 
 const SCAN_CHANNEL = 'local-db:maintenance:scan';
 
@@ -87,6 +88,7 @@ async function setup(context: TestContext) {
 
   return {
     state,
+    dbA,
     lease,
     occupancy,
     authority,
@@ -130,6 +132,21 @@ test('local-db:maintenance:scan executes real isolated read-only child scan over
   const invalid = await win.invoke<Record<string, unknown>>(SCAN_CHANNEL, [{ archiveAgeMonths: 12 }]);
   assert.equal(invalid.body.ok, false);
   assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+});
+
+test('a Host scan that finds reclaimable cache data returns those counts to the original window instead of failing the reply contract', async t => {
+  const f = await setup(t);
+  f.dbA.exec(`
+    CREATE TABLE chat_cache_messages (namespace TEXT, room_id TEXT, message_id TEXT, payload TEXT);
+    INSERT INTO chat_cache_messages VALUES ('ns', 'r1', 'm1', 'hello'), ('ns', 'r1', 'm2', 'world!');
+  `);
+  const win = await f.openWindow();
+  const scanned = await win.invoke<Record<string, unknown>>(SCAN_CHANNEL, [{ archiveAgeMonths: 1, includeActiveTasks: false }]);
+  assert.deepEqual(
+    { status: scanned.status, ok: scanned.body.ok, count: scanned.body.result?.auxReclaimableCount, bytes: scanned.body.result?.auxReclaimableBytes, messages: scanned.body.result?.messageCount },
+    { status: 200, ok: true, count: 2, bytes: 11, messages: 2 },
+  );
+  assert.equal(checkHostIpcValue(findHostIpcEntry(SCAN_CHANNEL)!.result, scanned.body.result, 'result'), null);
 });
 
 test('local-db:maintenance:scan refuses during profile hold, recovers after hold release, and rotates cleanly on owner switch or lease drop', async t => {

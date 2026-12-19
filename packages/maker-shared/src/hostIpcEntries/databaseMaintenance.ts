@@ -40,6 +40,8 @@ const scanResult = {
     archivedTaskCount: count,
     messageCount: count,
     estimatedMessageBytes: number,
+    auxReclaimableCount: { ...count, optional: true },
+    auxReclaimableBytes: { ...number, optional: true },
     databaseBytes: number,
     temporaryBytesRequired: number,
     databaseVolumeFreeBytes: nullableNumber,
