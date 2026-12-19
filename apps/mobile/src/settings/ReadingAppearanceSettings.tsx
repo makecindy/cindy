@@ -1,16 +1,22 @@
-import { Alert, Pressable, StyleSheet, View } from 'react-native';
+import { useContext } from 'react';
+import { Alert, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
+import { GeometryContext } from '@/platform/geometryContext';
 import { SettingsSwitchRow, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useReadingScale } from '@/theme/ReadingScaleContext';
 import { useTheme, useThemedStyles } from '@/theme';
-import { lineHeight, radius, READING_SCALES, READING_SCALE_VALUES, spacing, typeScale, type ThemeColors } from '@/theme/tokens';
+import { lineHeight, navigationChrome, radius, READING_SCALES, READING_SCALE_VALUES, spacing, typeScale, type ThemeColors } from '@/theme/tokens';
 
 export function ReadingSizeSetting() {
   const { t, i18n } = useTranslation();
   const { setReadingScale } = useTheme();
   const selected = useReadingScale();
+  const geometry = useContext(GeometryContext);
+  const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const wrapScaleOptions = screen !== null && (Math.min(screen.width, screen.height) >= 600
+    || geometry?.regions.some(region => region.kind === 'division'));
   const styles = useThemedStyles(makeStyles);
   const row = useSettingsRowStyles();
   const title = t('settings.appearance.readingScale.title');
@@ -21,7 +27,7 @@ export function ReadingSizeSetting() {
         <Text style={row.rowLabel}>{title}</Text>
         <Text style={row.rowValue}>{t(`settings.appearance.readingScale.options.${selected}`)}</Text>
       </View>
-      <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.scaleTrack}>
+      <View accessibilityRole="radiogroup" accessibilityLabel={title} style={[styles.scaleTrack, wrapScaleOptions && styles.scaleTrackWrap]}>
         {READING_SCALES.map(step => {
           const value = percent.format(READING_SCALE_VALUES[step]);
           return (
@@ -32,7 +38,7 @@ export function ReadingSizeSetting() {
                 if (step !== selected) void setReadingScale(step).catch(() =>
                   Alert.alert(title, t('settings.appearance.readingScale.saveFailed')));
               }}
-              style={[styles.step, step === selected && styles.selectedStep]}>
+              style={[styles.step, wrapScaleOptions && styles.stepMinTarget, step === selected && styles.selectedStep]}>
               <Text style={styles.stepLabel}>{value}</Text>
             </Pressable>
           );
@@ -84,7 +90,9 @@ export function ReadingAppearancePreview() {
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   scaleTrack: { flexDirection: 'row', marginTop: spacing.xs, padding: spacing.xs, borderRadius: radius.control, backgroundColor: colors.surfaceChip },
-  step: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radius.micro },
+  scaleTrackWrap: { flexWrap: 'wrap' },
+  stepMinTarget: { minWidth: navigationChrome.target },
+  step: { flex: 1, minHeight: navigationChrome.target, alignItems: 'center', justifyContent: 'center', borderRadius: radius.micro },
   selectedStep: { backgroundColor: colors.surfaceElevated },
   stepLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   preview: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
