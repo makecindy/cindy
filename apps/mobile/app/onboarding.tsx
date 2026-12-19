@@ -22,7 +22,16 @@ import {
   completeMobileOnboarding,
   useMobileOnboardingState,
 } from "@/onboarding/mobileOnboardingStore";
-import { useTheme } from "@/theme";
+import {
+  fontWeight,
+  iconSize,
+  iconStroke,
+  lineHeight,
+  radius,
+  typeScale,
+  useTheme,
+  type ThemeColors,
+} from "@/theme";
 
 const LIGHT_POSTERS = [
   require("../assets/onboarding/poster-1.png") as number,
@@ -49,7 +58,7 @@ interface OnboardingPage {
 
 export default function OnboardingScreen() {
   const { t } = useTranslation();
-  const { mode, setPreference } = useTheme();
+  const { colors, mode, setPreference } = useTheme();
   const { user } = useAuth();
   const router = useRouter();
   const accountId = user?.id ?? null;
@@ -87,13 +96,13 @@ export default function OnboardingScreen() {
   const styles = useMemo(
     () =>
       makeStyles({
-        mode,
+        colors,
         width,
         height,
         topInset: insets.top,
         bottomInset: insets.bottom,
       }),
-    [height, insets.bottom, insets.top, mode, width],
+    [colors, height, insets.bottom, insets.top, width],
   );
 
   const stopDemo = useCallback(() => {
@@ -219,9 +228,17 @@ export default function OnboardingScreen() {
               ]}
             >
               {mode === "dark" ? (
-                <Sun size={17} color={styles.icon.color} strokeWidth={1.9} />
+                <Sun
+                  size={iconSize.md}
+                  color={styles.icon.color}
+                  strokeWidth={iconStroke.regular}
+                />
               ) : (
-                <Moon size={16} color={styles.icon.color} strokeWidth={1.9} />
+                <Moon
+                  size={iconSize.md}
+                  color={styles.icon.color}
+                  strokeWidth={iconStroke.regular}
+                />
               )}
             </Pressable>
             <Pressable
@@ -312,9 +329,9 @@ export default function OnboardingScreen() {
             <Text style={styles.primaryText}>{buttonLabel}</Text>
             {!isLastPage && (
               <ChevronRight
-                size={19}
+                size={iconSize.lg}
                 color={styles.primaryText.color}
-                strokeWidth={2.1}
+                strokeWidth={iconStroke.regular}
               />
             )}
           </Pressable>
@@ -346,32 +363,24 @@ export default function OnboardingScreen() {
 }
 
 function makeStyles({
-  mode,
+  colors,
   width,
   height,
   topInset,
   bottomInset,
 }: {
-  mode: "light" | "dark";
+  colors: ThemeColors;
   width: number;
   height: number;
   topInset: number;
   bottomInset: number;
 }) {
-  const dark = mode === "dark";
-  const base = dark ? "#0c0d11" : "#fbf8f1";
-  const ink = dark ? "#faf9f9" : "#141316";
-  const secondary = dark ? "#b4b6c1" : "#55534f";
-  const outline = dark ? "rgba(255,255,255,0.09)" : "rgba(24,24,23,0.10)";
-  const glass = dark ? "rgba(255,255,255,0.035)" : "rgba(255,255,255,0.46)";
-  const cta = dark ? "#f7f6f4" : "#101012";
-  const inverse = dark ? "#0c0d11" : "#ffffff";
   const pad = Math.min(32, Math.max(20, width * 0.065));
   const compact = height < 740;
 
   return StyleSheet.create({
-    safe: { flex: 1, backgroundColor: base },
-    root: { flex: 1, backgroundColor: base, overflow: "hidden" },
+    safe: { flex: 1, backgroundColor: colors.surface },
+    root: { flex: 1, backgroundColor: colors.surface, overflow: "hidden" },
     header: {
       alignItems: "center",
       flexDirection: "row",
@@ -384,27 +393,32 @@ function makeStyles({
     headerActions: { alignItems: "center", flexDirection: "row", gap: 9 },
     iconButton: {
       alignItems: "center",
-      backgroundColor: glass,
-      borderColor: outline,
-      borderRadius: 999,
+      backgroundColor: colors.surfaceTranslucent,
+      borderColor: colors.borderTranslucent,
+      borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
       height: 35,
       justifyContent: "center",
       width: 35,
     },
-    icon: { color: ink },
+    icon: { color: colors.textPrimary },
     skipButton: {
       alignItems: "center",
-      backgroundColor: glass,
-      borderColor: outline,
-      borderRadius: 999,
+      backgroundColor: colors.surfaceTranslucent,
+      borderColor: colors.borderTranslucent,
+      borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
       height: 35,
       justifyContent: "center",
       minWidth: 62,
       paddingHorizontal: 15,
     },
-    skipText: { color: secondary, fontSize: 13, fontWeight: "500" },
+    skipText: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
+    },
     stage: { flex: 1, overflow: "hidden" },
     pages: { flexDirection: "row", height: "100%" },
     page: { alignItems: "center", height: "100%", paddingHorizontal: pad },
@@ -416,10 +430,10 @@ function makeStyles({
       width: "100%",
     },
     glow: {
-      backgroundColor: dark ? "#203355" : "#ffe1cf",
-      borderRadius: 220,
+      backgroundColor: colors.taskTagBlue,
+      borderRadius: radius.pill,
       height: Math.min(330, width * 0.82),
-      opacity: dark ? 0.7 : 0.62,
+      opacity: 0.62,
       position: "absolute",
       width: Math.min(330, width * 0.82),
     },
@@ -433,18 +447,18 @@ function makeStyles({
       paddingTop: 2,
     },
     title: {
-      color: ink,
-      fontSize: compact ? 24 : 27,
-      fontWeight: "700",
+      color: colors.textPrimary,
+      fontSize: compact ? typeScale.headline : typeScale.largeTitle,
+      fontWeight: fontWeight.bold,
       letterSpacing: -0.8,
-      lineHeight: compact ? 31 : 35,
+      lineHeight: compact ? lineHeight.headline : lineHeight.largeTitle,
       textAlign: "center",
     },
     description: {
-      color: secondary,
-      fontSize: compact ? 14 : 15,
-      fontWeight: "400",
-      lineHeight: compact ? 22 : 24,
+      color: colors.textSecondary,
+      fontSize: typeScale.bodySmall,
+      fontWeight: fontWeight.regular,
+      lineHeight: compact ? lineHeight.body : lineHeight.bodyRelaxed,
       marginTop: compact ? 8 : 11,
       textAlign: "center",
     },
@@ -462,30 +476,40 @@ function makeStyles({
       width: 28,
     },
     dot: {
-      backgroundColor: dark ? "#44464e" : "#d5d1cd",
-      borderRadius: 99,
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
       height: 7,
       width: 7,
     },
-    dotActive: { backgroundColor: "#f70121", width: 22 },
+    dotActive: { backgroundColor: colors.brandSplashBackground, width: 22 },
     footer: { paddingBottom: Math.max(8, bottomInset), paddingHorizontal: pad },
     primaryButton: {
       alignItems: "center",
-      backgroundColor: cta,
-      borderRadius: 999,
+      backgroundColor: colors.cta,
+      borderRadius: radius.pill,
       flexDirection: "row",
       gap: 8,
       height: compact ? 49 : 54,
       justifyContent: "center",
     },
     primaryPressed: { opacity: 0.82 },
-    primaryText: { color: inverse, fontSize: 16, fontWeight: "600" },
+    primaryText: {
+      color: colors.ctaText,
+      fontSize: typeScale.body,
+      fontWeight: fontWeight.semibold,
+      lineHeight: lineHeight.body,
+    },
     demoButton: {
       alignItems: "center",
       height: compact ? 45 : 54,
       justifyContent: "center",
     },
-    demoText: { color: secondary, fontSize: 13, fontWeight: "500" },
+    demoText: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
+    },
     pressed: { opacity: 0.66 },
   });
 }
