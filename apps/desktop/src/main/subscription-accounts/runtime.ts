@@ -2007,11 +2007,8 @@ export async function resetRoutedTaskSubscriptionAccount(
     const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
     if (!restoreLegacy) return restoreTask;
     return async () => {
-      try {
-        await restoreTask();
-      } finally {
-        await restoreLegacy();
-      }
+      await restoreTask();
+      await restoreLegacy();
     };
   } catch (error) {
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
@@ -4338,6 +4335,7 @@ export async function runSubscriptionAccountCommand(
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
 ): Promise<SubscriptionPoolView> {
+  if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
   assertOwner(state);
   const ref = resolveSubscriptionPoolProvider(command.providerId);

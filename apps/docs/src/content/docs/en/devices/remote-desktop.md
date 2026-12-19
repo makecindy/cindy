@@ -9,6 +9,8 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -23,14 +25,19 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
+  - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
+  - "apps/desktop/src/main/remote-desktop/fileClipboardCore.ts"
+  - "packages/device-link/src/desktopFiles.ts"
   - "apps/desktop/src/main/remote-desktop/controller.ts"
   - "apps/desktop/src/main/remote-desktop/index.ts"
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-18
-verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
+verified: 2026-12-19
+verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -38,17 +45,44 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 ## Open Remote Desktop from a phone or computer
 
 1. [Connect your phone](/docs/en/devices/mobile/) or sign in to the same account on both computers. On the computer you want to control, enable **Allow same-account devices to control this machine** under **Settings → Remote Connection**. Check that you can open a task on the target computer.
-2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts for Screen Recording and Accessibility in System Settings.
+2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts to allow screen recording and keyboard and mouse control.
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
-If the permissions guide on your Mac names **Cindy Remote Daemon**, grant access to that background app. You may need to do this after an update even if you already granted access to Cindy. If the app is missing from System Settings, select **Show CindyRemoteDaemon.app in Finder** and add the selected app to the relevant permission list. If macOS asks you to reopen the app, do so. Then return to Cindy and select **Check again**.
+On a Mac, **Cindy Remote Desktop** is a separate app with its own permissions. Click **Open System Settings** next to a missing permission. Look for the app name shown in the guide.
+
+- **If the app is listed**, turn on its switch.
+- **If the app is missing**, drag the highlighted app card from the floating guide into the list. Confirm any system prompts and turn on the switch. You can also click **Show Cindy Remote Desktop in Finder** and drag the app from Finder.
+
+For screen access, use **Screen & System Audio Recording**, above **System Audio Recording Only**. If macOS asks you to choose the scope of control, review it before granting access. Remote input requires control of the entire Mac and won’t work with access to selected apps only. Cindy checks access automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## Choose whether to enable lock screen control on Windows
+
+Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
+
+If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+
+## Transfer files between computers
+
+Both computers need a version of Cindy for Windows or macOS that supports file transfers. Open Remote Desktop and take control.
+
+- **Drag to the remote computer.** Drop local files or folders on a folder icon, an empty area of Finder or File Explorer, or the remote desktop. Cindy identifies the destination and adds a number if a name already exists. If the destination is unclear, open the folder and drop on empty space. macOS may ask for permission to access Finder.
+- **Drag back to this computer.** Drag the selected remote files to the download area that appears at the bottom of the viewer. Find them in a new folder under Downloads on this computer.
+- **Copy and paste.** Copy local files and use the paste shortcut in the remote folder. To bring files back, select them in the remote view and press the copy shortcut. Wait for the confirmation before pasting into a local folder. Use Ctrl+C and Ctrl+V on Windows, or ⌘C and ⌘V on Mac.
+
+When pasting into Windows File Explorer, click an empty spot in the destination folder's file list first. Once Cindy confirms the folder, it saves the files there and adds a number to any new file whose name is already taken. Keep that window in front and avoid switching folders or copying anything else until the transfer finishes.
+
+**Resume an interrupted drag.** Cindy retries brief timeouts automatically. If disconnected, keep the viewer open, reconnect to the same computer within 10 minutes, regain control, and choose **Resume transfer**. Start over if the source changes, the destination is replaced, either process restarts, or the transfer expires. Clipboard transfers cannot resume.
+
+**Batch size and item count.** When both computers support the new file transfer protocol and the file connection is direct, you can send more than 1 GiB or 2,048 items in one batch. Relayed, unverified, and older connections allow up to 1 GiB and 2,048 files and folders combined per batch. Long paths may require smaller batches. If a larger drag transfer loses its direct connection while sending data, restore the direct connection and resume within 10 minutes.
+
+For parallel transfers, the receiving drive needs space for the files plus 32 MiB. You can cancel beside the progress bar. Symbolic links and incompatible filenames are unsupported. The clipboard holds temporary copies, so paste them promptly.
 
 ## Open a submenu that requires hovering on a phone
 

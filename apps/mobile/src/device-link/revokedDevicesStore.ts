@@ -38,6 +38,12 @@ export const revokedDevicesStore = {
     return revocationTokens.get(deviceId);
   },
 
+  captureRevocationCheck(): (deviceId: string) => boolean {
+    const tokens = new Map(revocationTokens);
+    const blocked = snapshot;
+    return id => !blocked.has(id) && !revoked.has(id) && tokens.get(id) === revocationTokens.get(id);
+  },
+
   getSnapshot(): ReadonlySet<string> {
     return snapshot;
   },

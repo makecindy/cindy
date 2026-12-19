@@ -34,7 +34,8 @@ function deny(): never { return throwIpcError('PERMISSION_DENIED', 'Plugin write
 
 export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
   return async (taskId: unknown, retry: boolean, assertLocalDocument: () => void,
-    assertDelivery?: () => void) => {
+    assertDelivery?: () => void, initial?: { plugin: string; mode: WriteMode }) => {
+    if (initial && (!assertDelivery || retry)) deny();
     assertLocalDocument();
     if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
     const db = ports.database();
@@ -47,6 +48,7 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     checkOwner();
     if (!receipt || receipt.operation !== 'create') return { granted: false, available: false };
     const plugin = receipt.pluginId;
+    if (initial && initial.plugin !== plugin) deny();
     const identity = ports.installation(plugin);
     if (!identity) deny();
     function check() {
@@ -59,10 +61,12 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     const originalLive = assertDelivery ? ports.live(taskId) : undefined;
     if (assertDelivery && (!originalLive || original.status !== 'active' || original.planModeEnabled ||
         originalLive.stablePlanModeState?.enabled !== false)) return { granted: false, available: false };
-    if (!ports.gate.recoverable(key, identity)) return { granted: false, available: false };
-    const recovery = ports.gate.windowRecovery(key, identity, ports.observation(original), retry);
-    if (!recovery || !retry) return { granted: false, available: !!recovery };
-    const { mode, beforeRequest } = recovery;
+    if (!initial && !ports.gate.recoverable(key, identity)) return { granted: false, available: false };
+    const observation = ports.observation(original);
+    const recovery = initial ? undefined : ports.gate.windowRecovery(key, identity, observation, retry);
+    if (!initial && (!recovery || !retry)) return { granted: false, available: !!recovery };
+    const mode = initial?.mode ?? recovery?.mode;
+    if (!mode) deny();
     const config = ports.configuration(plugin);
     const live = originalLive ?? ports.live(taskId);
     const checkedConfig = config === null || ports.permissionAllowed(original.permissionMode, config.mode);
@@ -78,11 +82,19 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     assertTask(original);
     assertWritable();
     if (checkedConfig && ports.permissionAllowed(mode, original.permissionMode)) return { granted: true, available: false, mode };
-    beforeRequest();
-    const result = await ports.gate.request(key, identity, mode, true, async () => {
+    recovery?.beforeRequest();
+    const result = await ports.gate.request(key, identity, mode, !!recovery, async () => {
       await ports.assertIdle(plugin, taskId, mode);
       assertWritable();
-      if (!await ports.confirm(plugin, taskId, mode)) return { granted: false };
+      const accepted = await ports.confirm(plugin, taskId, mode);
+      assertWritable();
+      if (!accepted) {
+        if (initial) {
+          assertTask(await ports.task(plugin, taskId));
+          assertWritable();
+        }
+        return { granted: false };
+      }
       return ports.withTaskLocks(taskId, async () => {
         assertWritable();
         assertTask(await ports.task(plugin, taskId));
@@ -133,7 +145,7 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
         catch { log.warn('Failed to publish a committed task permission recovery'); }
         return { granted: true };
       });
-    });
+    }, initial ? observation : undefined);
     if (assertDelivery) {
       assertDelivery();
       if (ports.database() !== db || ports.installation(plugin) !== identity || ports.live(taskId) !== live) deny();

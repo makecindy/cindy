@@ -255,6 +255,10 @@
     "providerGroupMemberPaused": "此任務分配的電腦已在所屬電腦組中暫停分配，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
     "providerGroupMemberRemoved": "此任務分配的電腦已從所屬電腦組中移出，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
     "providerGroupMemberUnavailable": "此任務分配的電腦在所屬電腦組中已暫停分配或不再可用。請檢查對應電腦組設定，或選擇其他模型來源。",
+    "providerGroupModelCoolingUntil": "電腦組中模型 {{model}} 正在冷卻，預計於 {{resetAt}} 結束。可先切換模型，或等冷卻結束後重試。",
+    "providerGroupModelCooling": "電腦組中模型 {{model}} 正在冷卻。可先切換模型，或等冷卻結束後重試。",
+    "providerGroupCoolingUntil": "電腦組中的電腦正在冷卻，預計於 {{resetAt}} 結束。可先切換模型，或等冷卻結束後重試。",
+    "providerGroupCooling": "電腦組中的電腦正在冷卻。可先切換模型，或等冷卻結束後重試。",
     "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
   }
 }

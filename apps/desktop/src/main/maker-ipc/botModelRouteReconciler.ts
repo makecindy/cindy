@@ -372,12 +372,21 @@ export function createBotModelRouteReconciler(deps: {
       invalidate(sessionId);
       return reconcile(sessionId);
     },
-    async preview(sessionId: string, draftChain?: BotModelRoute[]): Promise<RuntimeRoute | null> {
+    async preview(
+      sessionId: string,
+      draftChain?: BotModelRoute[],
+      purpose: 'next-turn' | 'mcp-catalog' = 'next-turn',
+    ): Promise<RuntimeRoute | null> {
       const epoch = syncOwner();
       await inFlight.get(sessionId);
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
-      if (!state?.chain.length) return null;
+      if (!state) return null;
+      if (!state.chain.length) {
+        if (state.hasRuntimeOverride) return state.next ?? state.current;
+        return purpose === 'mcp-catalog' && state.current.agentKind === 'acp' && !state.current.agentDeviceId
+          ? state.current : null;
+      }
       let previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
         ? '' : configured.get(sessionId);
       if (previous === undefined && deps.applied) {

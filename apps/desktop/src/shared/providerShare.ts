@@ -13,6 +13,7 @@ import type {
   ProviderShareReceived,
   ProviderShareRequestItem,
   ProviderShareRequestState,
+  ProviderShareUnusedLink,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from './dataOwnerPush';
 import type { ProviderShareInsights, ProviderShareQuotaAccountResult, ProviderShareVisibility } from './providerShareInsights';
@@ -106,6 +107,7 @@ export interface ProviderShareOwnedView {
   createdAt: string;
   members: ProviderShareMemberView[];
   requests: ProviderShareRequestItem[];
+  links?: ProviderShareUnusedLink[];
 }
 
 export interface ProviderPartyUsageView {
@@ -186,6 +188,7 @@ export type ProviderShareCommand =
   | { action: 'own-usage'; providerId: string; range: ProviderShareUsageRange }
   | { action: 'usage-history'; providerId: string }
   | { action: 'create-link'; providerId: string }
+  | { action: 'revoke-link'; linkId: string }
   | { action: 'approve' | 'reject'; requestId: string }
   | { action: 'set-member'; memberId: string; status: 'pause' | 'resume' | 'remove' }
   | { action: 'set-member-note'; memberId: string; note: string }
@@ -224,6 +227,7 @@ export interface ProviderShareCommandResult {
   'own-usage': ProviderOwnUsageView;
   'usage-history': ProviderUsageHistoryView;
   'create-link': ProviderShareLinkCreated;
+  'revoke-link': { ok: true };
   approve: { ok: true };
   reject: { ok: true };
   'set-member': { ok: true };

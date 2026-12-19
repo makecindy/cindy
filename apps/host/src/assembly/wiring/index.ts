@@ -1,7 +1,9 @@
+import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
+import { wireDatabaseMaintenance, type DatabaseMaintenanceServices } from './database-maintenance.js';
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
@@ -12,7 +14,9 @@ import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-conse
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
+import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
+import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
 import { wireWave4AccountSafety, type Wave4AccountSafetyServices } from './wave4-account-safety.js';
 import { wireWave4BotRecords, type Wave4BotRecordsServices } from './wave4-bot-records.js';
@@ -48,12 +52,16 @@ type HostWiringServices =
   & RemoteSshServices
   & SessionsServices
   & WorktreesServices
+  & AccountRestoredNoticeServices
   & AccountsCompanionsServices
   & CatalogsCredentialsServices
+  & DatabaseMaintenanceServices
   & DevicesOrcaServices
   & ImConnectionsServices
   & PluginOperationsServices
+  & SessionHistoryOpsServices
   & SessionRecordsServices
+  & SessionShareImportWiringServices
   & Wave4AccountSafetyServices
   & Wave4BotRecordsServices
   & Wave4CloudWindowsServices
@@ -85,14 +93,18 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireIm(ports),
     ...wireProfileModels(ports),
     ...wireCore(ports),
+    ...wireAccountRestoredNotice(ports),
     ...wireAccountsCompanions(ports),
     ...wireCatalogsCredentials(ports),
+    ...wireDatabaseMaintenance(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
+    ...wireSessionHistoryOps(ports),
     ...wireSessionRecords(ports),
+    ...wireSessionShareImport(ports),
     ...wireWave4AccountSafety(ports),
     ...wireWave4BotRecords(ports),
     ...wireWave4CloudWindows(ports),

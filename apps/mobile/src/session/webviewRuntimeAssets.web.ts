@@ -122,3 +122,7 @@ export function resetWebViewRuntimeCacheForTests(): void {
   cachedModelViewer = null;
   pendingModelViewer = null;
 }
+
+export function loadRecapRuntime(): Promise<string> {
+  return fetchCompressedAssetText(require('../../assets/webview-runtimes/year-recap.cgz'));
+}
