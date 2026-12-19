@@ -644,8 +644,23 @@ export function registerDeepLinkProtocol(): void {
   if (!app.isPackaged || process.argv.includes('--smoke-test')
     || process.argv.includes('--no-protocol-registration')) return;
 
+  const launchArgs = protocolLaunchArgs(process.argv, () => app.getPath('userData'));
   for (const scheme of DEEP_LINK_SCHEMES) {
-    const registered = app.setAsDefaultProtocolClient(scheme);
+    const registered = launchArgs.length > 0
+      ? app.setAsDefaultProtocolClient(scheme, process.execPath, launchArgs)
+      : app.setAsDefaultProtocolClient(scheme);
     if (registered) void registerWindowsDeepLinkName(scheme);
   }
+}
+
+export function protocolLaunchArgs(
+  argv: readonly string[],
+  readUserDataDir: () => string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'win32') return [];
+  if (!argv.some(a => a === '--user-data-dir' || a.startsWith('--user-data-dir='))) return [];
+  const dir = readUserDataDir();
+  if (!dir || dir.includes('"')) return [];
+  return [`--user-data-dir="${dir.replace(/\\+$/, s => s + s)}"`];
 }
