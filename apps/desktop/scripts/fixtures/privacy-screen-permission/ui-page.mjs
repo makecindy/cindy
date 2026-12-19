@@ -10,10 +10,32 @@ export default {
     off: { about: 'Follow system selected: three choices for when you leave, each with one line; nothing else in the section.' },
     default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
     shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
+    artwork: {
+      about: 'The privacy screen image row and picker reuse the Cindy wallpaper presets and a custom option.',
+    },
   },
   async check(page, ui) {
     const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
     const preview = page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') });
+    if (ui.case === 'artwork') {
+      await page
+        .getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.image.choose') })
+        .click();
+      const dialog = page.getByRole('dialog');
+      await dialog.waitFor();
+      assert.equal(
+        await dialog
+          .getByRole('radio', { name: await ui.t('settings.appearance.wallpaper.options.cindy-whisper') })
+          .getAttribute('aria-checked'),
+        'true',
+      );
+      assert.ok(
+        await dialog
+          .getByRole('radio', { name: await ui.t('settings.windowBehavior.awayGuard.image.customOption') })
+          .isVisible(),
+      );
+      return;
+    }
     if (ui.case === 'shortcut') {
       await page.getByText(shortcutLabel).waitFor();
       await page.getByText(await ui.t('settings.windowBehavior.awayGuard.shortcut.hint')).waitFor();

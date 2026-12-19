@@ -22,7 +22,10 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
 };
 
 export function registerCindyMediaProtocolHandler(): void {
-  protocol.handle(SCHEME, async (request) => {
+  protocol.handle(SCHEME, handleCindyMediaRequest);
+}
+
+export async function handleCindyMediaRequest(request: Request): Promise<Response> {
     try {
       if (blobStore.parseOrgSplashUrl(request.url)) {
         const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
@@ -70,5 +73,4 @@ export function registerCindyMediaProtocolHandler(): void {
       log.error('[cindy-media] handler error:', err);
       return new Response(null, { status: 500 });
     }
-  });
-}
+  }

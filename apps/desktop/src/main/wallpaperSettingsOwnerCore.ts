@@ -232,6 +232,7 @@ export function createWallpaperPlaylistStore(profile: Profile) {
 export function createCustomWallpaperStore(
   profile: Profile, blobUrl: BlobUrl, referencedPlaylistMedia: () => string[],
   readReferencedCompanionWallpaperUrls: () => string[],
+  readReferencedPrivacyScreenMedia: () => string[] = () => [],
 ) {
   const filePath = () => path.join(profile(), 'custom-wallpaper.json');
   let appearanceWallpaperReferences: () => string[] = () => [];
@@ -290,6 +291,7 @@ export function createCustomWallpaperStore(
       fallbackUrl,
       ...referencedPlaylistMedia(),
       ...readReferencedCompanionWallpaperUrls(),
+      ...readReferencedPrivacyScreenMedia(),
       ...appearanceWallpaperReferences(),
       ...Object.values(manifest)
         .filter((item) => item.delivery === 'cdn')
@@ -337,7 +339,11 @@ export function createWallpaperPublisher(
       if (recycle) await recycleAfterCommit(async guard => { await recycle(ext, guard); }, check, deliver);
     } else {
       check?.();
-      await recycle?.(ext, check).catch(() => undefined);
+      try {
+        await recycle?.(ext, check);
+      } catch {
+        undefined;
+      }
     }
     return media.url;
   }, check);

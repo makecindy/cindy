@@ -129,6 +129,9 @@ import {
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
+import { privacyScreenBackgroundUrl } from './privacyScreenBackground';
+import { privacyScreenHtml } from './privacyScreenHtml';
+import { t } from '../i18n.desktop';
 import {
   coverDesktopLockFailure,
   coverRemoteDesktopExit,
@@ -397,6 +400,8 @@ const privacyScreen = new PrivacyScreen(
       remoteDesktop
         .privacyFailed(process.platform === 'win32')
         .catch((error) => console.error('[remote-desktop] privacy failure protection failed', error)),
+    html: () =>
+      privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'), privacyScreenBackgroundUrl()),
   },
 );
 let linuxAwayAwake: number | null = null;
