@@ -298,7 +298,7 @@ export class VoiceInputController {
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = skipRefinement ? undefined
+    let optimisticRefinement = skipRefinement ? undefined
       : this.preparedStopRefinement ?? this.startOptimisticRefinement(runId);
     this.preparedStopRefinement = undefined;
     const interrupted = (): boolean => {
@@ -329,6 +329,11 @@ export class VoiceInputController {
     if (interrupted()) return;
     const text = normalizeSubmittedText(stable || this.latestTranscript);
     const source = stable ? 'stable' : this.latestTranscriptSource;
+    // A short-sentence prefetch may have been skipped at stop time because later partials changed the
+    // live text; if the flushed final text still matches it, reuse that finished request.
+    if (!skipRefinement && text && optimisticRefinement?.text !== text && this.pauseRefinement?.text === text) {
+      optimisticRefinement = this.pauseRefinement;
+    }
 
     await this.asr.stop();
 

@@ -129,6 +129,21 @@ describe("desktop short sentence prefetch", () => {
     expect(performance.now() - released).toBe(enabled ? 0 : 400);
   });
 
+  it("reuses a finished prefetch when a later partial reverts to the same final text at flush", async () => {
+    const h = setup(true, { prefetchShortSentence: true });
+    await h.controller.start();
+    h.say("明天十点见。");
+    await vi.advanceTimersByTimeAsync(1000);
+    await h.finish(0, "明天 10 点见。");
+    h.say("明天十点见。再", "partial");
+    h.asr.flushAudio = async () => {
+      h.say("明天十点见。");
+    };
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledOnce();
+    expect(h.submitted.mock.calls[0][0]).toBe("明天 10 点见。");
+  });
+
   it("ignores a prefetch that finishes after cancellation", async () => {
     const h = setup(true, { prefetchShortSentence: true });
     await h.controller.start();

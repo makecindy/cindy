@@ -223,6 +223,37 @@ describe('HybridAsrProvider', () => {
     expect(hybrid.getStatus().fallbackReason).toBe('cloud_incomplete_after_flush');
   });
 
+  it('waits for the local final when cloud and local show the same unfinished partial', async () => {
+    vi.useFakeTimers();
+    const cloud = new FakeAsrProvider();
+    const local = new FakeAsrProvider();
+    const release = deferred();
+    const complete = '明天上午开会记得带电脑。';
+    local.flushImpl = async () => {
+      await release.promise;
+      local.emit({ type: 'stable', text: complete, at: 70 });
+    };
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    const submitted: string[] = [];
+    const controller = new VoiceInputController({
+      asr: hybrid,
+      logger: new VoiceTimelineLogger(() => undefined),
+      callbacks: {
+        onDraftChanged: () => undefined,
+        onSubmitted: text => { submitted.push(text); return undefined; },
+      },
+    });
+    await controller.start();
+    cloud.emit({ type: 'partial', text: '明天上午开会记得带电脑', at: 30 });
+    local.emit({ type: 'partial', text: '明天上午开会记得带电脑', at: 40 });
+    const stopping = controller.stop();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(submitted).toEqual([]);
+    release.resolve();
+    await stopping;
+    expect(submitted).toEqual([complete]);
+  });
+
   it.each(['partial', 'stable'] as const)('waits for the longer local final if cloud leaves a pre-stop %s prefix', async type => {
     vi.useFakeTimers();
     const cloud = new FakeAsrProvider();

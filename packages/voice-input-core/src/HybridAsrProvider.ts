@@ -230,7 +230,7 @@ export class HybridAsrProvider implements AsrProvider {
     const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
     let localConfirmedAtStop = false;
     if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest
-      || (cloudMayBeBehind && isTranscriptPrefix(this.cloudLatest, this.localLatest))) {
+      || (cloudMayBeBehind && isTranscriptPrefixOrEqual(this.cloudLatest, this.localLatest))) {
       const localOutcome = await localFlush;
       if (token !== this.runToken || this.stopped) return;
       localConfirmedAtStop = localOutcome === 'ok' && this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
@@ -240,7 +240,7 @@ export class HybridAsrProvider implements AsrProvider {
     const localText = !this.localFailed && this.localLatest?.text.trim();
     const incompleteCloud = localText && this.localLatest?.type === 'stable'
       && (this.cloudLatest?.type === 'partial' || (this.cloudLatest === priorCloud && localConfirmedAtStop))
-      && isTranscriptPrefix(this.cloudLatest, this.localLatest);
+      && isTranscriptPrefixOrEqual(this.cloudLatest, this.localLatest);
     if (cloudText && (
       (!this.cloudFailed && cloudOutcome === 'ok' && !incompleteCloud)
       || !localText || (this.localLatest?.type === 'partial' && this.cloudLatest?.type === 'stable'
@@ -518,6 +518,12 @@ export class HybridAsrProvider implements AsrProvider {
 
 function transcriptContent(text: string): string {
   return text.replace(/[\s\p{P}]/gu, '');
+}
+
+function isTranscriptPrefixOrEqual(shorter: TranscriptEvent | null, longer: TranscriptEvent | null): boolean {
+  if (!shorter || !longer) return false;
+  const prefix = transcriptContent(shorter.text);
+  return prefix.length > 0 && transcriptContent(longer.text).startsWith(prefix);
 }
 
 function isTranscriptPrefix(shorter: TranscriptEvent | null, longer: TranscriptEvent | null): boolean {
