@@ -174,7 +174,7 @@ async function fixture(t: TestContext) {
     const live: Omit<Authority, 'registration'> & { registration?: DocumentRegistration } = {
       window: {}, document: {}, owner: 'A',
       ownerGeneration: owner.ownerGeneration, profile, lease, developerWindow, role,
-      serviceGeneration: 0, instanceKind: 'development', packaged: false, personalRuntime: false, reads,
+      serviceGeneration: 0, serviceInstance: randomUUID(), instanceKind: 'development', packaged: false, personalRuntime: false, reads,
     };
     windows.set(document, live);
     return {
@@ -257,6 +257,11 @@ test('neither role, a copied registration nor a ticket from another stream autho
     refused(await main.call());
   }
   main.live.serviceGeneration = 0;
+  for (const instance of ['', 'not-a-service', '00000000-0000-0000-0000-000000000000']) {
+    main.live.serviceInstance = instance;
+    refused(await main.call());
+  }
+  main.live.serviceInstance = randomUUID();
   f.state.foreign = { ...main.live, registration: { ...main.live.registration! } };
   refused(await main.call());
   assert.equal(f.state.codes, 0);
@@ -322,6 +327,7 @@ const changes: Record<string, (f: Fixture, live: Omit<Authority, 'registration'>
   window: (_, live) => { live.window = {}; },
   document: (_, live) => { live.document = {}; },
   service: (_, live) => { live.serviceGeneration++; },
+  restart: (_, live) => { live.serviceInstance = randomUUID(); },
   instance: (_, live) => { live.reads = { ...live.reads }; },
   generation: (_, live) => { live.ownerGeneration++; },
   owner: (_, live) => { live.owner = 'B'; },
