@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { providerYears } from './recapProviderYears.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { providerShareUsageRangeStart } from '../device-link/providerShareUsageStore.js';
+import { providerShareUsageRangeStart, providerUsageLocalDay as localDay } from './providerUsageDates.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
 
@@ -77,12 +77,6 @@ export interface ProviderPartyDailyUsage {
 export interface ProviderPartyUsageHistory {
   self: ProviderPartyDailyUsage;
   relays: Array<ProviderPartyDailyUsage & { deviceId: string }>;
-}
-
-function localDay(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function shiftDay(day: string, delta: number): string {
