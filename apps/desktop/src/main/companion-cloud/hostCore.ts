@@ -44,6 +44,7 @@ import {
   COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY,
   COMPANION_PROFILE_KEY,
+  COMPANION_SESSION_CLEAR_KEY,
   COMPANION_SKILL_PREFIX,
   COMPANION_SKILL_FILES_PREFIX,
   COMPANION_WORKBENCH_KEY,
@@ -98,6 +99,7 @@ export interface CompanionCloudHostPorts {
   parseBlobUrl(url: string): { hash: string } | null;
   deliverToCanonical: CompanionCloudHost['deliverToCanonical'];
   ensureCanonicalSession: CompanionMaterializeHost['ensureCanonicalSession'];
+  applySessionClearedAt?: CompanionMaterializeHost['applySessionClearedAt'];
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
   isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
@@ -154,6 +156,20 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
+    await part(COMPANION_SESSION_CLEAR_KEY, async () => {
+      const resolved = await resolveBotCanonicalSession(botId);
+      if (resolved.status === 'conflict') throw new Error('COMPANION_TASK_CONFLICT');
+      if (resolved.status !== 'resolved') return [];
+      const [sessionRow] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, resolved.sessionId))
+        .limit(1);
+      const clearedAt = sessionRow?.clearedAt;
+      return typeof clearedAt === 'number' && Number.isSafeInteger(clearedAt) && clearedAt > 0
+        ? [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearedAt } }]
+        : [];
+    });
     await assertWorkspaceMoveReady(userDataDir, botId);
     return values;
   }
@@ -327,6 +343,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         .limit(1);
       return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
     },
+    ...(input.applySessionClearedAt ? { applySessionClearedAt: input.applySessionClearedAt } : {}),
     latestContextRebuildAt: async (sessionId) => {
       const [row] = await getDbClient().drizzle
         .select({ createdAt: messages.createdAt })
