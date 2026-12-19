@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { buildAgentTaskCardModel } from '@cindy/maker-shared/agent-task';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { i18n } from '@/i18n';
 import { __test_internals as expansion } from '@/session/expandedBlockMemory';
 import { collectMobileMessageGalleryImages } from '@/session/messageGallery';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { buildMobileMessageRenderItems, type MobileSubagentGroupItem } from '@/session/messageRenderModel';
 import type { RemoteMessage } from '@/session/types';
-import { collaborationRenderer } from './fixtures/messageRendererComponents';
+import { collaborationRenderer, executeRenderer, rendererFunction, rendererSource } from './fixtures/messageRendererComponents';
 
 const renderer = collaborationRenderer();
 let root: Root;
@@ -98,4 +100,40 @@ describe('subagent nesting render behavior', () => {
     expect(items.some(item => item.type === 'message' && item.message.body === CONTINUE_AFTER_ERROR_PROMPT)).toBe(false);
     expect(nested?.type === 'subagent_group' && nested.childItems.length).toBeGreaterThan(0);
   });
+});
+
+it.each([[390, 'Task'], [920, 'Task']])('labels the ACP subagent caption at %ipx for %s', (screenWidth, toolName) => {
+  const captionLabels = rendererSource.statements.find(statement => statement.getText(rendererSource).startsWith('const AGENT_TASK_PROVIDER_LABEL:'));
+  if (!captionLabels) throw new Error('Agent task caption labels not found');
+  const declarations = [captionLabels.getText(rendererSource), ...['AgentTaskStatusIcon', 'buildAgentTaskMeta', 'AgentTaskCard'].map(name => rendererFunction(name).getText(rendererSource))].join('\n');
+    const noop=()=>null;
+  const text=({children}:any)=>createElement('span',{},children);
+  const panel=({title,subtitle,footer}:any)=>createElement('div',{},title,' | ',subtitle,footer);
+  const Card=executeRenderer<any>(declarations+'\nreturn AgentTaskCard;',{
+    useMemo, useTheme:()=>({colors:{}}), useThemedStyles:()=>({}), makeStyles:noop,
+    useTranslation:()=>({t:i18n.t.bind(i18n)}), i18n, buildAgentTaskCardModel, parseMessageToolUse,
+    subagentActivityLabelKey:()=>undefined, agentTaskStatusLabel:(s:string)=>s, buildMessageHierarchyLayout:()=>({}),
+    Bot:noop, CircleCheck:noop, CircleAlert:noop, CircleStop:noop, CircleDashed:noop, CompactActivityIndicator:noop,
+    FoldablePanel:panel, MessageListActionButton:({children,onPress}:any)=>createElement('button',{onClick:onPress},children),
+    Text:text, View:text, iconSize:{}, iconStroke:{}, MESSAGE_CONTROL_TOUCH_SIZE:44,
+  });
+  const rootItems=buildMobileMessageRenderItems([message('a','tool_use',{toolName,toolUseId:'a',acpKind:'think',input:{description:'fixture'}},{toolUseId:'a'})]);
+  const pick=(items:any[]):any=>{for(const x of items){if(x.type==='agent_task')return x;const y=pick(x.children??[]);if(y)return y;}};
+  const task=pick(rootItems);
+  expect(task?.type).toBe('agent_task');
+  expect(parseMessageToolUse(task.toolCall.source).acp?.kind).toBe('think');
+  const open=vi.fn();
+  act(()=>root.render(createElement(Card,{item:task,actions:{onOpenSubagent:open},screenWidth})));
+  expect(host.textContent).toContain('ACP');
+  expect(host.textContent).not.toContain('Claude Code');
+  act(()=>host.querySelector('button')!.click());
+  expect(open).toHaveBeenCalledWith('claude-code','a');
+  const renderFixture=(item:any)=>act(()=>root.render(createElement(Card,{item,actions:{onOpenSubagent:open},screenWidth})));
+  renderFixture({...task,update:{provider:'codex',status:'completed',taskId:'a'}});
+  expect(host.textContent).toContain('Codex');
+  expect(host.textContent).not.toContain('ACP');
+  const spoof={...task,toolCall:{...task.toolCall,source:{...task.toolCall.source,content:{toolName,toolUseId:'a',input:{description:'fixture',acpKind:'think'}}}}};
+  renderFixture(spoof);
+  expect(host.textContent).toContain('Claude Code');
+  expect(host.textContent).not.toContain('ACP');
 });
