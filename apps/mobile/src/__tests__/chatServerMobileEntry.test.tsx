@@ -2008,6 +2008,72 @@ it.each(['identity', 'list', 'post', 'enqueue', 'history'])('drains the mounted 
   }
 });
 
+it.each(['queued', 'uploading', 'cooldown', 'transient'] as const)('keeps group delivery in order on foreground (%s)', async stage => {
+  vi.useFakeTimers();
+  const account = getMobileAuthOwner().accountKey;
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const textFirst = stage !== 'uploading';
+  configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload: vi.fn() } });
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/media')) return { id: self, uploadUrl: 'https://upload.example.invalid/photo' };
+    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      posts.push(options.body);
+      if (textFirst && posts.length === 1) {
+        if (stage === 'cooldown') {
+          throw Object.assign(new Error('UPSTREAM_BUSY'), { status: 503, retryAt: Date.now() + 4_000 });
+        }
+        if (stage === 'transient') throw Object.assign(new Error('UPSTREAM_BUSY'), { status: 503 });
+        await held;
+        throw new Error('lost response');
+      }
+    }
+    return original(path, options);
+  });
+  if (!textFirst) h.put.mockImplementation(() => held);
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  const mentions = { all: false, botIds: [] };
+  try {
+    await render(Mounted);
+    await act(async () => {
+      if (textFirst) await chat.act('send', { clientId: 'text', text: 'first', mentions });
+      await chat.act('send', {
+        clientId: 'file', text: '', mentions,
+        pendingUploads: [{ localId: 'photo', source: {
+          uri: 'file:///picked.jpg', kind: 'image', name: 'photo.jpg', mimeType: 'image/jpeg', size: 42,
+        } }],
+      });
+    });
+    expect(posts.map(body => body.operationId)).toEqual(textFirst ? ['text'] : []);
+    expect(h.put).toHaveBeenCalledTimes(textFirst ? 0 : 1);
+    for (const state of ['background', 'active']) {
+      h.appState = state;
+      await act(async () => h.foreground.forEach(fn => fn(state)));
+    }
+    if (stage === 'cooldown') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_999); });
+      expect(posts.map(body => body.operationId)).toEqual(['text']);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    }
+    expect(posts.map(body => body.operationId)).toEqual(textFirst ? ['text', 'text', 'file'] : []);
+    if (textFirst) expect(posts[1]).toEqual(posts[0]);
+    await act(async () => release());
+    expect(h.put).toHaveBeenCalledOnce();
+    expect(posts.map(body => body.operationId)).toEqual(textFirst ? ['text', 'text', 'file'] : ['file']);
+  } finally {
+    await act(async () => release());
+    h.appState = 'active';
+    configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+  }
+});
+
 it('does not retry a rate-limited POST when a later room settles during delivery', async () => {
   const store = mobileDurableOutbox;
   const account = store.getAccountId();

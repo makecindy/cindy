@@ -255,14 +255,20 @@ export function createChatOutboxDelivery(deps: {
   rateLimitRemainingMs?: () => number;
   respectBackoff?: boolean;
   onRetryScheduled?: (waitMs: number) => void;
+  retryAfterByRoom?: Map<string, number>;
 }) {
   const { store, client } = deps;
   const current = (row: DurableOutboxRecord) => deps.current() && store.getAccountId() === row.accountId
     && store.getSnapshot().includes(row);
+  let activeUploadBatches = 0;
   const revoking = new Set<string>();
   const newlyShared = new WeakSet<DurableOutboxRecord>();
   const settlingReceipts = new Set<string>();
   const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
+  for (const [room, nextRetryAt] of deps.retryAfterByRoom ?? []) {
+    if (nextRetryAt > Date.now()) roomRetry.set(room, { attempts: 0, nextRetryAt });
+    else deps.retryAfterByRoom?.delete(room);
+  }
 
   const isConfirmingRow = (row: DurableOutboxRecord) =>
     !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
@@ -308,8 +314,10 @@ export function createChatOutboxDelivery(deps: {
       const now = Date.now();
       const retryAt = (error as { retryAt?: number })?.retryAt;
       const serverDeadline = chatRateLimitDeadline(error) ?? (status === 503 ? retryAt : undefined);
+      const serverWaitMs = chatRetryWaitMs(serverDeadline, now);
+      if (serverWaitMs > 0) deps.retryAfterByRoom?.set(room, now + serverWaitMs);
       retryWaitMs = Math.max(RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!,
-        chatRetryWaitMs(serverDeadline, now), accountWaitMs());
+        serverWaitMs, accountWaitMs());
       roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs });
       deps.onRetryScheduled?.(retryWaitMs);
     }
@@ -508,8 +516,13 @@ export function createChatOutboxDelivery(deps: {
               }
             };
             const workerCount = Math.min(MAX_CONCURRENT_CHAT_UPLOADS, pendingUploads.length);
-            await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
-            await writeChain;
+            activeUploadBatches += 1;
+            try {
+              await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
+              await writeChain;
+            } finally {
+              activeUploadBatches -= 1;
+            }
             if (firstFailure !== null) throw firstFailure;
             guard();
           }
@@ -744,9 +757,15 @@ export function createChatOutboxDelivery(deps: {
   return {
     send,
     confirm,
+    hasActiveUploads: () => activeUploadBatches > 0,
     clearBackoff(roomId?: string) {
-      if (roomId) roomRetry.delete(roomId);
-      else roomRetry.clear();
+      if (roomId) {
+        roomRetry.delete(roomId);
+        deps.retryAfterByRoom?.delete(roomId);
+      } else {
+        roomRetry.clear();
+        deps.retryAfterByRoom?.clear();
+      }
     },
     run: async () => { await Promise.all([confirm(false), send(false)]); await historyWork; },
   };
