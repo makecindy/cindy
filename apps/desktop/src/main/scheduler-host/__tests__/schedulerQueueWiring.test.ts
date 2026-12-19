@@ -31,7 +31,8 @@ vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
 } }));
 vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () => [] }));
 vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn(), getCurrentDbClientUserId: () => 'account-a' }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => process.cwd() }));
 vi.mock('../../maker-ipc/scheduledModelSelection', () => ({ assertScheduledHarnessSupported: vi.fn() }));
 vi.mock('../../maker-host/bot-model-chain-settings-store.js', () => ({ readEffectiveBotModelChain: vi.fn() }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({

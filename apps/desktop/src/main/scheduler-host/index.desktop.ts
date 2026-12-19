@@ -1,4 +1,3 @@
-import { ScriptStateStore } from './script-state-store.js';
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
@@ -18,6 +17,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
 import { ownerScopedPath } from '../dataOwnerPath.js';
+import { ScriptStateStore } from './script-state-store.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -247,14 +247,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       if (!Notification.isSupported() || !getDesktopNotificationsEnabled()) return;
       new Notification({ title, body }).show();
     };
-    const broker = new SchedulerScriptCapabilityBroker({
-      notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
-      projectForNewTask,
-      resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-      scriptStateStoreFactory: () => new ScriptStateStore(scriptStateDir),
-    });
     const scriptRunner = new ScriptScheduleRunner({
-      broker,
+      broker: new SchedulerScriptCapabilityBroker({
+        projectForNewTask,
+        resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+        notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
+        scriptStateStoreFactory: () => new ScriptStateStore(scriptStateDir),
+      }),
       logger: deps.logger,
       notifier,
       getDb: deps.getDb,
