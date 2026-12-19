@@ -12,6 +12,7 @@ import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
 import type { DirExportStatus } from './dir-export.js';
+import { downloadCandidateName } from './downloadNameCore.js';
 import type { FetchProgressFn } from './remote-file-cache.js';
 
 export type ChatDownloadPhase = 'pack' | 'upload' | 'download' | 'extract';
@@ -62,7 +63,6 @@ export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshSta
 
 const POLL_MS = 1500;
 const MAX_TRANSIENT_POLL_FAILURES = 20;
-const MAX_DOWNLOAD_NAME_BYTES = 255;
 
 function errorCode(err: unknown): Exclude<ChatDownloadResult, { ok: true }>['code'] {
   if (isForbiddenError(err)) return 'FORBIDDEN';
@@ -81,18 +81,6 @@ function splitParentAndBase(absPath: string): { parent: string; base: string } |
   return { parent, base };
 }
 
-function candidateName(name: string, n: number): string {
-  const counter = n === 0 ? '' : ` (${n})`;
-  const ext = path.extname(name);
-  const stem = name.slice(0, name.length - ext.length);
-  const suffix = counter + ext;
-  const maxStemBytes = MAX_DOWNLOAD_NAME_BYTES - Buffer.byteLength(suffix);
-  if (Buffer.byteLength(stem) <= maxStemBytes) return stem + suffix;
-
-  const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(Math.max(0, maxStemBytes)));
-  return read ? stem.slice(0, read).trimEnd() + suffix : 'download' + counter;
-}
-
 const pendingWindowsDownloads = new Set<string>();
 
 async function placeEntry(
@@ -102,7 +90,7 @@ async function placeEntry(
   directory: boolean,
 ): Promise<string> {
   for (let n = 0; ; n++) {
-    const target = path.join(dir, candidateName(name, n));
+    const target = path.join(dir, downloadCandidateName(name, n));
     const key = process.platform === 'win32' ? target.toLowerCase() : undefined;
     if (key && pendingWindowsDownloads.has(key)) continue;
     if (key) pendingWindowsDownloads.add(key);

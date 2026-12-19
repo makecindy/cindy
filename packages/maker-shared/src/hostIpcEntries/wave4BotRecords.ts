@@ -25,6 +25,17 @@ const cloudAction = COMPANION_CLOUD_IPC.find(entry => entry.channel === 'maker:c
 const botId = { type: 'string', nonBlank: true, maxLength: 128 } as const;
 const groupId = { type: 'string', nonBlank: true, maxLength: 128 } as const;
 const flag = { type: 'boolean' } as const;
+const lifecycleActions = ['pause', 'resume', 'restart', 'delete'];
+const count = { type: 'number', integer: true } as const;
+const lifecycleResult = { type: 'object', properties: {
+  botId: text,
+  action: { type: 'string', enum: lifecycleActions },
+  status: { type: 'string', enum: ['active', 'paused', 'error', 'archived', 'deleting', 'deleted'] },
+  affected: { type: 'object', properties: {
+    sessions: count, routes: count, automations: count, delegations: count, deliveries: count, worktrees: count,
+  } },
+  warnings: { type: 'array', items: text, optional: true },
+} } as const;
 
 const readIdentifier = { ...text, nonBlank: true, maxLength: 200 } as const;
 const readOwner = { type: 'object', properties: { dataOwnerId: readIdentifier, generation: integer } } as const;
@@ -158,6 +169,14 @@ export const WAVE4_BOT_RECORDS_IPC: readonly HostIpcEntry[] = [
   { ...settings, channel: 'local-db:bots:projects:set', params: [botId, { ...text, nonBlank: true, maxLength: 64 }, flag],
     result: projects.result },
   { ...base, access: 'write', channel: 'local-db:bots:update', params: [{ type: 'json' }], result: profileGet.result },
+  { ...settings, channel: 'maker:bot-lifecycle:action', timeoutMs: cloudAction.timeoutMs, params: [{ type: 'object', properties: {
+    botId,
+    action: { type: 'string', enum: lifecycleActions },
+    confirmName: { ...text, optional: true, maxLength: 512 },
+    keepLocalProject: { ...flag, optional: true },
+    keepTaskHistory: { ...flag, optional: true },
+    worktreeDisposition: { type: 'string', enum: ['recycle', 'retain'], optional: true },
+  } }], result: lifecycleResult },
   {
     ...base, access: 'write', readActions: ['snapshot'], channel: 'maker:bot-read-state',
     params: [{

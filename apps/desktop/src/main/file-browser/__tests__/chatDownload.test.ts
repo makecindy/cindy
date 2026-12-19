@@ -93,40 +93,48 @@ describe('downloadChatEntry', () => {
     ['报'.repeat(83) + '.pdf', '报'.repeat(82) + ' (1).pdf'],
     ['文'.repeat(84) + '.md', '文'.repeat(82) + ' (1).md'],
     ['文'.repeat(83) + '📄', '文'.repeat(83) + ' (1)'],
-    ['a.' + '文'.repeat(84), 'download (1)'],
-  ])('重复下载长文件名时保留完整编号且不覆盖旧文件 %#', async (name, copyName) => {
+    ['文'.repeat(83) + '.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(82) + '📄.txt', '文'.repeat(82) + ' (1).txt'],
+    ['文'.repeat(85), '文'.repeat(83) + ' (1)'],
+    ['a.' + '文'.repeat(84), 'a.' + '文'.repeat(83) + ' (1)'],
+    ['报'.repeat(90) + '.pdf', '报'.repeat(82) + ' (1).pdf', '报'.repeat(83) + '.pdf'],
+    ['a.' + '文'.repeat(85), 'download (1)', 'download'],
+  ])('文件:首次保存和重名时按完整字符为编号留出空间 (%#)', async (name, numbered, first = name) => {
     const cache = path.join(tmp, 'cache.bin');
     const deps = makeDeps({
-      fetchFile: vi.fn().mockResolvedValue({ ok: true, cachePath: cache, stale: false, size: 3 }),
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 3 }),
     });
-    const args = { origin: device, workdir: '/w', absPath: '/w/' + name };
+    const args = { origin: device, workdir: '/w', absPath: `/w/${name}` };
     await fsp.writeFile(cache, 'old');
-    const first = await downloadChatEntry(args, () => undefined, deps);
-    expect(first).toMatchObject({ ok: true, path: path.join(downloads, name) });
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, first),
+    });
     await fsp.writeFile(cache, 'new');
-    const second = await downloadChatEntry(args, () => undefined, deps);
-    const copy = path.join(downloads, copyName);
-    expect(second).toMatchObject({ ok: true, path: copy });
-    expect(await fsp.readFile(path.join(downloads, name), 'utf8')).toBe('old');
-    expect(await fsp.readFile(copy, 'utf8')).toBe('new');
+    expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+      ok: true, path: path.join(downloads, numbered),
+    });
+    expect(await fsp.readFile(path.join(downloads, first), 'utf8')).toBe('old');
+    expect(await fsp.readFile(path.join(downloads, numbered), 'utf8')).toBe('new');
+    expect(await fsp.readdir(downloads)).toHaveLength(2);
   });
 
-  it('下载目录已有多个同名文件时，按实际编号长度给扩展名留出空间', async () => {
-    const name = '文'.repeat(82) + 'a.pdf';
+  it('文件:同名编号从 9 到 10 时只缩短多出的一个字节', async () => {
     const cache = path.join(tmp, 'cache.bin');
-    await fsp.writeFile(cache, 'new');
-    await fsp.mkdir(downloads);
-    await fsp.writeFile(path.join(downloads, name), 'old');
-    for (let n = 1; n <= 9; n++) {
-      await fsp.writeFile(path.join(downloads, '文'.repeat(82) + `a (${n}).pdf`), 'old');
-    }
+    await fsp.writeFile(cache, 'data');
     const deps = makeDeps({
-      fetchFile: vi.fn().mockResolvedValue({ ok: true, cachePath: cache, stale: false, size: 3 }),
+      fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 4 }),
     });
-    const result = await downloadChatEntry({ origin: ssh, workdir: '/w', absPath: '/w/' + name }, () => undefined, deps);
-    const copy = path.join(downloads, '文'.repeat(82) + ' (10).pdf');
-    expect(result).toMatchObject({ ok: true, path: copy });
-    expect(await fsp.readFile(copy, 'utf8')).toBe('new');
+    const stem = '文'.repeat(82);
+    const args = { origin: ssh, workdir: '/w', absPath: `/w/${stem}a.txt` };
+    for (let n = 0; n <= 10; n++) {
+      const suffix = n === 0 ? '' : ` (${n})`;
+      const name = `${stem}${n < 10 ? 'a' : ''}${suffix}.txt`;
+      expect(await downloadChatEntry(args, () => undefined, deps)).toMatchObject({
+        ok: true, path: path.join(downloads, name),
+      });
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+    }
+    expect(await fsp.readdir(downloads)).toHaveLength(11);
   });
 
   it('文件:取回链路的失败 code 原样返回', async () => {

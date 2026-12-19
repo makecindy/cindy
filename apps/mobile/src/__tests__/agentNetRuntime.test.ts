@@ -5,6 +5,7 @@ import { DeviceLinkRegistrationRemovedError, RoutedDeviceLinkClient, sharedTaskH
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { observeCrashWork } from '../debug/androidCrashWork';
 
 const fake = vi.hoisted(() => ({ target: vi.fn(), open: vi.fn(), identity: vi.fn(), enabled: false, agentNetOnly: false,
   presentation: {} as Record<string, unknown>,
@@ -916,7 +917,7 @@ it('bounds pre-open device-list wait to 1s while still enforcing a late removal 
   }
 });
 
-it('logs throttled agent-net relay connect failures and recovery via mobileDebugLog', async () => {
+it.each([false, true])('logs relay failures and recovery with a failing diagnostic observer: %s', async (observe) => {
   fake.enabled = true;
   fake.rawFetch.mockResolvedValueOnce({ devices: [{ deviceId: 'phone' }] });
   const mockIdentity = {
@@ -946,6 +947,8 @@ it('logs throttled agent-net relay connect failures and recovery via mobileDebug
   setMobileDebugSink((level, scope, args) => {
     logs.push({ level, scope, args });
   });
+  const notify = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+  if (observe) observeCrashWork(notify);
   try {
     await expect(openMobileAgentNetSocket({
       deviceId: 'phone',
@@ -957,6 +960,7 @@ it('logs throttled agent-net relay connect failures and recovery via mobileDebug
       capturedOptions?.onRelayConnectFailed?.('AGENT_NET_HANDSHAKE_TIMEOUT', attempt, attempt * 500);
     }
     capturedOptions?.onRelayConnected?.(11);
+    expect(notify).toHaveBeenCalledTimes(observe ? 10 : 0);
 
     const failureLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connect failed');
     expect(failureLogs.map((entry) => entry.args[1])).toEqual([
@@ -973,6 +977,7 @@ it('logs throttled agent-net relay connect failures and recovery via mobileDebug
       },
     ]);
   } finally {
+    observeCrashWork();
     setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();
   }

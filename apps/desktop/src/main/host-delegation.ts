@@ -550,6 +550,14 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
               || rawPayload.alwaysAllowForge !== undefined
               || rawPayload.grantForgeAlwaysAllow !== undefined
               || rawPayload.permissionUpdates !== undefined
+              || (
+                rawPayload.deferAfterEngineTurns !== undefined
+                && (
+                  entry.channel !== 'ghosts:install-consent:resolve'
+                  || typeof rawPayload.deferAfterEngineTurns !== 'boolean'
+                  || (rawPayload.deferAfterEngineTurns && rawPayload.confirmed !== true)
+                )
+              )
             )
           ) {
             throw createIpcError('INVALID_PARAMS', 'Invalid plugin confirmation response');

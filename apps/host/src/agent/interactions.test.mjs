@@ -316,3 +316,102 @@ test('broker strips forged answeredBy, keeps valid skippedKeys, and marks empty 
   });
   broker.dispose();
 });
+
+test('getPending keeps full plugin confirmation request while findPending projects only bounded shared-task fields across missing, stale, cancelled, settled, and cross-owner states', async () => {
+  const broker = createInteractionBroker({ hub: { publish() {} } });
+  let current = true;
+  const session = createSession('dual-consumer');
+  broker.attach(session, session.id, { isCurrent: () => current });
+
+  assert.equal(broker.getPending('missing'), undefined);
+  assert.equal(broker.findPending('missing'), undefined);
+  assert.equal(broker.getPending(null), undefined);
+  assert.equal(broker.findPending(undefined), undefined);
+
+  const suggestions = [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'mcp__cindy__ghost_forge_install' }] }];
+  const rawRequest = {
+    requestId: 'req-dual-1',
+    kind: 'permission',
+    toolName: 'mcp__cindy__ghost_forge_install',
+    input: { token: 'raw-secret-token', command: 'install' },
+    metadata: { hostOwnedConfirmation: 'plugin_install', internalSecret: 'meta-secret' },
+    suggestions,
+  };
+  const abort = new AbortController();
+  const pendingDecision = session.listener(rawRequest, abort.signal);
+  await Promise.resolve();
+
+  const full = broker.getPending('req-dual-1');
+  assert.equal(full?.sessionId, 'dual-consumer');
+  assert.equal(full?.request, rawRequest);
+  assert.equal(full?.request.metadata?.hostOwnedConfirmation, 'plugin_install');
+  assert.equal(full?.request.input?.token, 'raw-secret-token');
+
+  const projected = broker.findPending('req-dual-1');
+  assert.deepEqual(Object.keys(projected).sort(), ['hostOwnedConfirmation', 'kind', 'sessionId', 'suggestions', 'toolName']);
+  assert.equal(projected.sessionId, 'dual-consumer');
+  assert.equal(projected.kind, 'permission');
+  assert.equal(projected.toolName, 'mcp__cindy__ghost_forge_install');
+  assert.equal(projected.hostOwnedConfirmation, true);
+  assert.deepEqual(projected.suggestions, suggestions);
+  assert.equal('request' in projected, false);
+  assert.equal('input' in projected, false);
+  assert.equal('metadata' in projected, false);
+  assert.equal(JSON.stringify(projected).includes('raw-secret-token'), false);
+  assert.equal(JSON.stringify(projected).includes('meta-secret'), false);
+
+  projected.suggestions.push({ type: 'tampered' });
+  projected.suggestions[0].behavior = 'deny';
+  assert.equal(full.request.suggestions.length, 1);
+  assert.equal(full.request.suggestions[0].behavior, 'allow');
+
+  current = false;
+  assert.equal(broker.getPending('req-dual-1'), undefined);
+  assert.equal(broker.findPending('req-dual-1'), undefined);
+  current = true;
+  assert.ok(broker.getPending('req-dual-1'));
+  assert.ok(broker.findPending('req-dual-1'));
+
+  abort.abort();
+  assert.equal((await pendingDecision).reason, 'session_aborted');
+  assert.equal(broker.getPending('req-dual-1'), undefined);
+  assert.equal(broker.findPending('req-dual-1'), undefined);
+
+  const staleDecision = session.listener({
+    requestId: 'req-stale-gen',
+    kind: 'permission',
+    toolName: 'Bash',
+    input: { command: 'echo hi' },
+  });
+  await Promise.resolve();
+  assert.ok(broker.getPending('req-stale-gen'));
+  assert.deepEqual(broker.findPending('req-stale-gen'), {
+    sessionId: 'dual-consumer',
+    kind: 'permission',
+    toolName: 'Bash',
+  });
+  const replacement = createSession('dual-consumer');
+  broker.attach(replacement, 'dual-consumer', { isCurrent: () => current });
+  assert.equal((await staleDecision).behavior, 'deny');
+  assert.equal(broker.getPending('req-stale-gen'), undefined);
+  assert.equal(broker.findPending('req-stale-gen'), undefined);
+
+  const settledDecision = replacement.listener({
+    requestId: 'req-settled',
+    kind: 'ask_user_question',
+    questions: [{ question: 'Private prompt?' }],
+  });
+  await Promise.resolve();
+  const projectedQuestion = broker.findPending('req-settled');
+  assert.deepEqual(projectedQuestion, { sessionId: 'dual-consumer', kind: 'ask_user_question' });
+  assert.equal('questions' in projectedQuestion, false);
+  assert.equal(broker.respond('dual-consumer', 'req-settled', {
+    kind: 'ask_user_question',
+    answers: { 'Private prompt?': 'Yes' },
+  }), true);
+  await settledDecision;
+  assert.equal(broker.getPending('req-settled'), undefined);
+  assert.equal(broker.findPending('req-settled'), undefined);
+
+  broker.dispose();
+});
