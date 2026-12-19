@@ -38,6 +38,7 @@ const records = [
   'maker:group-bot-settings:set',
 ] as const;
 const lifecycle = 'maker:bot-lifecycle:action';
+const lifecycleChanged = 'maker:bot-lifecycle:changed';
 const affected = Object.fromEntries(
   ['sessions', 'routes', 'automations', 'delegations', 'deliveries', 'worktrees'].map(key => [key, 'required' as const]));
 
@@ -112,7 +113,7 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       restartRuntime: unavailable, tasksChanged: unavailable, detachConnections: unavailable, clearAssignments: unavailable,
       prepareImportDeletion: unavailable, retireCompanion: unavailable, deleteProjectSchedules: unavailable,
       finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
-      broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: 'maker:bot-lifecycle:changed', payload, ownerStamp }),
+      broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: lifecycleChanged, payload, ownerStamp }),
       broadcastBotRemoteResourceChanged: () => ctx.publish({ type: 'companion_roster_changed', ownerStamp }),
       log: writer.log,
     })[lifecycle]!(args, request);
@@ -122,7 +123,7 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
 export const wave4BotRecordsFamily = {
   family: 'wave4-bot-records',
   ports: { botRecordsWriter: 'lazy' },
-  nativeOwnerPushChannels: [MAKER_PUSH.BOT_READ_STATE_CHANGED],
+  nativeOwnerPushChannels: [MAKER_PUSH.BOT_READ_STATE_CHANGED, { channel: lifecycleChanged, stampedOnly: true }],
   resultFields: {
     [channels[0]]: fields,
     [channels[1]]: fields,

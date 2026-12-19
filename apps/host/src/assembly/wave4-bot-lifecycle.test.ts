@@ -25,6 +25,7 @@ import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { requiresNativeOwnerEvent } from './native-owner-events.js';
 import { wave4BotRecordsFamily } from './wave4-bot-records.js';
 import { wireWave4BotRecords } from './wiring/wave4-bot-records.js';
 
@@ -145,6 +146,8 @@ test('pausing and resuming a companion on the Host stops its task and tells only
   const changed = { type: 'plugin_push', channel: 'maker:bot-lifecycle:changed', ownerStamp: f.owner };
   assert.deepEqual(f.published, [{ ...changed, payload: { botId: 'example', action: 'pause' } },
     { type: 'companion_roster_changed', ownerStamp: f.owner }]);
+  assert.equal(requiresNativeOwnerEvent(f.published[0]!), true, 'only the producing owner generation receives the notice');
+  assert.equal(requiresNativeOwnerEvent({ ...changed, ownerStamp: undefined }), false);
   const resumed = await f.act({ botId: 'example', action: 'resume' });
   assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
   assert.equal(resumed.body.result.status, 'active');

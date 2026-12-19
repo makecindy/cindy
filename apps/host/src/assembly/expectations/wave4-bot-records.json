@@ -1,6 +1,7 @@
 {
   "nativeOwnerPush": [
-    "maker:bot-read-state:changed"
+    "maker:bot-read-state:changed",
+    {"channel": "maker:bot-lifecycle:changed", "stampedOnly": true}
   ],
   "replyChannels": [
     "local-db:bots:dm-thread:ensure",
