@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -18,6 +19,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
+import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { playHaptic } from '@/platform/haptics';
 import {
   fontWeight,
   iconSize,
@@ -229,17 +232,7 @@ export function WorktreeBranchSheet({
           {creationMode ? (
             <View style={styles.noticeStack}>
               <Text style={styles.groupLabel}>{t('session.new.worktreeShortLabel')}</Text>
-              <FileBrowserSegmentedControl
-                accessibilityLabel={t('session.new.worktreeShortLabel')}
-                disabled={creationMode.disabled}
-                value={creationMode.onDemand ? 'on-demand' : 'immediate'}
-                onChange={(mode) => creationMode.onChange(mode === 'on-demand')}
-                options={[
-                  { value: 'on-demand', label: t('session.new.isolateOnDemand'), testID: 'newSession.worktreeOnDemand' },
-                  { value: 'immediate', label: t('session.new.isolateNow'), testID: 'newSession.worktreeImmediate' },
-                ]}
-                testID="newSession.worktreeMode"
-              />
+              <WorktreeCreationModeControl mode={creationMode} />
               <Text style={styles.syncMetaText}>{creationMode.hint}</Text>
             </View>
           ) : null}
@@ -500,6 +493,73 @@ export function WorktreeBranchSheet({
   );
 }
 
+const ANDROID_WORKTREE_MODE_TWO_COLUMN_MIN_WIDTH = 400;
+
+function WorktreeCreationModeControl({ mode }: { mode: NonNullable<WorktreeBranchSheetProps['creationMode']> }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const { width } = usePaneViewport();
+  const label = t('session.new.worktreeShortLabel');
+  const value = mode.onDemand ? 'on-demand' : 'immediate';
+  const options = [
+    { value: 'on-demand', label: t('session.new.isolateOnDemand'), testID: 'newSession.worktreeOnDemand' },
+    { value: 'immediate', label: t('session.new.isolateNow'), testID: 'newSession.worktreeImmediate' },
+  ] as const;
+
+  if (Platform.OS !== 'android') {
+    return (
+      <FileBrowserSegmentedControl
+        accessibilityLabel={label}
+        disabled={mode.disabled}
+        onChange={(next) => mode.onChange(next === 'on-demand')}
+        options={options}
+        testID="newSession.worktreeMode"
+        value={value}
+      />
+    );
+  }
+
+  const stacked = width < ANDROID_WORKTREE_MODE_TWO_COLUMN_MIN_WIDTH;
+  return (
+    <View
+      accessibilityLabel={label}
+      accessibilityRole="radiogroup"
+      style={[styles.creationModeTrack, stacked && styles.creationModeTrackStacked]}
+      testID="newSession.worktreeMode"
+    >
+      {options.map((option) => {
+        const checked = value === option.value;
+        return (
+          <Pressable
+            accessibilityLabel={option.label}
+            accessibilityRole="radio"
+            accessibilityState={{ checked, disabled: mode.disabled }}
+            disabled={mode.disabled}
+            key={option.value}
+            onPress={() => {
+              if (checked) return;
+              playHaptic('selection');
+              mode.onChange(option.value === 'on-demand');
+            }}
+            style={({ pressed }) => [
+              styles.creationModeOption,
+              stacked && styles.creationModeOptionStacked,
+              checked && styles.creationModeOptionChecked,
+              mode.disabled && styles.disabled,
+              pressed && !mode.disabled && styles.pressed,
+            ]}
+            testID={option.testID}
+          >
+            <Text style={[styles.creationModeLabel, checked && styles.creationModeLabelChecked]}>
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function BranchOptionRow({
   label,
   details,
@@ -627,6 +687,44 @@ const makeStyles = (colors: ThemeColors) =>
     },
     noticeStack: {
       gap: spacing.xs,
+    },
+    creationModeTrack: {
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      flexDirection: 'row',
+      padding: spacing.xs,
+    },
+    creationModeTrackStacked: {
+      borderRadius: radius.control,
+      flexDirection: 'column',
+    },
+    creationModeOption: {
+      alignItems: 'center',
+      borderRadius: radius.pill,
+      flex: 1,
+      justifyContent: 'center',
+      minHeight: 44,
+      minWidth: 0,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.xs,
+    },
+    creationModeOptionStacked: {
+      alignItems: 'flex-start',
+      borderRadius: radius.control,
+      flex: 0,
+    },
+    creationModeOptionChecked: {
+      backgroundColor: colors.cta,
+    },
+    creationModeLabel: {
+      color: colors.textSecondary,
+      fontSize: typeScale.body,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.body,
+      maxWidth: '100%',
+    },
+    creationModeLabelChecked: {
+      color: colors.ctaText,
     },
     noticeCard: {
       flexDirection: 'row',

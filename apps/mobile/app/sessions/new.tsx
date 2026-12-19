@@ -2171,6 +2171,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     enabled: worktreeEnabled,
   });
   const worktreeChecked = worktreeEnabled;
+  const worktreeCreationModeAvailable = worktreeChecked && worktreeCanDefer;
   const worktreeBranchSheetOpenRef = useRef(worktreeBranchSheetOpen);
   worktreeBranchSheetOpenRef.current = worktreeBranchSheetOpen;
   const loadWorktreeBranchesRef = useRef<(force?: boolean) => void>(() => {});
@@ -7147,11 +7148,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       />
                       <Pressable
                         accessibilityLabel={
-                          branchSelectsWorktreeSource
-                            ? t('session.new.selectWorktreeBranchA11y', {
-                                branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
-                              })
-                            : `${t('session.checkout.switchBranchTitle')}, ${displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}`
+                          Platform.OS === 'android' && worktreeCreationModeAvailable
+                            ? [
+                                t('session.new.branchAndWorkspace'),
+                                displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
+                                t(worktreeOnDemand ? 'session.new.isolateOnDemand' : 'session.new.isolateNow'),
+                              ].join(', ')
+                            : branchSelectsWorktreeSource
+                              ? t('session.new.selectWorktreeBranchA11y', {
+                                  branch: displayedWorktreeBranch.replace(/^refs\/remotes\//, ''),
+                                })
+                              : `${t('session.checkout.switchBranchTitle')}, ${displayedWorktreeBranch.replace(/^refs\/remotes\//, '')}`
                         }
                         accessibilityRole="button"
                         accessibilityState={{
@@ -7877,7 +7884,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onSnapChange={setWorktreeBranchSheetSnap}
         bottomInset={safeAreaInsets.bottom}
         worktreeEnabled={worktreeChecked}
-        creationMode={worktreeChecked && worktreeCanDefer ? {
+        creationMode={worktreeCreationModeAvailable ? {
           onDemand: worktreeOnDemand,
           disabled: worktreeToggleEffectiveDisabled,
           onChange: selectWorktreeMode,
