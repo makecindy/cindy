@@ -171,6 +171,54 @@ function existingHarness(args = 'target') {
   return { bindings, release, run: () => new Function(...Object.keys(bindings), compiledExisting)(...Object.values(bindings))() as Promise<void> };
 }
 
+describe('existing task goal controls', () => {
+  const runGoalAction = callback('app/sessions/[sessionId].tsx', 'runGoalAction');
+
+  function controls(initial = 'active') {
+    const { bindings } = existingHarness();
+    const goalStatus = { status: initial, objective: 'target' };
+    const getStatus = vi.fn();
+    const run = runGoalAction({ ...bindings, goalStatus, maker: { goal: { getStatus } } });
+    return { ...bindings, run, getStatus, goalStatus, setStatus: bindings.remoteSessionStore.setGoalStatus };
+  }
+
+  it.each(['paused', 'active'])('keeps the accepted %s state when the follow-up read fails', async status => {
+    const h = controls(status === 'paused' ? 'active' : 'paused');
+    const optimistic = { ...h.goalStatus, status };
+    h.getStatus.mockRejectedValueOnce(new Error('offline'));
+    await h.run(async () => {}, optimistic);
+    expect(h.setStatus).toHaveBeenCalledExactlyOnceWith(h.sessionId, optimistic);
+    expect(h.setGoalError).toHaveBeenCalledExactlyOnceWith(null);
+    expect(h.setGoalBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not clear a newer notification while a successful action is being refreshed', async () => {
+    const h = controls();
+    const latest = { status: 'active', objective: 'replacement' };
+    h.getStatus.mockImplementationOnce(async () => {
+      h.setStatus(h.sessionId, latest);
+      throw new Error('offline');
+    });
+    await h.run(async () => {}, null);
+    expect(h.setStatus).toHaveBeenLastCalledWith(h.sessionId, latest);
+  });
+
+  it('still accepts an explicit no-goal response', async () => {
+    const h = controls();
+    h.getStatus.mockResolvedValueOnce(null);
+    await h.run(async () => {}, { ...h.goalStatus, status: 'paused' });
+    expect(h.setStatus).toHaveBeenLastCalledWith(h.sessionId, null);
+  });
+
+  it('still rolls back a rejected action if the recovery read also fails', async () => {
+    const h = controls();
+    h.getStatus.mockRejectedValueOnce(new Error('offline'));
+    await h.run(async () => { throw new Error('rejected'); }, null);
+    expect(h.setStatus).toHaveBeenLastCalledWith(h.sessionId, h.goalStatus);
+    expect(h.setGoalError).toHaveBeenLastCalledWith(expect.any(String));
+  });
+});
+
 describe('new task /goal page callback', () => {
   it('creates one actual task and sets its Goal exactly once, preserving the handoff lock', async () => {
     const h = newHarness();

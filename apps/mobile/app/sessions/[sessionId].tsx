@@ -10395,8 +10395,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (optimistic !== undefined) remoteSessionStore.setGoalStatus(sessionId, optimistic);
     try {
       await action();
-      const status = await maker.goal.getStatus(sessionId).catch(() => null);
-      remoteSessionStore.setGoalStatus(sessionId, status ?? null);
+      const status = await maker.goal.getStatus(sessionId).catch(() => undefined);
+      if (status !== undefined) remoteSessionStore.setGoalStatus(sessionId, status);
     } catch (err) {
       setGoalError(humanizeRemoteError(err));
       if (optimistic !== undefined) {
