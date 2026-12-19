@@ -862,6 +862,45 @@ test('PR reads and item identification stay available under hold', deadline, asy
   assert.deepEqual(paths, ['/graphql', '/repos/fixture/demo/issues/1']);
 });
 
+test('Host PR status recovers with another local gh account after the active token returns 404', deadline, async t => {
+  const seen: string[] = [];
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: 'fixture-active' }),
+    listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+    readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(input, init, check) {
+        check?.();
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer fixture-work') {
+          if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Private PR', headRefName: 'feature', headRefOid: 'fixture-head',
+          } } } });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  } });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].ok, true);
+  assert.equal(first.result[0].title, 'Private PR');
+  assert.ok(seen.includes('Bearer fixture-work:/repos/fixture/demo'));
+  assert.ok(seen.includes('Bearer fixture-work:/graphql'));
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-work:')));
+});
+
 test('MR status reads the configured GitLab host without forwarding GitHub credentials', deadline, async t => {
   const paths: string[] = [];
   const host = await fixture(t, { github: {
@@ -1435,6 +1474,8 @@ test('GitLab reads fall back to glab when the optional plugin credential source 
       const reader = createHostPullRequestReader({
         ...plugin,
         deviceId: () => 'fixture-host',
+        listGhLogins: async () => null,
+        readGhTokenForLogin: async () => null,
         createGlabTokenSource: () => ({
           async readTokenDetailed(host) {
             hostReads.push(host);

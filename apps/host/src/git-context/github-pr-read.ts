@@ -18,6 +18,9 @@ import {
 import { fetchGitlabMrStatus } from '../../../desktop/src/main/git-context/gitlabPrSummary.js';
 import { createGitlabTokenChain } from '../../../desktop/src/main/git-context/gitlabTokenChain.js';
 import { createGlabCliTokenSource, type GlabTokenResult } from '../../../desktop/src/main/git-context/glabCliTokenSource.js';
+import type { GhCliLoginList } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
+import { createRepoAccountResolver } from '../../../desktop/src/main/git-context/repoAccountResolver.js';
+import { createRepoAccessProbe } from '../../../desktop/src/main/git-context/repoAccessProbe.js';
 import type { GithubTokenReadResult } from '../../../desktop/src/main/git-context/githubToken.desktop.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { githubObservations } from '../../../desktop/src/main/localDb/schema.js';
@@ -80,6 +83,8 @@ export function createHostPullRequestReader(deps: {
   readGitlabToken?(host: string): string | null;
   captureGitlabCredentialReader?(): GitlabCredentialReader | null;
   createGlabTokenSource?(): Parameters<typeof createGitlabTokenChain>[0]['glab'];
+  listGhLogins: () => Promise<GhCliLoginList | null>;
+  readGhTokenForLogin: (login: string) => Promise<string | null>;
   statusChanged?(owner: Context['owner'], status: PrStatusResult): void;
 }) {
   const requests = new AsyncLocalStorage<Request>();
@@ -186,6 +191,14 @@ export function createHostPullRequestReader(deps: {
     return (graphql === 'critical' || graphql === 'exhausted')
       && transport.getRateLimitPressure(key, 'rest').level !== 'exhausted';
   };
+  const repoAccounts = createRepoAccountResolver({
+    readToken: async () => active().github,
+    listLogins: () => deps.listGhLogins(),
+    readTokenForLogin: login => deps.readGhTokenForLogin(login),
+    repoAccess: createRepoAccessProbe({
+      fetchImpl: () => active().scope.fetchGithub,
+    }),
+  });
   const statusServices = new Map<string, PrStatusService>();
   function statusService() {
     const { cacheKey } = active();
@@ -197,7 +210,8 @@ export function createHostPullRequestReader(deps: {
         deps.statusChanged?.(req.owner, status);
       });
       service = new PrStatusService({
-        readToken: async () => active().github,
+        readToken: q => repoAccounts.tokenFor(q),
+        recoverToken: (q, failedToken) => repoAccounts.recover(q, failedToken),
         readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
         rejectGitlabToken: host => {
           const request = active();
@@ -302,6 +316,7 @@ export function createHostPullRequestReader(deps: {
     invalidateStatuses() {
       for (const service of statusServices.values()) service.invalidate();
       statusServices.clear();
+      repoAccounts.reset();
     },
     async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
       const queries = parsePullRequestQueries(value);
