@@ -175,6 +175,7 @@ export function useRemoteCompanionQuery<T>(
     identity: string;
     binding: string;
     value: T | null;
+    missing?: boolean;
     error: boolean;
     cause?: unknown;
   }>(() => {
@@ -319,7 +320,8 @@ export function useRemoteCompanionQuery<T>(
         void entry.promise
           .then((value) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
-              const failed =
+              const missing = channel === 'local-db:sessions:get' && value === null;
+              const failed = missing ||
                 value && typeof value === 'object' && 'ok' in value && value.ok === false;
               if (!failed && value != null) {
                 rememberSwrQuery(ownerAtStart, relayKeyAtStart, relayGenAtStart, swrKey, value);
@@ -350,8 +352,9 @@ export function useRemoteCompanionQuery<T>(
                 const publish = (next: T | null, error: boolean) => {
                   const shared = reuseJsonSnapshot(prior, next);
                   return previous.identity === identity && previous.binding === binding
-                    && previous.value === shared && previous.error === error && previous.cause === undefined
-                    ? previous : { identity, binding, value: shared, error };
+                    && previous.value === shared && Boolean(previous.missing) === missing
+                    && previous.error === error && previous.cause === undefined
+                    ? previous : { identity, binding, value: shared, missing, error };
                 };
                 if (channel === 'git-context:pr-status' && Array.isArray(value)) {
                   const oldStatuses = new Map(
@@ -366,6 +369,7 @@ export function useRemoteCompanionQuery<T>(
                         : (oldStatuses.get(prStatusKey(status)) ?? status),
                     ) as T, statuses.some((status) => !status.ok));
                 }
+                if (missing) return publish(null, false);
                 return publish(failed ? prior : (value as T), Boolean(failed));
               });
             }
@@ -459,6 +463,7 @@ export function useRemoteCompanionQuery<T>(
     value: resolvedValue,
     error: state.identity === identity && (state.error || state.binding !== binding),
     cause: state.identity === identity && state.binding === binding ? state.cause : undefined,
+    missing: options.enabled !== false && state.identity === identity && state.binding === binding && state.missing === true,
     online,
     hostOffline,
     refresh,
