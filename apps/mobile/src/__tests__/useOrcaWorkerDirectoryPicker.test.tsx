@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
+const native = vi.hoisted(() => ({ current: null as null | { value: string; onChangeText(text: string): void; onSubmitEditing(): void } }));
+vi.mock('react-native', () => ({ Platform: { OS: 'android' }, View: () => null, ScrollView: () => null, ActivityIndicator: () => null }));
+vi.mock('@/components/AppText', () => ({ TextInput: (props: NonNullable<typeof native.current>) => { native.current = props; return null; } }));
+vi.mock('@/session/remoteSessionStore', () => ({ useRemoteSessions: () => [] }));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), typeScale: {}, lineHeight: {}, spacing: {}, radius: {} }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+vi.mock('@/session/NewTaskSelectionRow', () => ({ NewTaskSelectionRow: () => null }));
+vi.mock('@/session/NewTaskSelectionSheet', () => ({ NewTaskSelectionSheet: ({ page, directoryInput }: { page: string | null; directoryInput: React.ReactNode }) => page === 'directory' ? directoryInput : null }));
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport, RemoteDirectoryListResult } from '@/device-link/mobileMakerTransport';
@@ -22,7 +31,7 @@ function Probe({ source, device = 'B', scope = 'account', epoch = 1 }: {
 }) {
   picker = useOrcaWorkerDirectoryPicker({ maker: source, deviceId: device, scope, formEpoch: epoch,
     workingDir: '', onChoose: choose, setSheetOpen: sheet });
-  return null;
+  return <OrcaWorkerDirectoryPicker directoryOnly picker={picker} deviceId={device} mode="path" />;
 }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -107,4 +116,22 @@ it('opens directories directly and resolves a typed path on the selected host', 
   expect(choose).toHaveBeenCalledWith('/projects/typed');
   act(() => picker.closed());
   expect(sheet).toHaveBeenLastCalledWith(true);
+});
+
+it('preserves a destination typed while the initial Android project directory loads', async () => {
+  let resolve!: (value: RemoteDirectoryListResult) => void;
+  const target = maker(vi.fn(() => new Promise<RemoteDirectoryListResult>(done => { resolve = done; })));
+  await act(async () => root.render(<Probe source={target} />));
+  await act(async () => { picker.openDirectoryPicker(); await flush(); });
+  expect(picker.loading).toBe(true);
+  await act(async () => native.current!.onChangeText('/destination/new-folder'));
+  expect(native.current!.value).toBe('/destination/new-folder');
+  await act(async () => { resolve(result('/initial/folder')); await flush(); });
+  expect(picker.path).toBe('/initial/folder');
+  expect(native.current!.value).toBe('/destination/new-folder');
+  await act(async () => { native.current!.onSubmitEditing(); await flush(); });
+  expect(target.fs.listDir).toHaveBeenLastCalledWith('/destination/new-folder');
+  await act(async () => { resolve(result('/destination/canonical-folder')); await flush(); });
+  expect(native.current!.value).toBe('/destination/canonical-folder');
+  expect(choose).not.toHaveBeenCalled();
 });
