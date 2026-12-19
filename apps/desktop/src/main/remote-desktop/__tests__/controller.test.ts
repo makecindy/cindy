@@ -3256,6 +3256,8 @@ describe('protected Windows desktop startup', () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(controller.state).toBeNull();
     expect(deps.startInput).not.toHaveBeenCalled();
+    expect(deps.privacyScreen).toHaveBeenCalledWith(true, expect.any(Function), 'protected-start');
+    expect(controller.privacyActive).toBe(false);
     cover();
     await new Promise(resolve => setImmediate(resolve));
     expect(controller.leaseId).toBeNull();
@@ -3271,6 +3273,7 @@ describe('protected Windows desktop startup', () => {
     expect(deps.offer).not.toHaveBeenCalled();
     input();
     await expect(result).resolves.toMatchObject({ controlling: true, privacyActive: true });
+    expect(controller.privacyActive).toBe(true);
     expect(observed).toEqual([{ peer: 'phone', controlling: true }]);
   });
 

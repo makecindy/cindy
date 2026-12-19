@@ -9,6 +9,7 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySel
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
 import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
+import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
@@ -822,8 +823,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const reply = await post(hostIpcPath(entry.channel), {
         downloadId: download?.downloadId,
         ...lifetime,
-        ...((entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:create')
-          && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
+        ...((entry.channel === 'maker:worker:project-context'
+          || entry.channel === 'maker:worker:create'
+          || entry.channel === 'maker:session:enable-orca'
+          || entry.channel === 'create-project-from-task:create') && caller?.pickedProject
+          ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
@@ -1347,6 +1351,10 @@ export function registerHostIpcProxies(input: {
       if (entry.channel === 'cindy-files:open') {
         return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
           ticket => input.proxy.invoke(entry, [{ ticket }], document));
+      }
+      if (entry.channel === 'ghosts:library-pick-location') {
+        return invokeHostLibraryPickWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
+          (ghostId, ticket) => input.proxy.invoke(entry, [ghostId, { ticket }], document));
       }
       if (entry.channel === 'setup-migration:first-run-guide' || entry.channel === 'setup-migration:preview') {
         return invokeSetupWindow(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
