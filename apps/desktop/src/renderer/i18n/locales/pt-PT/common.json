@@ -1563,6 +1563,8 @@
     "privacyScreen": "Ecrã de privacidade durante a ligação",
     "privacyScreenHint": "Cobre o ecrã deste computador durante o controlo remoto. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
+    "windowsPrivacyScreenHint": "Oculta todos os ecrãs do computador remoto antes da ligação. Prima Esc duas vezes no computador remoto para desligar.",
+    "windowsPrivacyActive": "O ecrã de privacidade está ativo. Prima Esc duas vezes no computador remoto para desligar.",
     "privacyStarting": "A ativar o ecrã de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todos os ecrãs. A ligação foi interrompida. Verifique a versão e as permissões do computador remoto.",
     "privacyStartUnsupported": "Este computador ainda não suporta ativar o ecrã de privacidade antes da ligação. Ligação interrompida.",

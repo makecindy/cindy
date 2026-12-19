@@ -72,7 +72,10 @@ import {
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
 import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
@@ -93,6 +96,7 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
+import { catalogModelReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import {
   getReferenceModelPricing,
   readModelPriceOverridesSnapshot,
@@ -828,6 +832,7 @@ function createUsageEstimator() {
   let overrides: ModelPriceOverridesSnapshot | undefined;
   const referencePricing = new Map<string, ReturnType<typeof getReferenceModelPricing>>();
   let catalogProviders: ReturnType<typeof getActiveCatalog>['providers'] | undefined;
+  let modelRegistry: ReturnType<typeof getActiveCatalog>['modelRegistry'] | undefined;
   const getCatalogProvider = (providerId: string | null) => {
     if (!providerId) return undefined;
     catalogProviders ??= getActiveCatalog().providers;
@@ -885,11 +890,19 @@ function createUsageEstimator() {
       if (sdkMoney && isOpaqueRow(row.providerId, agent, model)) return null;
       return sdkMoney;
     }
+    const isNativePluginEngineRow =
+      row.kind === 'acp'
+      && pluginEngineKeyFromProviderId(row.providerId) !== null
+      && pluginEngineHostProviderIdFromProviderId(row.providerId) === null;
     try {
       const pricing = row.providerId === 'xd'
         ? await (gatewayPricing ??= getGatewayModelPricing())
         : referenceCatalog(row.day);
-      const price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      let price = getModelPriceQuote(pricing, row.providerId, model, agent);
+      if (!price && isNativePluginEngineRow && row.providerId) {
+        modelRegistry ??= getActiveCatalog().modelRegistry;
+        price = catalogModelReferencePriceQuote(row.providerId, model, modelRegistry, { at: row.day });
+      }
       if (!sdkMoney || !isOfficialAnthropic || price?.source === 'user-override') {
         const money = perTurnAverageMoney(row, price);
         if (money) return money;

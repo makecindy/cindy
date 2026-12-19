@@ -1563,6 +1563,8 @@
     "privacyScreen": "Pantalla de privacidad durante la conexión",
     "privacyScreenHint": "Cubre la pantalla de esta computadora durante el control remoto. Si alguien hace clic o presiona una tecla frente a la computadora, primero pregunta si quieres desconectarte.",
     "privacyActive": "La pantalla de privacidad está activada. Si alguien hace clic o presiona una tecla frente a la computadora, primero pregunta si quieres desconectarte.",
+    "windowsPrivacyScreenHint": "Oculta todas las pantallas del equipo remoto antes de conectar. Pulsa Esc dos veces en el equipo remoto para desconectar.",
+    "windowsPrivacyActive": "La pantalla de privacidad está activa. Pulsa Esc dos veces en el equipo remoto para desconectar.",
     "privacyStarting": "Activando la pantalla de privacidad",
     "privacyStartFailed": "No se pudo confirmar que todas las pantallas estuvieran cubiertas. Se detuvo la conexión. Comprueba la versión y los permisos del equipo remoto.",
     "privacyStartUnsupported": "Esta computadora aún no admite activar la pantalla de privacidad antes de conectar. Se detuvo la conexión.",

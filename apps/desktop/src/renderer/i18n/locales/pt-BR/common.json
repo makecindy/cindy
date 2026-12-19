@@ -1563,6 +1563,8 @@
     "privacyScreen": "Tela de privacidade durante a conexão",
     "privacyScreenHint": "Cobre a tela deste computador durante o controle remoto. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
     "privacyActive": "A tela de privacidade está ativada. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
+    "windowsPrivacyScreenHint": "Oculta todas as telas do computador remoto antes da conexão. Pressione Esc duas vezes no computador remoto para desconectar.",
+    "windowsPrivacyActive": "A tela de privacidade está ativa. Pressione Esc duas vezes no computador remoto para desconectar.",
     "privacyStarting": "Ativando a tela de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todas as telas. A conexão foi interrompida. Verifique a versão e as permissões do computador remoto.",
     "privacyStartUnsupported": "Este computador ainda não suporta ativar a tela de privacidade antes da conexão. Conexão interrompida.",

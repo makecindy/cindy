@@ -1,3 +1,4 @@
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
@@ -588,6 +589,9 @@ const fanOutWorktreeChanged = createIpcFanOut('worktree:changed');
 const fanOutWorktreeProvisioningChanged = createIpcFanOut('worktree:provisioning:changed');
 const fanOutWorktreeCreateProgress = createIpcFanOut('worktree:create-progress');
 const fanOutAuthStateChange = createIpcFanOut('auth:state-change');
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection(file => webUtils.getPathForFile(file)) : null;
+if (selectedAttachments) fanOutAuthStateChange(() => selectedAttachments.clear());
 const fanOutAuthSessionExpired = createIpcFanOut('auth:session-expired');
 const fanOutAnalyticsSettingsChange = createIpcFanOut(ANALYTICS_SETTINGS_CHANGE_CHANNEL);
 const fanOutFullscreenChange = createIpcFanOut('fullscreen-change');
@@ -4424,7 +4428,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           | 'unsupported_type'
           | 'copy_failed';
       }
-  > => ipcRenderer.invoke('chat-attachment:stage', params),
+  > => selectedAttachments
+    ? selectedAttachments.consume(params.sourcePath, params.suggestedName).then(input => ipcRenderer.invoke('chat-attachment:stage', input))
+    : ipcRenderer.invoke('chat-attachment:stage', params),
 
   cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
     ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
@@ -4754,7 +4760,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('fs:mkdir-p', { path }),
   },
 
-  getFilePath: (file: File): string => webUtils.getPathForFile(file),
+  getFilePath: (file: File): string => selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file),
 
   readFileForAttachment: (params: {
     filePath: string;
@@ -4805,7 +4811,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sourcePath: string;
     originalName: string;
   }): Promise<{ url: string; filename: string }> =>
-    ipcRenderer.invoke('image-cache:from-path', params),
+    selectedAttachments
+      ? selectedAttachments.consume(params.sourcePath, params.originalName, params.sessionId)
+        .then(input => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
 
   cacheImageFromBuffer: (params: {
     sessionId: string;
