@@ -126,6 +126,7 @@ import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
+import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
@@ -687,6 +688,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ghost: id => getGhost(id) ?? undefined,
     deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
   });
+  const pipeQueries = createHostPluginPipeQueries({
+    ownerId: options.ownerId,
+    ownerRoot: () => root(),
+    getGhost,
+    availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
+    getSession: sessionId => options.getSession(sessionId),
+    setSessionHidden: input => setSessionHidden(input),
+    sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+  });
   const pluginPipe = createHostPluginPipeCore({
     ownerId: options.ownerId,
     signal: () => delivery.signal,
@@ -717,6 +727,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     readDbSessionRows: readSessionStateRows,
     isDbOwnerCurrent: () => getCurrentDbClientUserId() === options.ownerId,
+    isBoundaryPending: isAppSessionBoundaryPending,
+    queries: pipeQueries,
     appContext: options.appContext,
     hostCapabilities: options.hostCapabilities,
     hostVersion: options.hostVersion,
@@ -1023,6 +1035,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const versions = snapshot && new Map(effectiveGhosts.map(ghost => [installedGhostStoragePart(ghost), revision(ghost)]));
     browserExtensions.reconcile(effectiveGhosts);
     reconcilePluginHarnesses(effectiveGhosts);
+    pipeQueries.revalidate();
     for (const [id, previous] of known) {
       if (desktopPause) return;
       if (snapshot?.isolated.has(id)) {
