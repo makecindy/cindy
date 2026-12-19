@@ -143,6 +143,7 @@
     "browserCopyAddress": "주소 복사",
     "browserCopiedAddress": "주소를 복사했습니다",
     "browserInvalidAddress": "올바른 http 또는 https 주소를 입력하세요.",
+    "browserIsolatedUnavailable": "이 Android WebView는 별도의 브라우저 프로필을 지원하지 않습니다.",
     "browserWebsiteFailed": "웹페이지를 열 수 없습니다. 다시 로드해 주세요."
   },
   "export": {

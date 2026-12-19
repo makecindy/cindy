@@ -1459,6 +1459,7 @@ export function mobileCatalogSurfaces() {
     ['remote-terminal', '远程终端', ['devices/terminal/[deviceId].tsx']],
     ['resources', '远程资源列表与详情', ['resources/[collectionId].tsx', 'resources/[collectionId]/[resourceId].tsx']],
     ['mail', '邮件阅读与附件预览', ['mail-preview.tsx']],
+    ['browser', '独立网页浏览器', ['browser.tsx']],
     ['plugins', '插件目录、页面与原生交互', ['plugins.tsx']],
     ['automations', '多电脑自动化管理', ['automations/index.tsx', 'automations/[deviceId].tsx']],
     ['companions.direct', '伙伴私聊回看', ['companions/direct/[threadId].tsx']],

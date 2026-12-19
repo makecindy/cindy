@@ -145,6 +145,7 @@
     "browserCopyAddress": "Copier l'adresse",
     "browserCopiedAddress": "Adresse copiée",
     "browserInvalidAddress": "Saisissez une adresse http ou https valide.",
+    "browserIsolatedUnavailable": "Ce WebView Android ne prend pas en charge un profil de navigation séparé.",
     "browserWebsiteFailed": "Impossible d'ouvrir cette page web. Essayez de la recharger."
   },
   "export": {

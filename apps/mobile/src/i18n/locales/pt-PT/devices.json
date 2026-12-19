@@ -618,6 +618,7 @@
       "switchConfirm": "Continuar"
     },
     "menu": {
+      "browser": "Navegador",
       "groupDialogue": "Conversa",
       "groupAutomation": "Automatização",
       "dialogueFolder": "Conversa",

@@ -16,11 +16,12 @@ export interface WebsiteVisit { url: string; snapshotClosed: Promise<void> }
 
 const COPY_NOTICE_DISMISS_MS = 2500;
 
-export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
+export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn, returnToFile = true }: {
   visit: WebsiteVisit;
   insets: BrowserInsets;
   chrome: Pick<HtmlBrowserChromeProps, 'top' | 'bottom' | 'left' | 'right' | 'bottomRight' | 'standalone' | 'onClose'>;
   onReturn(): void;
+  returnToFile?: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -126,7 +127,7 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
         if (rendererGone.current) { rendererGone.current = false; setFailed(false); setRendererEpoch(value => value + 1); }
         else webView.current?.reload();
       }}
-      onToggleSource={onReturn}
+      onToggleSource={returnToFile ? onReturn : undefined}
       onCopyPath={() => { void copyAddress().catch(() => {}); }}
       onShare={() => { void Share.share(Platform.OS === 'ios' ? { url: address } : { message: address }).catch(() => {}); }}
       onAddToTask={() => {}}

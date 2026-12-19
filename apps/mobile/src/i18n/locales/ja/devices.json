@@ -611,6 +611,7 @@
       "switchConfirm": "切り替える"
     },
     "menu": {
+      "browser": "ブラウザー",
       "groupDialogue": "チャット",
       "groupAutomation": "自動化",
       "dialogueFolder": "チャット",

@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：67。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：68。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -62,6 +62,7 @@
 | `mobile.account-deletion` | mobile | 账号注销 | app/account-deletion.tsx |
 | `mobile.auth` | mobile | 登录与添加账号；扫码登录（App 内扫码） | app/(auth)/login.tsx / app/add-account.tsx / app/qr-scan.tsx |
 | `mobile.automations` | mobile | 多电脑自动化管理 | app/automations/index.tsx / app/automations/[deviceId].tsx |
+| `mobile.browser` | mobile | 独立网页浏览器 | app/browser.tsx |
 | `mobile.chat.incoming-share` | mobile | 外部分享内容预览与任务、伙伴目标选择 | app/incoming-share.tsx |
 | `mobile.chat.new` | mobile | 新建任务 | app/sessions/new.tsx |
 | `mobile.chat.session` | mobile | 任务内容与输入 | app/sessions/[sessionId].tsx |
@@ -148,6 +149,7 @@
 | apps/mobile/app/add-account.tsx | AddAccountScreen | `mobile.auth` |
 | apps/mobile/app/automations/[deviceId].tsx | DeviceAutomationsRoute | `mobile.automations` |
 | apps/mobile/app/automations/index.tsx | AutomationsRoute | `mobile.automations` |
+| apps/mobile/app/browser.tsx | BrowserScreen | `mobile.browser` |
 | apps/mobile/app/companions/cloud/[actorId].tsx | CloudCompanionRoute | `mobile.companions.cloud` |
 | apps/mobile/app/companions/direct/[threadId].tsx | CompanionDirectMessages | `mobile.companions.direct` |
 | apps/mobile/app/companions/groups/[groupId].tsx | BotGroupChatRoute | `mobile.companions.groups` |
@@ -273,6 +275,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `mobile.account-deletion` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.auth` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.automations` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
+| `mobile.browser` | unassigned | legacy | — | 首页手动打开独立网页，不接入任务工具 | 定向测试已通过，待 Android 手机和平板真机核对 |
 | `mobile.chat.incoming-share` | Chris / Codex（PR #6582） | legacy | — | iOS 外部分享目标选择新入口；沿用 Mobile 主题与 Typography，未声明整体设计系统迁移 | 2026-10-20 系统模拟器实测；发布前补充真机与专用目标发送验收 |
 | `mobile.chat.new` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.chat.session` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |

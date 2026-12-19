@@ -611,6 +611,7 @@
       "switchConfirm": "繼續切換"
     },
     "menu": {
+      "browser": "瀏覽器",
       "groupDialogue": "對話",
       "groupAutomation": "自動化",
       "dialogueFolder": "對話",

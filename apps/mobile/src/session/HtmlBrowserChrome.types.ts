@@ -32,7 +32,6 @@ export interface HtmlBrowserChromeProps extends FilePreviewChromeProps {
   onBack(): void;
   onForward(): void;
   onReload(): void;
-  onToggleSource(): void;
 }
 
 export interface DocumentPreviewChromeProps extends FilePreviewChromeProps {

@@ -143,6 +143,7 @@
     "browserCopyAddress": "複製網址",
     "browserCopiedAddress": "已複製網址",
     "browserInvalidAddress": "請輸入有效的 http 或 https 網址。",
+    "browserIsolatedUnavailable": "目前的 Android 網頁元件不支援獨立瀏覽器設定檔，無法在 App 內開啟。",
     "browserWebsiteFailed": "無法開啟網頁，請嘗試重新載入。"
   },
   "export": {
