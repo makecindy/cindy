@@ -973,6 +973,306 @@ describe('child stdout / stderr forwarding', () => {
     expect(registry.get('ctrl-drop-test')).toBeUndefined();
   });
 
+  it('8c-1. detached non-blocking notify frames (cindy:text-only-ready/closed) keep child alive through attach (#15012)', async () => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    const server = makeServer();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(server);
+    await registry.ensure('resume-notify-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    const token = 'secret-policy-token-1234567890abcdef';
+    const readyFrame = JSON.stringify({
+      type: 'extension_ui_request',
+      id: 'ui-ready',
+      method: 'notify',
+      message: `cindy:text-only-ready:${token}`,
+      notifyType: 'info',
+    });
+    const closedFrame = JSON.stringify({
+      type: 'extension_ui_request',
+      id: 'ui-closed',
+      method: 'notify',
+      message: `cindy:text-only-closed:${token}`,
+      notifyType: 'info',
+    });
+
+    child.stdout.emit('data', Buffer.from(`${readyFrame}\n`));
+    child.stdout.emit('data', Buffer.from(`${closedFrame.slice(0, 32)}`));
+    child.stdout.emit('data', Buffer.from(`${closedFrame.slice(32)}\n`));
+    await flushMicrotasks();
+
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(registry.get('resume-notify-test')).toBeDefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(
+      'pi discarded non-blocking extension UI frame while detached',
+      expect.objectContaining({
+        sessionId: 'resume-notify-test',
+        frameType: 'extension_ui_request',
+        method: 'notify',
+      }),
+    );
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(token);
+
+    const conn = makeSocket();
+    server.emit('connection', conn);
+    expect(registry.get('resume-notify-test')?.attachedSocket).toBe(conn);
+
+    conn.emit('data', Buffer.from('{"type":"get_state","id":"req-1"}\n'));
+    expect(child.stdin.write).toHaveBeenCalledWith(Buffer.from('{"type":"get_state","id":"req-1"}\n'));
+
+    child.stdout.emit('data', Buffer.from('{"type":"response","id":"req-1","success":true}\n'));
+    expect(conn.write).toHaveBeenCalledWith(
+      Buffer.from('{"type":"response","id":"req-1","success":true}\n'),
+      expect.any(Function),
+    );
+  });
+
+  it.each([
+    ['notify (reordered keys)', '{"id":"n-1","method":"notify","type":"extension_ui_request","message":"hi"}'],
+    ['setStatus', '{"type":"extension_ui_request","id":"s-1","method":"setStatus","statusKey":"cindy:plan-call","statusText":"call-1"}'],
+    ['setWidget', '{"type":"extension_ui_request","id":"w-1","method":"setWidget","widgetKey":"plan-todos","widgetLines":["step 1"]}'],
+    ['setTitle', '{"type":"extension_ui_request","id":"t-1","method":"setTitle","title":"Working"}'],
+    ['set_editor_text', '{"type":"extension_ui_request","id":"e-1","method":"set_editor_text","text":"draft"}'],
+  ])('8c-2. detached non-blocking %s frame is discarded without killing session', async (_label, line) => {
+    const { registry } = await createRegistry();
+
+    const child = makeChild();
+    const server = makeServer();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(server);
+    await registry.ensure('non-blocking-ui', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(`${line}\n`));
+    await flushMicrotasks();
+
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(registry.get('non-blocking-ui')).toBeDefined();
+
+    const conn = makeSocket();
+    server.emit('connection', conn);
+    child.stdout.emit('data', Buffer.from('{"type":"agent_start"}\n'));
+    expect(conn.write).toHaveBeenCalledWith(
+      Buffer.from('{"type":"agent_start"}\n'),
+      expect.any(Function),
+    );
+  });
+
+  it.each([
+    ['interactive input', '{"type":"extension_ui_request","id":"u1","method":"input","title":"cindy:permission"}\n'],
+    ['interactive input (reordered keys)', '{"id":"u1","method":"input","type":"extension_ui_request","title":"cindy:permission"}\n'],
+    ['interactive confirm', '{"type":"extension_ui_request","id":"u2","method":"confirm","title":"Allow?"}\n'],
+    ['interactive select', '{"type":"extension_ui_request","id":"u3","method":"select","options":["a","b"]}\n'],
+    ['interactive editor', '{"type":"extension_ui_request","id":"u4","method":"editor","title":"Edit"}\n'],
+    ['non-string method', '{"type":"extension_ui_request","id":"u5","method":123}\n'],
+    ['unknown method', '{"type":"extension_ui_request","id":"u6","method":"custom"}\n'],
+    ['prototype method name', '{"type":"extension_ui_request","id":"u7","method":"toString"}\n'],
+    ['extension_ui_response with notify method', '{"type":"extension_ui_response","id":"u8","method":"notify"}\n'],
+    ['extension_ui_close with notify method', '{"type":"extension_ui_close","id":"u9","method":"notify"}\n'],
+    ['malformed JSON with extension_ui_request', '{"type":"extension_ui_request","method":"notify", broken\n'],
+    ['malformed reordered JSON with extension_ui_request', '{"id":"u10","type":"extension_ui_request", broken\n'],
+    ['oversized (>64 KiB) single-line notify frame', `{"type":"extension_ui_request","id":"u11","method":"notify","message":"${'x'.repeat(65 * 1024)}"}\n`],
+    ['oversized (>64 KiB UTF-8 bytes) single-line notify frame', `{"type":"extension_ui_request","id":"u11b","method":"notify","message":"${'汉'.repeat(25 * 1024)}"}\n`],
+    ['unparsed (>64 KiB) buffer overflow with extension_ui_ prefix', `{"type":"extension_ui_request","id":"u12","method":"notify","message":"${'x'.repeat(65 * 1024)}"`],
+    ['notify followed by interactive input in same chunk', '{"type":"extension_ui_request","id":"n1","method":"notify","message":"ok"}\n{"type":"extension_ui_request","id":"i1","method":"input","title":"cindy:permission"}\n'],
+  ])('8c-3. detached blocking or unsafe frame (%s) still triggers fail-closed kill', async (_label, payload) => {
+    const { registry } = await createRegistry();
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('blocking-ui-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(payload));
+
+    await flushMicrotasks();
+    expect(child.kill).toHaveBeenCalled();
+    expect(registry.get('blocking-ui-test')).toBeUndefined();
+  });
+
+  it.each([
+    ['GitHub token method', 'ghp_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
+    ['Hugging Face token method', 'hf_[TEST_ONLY]_NEVER_LOG_THIS_METHOD_VALUE1'],
+    ['custom method name', 'custom_secret_token_999'],
+  ])('8c-3b. rejected detached extension_ui_request with unrecognized %s never logs raw method', async (_label, rawMethod) => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('redact-method-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'extension_ui_request', id: 'u1', method: rawMethod })}\n`));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(registry.get('redact-method-test')).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pi dropped a control frame while detached — killing session (fail-closed)',
+      expect.objectContaining({
+        sessionId: 'redact-method-test',
+        frameType: 'extension_ui_request',
+        method: 'unknown',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(rawMethod);
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(rawMethod);
+  });
+
+  it('8c-3c. rejected detached known interactive methods log fixed allowlisted method name', async () => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('known-method-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from('{"type":"extension_ui_request","id":"u1","method":"input","title":"secret-title"}\n'));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pi dropped a control frame while detached — killing session (fail-closed)',
+      expect.objectContaining({
+        sessionId: 'known-method-test',
+        frameType: 'extension_ui_request',
+        method: 'input',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-title');
+  });
+
+  it.each([
+    ['malformed prefix', '{"type":"extension_ui_ghp_TEST_ONLY_SUFFIX", broken\n', 'ghp_TEST_ONLY_SUFFIX'],
+    ['overflow prefix', `{"type":"extension_ui_hf_TEST_ONLY_SUFFIX","x":"${'a'.repeat(65 * 1024)}"`, 'hf_TEST_ONLY_SUFFIX'],
+  ])('8c-3d. malformed/overflow control frame %s collapses frameType without leaking untrusted suffix', async (_label, payload, secret) => {
+    const logger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const { registry } = await createRegistry({ logger });
+
+    const child = makeChild();
+    child.kill = vi.fn((_signal?: string) => { child.exitCode = 0; return true; });
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('redact-type-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    child.stdout.emit('data', Buffer.from(payload));
+    await flushMicrotasks();
+
+    expect(child.kill).toHaveBeenCalled();
+    expect(registry.get('redact-type-test')).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        sessionId: 'redact-type-test',
+        frameType: 'extension_ui_unknown',
+      }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
+  });
+
+  it.each([
+    [0, false],
+    [1, true],
+  ] as const)('applies the detached notify limit to the original bytes at 64 KiB + %i', async (extra, kill) => {
+    const { registry } = await createRegistry();
+    const child = makeChild();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('split-limit', 'cmd', { K: 'v' }, 'h1', false);
+
+    const encode = (padding: string) => Buffer.from(JSON.stringify({
+      type: 'extension_ui_request', id: 'u1', method: 'notify', message: padding + '汉',
+    }));
+    const frame = encode('x'.repeat(64 * 1024 + extra - encode('').length));
+    expect(frame.length).toBe(64 * 1024 + extra);
+    const cut = frame.indexOf('汉') + 1;
+    child.stdout.emit('data', frame.subarray(0, cut));
+    child.stdout.emit('data', Buffer.concat([frame.subarray(cut), Buffer.from('\n')]));
+    await flushMicrotasks();
+    if (kill) {
+      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(registry.get('split-limit')).toBeUndefined();
+    } else {
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(registry.get('split-limit')).toBeDefined();
+    }
+  });
+
+  it.each([1, 2, 3])('relays the original bytes when attaching after byte %i of a four-byte character', async cut => {
+    const { registry } = await createRegistry();
+    const child = makeChild();
+    const server = makeServer();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(server);
+    await registry.ensure('split-attach', 'cmd', { K: 'v' }, 'h1', false);
+
+    const event = Buffer.from('{"type":"message_update","delta":"前🌐后"}\n');
+    const offset = event.indexOf('🌐') + cut;
+    child.stdout.emit('data', Buffer.concat([Buffer.from('{"type":"agent_end"}\n'), event.subarray(0, offset)]));
+    const conn = makeSocket();
+    server.emit('connection', conn);
+    child.stdout.emit('data', event.subarray(offset));
+    const received = Buffer.concat(conn.write.mock.calls.map(([data]: [Buffer | string]) => Buffer.from(data)));
+    expect(received).toEqual(event);
+  });
+
+  it('8c-4. detached ordinary events mentioning extension_ui_request in payload do not trigger kill', async () => {
+    const { registry } = await createRegistry();
+
+    const child = makeChild();
+    mockSpawn.mockReturnValueOnce(child);
+    mockCreateServer.mockReturnValueOnce(makeServer());
+    await registry.ensure('ordinary-mention-test', 'cmd', { K: 'v' }, 'h1', false);
+
+    const smallEvent = JSON.stringify({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'text_delta',
+        delta: '{"type":"extension_ui_request","method":"input"}',
+      },
+    });
+    const largeEvent = JSON.stringify({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'text_delta',
+        delta: `${'a'.repeat(65 * 1024)}{"type":"extension_ui_request","method":"input"}`,
+      },
+    });
+    child.stdout.emit('data', Buffer.from(`${smallEvent}\n${largeEvent}\n`));
+    await flushMicrotasks();
+
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(registry.get('ordinary-mention-test')).toBeDefined();
+  });
+
   it('8f. resumes paused stdout when conn closes before drain (round 16 HIGH — backpressure hang fix)', async () => {
     const { registry } = await createRegistry();
 
