@@ -293,6 +293,56 @@ describe('detached last-turn history', () => {
     expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(3);
   });
 
+  it('allows retry when a shared history read fails after review becomes visible again', () => {
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    chat.historyLoaded = true;
+    const { result, rerender } = renderHook(
+      (enabled) => useLastTurnFilter('session-1', '/repo', null, enabled),
+      { initialProps: true },
+    );
+    rerender(false);
+    chat.historyLoaded = false;
+    chat.fetching = true;
+    rerender(true);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+
+    chat.fetching = false;
+    publish(chat.snapshot.messages);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    publish(chat.snapshot.messages);
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
+
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish(chat.snapshot.messages);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
+  it('starts a separate read after switching away from a shared read', () => {
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    chat.historyLoaded = true;
+    const { result, rerender } = renderHook(
+      (sessionId) => useLastTurnFilter(sessionId, '/repo'),
+      { initialProps: 'session-1' },
+    );
+    chat.historyLoaded = false;
+    chat.fetching = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
+
+    chat.fetching = false;
+    rerender('session-2');
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-2');
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
   it('keeps a failed automatic re-read retryable on refresh without looping', () => {
     window.history.replaceState(null, '', '/?sidebarWindow=1');
     const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
