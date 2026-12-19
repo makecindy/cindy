@@ -7,6 +7,7 @@ on:
       - 'apps/desktop/native/posix-scope-launcher/**'
       - 'apps/desktop/src/main/cindy-brain/nodeRuntimeWorkerProcess*'
       - 'apps/desktop/src/main/scheduler-host/**'
+      - 'apps/desktop/src/main/remote-agent/executor/**'
       - 'apps/desktop/src/main/utils/process-observation.ts'
       - 'apps/desktop/src/main/utils/__tests__/processObservation.test.ts'
       - 'apps/desktop/src/main/maker-host/background-commands.ts'
