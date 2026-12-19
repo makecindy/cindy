@@ -9,7 +9,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
 import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from '../../../desktop/src/main/git-context/ghBinary.js';
-import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
+import { getSharedGhCliTokenSource, type GhCliLoginList } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
 import { ghArtifact, GH_VERSION } from '../../../desktop/src/main/git-context/ghArtifact.js';
 import { createGithubStar } from '../../../desktop/src/main/git-context/githubStar.js';
 import { installTool } from '../../../desktop/src/main/managed-tools/installer.js';
@@ -56,6 +56,8 @@ export interface GithubHostDeps {
   headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
   statusChanged?: (owner: Stamp, status: PrStatusResult) => void;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
+  listGhLogins?: () => Promise<GhCliLoginList | null>;
+  readGhTokenForLogin?: (login: string) => Promise<string | null>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
 }
@@ -354,6 +356,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
 
   const pulls = createHostPullRequestReader({
     deviceId: deps.deviceId ?? (() => 'local'),
+    listGhLogins: deps.listGhLogins ?? (() => getSharedGhCliTokenSource().listLogins()),
+    readGhTokenForLogin: deps.readGhTokenForLogin ?? (login => getSharedGhCliTokenSource().readTokenForLogin(login)),
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
     statusChanged: deps.statusChanged,

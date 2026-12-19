@@ -2,6 +2,9 @@ import { createGlabCliTokenSource } from '../git-context/glabCliTokenSource';
 
 import { describe, it, expect, vi } from 'vitest';
 
+const ghLogWarn = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({ createLogger: () => ({ debug: () => {}, info: () => {}, warn: ghLogWarn, error: () => {} }) }));
+
 import { createGhCliTokenSource } from '../git-context/ghCliTokenSource';
 
 type ExecCb = (err: Error | null, stdout: string, stderr: string) => void;
@@ -105,6 +108,219 @@ describe('createGhCliTokenSource', () => {
     resolveCb(null, 'gho_x', '');
     expect(await Promise.all([p1, p2])).toEqual(['gho_x', 'gho_x']);
     expect(execFileFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有 github.com 账号时返回完整的空列表', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(null, JSON.stringify({ hosts: {} }), ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('零退出但带 state=error 的账号时保留可用账号并标记列表不完整', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'work', state: 'error' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
+  it('没查完的账号(state=timeout)也算列表不完整,不能当成没有账号能读', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [{ login: 'me', state: 'success', active: true }, { login: 'work', state: 'timeout' }],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
+  it('采信企业托管用户的下划线登录名', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'alice_acme', state: 'success', active: true },
+                { login: 'bob', state: 'success' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins())
+      .toEqual({ logins: ['alice_acme', 'bob'], complete: true, activeLogin: 'alice_acme' });
+  });
+
+  it('读不出登录名的成功账号会让列表不完整', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'not a login', state: 'success' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
+  it('gh auth status 非零退出时返回 null,不当成空列表', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(new Error('timeout'), '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toBeNull();
+  });
+
+  it('gh 二进制不存在(ENOENT)时按读完的空账号列表收口', async () => {
+    const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('候选账号凭证读取失败记录受控诊断并节流，不泄露原始错误', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = execMock((_f, cb) =>
+      cb(Object.assign(new Error('secret-token-error'), { code: 'ETIMEDOUT' }), '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth token read failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'exec', reason: 'gh-exec-failed' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('secret-token-error');
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it('零退出但账号状态失败时记录受控诊断并节流，不泄露原始 JSON', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'work', state: 'error' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth account list failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'parse', reason: 'account-error' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('work');
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表读取失败记录受控诊断并节流，不泄露原始错误', async () => {
+    ghLogWarn.mockClear();
+    let now = 0;
+    const execFileFn = execMock((_f, cb) =>
+      cb(Object.assign(new Error('secret-list-error'), { killed: true, signal: 'SIGTERM' }), '', 'secret-stderr'),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    expect(ghLogWarn.mock.calls[0][0]).toBe('gh auth account list failed');
+    expect(ghLogWarn.mock.calls[0][1]).toEqual({ stage: 'exec', reason: 'gh-timeout' });
+    expect(JSON.stringify(ghLogWarn.mock.calls[0])).not.toContain('secret');
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(1);
+    now = 61_000;
+    expect(await src.listLogins()).toBeNull();
+    expect(ghLogWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表读准后丢掉已登出账号的 token 缓存', async () => {
+    let now = 0;
+    let hosts = [
+      { login: 'me', state: 'success', active: true },
+      { login: 'work', state: 'success' },
+    ];
+    const execFileFn = vi.fn(
+      (_file: string, args: string[], _opts: { timeout: number }, cb: ExecCb) => {
+        if (args[1] === 'status') {
+          cb(null, JSON.stringify({ hosts: { 'github.com': hosts } }), '');
+          return;
+        }
+        cb(null, `token-${args.at(-1)}`, '');
+      },
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    const tokenProbes = () =>
+      execFileFn.mock.calls.filter((call) => call[1].includes('--user') && call[1].includes('work')).length;
+
+    expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true, activeLogin: 'me' });
+    now = 5 * 60_000;
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(1);
+
+    hosts = [{ login: 'me', state: 'success', active: true }];
+    now = 11 * 60_000;
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true, activeLogin: 'me' });
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(2);
   });
 
   it('可用性探测只执行静默账号 API，不读取或污染 token cache', async () => {
