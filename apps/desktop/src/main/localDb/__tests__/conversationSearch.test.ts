@@ -185,6 +185,21 @@ afterEach(() => {
   mocks.searchChatHistoryHybrid.mockReset();
 });
 
+it('keeps title and content candidates scoped beyond the SQLite bind limit', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    insertSearchSession(db, 'excluded', 200, null);
+    insertSearchSession(db, 'target', 100, null);
+    const sessionIds = [...Array.from({ length: 33_000 }, (_, i) => `session-${i}`), 'target'];
+    const response = await searchConversations({ query: 'needle', filters: { sessionIds } });
+
+    expect(response.results.map(result => result.session.id)).toEqual(['target']);
+    expect(mocks.searchChatHistoryHybrid).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: ['target'] }));
+  } finally { db.close(); }
+});
+
 it('searches task pins and pinned project history before limiting the page', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');

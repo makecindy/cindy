@@ -589,7 +589,9 @@ async function listSearchableSessions(
     ? or(isNull(sessions.source), ne(sessions.source, 'plugin-page'))
     : filters.pluginSource === undefined ? undefined : eq(sessions.source, 'plugin-page');
   const agentCond = filters.agentKind === 'all' ? undefined : eq(sessions.agentKind, filters.agentKind);
-  const sessionIdsCond = filters.sessionIds ? inArray(sessions.id, filters.sessionIds) : undefined;
+  const sessionIdsCond = filters.sessionIds
+    ? sql`${sessions.id} IN (SELECT value FROM json_each(${JSON.stringify(filters.sessionIds)}))`
+    : undefined;
   const activityCutoff = cutoffForLastActivity(filters.lastActivity);
   const activityCond = activityCutoff === null
     ? undefined

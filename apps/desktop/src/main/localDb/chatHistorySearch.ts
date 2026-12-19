@@ -451,8 +451,8 @@ function buildFilterClause(
     params.push(args.source);
   }
   if (args.sessionIds && args.sessionIds.length > 0) {
-    conds.push(`m.session_id IN (${args.sessionIds.map(() => '?').join(',')})`);
-    params.push(...args.sessionIds);
+    conds.push('m.session_id IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(args.sessionIds));
   }
   if (args.workdir) {
     if (!workdirCandidates || workdirCandidates.length === 0) {
