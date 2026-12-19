@@ -57,10 +57,15 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
   const current = useRef({ scope, revision, running, blocked, hasTerminalError, available, enabled });
   current.current = { scope, revision, running, blocked, hasTerminalError, available, enabled };
   const dismiss = useCallback(() => {
-    if (revision) consumedRevisions.set(scope, revision);
+    const consumed = consumedRevisions.get(scope);
+    if (revision && (consumed === undefined || revision > consumed)) {
+      consumedRevisions.set(scope, revision);
+    }
+    const latest = current.current;
+    if (latest.scope !== scope || latest.revision !== revision || latest.running) return;
     observed.current.sawRunning = false;
     observed.current.liveRevision = null;
-    setResult(null);
+    setResult(previous => previous?.scope === scope && previous.revision === revision ? null : previous);
   }, [scope, revision]);
 
   useEffect(() => {
