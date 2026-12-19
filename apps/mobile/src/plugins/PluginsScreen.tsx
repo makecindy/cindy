@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Dimensions,
   Image,
   Keyboard,
   Pressable,
@@ -38,6 +39,7 @@ import {
   Monitor,
   Puzzle,
   Search,
+  X,
 } from "lucide-react-native";
 import {
   resolveRemoteText,
@@ -45,6 +47,7 @@ import {
   type RemoteResource,
 } from "@cindy/device-link";
 import { Text, TextInput } from "@/components/AppText";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { useDeviceManagement } from "@/device-link/useDeviceManagement";
@@ -728,6 +731,8 @@ function PluginDirectory() {
       ) : null}
     </>
   );
+  const screen = Platform.OS === "android" && query ? Dimensions.get("screen") : null;
+  const showSearchClear = screen && Math.min(screen.width, screen.height) >= 600;
   const directory =
     Platform.OS === "ios" ? (
       <View style={[styles.directory, wide && styles.sidebar]}>
@@ -806,6 +811,17 @@ function PluginDirectory() {
                 accessibilityLabel={t("plugins.search")}
                 clearButtonMode="while-editing"
               />
+              {showSearchClear ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("devices.detail.search.clearA11y")}
+                  testID="plugins.searchClear"
+                  onPress={() => setQuery("")}
+                  style={({ pressed }) => [styles.searchClear, pressed && mobileInteractionStyles.pressed]}
+                >
+                  <X size={iconSize.md} color={colors.textTertiary} />
+                </Pressable>
+              ) : null}
             </View>
             {!query.trim() ? (
               <FileBrowserSegmentedControl
@@ -1436,6 +1452,12 @@ const makeStyles = (c: ThemeColors) =>
       minHeight: 44,
       borderRadius: radius.control,
       backgroundColor: c.surfaceElevated,
+    },
+    searchClear: {
+      width: 44,
+      height: 44,
+      alignItems: "center",
+      justifyContent: "center",
     },
     input: {
       flex: 1,
