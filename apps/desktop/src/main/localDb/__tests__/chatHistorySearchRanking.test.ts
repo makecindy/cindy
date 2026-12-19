@@ -84,6 +84,22 @@ describe('history FTS ranking through production search', () => {
     for (const comparison of comparisons) expect(comparison.actual).toEqual(comparison.legacy);
   });
 
+  it('does not expose hidden bot hits in a matching POSIX workdir', async () => {
+    const workdir = '/repo/[one]%_';
+    const setDir = db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?');
+    setDir.run(workdir + '/', 'a');
+    setDir.run(workdir, 'hidden');
+    add('owner-hit', 'a', 'user', 7000, 'scopeneedle');
+    add('hidden-hit', 'hidden', 'user', 7000, 'scopeneedle');
+    add('other-hit', 'c', 'user', 7000, 'scopeneedle');
+
+    const query = { ...defaults, query: 'scopeneedle', workdir };
+    const remote = await searchChatHistoryHybrid(query);
+    const local = await searchChatHistoryHybrid({ ...query, remoteVisibleOnly: false });
+    expect(remote.hits.map(hit => hit.messageId)).toEqual(['owner-hit']);
+    expect(local.hits.map(hit => hit.messageId).sort()).toEqual(['hidden-hit', 'owner-hit']);
+  });
+
   const visible = ['a','b','c','v','z','before-clear','after-clear','deleted'];
   const cases: Array<[string, Partial<SearchArgs>, string[]]> = [
     ['remote visibility', {}, visible],

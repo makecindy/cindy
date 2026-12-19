@@ -179,6 +179,60 @@ it('pages hidden teammates and their persisted relationships without activating 
 });
 
 describe('resolveStoredWorkingDirCandidates', () => {
+  it('delivers only indexed candidates for a POSIX project in a large history', async () => {
+    const db = useDb();
+    db.exec('CREATE INDEX idx_sessions_workdir_created ON sessions(working_dir, created_at, id)');
+    const target = '/team/[alpha]%_项目';
+    const extended = '\\\\?\\';
+    const aliases = [target, target + '///', extended + target, extended + target.replaceAll('/', '\\')];
+    db.transaction(() => {
+      for (let i = 0; i < 12_000; i++) insertSession(db, 'cold-' + i, '/archive/' + i, i);
+      for (const [i, stored] of aliases.entries()) insertSession(db, 'alias-' + i, stored, i);
+      insertSession(db, 'child', target + '/child', 1);
+      insertSession(db, 'sibling', target + '0', 1);
+    })();
+
+    const client = makeTestDbClient(db);
+    const query = vi.spyOn(client, 'query');
+    const result = await resolveStoredWorkingDirCandidates(target + '/', () => client);
+    expect(result.sort()).toEqual(aliases.sort());
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(await query.mock.results[0].value).toHaveLength(4);
+  });
+
+  it('keeps the exhaustive lookup for a legacy path with an embedded NUL', async () => {
+    const db = useDb();
+    const target = '/historical/a\0b';
+    insertSession(db, 'exact', target, 1);
+    insertSession(db, 'trailing', target + '/', 2);
+    const client = makeTestDbClient(db);
+    const query = vi.spyOn(client, 'query');
+    expect((await resolveStoredWorkingDirCandidates(target, () => client)).sort()).toEqual([target, target + '/']);
+    expect(query.mock.calls[0]?.[0]).not.toContain('rtrim');
+  });
+
+  it('preserves path equivalence for literal paths, roots and legacy Windows spellings', async () => {
+    const db = useDb();
+    db.exec('CREATE INDEX idx_sessions_workdir_created ON sessions(working_dir, created_at, id)');
+    const extended = '\\\\?\\';
+    const spellings = [
+      '/', '//', '////', '\\\\', '/repo', '/repo///', '/repo.', '/repo0',
+      '/repo/./a', '/repo/../a', '/repo/a', '/repo//a', '/Repo/a', '/repo/a ',
+      '/repo/é', '/repo/e\u0301', '/repo/a\\b', '/repo/a/b',
+      extended + '/repo/a', extended + '\\repo\\a\\',
+      extended + 'UNC\\server\\share', extended + 'C:\\Users\\Work\\',
+      'C:/', 'C://', 'C:\\Users\\Work', 'C:/Users/Work/', 'c:/Users/Work',
+      '//server/share', '\\\\server\\share', 'relative', 'relative///',
+    ];
+    for (const [i, stored] of spellings.entries()) insertSession(db, 'alias-check-' + i, stored, i);
+
+    for (const raw of spellings) {
+      const target = normalizeHistoryWorkingDir(raw);
+      const expected = spellings.filter(stored => normalizeHistoryWorkingDir(stored) === target).sort();
+      expect((await resolveStoredWorkingDirCandidates(raw)).sort(), raw).toEqual(expected);
+    }
+  });
+
   it('keeps whitespace-distinct project identities separate', async () => {
     const db = useDb();
     insertSession(db, 'plain', '/repo/project', 1_000);

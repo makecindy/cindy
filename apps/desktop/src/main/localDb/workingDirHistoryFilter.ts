@@ -32,6 +32,38 @@ function isUnderManagedDialogueRoot(normalizedDir: string): boolean {
   });
 }
 
+function asciiPrefixEnd(prefix: string): string {
+  return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+
+function storedWorkingDirSource(target: string): { source: string; params: string[] } {
+  if (target.length <= 1 || !target.startsWith('/') || target.startsWith('//') || target.includes('\0')) {
+    return { source: 'sessions', params: [] };
+  }
+
+  const posixPrefix = target + '/';
+  const extendedWindowsPrefix = '\\\\?\\';
+  const possibleLegacyPrefixes = [extendedWindowsPrefix + '/', extendedWindowsPrefix + '\\'];
+  return {
+    source: `(
+      SELECT working_dir FROM (SELECT working_dir FROM sessions WHERE working_dir = ? LIMIT 1)
+      UNION ALL
+      SELECT working_dir FROM (
+        SELECT DISTINCT working_dir FROM sessions
+          WHERE working_dir >= ? AND working_dir < ? LIMIT -1
+      ) WHERE rtrim(working_dir, '/') = ?
+      UNION ALL
+      SELECT DISTINCT working_dir FROM sessions WHERE working_dir >= ? AND working_dir < ?
+      UNION ALL
+      SELECT DISTINCT working_dir FROM sessions WHERE working_dir >= ? AND working_dir < ?
+    )`,
+    params: [
+      target, posixPrefix, asciiPrefixEnd(posixPrefix), target,
+      ...possibleLegacyPrefixes.flatMap(prefix => [prefix, asciiPrefixEnd(prefix)]),
+    ],
+  };
+}
+
 export async function resolveStoredWorkingDirCandidates(
   raw: string | null | undefined,
   readClient: () => DbClient = getDbClient,
@@ -53,11 +85,12 @@ export async function resolveStoredWorkingDirCandidates(
   }
 
   const exclusions = managedDialogueRootLikePatterns();
+  const prefilter = storedWorkingDirSource(target);
   const rows = await readClient().query<{ workingDir: string | null }>(
-    `SELECT DISTINCT working_dir AS workingDir FROM sessions
+    `SELECT DISTINCT working_dir AS workingDir FROM ${prefilter.source}
       WHERE working_dir IS NOT NULL
         ${exclusions.map(() => "AND working_dir NOT LIKE ? ESCAPE '!'").join('\n        ')}`,
-    exclusions,
+    [...prefilter.params, ...exclusions],
   );
   const out = new Set<string>();
   for (const row of rows) {
