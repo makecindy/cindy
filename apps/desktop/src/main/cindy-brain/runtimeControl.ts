@@ -82,7 +82,7 @@ export function createRuntimePluginControl(deps: {
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
       sessionId: string,
-      readData: () => Promise<Data>,
+      readData: (assertCurrent: () => void) => Promise<Data>,
       apply: (
         result: GhostRuntimeControlPointResult,
         data: Data,
@@ -129,7 +129,7 @@ export function createRuntimePluginControl(deps: {
       };
       return (async () => {
         assertCurrent();
-        let data = await readData();
+        let data = await readData(assertCurrent);
         let beforeScoped: Data | undefined;
         const scopedTransforms: Array<{ scope: PayloadPluginScope; installationCurrent?: () => boolean }> = [];
         const appliedControls = new Map<string, () => boolean>();
