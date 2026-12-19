@@ -74,7 +74,7 @@ function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' 
     [path + '.binding.workingDevice']: device, [path + '.bindings[].workingDevice']: device,
   };
 }
-const hookFields = {
+export const hookFields = {
   result: { hook: required } satisfies ResultFields<{ hook: SlackHookView }>,
   'result.hook': {
     enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required, workspaces: required,

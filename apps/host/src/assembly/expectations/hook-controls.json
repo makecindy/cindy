@@ -1,0 +1,7 @@
+{
+  "nativeOwnerPush": [
+    "maker:hook-control:shared-prefs-changed",
+    "maker:hook-control:telegram-behavior-changed",
+    "maker:hook-control:workspace-provider-source-changed"
+  ]
+}

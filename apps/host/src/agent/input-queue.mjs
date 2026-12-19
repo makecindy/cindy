@@ -2784,6 +2784,7 @@ export function createInputQueue(deps) {
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
       },
       flushQueueSnapshots: id => flushed(id).catch(() => undefined),
+      flushAssistantSamplingMetadata: (id, check) => executor.autoResumeHistory(id).flushAssistantSamplingMetadata(id, check),
       setCurrentTurnNotification(sessionId, mode) {
         const scheduler = deps.getScheduler?.();
         const inflightRunId = scheduler?.resolveInflightRunForSession?.(sessionId);

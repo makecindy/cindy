@@ -1,3 +1,4 @@
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
@@ -12,12 +13,8 @@ import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANC
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
-import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
-import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
-import {
-  readVoiceGlobalShortcutSupportedFromArgv,
-  type VoiceInputDataSnapshot,
-} from '../shared/voiceInputData';
+import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
+import { createVoiceInputBridge } from './voiceInputBridge';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -93,12 +90,6 @@ import { SELF_HOSTED_RELAY_IPC, type SelfHostedRelayApi } from '../shared/selfHo
 import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH, type DeviceLinkPeerLinksSnapshot } from '../shared/deviceLinkIpc';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC, type ProviderGroupCommand } from '../shared/providerGroup';
-import {
-  VOICE_SPEAKER_FILTER_CHANNELS,
-  type VoiceSpeakerEnrollResult,
-  type VoiceSpeakerFilterStatus,
-} from '../shared/voiceSpeakerFilter';
-import { VOICE_LOCAL_ASR_CHANNELS, type VoiceLocalAsrStatus } from '../shared/voiceLocalAsr';
 import type { MobileCodexRateLimitsResult, MobileCodexRateLimitResetResult } from '@cindy/maker-shared/device-link-contract';
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspaceSettings';
@@ -265,12 +256,6 @@ import {
   SESSION_MANUAL_UNREAD_LIST_CHANNEL,
   type MarkSessionUnreadResult,
 } from '../shared/sessionAttention';
-import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
-import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
-import {
-  VOICE_INPUT_TEST_CONNECTION_CHANNEL,
-  type VoiceInputConnectionTestResult,
-} from '../shared/voiceInputConnectionTest';
 import {
   type ApplicationMenuCommand,
   isApplicationMenuCommand,
@@ -314,12 +299,6 @@ import {
   isModelVisibilityLegacyOwnerClaim,
   type ModelVisibilityLegacyOwnerClaim,
 } from '../shared/modelVisibility';
-import type { VoiceInputAsrMode, VoiceInputProviderKind } from '../shared/voiceInputAsrProfiles';
-import type {
-  VoiceInputRefinerProviderKind,
-  VoiceInputRefinerTransport,
-} from '../shared/voiceInputRefinerProfiles';
-import { isIpcErrorCode, type IpcErrorCode } from '../shared/ipc-errors';
 import {
   isSidebarGhostId,
   isSidebarLegacyRendererOwnerClaim,
@@ -330,7 +309,6 @@ import {
 } from '../shared/sidebarSettings';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
-import type { VoiceInputSyncErrorResult } from '../shared/voiceInputData';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
 import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
@@ -427,18 +405,7 @@ import {
   type RemotePrecreatedWorktreeLedgerSnapshot,
 } from '../shared/remotePrecreatedWorktreeLedger';
 
-type IpcCallback = (data: unknown, ownerStamp?: unknown) => void;
 
-function throwVoiceInputSyncError(result: unknown): void {
-  if (!result || typeof result !== 'object' || (result as { ok?: unknown }).ok !== false) return;
-  const candidate = result as Partial<VoiceInputSyncErrorResult>;
-  if (!isIpcErrorCode(candidate.code)) return;
-  const error = new Error(
-    `[${candidate.code}] ${candidate.message ?? 'voice input data operation failed'}`,
-  );
-  (error as { code?: IpcErrorCode }).code = candidate.code;
-  throw error;
-}
 
 type ApplicationMenuLocale = SupportedLocale;
 
@@ -455,106 +422,6 @@ function readInitialPreferredSystemLocale(): ApplicationMenuLocale {
   }
 }
 
-type VoiceInputShortcutWire = {
-  trigger?: 'keyboard' | 'modifier';
-  code: string;
-  key: string;
-  modifiers: {
-    meta: boolean;
-    ctrl: boolean;
-    alt: boolean;
-    shift: boolean;
-    fn: boolean;
-  };
-};
-type VoiceInputGlobalResult =
-  | { ok: true }
-  | {
-      ok: false;
-      error: string;
-      errorCode?:
-        | 'empty'
-        | 'unavailable'
-        | 'unconfirmed'
-        | 'permission'
-        | 'appNotAllowed'
-        | 'copiedToClipboard'
-        | 'failed'
-        | 'superseded';
-    };
-type VoiceInputSettingsUpdateResult =
-  | {
-      ok: true;
-      settings: import('../shared/voiceInputData').VoiceInputSettings;
-      pendingInputMonitoring?: boolean;
-    }
-  | {
-      ok: false;
-      error: string;
-      errorCode?: 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'failed' | 'superseded';
-    };
-type VoiceInputReadinessWire = {
-  ok: boolean;
-  serviceMode: 'cindy' | 'byok';
-  provider: VoiceInputProviderKind;
-  providerModel: string;
-  auth: 'api-key' | 'codex' | 'local';
-  settingsTab: 'api-keys' | 'connections' | 'providers';
-  error?: string;
-  authErrorReason?: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
-};
-type VoiceInputModelSelectionWire = {
-  serviceMode: 'cindy' | 'byok';
-  serviceModeConfigured: boolean;
-  asrProvider: VoiceInputProviderKind;
-  refinerProvider: VoiceInputRefinerProviderKind;
-  refinerModel?: string;
-  asrProviderChain: VoiceInputProviderKind[];
-  asrProviderChainSource: 'default' | 'configured';
-  customAsr?: {
-    protocol: 'openai-realtime' | 'qwen-realtime';
-    websocketUrl: string;
-    model: string;
-  };
-  refinerProviderChain: VoiceInputRefinerProviderKind[];
-  refinerProviderChainSource: 'default' | 'configured';
-  configPath: string;
-};
-type VoiceInputModelSelectionResultWire = {
-  selection: VoiceInputModelSelectionWire;
-  defaultAsrProvider?: VoiceInputProviderKind;
-  asrProfiles: Array<{
-    id: VoiceInputProviderKind;
-    model: string;
-    displayName?: string;
-    source?: 'cindy' | 'byok' | 'local';
-    mode: VoiceInputAsrMode;
-    auth: 'api-key' | 'codex' | 'local';
-    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
-  }>;
-  refinerProfiles: Array<{
-    id: VoiceInputRefinerProviderKind;
-    model: string;
-    transport: VoiceInputRefinerTransport;
-    auth: 'api-key' | 'codex';
-  }>;
-  readiness: VoiceInputReadinessWire;
-  customAsrApiKeyConfigured: boolean;
-};
-type VoiceInputModelSelectionPatchWire = {
-  serviceMode?: 'cindy' | 'byok' | null;
-  asrProvider?: string | null;
-  refinerProvider?: string | null;
-  refinerModel?: string | null;
-  customAsr?: {
-    protocol: 'openai-realtime' | 'qwen-realtime';
-    websocketUrl: string;
-    model: string;
-  } | null;
-  customAsrApiKey?: string | null;
-  refinerProviderChain?: string[] | null;
-};
 type DiscordBotChannelAccessWire = import('../shared/botImConnection').BotImDiscordChannelAccess;
 type DiscordBotChannelListingWire = {
   status:
@@ -645,39 +512,6 @@ type TelegramBotStatusWire =
       code?: 'invalid-token' | 'provider-api' | 'network' | 'secret-unavailable';
     };
 
-type FanOut = ((callback: IpcCallback) => () => void) & { __reset: () => void };
-
-function createIpcFanOut(channel: string): FanOut {
-  const listeners = new Set<IpcCallback>();
-  let bound = false;
-  const bridge = (_event: Electron.IpcRendererEvent, data: unknown, ownerStamp?: unknown) => {
-    listeners.forEach((cb) => {
-      cb(data, ownerStamp);
-    });
-  };
-  const subscribe = ((callback: IpcCallback): (() => void) => {
-    listeners.add(callback);
-    if (!bound) {
-      ipcRenderer.on(channel, bridge);
-      bound = true;
-    }
-    return () => {
-      listeners.delete(callback);
-      if (listeners.size === 0 && bound) {
-        ipcRenderer.removeListener(channel, bridge);
-        bound = false;
-      }
-    };
-  }) as FanOut;
-  subscribe.__reset = (): void => {
-    listeners.clear();
-    if (bound) {
-      ipcRenderer.removeListener(channel, bridge);
-      bound = false;
-    }
-  };
-  return subscribe;
-}
 
 const fanOutLocalDbRuntimeCorruption = createIpcFanOut('local-db:runtime-corruption');
 const fanOutUpdateStatus = createIpcFanOut('update-status');
@@ -755,6 +589,9 @@ const fanOutWorktreeChanged = createIpcFanOut('worktree:changed');
 const fanOutWorktreeProvisioningChanged = createIpcFanOut('worktree:provisioning:changed');
 const fanOutWorktreeCreateProgress = createIpcFanOut('worktree:create-progress');
 const fanOutAuthStateChange = createIpcFanOut('auth:state-change');
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection(file => webUtils.getPathForFile(file)) : null;
+if (selectedAttachments) fanOutAuthStateChange(() => selectedAttachments.clear());
 const fanOutAuthSessionExpired = createIpcFanOut('auth:session-expired');
 const fanOutAnalyticsSettingsChange = createIpcFanOut(ANALYTICS_SETTINGS_CHANGE_CHANNEL);
 const fanOutFullscreenChange = createIpcFanOut('fullscreen-change');
@@ -827,18 +664,6 @@ const fanOutWecomBotStatusChange = createIpcFanOut('wecomBot:status-changed');
 const fanOutWecomBotRegistrationStatus = createIpcFanOut('wecomBot:registration-status');
 const fanOutWechatBotStateChange = createIpcFanOut('wechatBot:state-changed');
 const fanOutWechatChannelSettingsChange = createIpcFanOut('wechatBot:channel-settings-changed');
-const fanOutVoiceInputEvent = createIpcFanOut('voice-input:event');
-const fanOutVoiceInputGlobalShortcutTrigger = createIpcFanOut(
-  'voice-input:global-shortcut-trigger',
-);
-const fanOutVoiceInputGlobalOverlayCommand = createIpcFanOut('voice-input:global-overlay-command');
-const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
-  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
-);
-const fanOutVoiceInputDataChanged = createIpcFanOut('voice-input:data-changed');
-const fanOutVoiceSpeakerStatusChanged = createIpcFanOut(VOICE_SPEAKER_FILTER_CHANNELS.statusChanged);
-const fanOutVoiceLocalAsrStatusChanged = createIpcFanOut(VOICE_LOCAL_ASR_CHANNELS.statusChanged);
-const fanOutVoiceInputPowerStateChange = createIpcFanOut(VOICE_INPUT_POWER_STATE_CHANNEL);
 const fanOutAppShortcutsChanged = createIpcFanOut('app-shortcuts:changed');
 const fanOutLocalThemesChanged = createIpcFanOut('local-themes:changed');
 const fanOutLayoutChanged = createIpcFanOut('layout:changed');
@@ -881,10 +706,6 @@ const fanOutGhostInstallConsentDismissed = createIpcFanOut('ghosts:install-conse
 const fanOutGhostPreviewOpen = createIpcFanOut('ghosts:preview-open');
 const fanOutGhostTaskViewOpen = createIpcFanOut('ghosts:task-view-open');
 const fanOutGhostScheduleDraft = createIpcFanOut('ghosts:schedule-draft');
-const fanOutVoiceInputModifierShortcutKeys = createIpcFanOut('voice-input:modifier-shortcut-keys');
-const fanOutVoiceInputShortcutRecoveryFailed = createIpcFanOut(
-  'voice-input:shortcut-recovery-failed',
-);
 const fanOutRemoteSshStatus = createIpcFanOut('maker:remote-ssh:status-changed');
 const fanOutRemoteSshHosts = createIpcFanOut('maker:remote-ssh:hosts-changed');
 const fanOutRemoteSshInstallProgress = createIpcFanOut('maker:remote-ssh:install-progress');
@@ -1217,8 +1038,6 @@ ipcRenderer.on(
   },
 );
 
-const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
-const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
 let reviewActionSequence = 0;
 const reviewActions = new Map<string, Promise<string | null>>();
@@ -2198,221 +2017,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
-  voiceInput: {
-    supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
-      process.argv,
-      process.platform,
-    ),
-    prewarm: (payload?: {
-      sourceLanguage?: string;
-      refinementEnabled?: boolean;
-    }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:prewarm', payload),
-    prewarmOnPress: (payload?: {
-      sourceLanguage?: string;
-      refinementEnabled?: boolean;
-    }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:press-prewarm', payload),
-    discardPressPrewarm: (): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:discard-press-prewarm'),
-    getBenchmarkFixtureAudio: (): Promise<
-      { ok: true; path: string; wav: ArrayBuffer } | { ok: false }
-    > => ipcRenderer.invoke('voice-input:benchmark-fixture-audio'),
-    getMicrophonePermissionCached: readMicrophonePermissionSnapshot,
-    getSystemPermissionsCached: (): {
-      microphone: { ok: true; status: string } | { ok: false; status: string; error: string };
-      inputMonitoring: { ok: true; status: string } | { ok: false; status: string; error: string };
-      accessibility: { ok: true; status: string } | { ok: false; status: string; error: string };
-    } => ipcRenderer.sendSync('voice-input:get-system-permissions-cached'),
-    requestMicrophonePermission: (): Promise<{ ok: true } | { ok: false; error: string }> =>
-      ipcRenderer.invoke('voice-input:request-microphone-permission'),
-    setRendererMicrophonePermissionVerified: (verified: boolean): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:set-renderer-microphone-permission-verified', verified),
-    getSystemPermissions: (): Promise<{
-      microphone: { ok: true; status: string } | { ok: false; status: string; error: string };
-      inputMonitoring: { ok: true; status: string } | { ok: false; status: string; error: string };
-      accessibility: { ok: true; status: string } | { ok: false; status: string; error: string };
-    }> => ipcRenderer.invoke('voice-input:get-system-permissions'),
-    openMicrophoneSettings: (): Promise<{ ok: true } | { ok: false; error: string }> =>
-      ipcRenderer.invoke('voice-input:open-microphone-settings'),
-    openInputMonitoringSettings: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:open-input-monitoring-settings'),
-    requestInputMonitoringPermission: (): Promise<{ ok: true; status: string }> =>
-      ipcRenderer.invoke('voice-input:request-input-monitoring-permission'),
-    muteSystemAudio: (payload?: { recordingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> =>
-      payload === undefined ? ipcRenderer.invoke('voice-input:mute-system-audio')
-        : ipcRenderer.invoke('voice-input:mute-system-audio', payload),
-    restoreSystemAudio: (payload?: { recordingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> =>
-      payload === undefined ? ipcRenderer.invoke('voice-input:restore-system-audio')
-        : ipcRenderer.invoke('voice-input:restore-system-audio', payload),
-    testConnection: (): Promise<VoiceInputConnectionTestResult> =>
-      ipcRenderer.invoke(VOICE_INPUT_TEST_CONNECTION_CHANNEL),
-    getReadiness: (): Promise<VoiceInputReadinessWire> =>
-      ipcRenderer.invoke('voice-input:get-readiness'),
-    getReadinessCached: (): VoiceInputReadinessWire | null =>
-      ipcRenderer.sendSync('voice-input:get-readiness-cached'),
-    getModelSelection: (): Promise<VoiceInputModelSelectionResultWire> =>
-      ipcRenderer.invoke('voice-input:model-selection:get'),
-    setModelSelection: (
-      patch: VoiceInputModelSelectionPatchWire,
-    ): Promise<VoiceInputModelSelectionResultWire> =>
-      ipcRenderer.invoke('voice-input:model-selection:set', patch),
-    reloadModelSelection: (): Promise<VoiceInputModelSelectionResultWire> =>
-      ipcRenderer.invoke('voice-input:model-selection:reload'),
-    openSettings: (tab: 'voice-input' | 'providers'): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:open-settings', tab),
-    start: (params?: {
-      recordingId?: string;
-      sourceLanguage?: string;
-      refinementEnabled?: boolean;
-      refinementCacheScope?: string;
-      refinementContext?: {
-        uiLanguage?: string;
-        sourceLanguage?: string;
-        userRefinementInstructions?: string;
-        userDictionary?: string;
-        voiceInputHistory?: string;
-        selectionBefore?: string;
-        selectedText?: string;
-        selectionAfter?: string;
-        replyToMessage?: string;
-      };
-    }): Promise<
-      { ok: true; runId: string } | { ok: false; error: string; authErrorReason?: string }
-    > => ipcRenderer.invoke('voice-input:start', params),
-    appendAudio: (chunk: { pcm16k: ArrayBuffer; trace?: unknown }): void =>
-      ipcRenderer.send('voice-input:audio', chunk),
-    drainAudioQueue: (): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:audio-drain'),
-    stop: (): Promise<{ ok: true } | { ok: false; error: string }> =>
-      ipcRenderer.invoke('voice-input:stop'),
-    cancel: (params?: { runId?: string }): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:cancel', params),
-    onEvent: fanOutVoiceInputEvent,
-    getDataSnapshot: voiceInputDataSnapshot.read,
-    migrateLegacyRendererData: (payload: {
-      settingsRaw?: string | null;
-      historyRaw?: string | null;
-    }): unknown => {
-      const result = ipcRenderer.sendSync('voice-input:data:migrate-legacy', payload);
-      throwVoiceInputSyncError(result);
-      voiceInputDataSnapshot.replace(result as VoiceInputDataSnapshot);
-      return result;
-    },
-    updateSettings: (patch: unknown): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:settings:update', patch),
-    updateShortcutSetting: (
-      shortcut: VoiceInputShortcutWire | null,
-    ): Promise<VoiceInputSettingsUpdateResult> =>
-      ipcRenderer.invoke('voice-input:settings:update-shortcut', shortcut),
-    deleteDictionaryEntries: (entryIds: string[]): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:delete-entries', entryIds),
-    addDictionaryEntry: (text: string): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:add-entry', text),
-    importDictionaryEntries: (texts: string[]): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:import-entries', texts),
-    promoteDictionaryCandidate: (text: string): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:promote-candidate', text),
-    deleteDictionaryCandidate: (text: string): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:delete-candidate', text),
-    renameDictionaryEntry: (entryId: string, text: string): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:rename-entry', { entryId, text }),
-    editDictionaryEntry: (entryId: string, text: string, aliases: string[]): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:edit-entry', { entryId, text, aliases }),
-    recordDictionaryLearningActions: (actions: unknown[]): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary-learning:record-actions', actions),
-    getHistory: (limit?: number): unknown => {
-      const result = ipcRenderer.sendSync('voice-input:history:get', limit);
-      throwVoiceInputSyncError(result);
-      return result;
-    },
-    getHistoryForRefinement: (): unknown => {
-      const result = ipcRenderer.sendSync('voice-input:history:get-for-refinement');
-      throwVoiceInputSyncError(result);
-      return result;
-    },
-    recordHistory: (text: string): string | null => {
-      const result = ipcRenderer.sendSync('voice-input:history:record', text);
-      throwVoiceInputSyncError(result);
-      return result as string | null;
-    },
-    updateHistoryEntry: (id: string, text: string, rawText?: string): void => {
-      const result = ipcRenderer.sendSync('voice-input:history:update', { id, text, rawText });
-      throwVoiceInputSyncError(result);
-    },
-    deleteHistoryEntry: (id: string): void => {
-      const result = ipcRenderer.sendSync('voice-input:history:delete', id);
-      throwVoiceInputSyncError(result);
-    },
-    onDataChanged: fanOutVoiceInputDataChanged,
-    speakerFilter: {
-      getStatus: (): Promise<VoiceSpeakerFilterStatus> =>
-        ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.getStatus),
-      downloadModels: (): Promise<VoiceSpeakerFilterStatus> =>
-        ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.downloadModels),
-      cancelDownload: (): Promise<VoiceSpeakerFilterStatus> =>
-        ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.cancelDownload),
-      enroll: (clips: ArrayBuffer[]): Promise<VoiceSpeakerEnrollResult> =>
-        ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.enroll, { clips }),
-      deleteProfile: (): Promise<VoiceSpeakerFilterStatus> =>
-        ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.deleteProfile),
-      onStatusChanged: fanOutVoiceSpeakerStatusChanged,
-    },
-    localAsr: {
-      getStatus: (): Promise<VoiceLocalAsrStatus> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.getStatus),
-      downloadModel: (): Promise<VoiceLocalAsrStatus> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.downloadModel),
-      cancelDownload: (): Promise<VoiceLocalAsrStatus> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.cancelDownload),
-      onStatusChanged: fanOutVoiceLocalAsrStatusChanged,
-    },
-    setGlobalShortcut: (
-      shortcut: VoiceInputShortcutWire | null,
-      options?: { suspend?: true },
-    ): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:global-shortcut:set', shortcut, options),
-    startModifierShortcutRecording: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:modifier-shortcut-recording:start'),
-    stopModifierShortcutRecording: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:modifier-shortcut-recording:stop'),
-    onModifierShortcutKeys: fanOutVoiceInputModifierShortcutKeys,
-    onShortcutRecoveryFailed: fanOutVoiceInputShortcutRecoveryFailed,
-    consumeShortcutRecoveryFailure: () =>
-      ipcRenderer.invoke('voice-input:consume-shortcut-recovery-failure'),
-    onGlobalShortcutTrigger: fanOutVoiceInputGlobalShortcutTrigger,
-    claimGlobalShortcutTrigger: (id: string): void =>
-      ipcRenderer.send('voice-input:global-shortcut-claim', { id }),
-    onGlobalOverlayCommand: fanOutVoiceInputGlobalOverlayCommand,
-    adviseDictionaryLearning: (payload: unknown): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary-learning:advise', payload),
-    onDictionaryLearningEvidence: fanOutVoiceInputDictionaryLearningEvidence,
-    onPowerStateChange: fanOutVoiceInputPowerStateChange,
-    notifyGlobalOverlayReady: (): void => ipcRenderer.send('voice-input:global-overlay-ready'),
-    pasteIntoFocusedTarget: (
-      text: string,
-      rawTranscriptText?: string,
-    ): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:global-paste', { text, rawTranscriptText }),
-    restoreGlobalPasteTargetFocus: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:global-restore-target-focus'),
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:global-overlay-close', options),
-    showGlobalOverlay: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:global-overlay-show-passive'),
-    beginGlobalOverlayDrag: (): void => ipcRenderer.send('voice-input:global-overlay-drag-start'),
-    moveGlobalOverlayDrag: (): void => ipcRenderer.send('voice-input:global-overlay-drag-move'),
-    endGlobalOverlayDrag: (): void => ipcRenderer.send('voice-input:global-overlay-drag-end'),
-    resetGlobalOverlayPosition: (): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:global-overlay-position-reset'),
-    openAccessibilitySettings: (): Promise<VoiceInputGlobalResult> =>
-      ipcRenderer.invoke('voice-input:open-accessibility-settings'),
-    showDictionaryToast: (payload: {
-      entryId?: string;
-      term?: string;
-      entries?: Array<{ entryId: string; term: string }>;
-    }): Promise<{ ok: true } | { ok: false; error: string }> =>
-      ipcRenderer.invoke('voice-input:dictionary-toast-show', payload),
-    closeDictionaryToast: (): Promise<{ ok: true }> =>
-      ipcRenderer.invoke('voice-input:dictionary-toast-close'),
-  },
+  voiceInput: createVoiceInputBridge(),
 
   windowBehavior: {
     getLoginItem: (): Promise<LoginItemState> => ipcRenderer.invoke(LOGIN_ITEM_GET_CHANNEL),
@@ -4813,7 +4418,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           | 'unsupported_type'
           | 'copy_failed';
       }
-  > => ipcRenderer.invoke('chat-attachment:stage', params),
+  > => selectedAttachments
+    ? selectedAttachments.consume(params.sourcePath, params.suggestedName).then(input => ipcRenderer.invoke('chat-attachment:stage', input))
+    : ipcRenderer.invoke('chat-attachment:stage', params),
 
   cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
     ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
@@ -5143,7 +4750,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('fs:mkdir-p', { path }),
   },
 
-  getFilePath: (file: File): string => webUtils.getPathForFile(file),
+  getFilePath: (file: File): string => selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file),
 
   readFileForAttachment: (params: {
     filePath: string;
@@ -5194,7 +4801,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sourcePath: string;
     originalName: string;
   }): Promise<{ url: string; filename: string }> =>
-    ipcRenderer.invoke('image-cache:from-path', params),
+    selectedAttachments
+      ? selectedAttachments.consume(params.sourcePath, params.originalName, params.sessionId)
+        .then(input => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
 
   cacheImageFromBuffer: (params: {
     sessionId: string;
