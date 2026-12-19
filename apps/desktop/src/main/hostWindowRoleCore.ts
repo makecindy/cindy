@@ -1,3 +1,4 @@
+import { normalizeOllamaPullName } from '../shared/localModelRuntime.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -332,6 +333,18 @@ export function createHostWindowRoles(source: WindowSource) {
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
+        const model = channel === 'maker:local-model:pull' ? 'pull' : channel === 'maker:local-model:install' ? 'install' : null;
+        if (model) {
+          if (!progress.models) expired();
+          const name = typeof args[0] === 'string' && normalizeOllamaPullName(args[0]);
+          const downloadId = randomUUID();
+          const unsubscribe = progress.models(documentId, downloadId, model, active, value => {
+            check();
+            if (model === 'pull' && value.name !== name) return;
+            target.frame.send(model === 'pull' ? 'maker:local-model:pull-progress' : 'maker:local-model:install-progress', value);
+          });
+          return { downloadId, unsubscribe };
+        }
         const kind = channel === 'appearance-settings:ensure-wallpaper-image' ? 'image'
           : channel === 'appearance-settings:ensure-wallpaper-video' ? 'video' : undefined;
         if (!kind) return;
