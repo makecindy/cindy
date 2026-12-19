@@ -37,6 +37,7 @@ const harness = vi.hoisted(() => ({
   },
   back: null as null | (() => boolean),
   focus: [] as unknown[],
+  focused: true,
 }));
 vi.mock("react-native", () => {
   const view = ({ children, testID }: any) =>
@@ -99,6 +100,7 @@ vi.mock("@/platform/OutsideTap", async () => {
     },
   };
 });
+vi.mock("expo-router", () => ({ useIsFocused: () => harness.focused }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => harness.insets,
 }));
@@ -337,6 +339,7 @@ it.each(["onPress", "onLongPress"])(
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   harness.focus = [];
+  harness.focused = true;
   clearRateHistoryCache();
   harness.viewport = { x: 0, y: 0, width: 320, height: 800 };
   harness.window = { width: 320, height: 800 };
@@ -566,6 +569,59 @@ it("uses paired generation samples, keeps the last reading past a minute, and is
   await gesture("onPressIn");
   await gesture("onPress");
   expect(card()!.textContent).not.toContain("100 tok/s");
+});
+
+it.each(["onPress", "onLongPress"])(
+  "drops the %s overlay when another route covers the same tablet pane",
+  async (open) => {
+    harness.window = { width: 1024, height: 768 };
+    harness.viewport = { x: 360, y: 0, width: 664, height: 768 };
+    harness.anchor = { x: 910, y: 600, width: 92 };
+    await render();
+    await gesture("onPressIn");
+    await gesture(open);
+    await act(async () =>
+      harness.card.onLayout({ nativeEvent: { layout: { height: 120 } } }),
+    );
+    expect(card()).not.toBeNull();
+    if (open === "onPress") {
+      expect(harness.back).toBeTypeOf("function");
+      expect(harness.outsideTap).not.toBeNull();
+    }
+    const focusBeforeBlur = [...harness.focus];
+
+    harness.focused = false;
+    await render();
+    expect(card()).toBeNull();
+    expect(harness.back).toBeNull();
+    expect(harness.outsideTap).toBeNull();
+    expect(harness.focus).toEqual(focusBeforeBlur);
+
+    harness.focused = true;
+    await render();
+    expect(card()).toBeNull();
+    await gesture("onPressIn");
+    await gesture("onPress");
+    expect(card()).not.toBeNull();
+    await act(async () => {
+      expect(harness.back!()).toBe(true);
+    });
+    expect(card()).toBeNull();
+  },
+);
+
+it("does not replay a press delivered after its session lost focus", async () => {
+  await render();
+  await gesture("onPressIn");
+  const press = harness.press.onPress;
+  harness.focused = false;
+  await render();
+  await act(async () => press({ nativeEvent: {} }));
+  expect(card()).toBeNull();
+  expect(harness.back).toBeNull();
+  harness.focused = true;
+  await render();
+  expect(card()).toBeNull();
 });
 
 it("moves screen reader focus into the pinned card and back to the trigger, except after an outside tap", async () => {
