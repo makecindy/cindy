@@ -28,6 +28,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { compactHostAcpSession } from '../assembly/session-history-create.js';
+import { createCompactOwnership } from './compactOwnershipCore.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertLocalQueueEditAdmitted, prepareLocalQueueEdit } from './wave4/inputQueueEditAdmissionCore.ts';
@@ -1338,6 +1339,10 @@ export function createInputQueue(deps) {
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          const owned = createCompactOwnership({ read: () => deps.readSession(id), live: () => deps.getMaker()?.getSession(id) });
+          const guarded = async () => { await check(); await owned(); };
+          const deliver = beforeDelivery && (async () => { await beforeDelivery(); await owned(); });
+          await owned();
           if (row.agentKind === 'acp') {
             const assertReply = () => {
               assertCurrent();
@@ -1359,28 +1364,24 @@ export function createInputQueue(deps) {
                 session: () => deps.getMaker()?.getSession(id),
                 binding: () => executor.sessionBinding(id),
                 hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
-                restore: observer => executor.restoreSession(id, storedSessionOptions(row), check, observer),
+                restore: observer => executor.restoreSession(id, storedSessionOptions(row), guarded, observer),
                 close: session => executor.closeRuntime(id, session),
-                beforeMutation: check,
-                beforeDispatch: beforeDelivery ?? check,
+                beforeMutation: guarded,
+                beforeDispatch: deliver ?? guarded,
                 log,
               },
             });
           }
           const previous = deps.getMaker()?.getSession(id);
-          if (previous) {
-            await executor.readExecutionSession(id);
-            await executor.startPorts.ensureRemoteReadyForSessionStart({ session: previous });
-          }
           let restored = false;
           try {
-            const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), check);
+            const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), guarded);
             restored = !previous;
-            await check();
+            await guarded();
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
             }
-            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? beforeDelivery : undefined);
+            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? deliver : undefined);
             await check();
             return result;
           } finally {

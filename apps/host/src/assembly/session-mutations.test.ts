@@ -83,9 +83,9 @@ const foreignRows = {
 for (const kind of ['pi', 'acp'] as const) for (const loaded of [false, true]) {
   const cases: Array<[string, Record<string, unknown>, Record<string, unknown> | undefined]> = Object.entries(foreignRows)
     .map(([owner, row]) => [owner, row, row]);
-  if (kind === 'pi') {
+  for (const [owner, source] of [['another device', undefined], ['a scheduled device', 'scheduler']] as const) {
     let reads = 0;
-    cases.push(['another device after the first read', { get agentDeviceId() { return ++reads > 1 ? 'other-device' : null; } }, undefined]);
+    cases.push([owner + ' after the first read', { source, get agentDeviceId() { return ++reads > 1 ? 'other-device' : null; } }, undefined]);
   }
   for (const [owner, row, stored] of cases) {
     test(`a ${loaded ? 'loaded' : 'stopped'} ${kind} task on ${owner} is not compacted or restored on this Host`, async t => {
@@ -106,4 +106,34 @@ for (const kind of ['pi', 'acp'] as const) for (const loaded of [false, true]) {
       assert.equal(f.maker.getSession('task'), local ?? null);
     });
   }
+}
+
+
+const scheduled = { source: 'scheduler', agentDeviceId: 'other-device' };
+const placements: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+  ['a scheduled device with a live local instance', scheduled, {}],
+  ['a scheduled device with a matching live instance', scheduled, scheduled],
+  ['this Host with a live instance on another device', {}, { agentDeviceId: 'other-device' }],
+  ['this Host with a live instance on an SSH host', {}, { remoteHostId: 'ssh-other' }],
+];
+for (const kind of ['pi', 'acp'] as const) for (const [owner, stored, live] of placements) {
+  test(`a loaded ${kind} task stored on ${owner} is not compacted on this Host`, async t => {
+    const f = await fixture(t);
+    const a = await f.window();
+    await f.seed('task', kind);
+    if (Object.keys(stored).length) await f.client.drizzle.update(sessions).set(stored as never).where(eq(sessions.id, 'task')).run();
+    f.rows.set('task', { agentKind: kind, ...stored });
+    const session = Object.assign(await f.live('task'), live);
+    const events: string[] = [];
+    session.compactSession = async (_instructions, beforeDelivery) => { await beforeDelivery?.(); events.push('compact'); return { noop: true }; };
+    const before = { ...session };
+    const create = f.maker.createSession.bind(f.maker);
+    f.maker.createSession = (async (opts: { id: string }) => { events.push('create'); return create(opts as never); }) as never;
+    const refused = await body(await a.call(['task']));
+    assert.notEqual(refused.status, 200, JSON.stringify(refused));
+    assert.ok(['UNSUPPORTED_CAPABILITY', 'PRECONDITION_FAILED'].includes(refused.error?.code ?? ''), JSON.stringify(refused));
+    assert.deepEqual(events, []);
+    assert.equal(f.maker.getSession('task'), session);
+    assert.deepEqual({ ...session }, before);
+  });
 }

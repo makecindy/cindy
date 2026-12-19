@@ -62,6 +62,7 @@ export async function fixture(context: TestContext) {
   });
   const rows = new Map<string, Record<string, unknown>>();
   const queue = createInputQueue({
+    supportsScheduledDeviceAgent: true,
     getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, statDirectory: async () => ({ isDirectory: () => true }),
     readSession: async (id: string) => ({ id, status: 'active', agentKind: 'pi', model: 'stored-model', workingDir: root, ...rows.get(id) }),
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent: () => {}, admitLocalRoute: async () => {},
