@@ -16,7 +16,7 @@ import { reloadPage } from './registry.mjs';
 const require = createRequire(import.meta.url);
 export const origin = 'https://cindy-ui.test';
 const csp =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
 const git = (args) =>
   execFileSync('git', args, {
@@ -154,7 +154,7 @@ export function browserPath(
 
 const COMPARE_SCOPE = ['apps/desktop/src', 'apps/desktop/resources', 'packages'];
 const TAILWIND_CONFIG = 'apps/desktop/tailwind.config.ts';
-const BINARY = /\.(?:png|jpe?g|gif|webp|avif|woff2?|ttf|otf)$/;
+const BINARY = /\.(?:png|jpe?g|gif|webp|avif|glb|woff2?|ttf|otf)$/;
 const MODULE_SUFFIXES = [
   '',
   '.ts',
