@@ -3,11 +3,13 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
 import { useBoundByokLoginMessage } from './boundByokLogin';
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
+import { MountOnFirstOpen } from "./MountOnFirstOpen";
 import { NativePreviewModal } from "./NativePreviewModal";
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
+import { parseBotGroupAttachmentLinkHref } from '@cindy/maker-shared/botGroupChat';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
 import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
 import type { ViewInstance } from 'react-native';
@@ -7299,6 +7301,8 @@ function MarkdownBodyBase({
   boundTextRuns = false,
   publicMediaOnly = false,
   groupExternalLinks,
+  inlineAttachmentIds,
+  onOpenInlineAttachment,
   markdownImageCacheKey,
   layout,
   onOpenPayload,
@@ -7315,6 +7319,8 @@ function MarkdownBodyBase({
   renderRichAnswers?: boolean;
   publicMediaOnly?: boolean;
   groupExternalLinks?: 'interactive' | 'static';
+  inlineAttachmentIds?: ReadonlySet<string>;
+  onOpenInlineAttachment?: (attachmentId: string) => void;
   richStateKey?: string;
   allowIosUITextView?: boolean;
   boundTextRuns?: boolean;
@@ -7496,6 +7502,8 @@ function MarkdownBodyBase({
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
         groupExternalLinks,
+        inlineAttachmentIds,
+        onOpenInlineAttachment,
         keyPrefix,
         onOpenImage: openMarkdownImage,
         renderManagedImage,
@@ -7507,7 +7515,7 @@ function MarkdownBodyBase({
         streaming,
       })
     ),
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, inlineAttachmentIds, onOpenInlineAttachment, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
   );
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7960,6 +7968,8 @@ function renderInline(
   styles: ReturnType<typeof makeStyles>,
   ctx: {
     groupExternalLinks?: 'interactive' | 'static';
+    inlineAttachmentIds?: ReadonlySet<string>;
+    onOpenInlineAttachment?: (attachmentId: string) => void;
     baseStyle?: StyleProp<TextStyle>;
     keyPrefix?: string;
     onOpenImage?: (url: string, alt?: string) => void;
@@ -8056,6 +8066,22 @@ function renderInline(
             styles={styles}
             url={inline.url}
           />
+        );
+      }
+      const inlineAttachmentId = parseBotGroupAttachmentLinkHref(inline.url);
+      if (inlineAttachmentId) {
+        const canOpen = ctx.groupExternalLinks === 'interactive'
+          && Boolean(ctx.onOpenInlineAttachment)
+          && Boolean(ctx.inlineAttachmentIds?.has(inlineAttachmentId));
+        const onPress = canOpen ? () => ctx.onOpenInlineAttachment?.(inlineAttachmentId) : undefined;
+        return (
+          <SpanText
+            key={spanKey(`attachment:${index}:${inlineAttachmentId}`)}
+            onPress={onPress}
+            style={clickableInlineStyle(styles, onPress, ctx.baseStyle)}
+          >
+            {inline.text}
+          </SpanText>
         );
       }
       const openExternalUrl = () => {
@@ -9022,7 +9048,15 @@ export function messageAttachmentPages(
   });
 }
 
-export function MessagePayloadModal({
+export function MessagePayloadModal(props: ComponentProps<typeof MessagePayloadModalContent>) {
+  return (
+    <MountOnFirstOpen open={props.payload != null}>
+      {() => <MessagePayloadModalContent {...props} />}
+    </MountOnFirstOpen>
+  );
+}
+
+function MessagePayloadModalContent({
   payload,
   imageAnnotation,
   onClose,

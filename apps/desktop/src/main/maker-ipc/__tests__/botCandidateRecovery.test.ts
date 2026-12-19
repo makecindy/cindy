@@ -1553,4 +1553,11 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals)).toBe('connection');
     expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
   });
+
+  it('maps the ACP source-unavailable notice to source-unavailable instead of auth', () => {
+    const notice = { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' };
+    expect(modelGroupSwitchCause(notice, 'model')).toBe('source-unavailable');
+    expect(modelGroupSwitchCause({ ...notice, message: 'OAuth token revoked' }, 'model')).toBe('auth');
+    expect(modelGroupSwitchCause({ reason: 'acp-auth-required', message: notice.message }, 'model')).toBe('auth');
+  });
 });

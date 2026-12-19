@@ -15,7 +15,6 @@ import type {
   CompanionCindyCopy,
   CompanionDeleteOptions,
   CompanionDeletionDisposition,
-  CompanionTranscriptMessage,
   CompanionCloudActionResult,
   CompanionCloudSyncOptions,
   CompanionHomeChoices,
@@ -33,23 +32,21 @@ import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
-import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
+import { COMPANION_HISTORY_CLIENT_PREFIX, createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { COMPANION_HOT_WINDOW_PRUNE_INITIAL_DELAY_MS, COMPANION_HOT_WINDOW_PRUNE_INTERVAL_MS, logHotWindowPruneError, pruneCompanionHotWindowTick, type CompanionHotWindowPruneTickResult } from './hotWindowPrune.js';
 import type { PruneCompanionHotWindowArgs, PruneCompanionHotWindowResult } from '../localDb/worker/opHandlers/companionHotWindowPruneTx.js';
 import {
   createRoomScanFailureReporter,
-  createCompanionTranscriptCache,
-  readAllRoomMessages,
   readCompanionRoomHistory,
+  readTranscriptPage,
   searchCompanionRooms,
-  transcriptPageOf,
   type CompanionRoomHistoryResult,
   type CompanionRoomSearchFilter,
   type CompanionRoomSearchResult,
 } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
-import { importCloudHistory } from './materialize.js';
+import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed, removedCloudHistoryIds } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
@@ -280,7 +277,8 @@ export function startCompanionCloud(input: {
   selfDeviceId?: string;
   current: () => boolean;
   assertWriteAccess?: () => void;
-  transcript?: (roomId: string, actorId: string, refresh: boolean) => Promise<CompanionTranscriptMessage[]>;
+  transcriptPage?: (roomId: string, actorId: string, before: string | undefined, refresh: boolean) => Promise<CompanionTranscriptPage>;
+  invalidateTranscript?: (roomId: string) => void;
   bots: () => CompanionCloudBot[];
   paused?: (botId: string) => boolean;
   actors?: () => CompanionRuntimeActor[];
@@ -566,7 +564,6 @@ export function startCompanionCloud(input: {
     return value;
   };
 
-  const transcripts = createCompanionTranscriptCache();
   const reportRoomScanFailure = createRoomScanFailureReporter(input.log);
   const ROOM_HISTORY_CACHE_MS = 30_000;
   const roomHistoryCache = new Map<string, {
@@ -1473,6 +1470,51 @@ export function startCompanionCloud(input: {
     return task;
   }
 
+  async function rehydratePrunedCloudHistory(
+    botId: string,
+    actorId: string,
+    roomId: string,
+    api: CompanionApi,
+    assertCurrent: () => void,
+  ): Promise<void> {
+    const host = input.host.materializer;
+    if (!host) throw new Error('CLOUD_REHYDRATE_UNAVAILABLE');
+    const sessionId = await input.host.canonicalSession(botId);
+    if (!sessionId) throw new Error('CLOUD_REHYDRATE_UNAVAILABLE');
+    assertCurrent();
+    const guardedApi: CompanionApi = <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+      withCompanionRequestGuard(assertCurrent, () => api<T>(route, method, data, targetActorId));
+    const imported = await importCloudHistoryDetailed({
+      api: guardedApi,
+      host,
+      sessionId,
+      botActorId: actorId,
+      roomId,
+      fence: { assertCurrent },
+      mode: 'full',
+      ...(input.media ? { download: input.media.download } : {}),
+      ...(input.log ? { log: input.log } : {}),
+    });
+    assertCurrent();
+    const latestRebuildAt = host.latestContextRebuildAt
+      ? await host.latestContextRebuildAt(sessionId)
+      : null;
+    assertCurrent();
+    const needsRebuild = imported.inserted > 0
+      && (latestRebuildAt === null || (imported.maxInsertedCreatedAt ?? Number.POSITIVE_INFINITY) > latestRebuildAt);
+    state.update(botId, actorId, next => {
+      delete next.localPrunedBefore;
+      if (needsRebuild) next.pendingRebuild = true;
+    });
+    if (needsRebuild) {
+      const outcome = await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } })
+        .catch(() => 'busy' as const);
+      if (outcome === 'busy') {
+        state.update(botId, actorId, next => { delete next.pendingRebuild; });
+      }
+    }
+  }
+
   const roomClears = loop(async only => {
     for (const botId of state.clearingBotIds()) {
       if (!live()) return;
@@ -1516,6 +1558,11 @@ export function startCompanionCloud(input: {
             }
             if (!currentActor.disabled) throw new Error('ROOM_CLEAR_STOPPED');
           };
+          if (state.bot(botId)?.localPrunedBefore !== undefined) {
+            assertRoomClearCurrent();
+            await rehydratePrunedCloudHistory(botId, entry.actorId, entry.roomId, api, assertRoomClearCurrent);
+            assertRoomClearCurrent();
+          }
           if (!await clearCompanionRoom({
             api,
             state,
@@ -1895,19 +1942,34 @@ export function startCompanionCloud(input: {
       return result;
     },
 
-    async receivePrivateReport(botId) {
-      const actor = actorOf(botId), host = input.host.materializer;
-      if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId)) return false;
-      const sessionId = await input.host.canonicalSession(botId);
-      if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
-      const roomId = await mirror.ensureRoom(botId,actor.id,actor.name);
-      const inserted = await importCloudHistory({api:input.api,host,sessionId,botActorId:actor.id,roomId,fence,
-        ...(input.media ? {download:input.media.download} : {})});
-      if (inserted > 0) state.update(botId,actor.id,entry => {entry.pendingRebuild=true;});
-      transcripts.invalidate(roomId);
-      invalidateRoomHistory(actor.id);
-      publish();
-      return true;
+    receivePrivateReport(botId) {
+      return mirrors.exclusive(async () => {
+        const actor = actorOf(botId), host = input.host.materializer;
+        if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId) || uploadsBlocked(botId)) return false;
+        const sessionId = await input.host.canonicalSession(botId);
+        if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
+        const roomId = await mirror.ensureRoom(botId, actor.id, actor.name);
+        const [latest] = await input.host.latestRows(sessionId, 1);
+        const imported = await importCloudHistoryDetailed({
+          api: input.api,
+          host,
+          sessionId,
+          botActorId: actor.id,
+          roomId,
+          fence,
+          historyState: { state, botId },
+          ...(latest
+            ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
+            : { mode: 'hot-window' as const }),
+          ...(input.media ? { download: input.media.download } : {}),
+          ...(input.log ? { log: input.log } : {}),
+        });
+        if (imported.inserted > 0) state.update(botId, actor.id, entry => { entry.pendingRebuild = true; });
+        input.invalidateTranscript?.(roomId);
+        invalidateRoomHistory(actor.id);
+        publish();
+        return true;
+      });
     },
 
     searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
@@ -1978,12 +2040,48 @@ export function startCompanionCloud(input: {
       const actor = actorOf(botId);
       if (!actor) throw new Error('COMPANION_NOT_FOUND');
       const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name, assertWritable);
-      if (input.transcript) {
-        const messages = await input.transcript(roomId, actor.id, !before);
-        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      let page: CompanionTranscriptPage;
+      if (input.transcriptPage) {
+        assertWritable?.();
+        page = await input.transcriptPage(roomId, actor.id, before, !before);
+      } else {
+        const api: CompanionApi = assertWritable
+          ? <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+            withCompanionRequestGuard(assertWritable, () => input.api<T>(route, method, data, targetActorId))
+          : input.api;
+        page = await readTranscriptPage(api, roomId, actor.id, before);
       }
-      return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id),
-        assertWritable && (() => input.api(`/conversations/${roomId}/messages?limit=1`)));
+      if (
+        page.messages.length === 0
+        || actor.homeDeviceId !== input.selfDeviceId
+        || !input.host.materializer?.localMessageTimes
+      ) {
+        return page;
+      }
+      const sessionId = await input.host.canonicalSession(botId);
+      assertWritable?.();
+      if (!sessionId) return page;
+      const oldestCreatedAt = page.messages.reduce(
+        (min, msg) => Math.min(min, msg.createdAt),
+        page.messages[0]!.createdAt,
+      );
+      const [localRows, clearedAt] = await Promise.all([
+        input.host.materializer.localMessageTimes(sessionId, oldestCreatedAt),
+        input.host.materializer.sessionClearedAt
+          ? input.host.materializer.sessionClearedAt(sessionId)
+          : Promise.resolve(null),
+      ]);
+      assertWritable?.();
+      const incompleteTimes = new Set<number>();
+      if (page.nextBefore) incompleteTimes.add(oldestCreatedAt);
+      if (before) {
+        incompleteTimes.add(page.messages.reduce((latest, msg) => Math.max(latest, msg.createdAt), oldestCreatedAt));
+      }
+      const removedIds = removedCloudHistoryIds(localRows, page.messages, incompleteTimes);
+      const filtered = page.messages.filter(msg =>
+        (clearedAt === null || msg.createdAt > clearedAt) && !removedIds.has(msg.id),
+      );
+      return filtered.length === page.messages.length ? page : { ...page, messages: filtered };
     },
 
     async profileConfigSnapshot(botId) {
@@ -2160,6 +2258,12 @@ export function startCompanionCloud(input: {
           if ((currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
             return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
           const before = { ...syncOf(botId) };
+          const existingEntry = state.bot(botId);
+          if (currentActor && existingEntry?.actorId === currentActor.id && existingEntry.localPrunedBefore !== undefined) {
+            const roomId = existingEntry.roomId ?? await mirror.ensureRoom(botId, currentActor.id, currentActor.name, fence.assertCurrent);
+            await rehydratePrunedCloudHistory(botId, currentActor.id, roomId, input.api, fence.assertCurrent);
+            fence.assertCurrent();
+          }
           if (!before.off) {
             await write(botId, false, Date.now(), fence.assertCurrent);
             sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });

@@ -262,6 +262,10 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `ghosts:handoff-folder` v1 仅向可信本机窗口确认当前列表的物理目录。Desktop 列举时记录目录身份与原窗口回执；Host 核对当前账号、安装和目录后，Desktop 在原生派发前复核回执，使用列举时的路径。连接旧 Host、两个 profile 指向不同物理根或无法确认时，窗口保留已读取的文件，禁用打开目录。列表清理和删除仍由 Desktop 执行。
 
+### 本机 SSH 密钥生成与加载
+
+`maker:remote-ssh:generate-key` 与 `maker:remote-ssh:add-key-to-agent` 在客户端模式下由 Desktop 原窗口执行，Host 只签发操作标识。Desktop 依次发送 `offer`、`begin`、`settle`：`begin` 在原生写入前核对当前账号、写者租约和 hold 代次，`settle` 结清这次操作。渲染端的调用和返回保持不变，也不能传入步骤参数。同一个标识只能开始一次、结清一次。回执丢失时 Desktop 报告结果未知，不会重做。旧 Desktop 维持原状：客户端模式下这两项不可用，独立模式照旧在本地执行。Host 不提供这两条通道时，新 Desktop 直接拒绝，不改由本地写入。口令、选定的文件和 SSH agent 都留在 Desktop，不发给 Host。
+
 ## 远程插件预览的同源跳转
 
 `preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。

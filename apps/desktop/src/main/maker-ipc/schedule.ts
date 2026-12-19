@@ -57,7 +57,7 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 export {
   normalizeLegacyDeviceLinkIntervalClear,
@@ -239,7 +239,7 @@ export async function pauseScheduleClearingUnread(scheduleId: string): Promise<S
 
 let scheduleOperations: ReturnType<typeof createScheduleOperations> | null = null;
 let restoreMovedSchedule: ((input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => Promise<Schedule>) | null = null;
-function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeof MAKER_INVOKE.SCHEDULE_DELETE>(key: K) {
+function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE>(key: K) {
   if (!scheduleOperations) throwIpcError('INTERNAL', 'schedule handlers are not registered');
   return scheduleOperations[key];
 }
@@ -254,7 +254,8 @@ export const scheduleHostAccess = {
     if (!restoreMovedSchedule) throwIpcError('INTERNAL', 'schedule handlers are not registered');
     return restoreMovedSchedule(input, move);
   },
-  delete: (scheduleId: string) => scheduleOperation(MAKER_INVOKE.SCHEDULE_DELETE)(scheduleId),
+  settleMoved: (scheduleId: string, decide: Parameters<typeof settleMovedSchedule>[3]) =>
+    settleMovedSchedule(withScheduler, operationEvents, scheduleId, decide),
 };
 
 function listAllTemplates(): ScheduleTemplate[] {
