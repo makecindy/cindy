@@ -916,5 +916,8 @@ export function batchThreeSources(s: BatchSource, source: {
         return manifest.ok ? manifest.endpoints.githubApiBaseUrl : missing();
       },
     },
+    deviceTraffic: {
+      log: s.hostLog,
+    },
   };
 }
