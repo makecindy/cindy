@@ -1,4 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { getTableColumns } from 'drizzle-orm';
+import { createUserSession } from '../createUserSession.js';
+import { setSessionOpeningModelAdmission } from '../../sessionOpening.js';
+import { getSessionRowSnapshotStrict } from '../../sessionDispatchSnapshot.js';
+import { queueSessionWorktreeRecycle } from '../../../worktree/recycleQueue.js';
+import * as worktree from '../../../worktree/sessionRemovalRecycle.js';
+import * as cache from '../../../imageCacheStore.desktop.js';
+import { imAttachmentsRoot } from '../../../im/shared/inboundFileStaging.js';
+import { teammateWorkspaceDir } from '../../../maker-ipc/botProjectMemory.js';
+import { setSessionStatusPatchedListener } from '../sessions.js';
+import { setSessionArchiveSyncRequester } from '../../sessionArchiveSync.js';
+import { subscribeBotProfilesChanged } from '../../../maker-ipc/botProfilesChangedSignal.js';
+import { waitForTurnChangeSetPersistence } from '../../../turn-change-set/store.js';
+
 import os from 'node:os';
 import { setEnvironmentData } from 'node:worker_threads';
 import { createDbClient } from '../../client/DbClient.js';
@@ -18,10 +32,22 @@ import { createBotLifecycleService } from '../../../maker-ipc/botLifecycleServic
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock.js';
 import { defaultBotWasOffered } from '../../../maker-ipc/botDefaultProvisioning.js';
 import { createDbClientForHandle } from '../../client/createDbClientForHandle.js';
-import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, getDbClient, setCurrentDbClient } from '../../client/current.js';
 import { createLifecycleDbClientManager } from '../../client/lifecycleDbClient.js';
 import * as schema from '../../schema.js';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock.js';
+
+const probe = vi.hoisted(() => ({
+  close: vi.fn<(route: string) => Promise<unknown>>(),
+  notice: vi.fn(),
+}));
+vi.mock('../../../serverApiClient.desktop.js', () => ({ serverApiFetch: probe.close }));
+vi.mock('../../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://synthetic.invalid' }));
+vi.mock('../../../device-link/agentNetRuntime.js', () => ({}));
+vi.mock('../../../agent-island/service.js', () => ({
+  getAgentIslandService: () => ({ handleSessionStatusChanged: (id: string, status: string) => probe.notice('island', id, status) }),
+}));
+vi.mock('../../../git-snapshot/projectGitBootstrap.js', () => ({ ensureProjectGitInitialized: async () => {} }));
 
 const env = vi.hoisted(() => ({ root: '' }));
 vi.mock('electron', () => ({
@@ -29,12 +55,16 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
   ipcMain: { handle: vi.fn() },
 }));
-vi.mock('../../../device-link/sharedTaskApi.js', () => ({ captureSharedTaskBoundaryClose: () => null }));
-vi.mock('../../../device-link/agentNetSharing.js', () => ({}));
-vi.mock('../../../authManager.js', () => ({ getCurrentUserId: () => null }));
+
+vi.mock('../../../device-link/agentNetSharing.js', () => ({ captureAgentNetSharingBoundaryClose: () => () => null }));
+vi.mock('../../../authManager.js', () => ({
+  getCurrentUserId: () => probe.close.getMockImplementation() ? getActiveAppSession().dataOwnerId : null,
+  getAccessToken: () => 'synthetic',
+  getActiveAuthRealm: () => 'global',
+}));
 vi.mock('../../../maker-ipc/register.js', () => ({}));
 vi.mock('../../../maker-host/index.js', () => ({ getMakerIfReady: () => null }));
-vi.mock('../../../cindy-brain/index.js', () => ({ notifyGhostSessionEvent: vi.fn() }));
+vi.mock('../../../cindy-brain/index.js', () => ({ notifyGhostSessionEvent: () => probe.notice('ghost') }));
 vi.mock('../../../appearance-settings-ipc.js', () => ({ broadcastCompanionWallpapers: vi.fn() }));
 vi.mock('../../../custom-wallpaper.js', () => ({ deleteCompanionWallpaper: vi.fn() }));
 vi.mock('../../../maker-ipc/botRemoteResourceInvalidation.js', () => ({ broadcastBotRemoteResourceChanged: vi.fn() }));
@@ -126,6 +156,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  probe.close.mockReset();
+  probe.notice.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   setEnvironmentData(env.root, undefined);
@@ -135,12 +167,12 @@ afterEach(async () => {
   rmSync(env.root, { recursive: true, force: true });
 });
 
-function remove() {
+function remove(keepTaskHistory = true) {
   const service = createBotLifecycleService({
     maker: { closeSession: async () => {} } as unknown as Maker,
     withTaskInputSuspended: async (_, work) => work(),
   });
-  return service.run({ botId: 'bot', action: 'delete', keepTaskHistory: true });
+  return service.run({ botId: 'bot', action: 'delete', keepTaskHistory });
 }
 
 async function queuedDeletion() {
@@ -264,7 +296,7 @@ it('rolls back synchronous related writes if deletion authority expires during t
   expect(rows()).toEqual(before);
 });
 
-type Stop = 'posted' | 'transaction' | 'reply';
+type Stop = 'posted' | 'transaction' | 'reply' | 'deliver';
 
 async function openWorker(stop: Stop) {
   await manager.dispose('reopen-in-worker');
@@ -314,9 +346,9 @@ async function openWorker(stop: Stop) {
     const post = parentPort.postMessage.bind(parentPort);
     parentPort.postMessage = (msg, ...args) => {
       if (id && msg.memberAdmission === id) Atomics.add(gate, 3, 1);
-      if (id && msg.id === id && msg.ok && stop === 'reply') {
+      if (id && msg.id === id && msg.ok && (stop === 'reply' || stop === 'deliver')) {
         pause();
-        process.exit(1);
+        if (stop === 'reply') process.exit(1);
       }
       return post(msg, ...args);
     };
@@ -413,3 +445,260 @@ it('admits a stable worker deletion twice, dispatches once and finalizes its sha
   expect(worker.gate[2]).toBe(1);
   expect(worker.gate[3]).toBe(2);
 }, 20000);
+
+function completeFixture(db: Database.Database) {
+  const columns = db.pragma('table_info(sessions)') as { name: string }[];
+  for (const col of Object.values(getTableColumns(schema.sessions))) {
+    if (!columns.some(item => item.name === col.name)) db.exec('ALTER TABLE sessions ADD COLUMN "' + col.name + '"');
+  }
+  db.exec(`ALTER TABLE bot_session_links ADD COLUMN route_key TEXT;
+    ALTER TABLE media_refs ADD COLUMN origin_session_id TEXT;
+    INSERT INTO media_refs VALUES ('file', 'session-attachment', 'task', 'task');
+    CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY,last_used_at INTEGER);`);
+}
+
+function put(where: string) {
+  if (!where.startsWith(env.root + path.sep)) throw Error('Unexpected root');
+  mkdirSync(path.dirname(where), { recursive: true });
+  writeFileSync(where, 'synthetic');
+  return where;
+}
+
+async function artifacts(id: string, tag: string) {
+  const image = await cache.writeBuffer({ sessionId: id, buffer: Buffer.from(tag), mimeType: 'image/png' });
+  return {
+    image: path.join(cache.getSessionDir(id), image.filename),
+    hook: put(path.join(env.root, 'hook-attachments', id, tag)),
+    turn: put(path.join(env.root, 'turn-change-sets', id, tag + '.json')),
+    im: put(path.join(imAttachmentsRoot(), 'plugin', 'sessions', id, tag)),
+    workspace: put(path.join(teammateWorkspaceDir(ownerScopedUserDataPath(), 'bot'), tag)),
+  };
+}
+
+function remains(files: Record<string, string>) {
+  return Object.fromEntries(Object.entries(files).map(([name, f]) => [name, existsSync(f)]));
+}
+
+async function activeTask(id: string) {
+  completeFixture(handle);
+  handle.exec("DELETE FROM bot_session_links; DELETE FROM sessions; UPDATE bot_profiles SET status='active',canonical_session_id=NULL");
+  handle.prepare("UPDATE media_refs SET ref_id=?, origin_session_id=? WHERE id='file'").run(id, id);
+  const wd = ownerScopedUserDataPath('dialogue', id);
+  put(path.join(wd, 'data'));
+  setSessionOpeningModelAdmission(async body => body);
+  try {
+    const created = await createUserSession({ id, model: 'synthetic', workspaceKind: 'dialogue', workingDir: wd }, {
+      senderId: 1, userDataDir: env.root, notifyPluginSessionCreated: vi.fn(),
+    });
+    expect(created.id).toBe(id);
+    expect(await getSessionRowSnapshotStrict(id)).toMatchObject({ status: 'active' });
+  } finally {
+    setSessionOpeningModelAdmission(async () => { throw new Error('任务模型服务尚未就绪，请稍后重试'); });
+  }
+}
+
+function observeCleanup() {
+  const events: string[] = [];
+  const record = (name: string) => { events.push(name); };
+  probe.notice.mockImplementation(record);
+  const unsubscribe = subscribeBotProfilesChanged(() => record('profile'));
+  setSessionArchiveSyncRequester(() => record('archive'));
+  setSessionStatusPatchedListener(() => record('patch'));
+  const check = worktree.isSessionStillRemovable;
+  vi.spyOn(worktree, 'isSessionStillRemovable').mockImplementation((...args) => {
+    record('recycle-check');
+    return check(...args);
+  });
+  vi.spyOn(worktree, 'hasRegisteredWorktreeForSession').mockReturnValue(false);
+  vi.spyOn(worktree, 'recycleWorktreeForRemovedSession').mockImplementation(async () => { record('recycle'); });
+  const rm = vi.spyOn(cache, 'removeSession');
+  return {
+    events,
+    async drain() {
+      await queueSessionWorktreeRecycle(async () => {});
+      await withSendToSessionLock('task', async () => {});
+      await waitForTurnChangeSetPersistence();
+      await Promise.allSettled(rm.mock.results.map(r => r.value));
+      await vi.dynamicImportSettled();
+    },
+    stop() {
+      setSessionStatusPatchedListener(null);
+      setSessionArchiveSyncRequester(null);
+      unsubscribe();
+    },
+  };
+}
+
+it.each([
+  ['switch', 'task', false],
+  ['other', 'different', false],
+  ['renew', 'task', false],
+  ['stable', 'task', false],
+  ['keep', 'task', true],
+  ['stable', 'task', true],
+] as const)('postcommit %s to %s with history=%s during shared closure', async (mode, id, keepTaskHistory) => {
+  const changed = mode !== 'renew' && mode !== 'stable';
+  if (changed) {
+    await switchOwner('owner-b');
+    await activeTask(id);
+    await switchOwner('owner-a');
+  }
+  const entry = file;
+  completeFixture(handle);
+  const a = await artifacts('task', 'a');
+  const close = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<void>();
+  probe.close.mockImplementation(async route => {
+    close.resolve();
+    await delayed.promise;
+    return { status: 'closed', sharedTaskId: route.split('/').at(-2) };
+  });
+  const observer = observeCleanup();
+  const work = remove(keepTaskHistory);
+  try {
+    await Promise.race([close.promise, work.then(() => { throw Error('Missing shared close request'); })]);
+    const state = rows(entry);
+    expect(state.bot_profiles).toHaveLength(0);
+    expect(probe.close.mock.calls.some(([route]) => route.endsWith('/share/close'))).toBe(true);
+    expect(state.sessions[0].status).toBe(keepTaskHistory ? 'archived' : 'deleted');
+    expect(state.shared_task_events).toContainEqual(expect.objectContaining({ shared_task_id: 'share', kind: 'local-close', terminal: 1 }));
+    const generation = getActiveAppSession().generation;
+    if (mode !== 'stable') {
+      await switchOwner(changed ? 'owner-b' : 'owner-a');
+      expect(getActiveAppSession().generation).toBeGreaterThan(generation);
+    }
+    if (changed) expect(await getSessionRowSnapshotStrict(id)).toMatchObject({ status: 'active' });
+    const b = changed ? await artifacts(id, 'b') : null;
+    const before = rows();
+    if (b) {
+      expect(existsSync(b.image)).toBe(true);
+      expect(path.dirname(a.image) === path.dirname(b.image)).toBe(id === 'task');
+      expect(path.dirname(a.im)).not.toBe(path.dirname(b.im));
+    }
+    delayed.resolve();
+    await expect(work).resolves.toMatchObject({ status: 'deleted' });
+    await observer.drain();
+    if (mode === 'stable') {
+      await vi.waitFor(() => expect(remains(a)).toEqual({
+        image: keepTaskHistory, hook: false, turn: keepTaskHistory, workspace: false, im: keepTaskHistory,
+      }));
+      expect(observer.events).toEqual(expect.arrayContaining(['patch', 'profile', 'island', keepTaskHistory ? 'ghost' : 'recycle']));
+      expect(rows().media_refs).toHaveLength(keepTaskHistory ? 1 : 0);
+    } else {
+      if (b) {
+        expect(remains(b)).toEqual({ image: true, hook: true, turn: true, workspace: true, im: true });
+        expect(rows()).toEqual(before);
+      }
+      expect(remains(a)).toEqual({ image: true, hook: true, turn: true, workspace: true, im: true });
+      expect(rows(entry)).toEqual(state);
+      expect(observer.events).toEqual([]);
+    }
+  } finally {
+    delayed.resolve();
+    await work.catch(() => {});
+    observer.stop();
+  }
+});
+
+it('postcommit retains the original worker through confirmation and skips stale notifications', async () => {
+  const original = file;
+  completeFixture(handle);
+  const worker = await openWorker('deliver');
+  const observer = observeCleanup();
+  const work = remove(false);
+  let switching: Promise<void> | undefined;
+  try {
+    await worker.reached(work.then(value => value.status));
+    expect(rows(original).bot_profiles).toEqual([]);
+    switching = switchOwner('owner-b');
+    await vi.waitFor(() => expect(getCurrentDbClientSnapshot()).toBeNull());
+    expect(getActiveAppSession().dataOwnerId).toBe('owner-a');
+    worker.resume();
+    await switching;
+    await expect(work).resolves.toMatchObject({ status: 'deleted' });
+    await observer.drain();
+    expect(rows(original).shared_task_events).toContainEqual(expect.objectContaining({ shared_task_id: 'share', kind: 'local-close', terminal: 1 }));
+    expect(worker.gate[2]).toBe(1);
+    expect(observer.events).toEqual([]);
+  } finally {
+    worker.resume();
+    await Promise.allSettled([work, switching]);
+    observer.stop();
+  }
+}, 20000);
+
+it('postcommit stops an image deletion already waiting for filesystem metadata across handover', async () => {
+  await switchOwner('owner-b');
+  await activeTask('task');
+  await switchOwner('owner-a');
+  completeFixture(handle);
+  const original = file;
+  await artifacts('task', 'a');
+  const directory = statSync(cache.getSessionDir('task'), { bigint: true });
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const lstat = fs.lstat;
+  vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+    if (args[1]?.bigint !== true) return lstat(...args);
+    const info = await lstat(args[0], { bigint: true });
+    if (info?.ino === directory.ino && info.dev === directory.dev) {
+      read.resolve();
+      await resume.promise;
+    }
+    return info;
+  });
+  const observer = observeCleanup();
+  const work = remove(false);
+  try {
+    await read.promise;
+    expect(rows(original).bot_profiles).toEqual([]);
+    await switchOwner('owner-b');
+    expect(await getSessionRowSnapshotStrict('task')).toMatchObject({ status: 'active' });
+    const b = await cache.writeBuffer({ sessionId: 'task', buffer: Buffer.from('b'), mimeType: 'image/png' });
+    resume.resolve();
+    await work;
+    await observer.drain();
+    expect(readFileSync(path.join(cache.getSessionDir('task'), b.filename), 'utf8')).toBe('b');
+  } finally {
+    resume.resolve();
+    await work.catch(() => {});
+    observer.stop();
+  }
+}, 15000);
+
+it('postcommit drains an already dispatched recursive hook removal before installing the next account', async () => {
+  completeFixture(handle);
+  const a = await artifacts('task', 'a');
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rm = fs.rm;
+  vi.spyOn(fs, 'rm').mockImplementation(async (where, options) => {
+    if (where === path.dirname(a.hook)) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return rm(where, options);
+  });
+  const observer = observeCleanup();
+  const work = remove(true);
+  let switching: Promise<void> | undefined;
+  try {
+    await entered.promise;
+    expect(rows().bot_profiles).toEqual([]);
+    switching = switchOwner('owner-b');
+    await vi.waitFor(() => expect(getCurrentDbClientSnapshot()).toBeNull());
+    expect(getActiveAppSession().dataOwnerId).toBe('owner-a');
+    resume.resolve();
+    await switching;
+    await work;
+    expect(existsSync(a.hook)).toBe(false);
+    await activeTask('task');
+    const b = put(path.join(path.dirname(a.hook), 'b'));
+    await observer.drain();
+    expect(readFileSync(b, 'utf8')).toBe('synthetic');
+  } finally {
+    resume.resolve();
+    await Promise.allSettled([work, switching]);
+    observer.stop();
+  }
+}, 15000);
