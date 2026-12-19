@@ -259,7 +259,11 @@ export async function applySetupPlan(
       const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
       if (!group || !values) return 'skipped';
       const written = await effect(item.key, (...writer) => group.applyPatch(
-        customizedHere => splitSettingsValues(values, customizedHere).apply, deps.assertCurrent, writer[0]?.publishLocked,
+        customizedHere => {
+          const { apply } = splitSettingsValues(values, customizedHere);
+          writer[0]?.recordWritten(Object.keys(apply));
+          return apply;
+        }, deps.assertCurrent, writer[0]?.publishLocked,
       ));
       return written ? 'done' : 'skipped';
     });

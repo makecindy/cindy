@@ -1,5 +1,6 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
+import type { SetupRecordedWrites } from './setupExecutionCore.js';
 import { splitSettingsValues } from './plan.js';
 
 export async function reconcileSetupSelection(input: SetupApplyInput, deps: SetupApplyDeps) {
@@ -11,7 +12,9 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   if (!execution) return { keys, results, targets };
 
   const handled = new Set<string>();
-  async function reconcile(key: string, target: string, matches: () => boolean | Promise<boolean>) {
+  const resume = new Set<string>();
+  async function reconcile(key: string, target: string,
+    matches: (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean>) {
     targets.set(key, target);
     targets.set('disable:' + key, target);
     if (!execution?.pending(key) || handled.has(key)) return;
@@ -24,6 +27,10 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       await execution.check();
     }
     if (!input.keys.has(key)) return;
+    if (confirmed && resume.has(key)) {
+      keys.add(key);
+      return;
+    }
     results.push(confirmed ? { key, outcome: 'skipped' }
       : { key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
   }
@@ -49,17 +56,26 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   for (const item of plan.settings) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
     const values = snapshot.settings.find(group => group.id === item.id)?.values;
-    await reconcile(item.key, JSON.stringify(values ?? null), async () => {
+    await reconcile(item.key, JSON.stringify(values ?? null), async recorded => {
       const group = deps.settingsGroup(item.id);
       if (!values || !Object.keys(values).length || !group) return false;
       let matchesLockedState = false;
+      let remaining = false;
       const changed = await group.applyPatch(local => {
         deps.assertCurrent();
         const { apply, kept } = splitSettingsValues(values, local);
-        matchesLockedState = !Object.keys(apply).length && !kept.length;
+        if (recorded) {
+          matchesLockedState = Object.keys(values).every(name => !recorded.has(name) ||
+            (Object.prototype.hasOwnProperty.call(local, name) && !kept.includes(name)));
+          remaining = Object.keys(apply).length > 0;
+        } else {
+          matchesLockedState = !Object.keys(apply).length && !kept.length;
+        }
         return {};
       }, deps.assertCurrent);
-      return changed === false && matchesLockedState;
+      const confirmed = changed === false && matchesLockedState;
+      if (confirmed && remaining) resume.add(item.key);
+      return confirmed;
     });
   }
   for (const key of keys) {

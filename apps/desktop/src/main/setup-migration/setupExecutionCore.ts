@@ -11,7 +11,9 @@ export type SetupWriter = {
   assertCurrent(): void;
   check(): Promise<void>;
   publishLocked: LockedPublication;
+  recordWritten(names: readonly string[]): void;
 };
+export type SetupRecordedWrites = { has(name: string): boolean };
 
 export type SetupStep = 'ssh-key' | 'transfer';
 const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
@@ -19,7 +21,8 @@ const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
-  reconcile(key: string, target: string, readBack: () => Promise<boolean> | boolean): Promise<boolean>;
+  reconcile(key: string, target: string,
+    readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
@@ -27,7 +30,7 @@ export type SetupExecution = {
 type Receipt = {
   run: string;
   source: string;
-  effects: { key: string; target?: string; result: 'pending' | 'returned' | 'unknown' }[];
+  effects: { key: string; target?: string; result: 'pending' | 'returned' | 'unknown'; written?: string[] }[];
   settled: boolean;
 };
 type Ledger = { current: Receipt; interrupted?: Receipt; outstanding?: Receipt[] };
@@ -45,11 +48,14 @@ function validate(value: Receipt) {
   if (!value || typeof value.run !== 'string' || !/^[a-f0-9-]{36}$/.test(value.run) ||
       !hash(value.source) || typeof value.settled !== 'boolean' || !Array.isArray(value.effects) ||
       value.effects.some(item => !item || !hash(item.key) || (item.target !== undefined && !hash(item.target)) ||
-        !['pending', 'returned', 'unknown'].includes(item.result) || (value.settled && item.result === 'pending'))) stale();
+        !['pending', 'returned', 'unknown'].includes(item.result) || (value.settled && item.result === 'pending') ||
+        (item.written !== undefined && (!Array.isArray(item.written) || item.written.length > maxWritten ||
+          item.written.some(name => !hash(name)))))) stale();
 }
 
 const maxBytes = 4 * 1024 * 1024;
 const maxEffects = 8192;
+const maxWritten = 1024;
 
 function read(file: string) {
   return [file, file + '.bak'].map(name => {
@@ -267,6 +273,12 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const value = await task({
             assertCurrent,
             check: recheck,
+            recordWritten(names) {
+              assertCurrent();
+              if (names.length > maxWritten) stale();
+              const written = [...new Set(names.map(digest))].sort();
+              for (const entry of entries) entry.written = written;
+            },
             async publishLocked(commit) {
               assertCurrent();
               if (published) stale();
@@ -302,7 +314,9 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const expected = digest(target);
           if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
           await execution.check();
-          const confirmed = await readBack();
+          const recorded = [...pending].every(entry => entry.written)
+            ? new Set([...pending].flatMap(entry => entry.written!)) : null;
+          const confirmed = await readBack(recorded && { has: name => recorded.has(digest(name)) });
           await execution.check();
           if (confirmed !== true) blocked();
           for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));

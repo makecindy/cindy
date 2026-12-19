@@ -497,6 +497,16 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
     log: { info() {}, warn() {} },
   });
   const settings = portableOverrideSettings(openSettings());
+  const layoutPath = path.join(f.account, 'layout.json');
+  const openLayout = () => createOverrideSettingsFile({
+    filePath: () => layoutPath,
+    label: 'setup-layout',
+    defaults: { width: 1, theme: 'light' },
+    normalize: raw => ({ width: (raw as { width: number }).width, theme: (raw as { theme: string }).theme }),
+    log: { info() {}, warn() {} },
+  });
+  const layoutFile = openLayout();
+  const layout = portableOverrideSettings(layoutFile);
   const createService = () => createSetupMigrationService({
     platform: 'darwin', now: () => state.now, ownerKey: original, hostClient: true,
     executionRoot: () => f.account,
@@ -505,7 +515,7 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
     builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
     access: () => ({ remoteControlEnabled: false, keepAwake: false }),
     looksNew: async () => state.recent, legacyMigrated: () => false, checklistItemDone: () => false,
-    listDevices: unused, invokeRemote: unused, settingsGroups: [{ id: 'collaboration', settings }],
+    listDevices: unused, invokeRemote: unused, settingsGroups: [{ id: 'collaboration', settings }, { id: 'layout', settings: layout }],
     readState: () => store.readStrict(), writeState: unused,
     updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
       { assertWritable: check, preserveDefaults: true, publishLocked }),
@@ -584,7 +594,7 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
       apply: (request: unknown) => service.applyWindowRequest(request, id, unused, () => state.progress.push(api.doc)),
     };
   }
-  return { ...f, restart, openSettings, settings, settingsPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
+  return { ...f, restart, openSettings, settings, settingsPath, openLayout, layoutFile, layoutPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
 }
 
 test('setup guide commits once on disk and dismissal shares the original owner file', async t => {
@@ -1494,6 +1504,116 @@ test('setup hold after settings publication prevents the next write and resumes 
   assert.equal((await apply()).results[0].outcome, 'skipped');
   assert.equal((await fs.stat(f.settingsPath, { bigint: true })).mtimeNs, original.mtimeNs);
   assert.equal((await read(f.ledger)).current.settled, true);
+});
+
+async function layoutWindows(t: TestContext) {
+  const f = await setupWindows(t);
+  f.session.value = snapshot({ settings: [{ id: 'layout', values: { width: 5, theme: 'dark' } }] });
+  const customized = () => portableOverrideSettings(f.openLayout()).readCustomized();
+  const request = (planId: string) => ({ planId, keys: ['settings:layout'], approvedPluginKeys: [] });
+  const migrate = async (window: typeof f.a = f.a) => {
+    const plan = await window.invoke(preview, 'peer') as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationPlan;
+    const state = plan.settings.find(item => item.key === 'settings:layout')?.state;
+    return { state, results: (await window.apply(request(plan.planId))).results };
+  };
+  await f.layoutFile.writePatchAtomic({ theme: 'blue' });
+  const first = await migrate();
+  assert.equal(first.state, 'ready');
+  assert.deepEqual(first.results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(customized(), { width: 5, theme: 'blue' });
+  await f.layoutFile.writePatchAtomic({ theme: 'light' });
+  assert.deepEqual(customized(), { width: 5 });
+  return { ...f, customized, migrate, request };
+}
+
+test('setup a key kept during migration and later cleared to default is migrated again like the desktop main line', async t => {
+  const f = await layoutWindows(t);
+  const second = await f.migrate();
+  assert.equal(second.state, 'ready');
+  assert.deepEqual(second.results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.equal((await read(f.ledger)).current.settled, true);
+  const third = await f.migrate();
+  assert.deepEqual(third.results, [{ key: 'settings:layout', outcome: 'skipped' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.doesNotMatch(await fs.readFile(f.ledger, 'utf8'), /width|theme|dark|blue|layout/);
+});
+
+for (const change of ['reverted', 'edited', 'source', 'legacy'] as const) {
+  test('setup an earlier settings receipt is still refused when the migrated value was ' + change, async t => {
+    const f = await layoutWindows(t);
+    let expected: Record<string, unknown> = { width: 5 };
+    if (change === 'reverted') {
+      await f.layoutFile.writePatchAtomic({ width: 1 });
+      expected = {};
+    }
+    if (change === 'edited') {
+      await f.layoutFile.writePatchAtomic({ width: 7 });
+      expected = { width: 7 };
+    }
+    if (change === 'source') f.session.value = snapshot({ settings: [{ id: 'layout', values: { width: 6, theme: 'dark' } }] });
+    if (change === 'legacy') {
+      const ledger = await read(f.ledger);
+      assert.ok(ledger.current.effects.some((entry: { written?: string[] }) => entry.written?.length === 1));
+      for (const run of [ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]) {
+        for (const entry of run?.effects ?? []) delete entry.written;
+      }
+      await fs.writeFile(f.ledger, JSON.stringify(ledger), { mode: 0o600 });
+    }
+    const before = await fs.readFile(f.layoutPath).catch(() => null);
+    const second = await f.migrate();
+    assert.equal(second.state, 'ready');
+    assert.deepEqual(second.results, [{ key: 'settings:layout', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    assert.deepEqual(f.customized(), expected);
+    assert.deepEqual(await fs.readFile(f.layoutPath).catch(() => null), before);
+  });
+}
+
+test('setup the resumed write for a cleared kept key stops on an account switch at the settings writer', async t => {
+  const f = await layoutWindows(t);
+  const open = fs.open;
+  let locks = 0;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === f.layoutPath + '.lock' && args[1] === 'wx' && ++locks === 2) f.switchOwner('synthetic-b');
+    return handle;
+  });
+  const before = await fs.readFile(f.layoutPath).catch(() => null);
+  await assert.rejects(f.migrate());
+  assert.equal(locks, 2);
+  assert.deepEqual(f.customized(), { width: 5 });
+  assert.deepEqual(await fs.readFile(f.layoutPath).catch(() => null), before);
+  assert.equal((await read(f.ledger)).current.settled, false);
+});
+
+test('setup the resumed write for a cleared kept key excludes a concurrent attempt and writes once', async t => {
+  const f = await layoutWindows(t);
+  const first = await f.a.invoke(preview, 'peer') as { planId: string };
+  const concurrent = await f.b.invoke(preview, 'peer') as { planId: string };
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const open = fs.open;
+  let locks = 0;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === f.layoutPath + '.lock' && args[1] === 'wx' && ++locks === 2) {
+      entered.resolve();
+      await finish.promise;
+    }
+    return handle;
+  });
+  const writing = f.a.apply(f.request(first.planId));
+  try {
+    await Promise.race([entered.promise, writing.then(() => assert.fail('resumed write never started'))]);
+    await assert.rejects(f.b.apply(f.request(concurrent.planId)));
+    assert.deepEqual(f.customized(), { width: 5 });
+  } finally {
+    finish.resolve();
+  }
+  assert.deepEqual((await writing).results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.deepEqual((await f.migrate(f.b)).results, [{ key: 'settings:layout', outcome: 'skipped' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
 });
 
 async function peerTransferWindows(t: TestContext) {
