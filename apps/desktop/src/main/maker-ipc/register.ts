@@ -1791,6 +1791,7 @@ import {
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
+import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
 import {
   configureProviderModelAutoRefresh,
@@ -9927,13 +9928,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isTrustedAppRendererEvent(event as Parameters<typeof isTrustedAppRendererEvent>[0]),
     isRemoteContextRead: () => isDeviceLinkInvoke()
       && readDeviceLinkModelSelectionOrigin() === 'owner',
-    rediscoverModels: async (providerId) => {
-      const ref = resolveSubscriptionPoolProviderRef(providerId);
-      if (ref && !(await getMaker().refreshAgentLocalModels(ref.kind === 'anthropic' ? 'claude-code' : 'codex', {
-        providerId, credentialMode: 'oauth-bearer',
-      }))) throw new Error('Subscription model discovery did not produce a current snapshot');
-      return null;
-    },
+    rediscoverModels: createSubscriptionModelRediscovery({
+      resolvePoolProvider: resolveSubscriptionPoolProviderRef,
+      isCodexAccountProvider,
+      codexAccountState,
+      getScopeKey: () => getActiveAppSession().generation,
+      refreshAgentLocalModels: (agent, options) => getMaker().refreshAgentLocalModels(agent, options),
+    }),
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
     requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
