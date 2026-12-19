@@ -1459,11 +1459,24 @@
       "checkFailed": "未能确认电脑状态，请检查这台电脑的网络连接。",
       "checkInterrupted": "暂时没能确认电脑状态，再次查看时会自动重新检查。",
       "unresponsive": "这台电脑暂时没有响应，恢复后会自动重新检查。",
-      "screenRecordingRequired": "请在远程 Mac 的系统设置 → 隐私与安全性中，为 Cindy 开启屏幕录制权限。如果系统要求，请重新打开 Cindy。",
+      "screenRecordingRequired": "在被控 Mac 上，给远程桌面引导中显示的 App 开启屏幕录制。如果系统提示，请重新打开该 App。",
       "noDisplay": "这台电脑没有可用的显示器。"
     },
     "viewer": {
       "displayPanel": "影音",
+      "fileDropHere": "拖到这里，保存到本机下载文件夹",
+      "fileTransfer": "正在传输文件…",
+      "fileCopied": "已复制到本机，可在文件夹中粘贴",
+      "filePasted": "已发送到远端，请检查粘贴位置",
+      "fileDownloaded": "已保存到本机下载文件夹",
+      "fileFailed": "文件传输失败，请检查选择和权限后重试",
+      "filePausedDirect": "传输已暂停，请在 10 分钟内恢复直连并继续",
+      "filePaused": "传输已暂停，可在 10 分钟内继续",
+      "fileResume": "继续传输",
+      "fileDropSaved": "已保存到远端目标文件夹",
+      "fileTargetFailed": "请拖到访达或文件资源管理器中的文件夹、空白处或桌面",
+      "fileSpace": "接收端磁盘空间不足",
+      "fileTooLarge": "中转或旧版每批最多 1 GiB、2048 项。请分批传输或让两端升级后直连。",
       "clipboardPanel": "剪贴板",
       "securityPanel": "安全",
       "controlGroup": "远程操作",
@@ -1556,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上的开发版缺少签名配置。请在 Mac 上配置签名并重新启动 Cindy，然后重试。",
     "credentialPasswordRejected": "Mac 登录密码验证失败，请重新输入。",
     "credentialIdentityChanged": "无法确认电脑身份，不会向未经验证的设备发送密码。",
-    "credentialAccessibilityRequired": "请在被控 Mac 上检查正在运行的这份 Cindy 的控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "暂时无法安全解锁这台 Mac。请在锁屏界面选中你的账户后重连；若仍失败，请在电脑上手动解锁。",
     "disconnecting": "正在断开…",
     "loadingDisplayModes": "正在读取分辨率…",
@@ -1589,8 +1602,16 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后盖上隐私屏，AI 可以继续工作；有人碰电脑就会锁屏。",
     "lockedEnablePrivacyHint": "想让 AI 在你离开时继续用这台电脑，可以在它的「设置 → 通用 → 离开电脑时」里开启隐私屏。",
-    "standbyDragHint": "列表里没有「{{app}}」？点「去授权」，将浮窗里的应用拖入系统权限列表，再打开开关。也可以从访达拖入。",
+    "standbyIntro": "远程桌面是独立 App，与 Cindy 不共用权限。请在这台 Mac 上授权。",
+    "standbyScreenPurpose": "用于远程查看这台 Mac 的画面。",
+    "standbyControlPurpose": "在「辅助功能」中允许远程操作键盘和鼠标。",
+    "standbyFullControl": "需要整机控制。只允许部分 App 时无法操作。",
+    "standbyDragHint": "在系统设置中为「{{app}}」授权。列表里没有？按住浮窗里的应用图标，拖入列表后再授权。",
+    "standbyAutoCheck": "授权后会自动检测。",
+    "standbySteps": "查看详细步骤",
     "revealCurrentApp": "在访达中显示 {{app}}",
+    "listedAs": "在系统设置里找",
+    "revealInFinder": "在访达中显示",
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
@@ -8897,6 +8918,12 @@
         "groupPermissionHint": "群里 @ 机器人开新话题、发 /new 时用的权限"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "仅你可触发",
+          "follow": "跟随伙伴",
+          "permissionHint": "可单独收紧本群的审批方式，从下一条消息开始生效。",
+          "membersHint": "开启后，其他成员也能 @ 机器人提问。他们的请求最高按自动审批执行。"
+        },
         "title": "群聊",
         "description": "给机器人所在的某个群单独指定项目、模型和权限，以及群里其他成员能不能提问。",
         "rules": "没单独设置的项：绑定了项目的群跟随「项目与模型」里那个项目的设置，没绑项目的群跟随机器人的「项目」，机器人也没选项目时跟随机器人的「模型」设置。群主线和群里的话题共用一个群的设置。",
@@ -12652,6 +12679,77 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "oneDay": "和 Cindy 的这一天",
+      "fewDays": "和 Cindy 的这几天",
+      "footprints": "一起留下的足迹",
+      "scrubDays": "点按日期，查看当天用量",
+      "details": "明细",
+      "poster": "复制年度海报",
+      "scrub": {
+        "models": "上下拖动浏览模型榜单",
+        "story": "沿曲线拖动，查看当天的前三名",
+        "mountains": "左右拖动山脊，细看相邻日期",
+        "orbit": "沿外圈转动，定位日期",
+        "train": "点站台圆点，跳到榜首交替日或首尾站",
+        "vinyl": "转动唱片，前进或倒回",
+        "pulse": "上下拖动赛道，向上快进",
+        "prism": "在光谱上点按或拖动，比较全年走势",
+        "lanterns": "点亮下方的月份灯笼，跳到该月"
+      },
+      "story": "我的 Cindy",
+      "report": "年度数据回顾",
+      "models": "模型用量分布",
+      "engines": "Harness 用量分布",
+      "daily": "每日模型前三",
+      "weekly": "近 7 天模型前三",
+      "pair": "最常用的组合",
+      "setup": "我的工作台",
+      "computers": "有用量记录的电脑",
+      "providers": "模型供应商",
+      "accounts": "可识别的订阅账号",
+      "connected": "当前本机已连接",
+      "rest": "其他",
+      "empty": "暂无用量",
+      "tie": "并列",
+      "changes": "主力交替次数",
+      "share": "Token 占比",
+      "lead": "连续领跑",
+      "weeks": "周",
+      "invite": "你的 {{year}} 年度回顾",
+      "daysTogether": "和 Cindy 一起的 {{days}} 天",
+      "dismissHint": "关闭后，可以在「{{page}}」再次打开",
+      "mountains": "山海",
+      "orbit": "星际来信",
+      "train": "晚霞列车",
+      "vinyl": "黑胶派对",
+      "pulse": "光速隧道",
+      "prism": "液态光谱",
+      "lanterns": "万灯之夜",
+      "portrait": "竖版",
+      "landscape": "横版",
+      "music": "导出配乐",
+      "save": "保存视频",
+      "cancel": "取消导出",
+      "exportFailed": "视频生成失败，请重试或关闭配乐后再试。",
+      "watch": "{{year}} 年度回顾",
+      "title": "和 Cindy 的这一年",
+      "first": "本年首条用量记录",
+      "active": "活跃天数",
+      "cache": "缓存读取占总用量",
+      "includesCache": "含缓存读写",
+      "partial": "数据不完整",
+      "remote": "远程设备",
+      "streak": "最长连续活跃天数",
+      "peak": "用量最高的一天",
+      "prev": "上一幕",
+      "next": "下一幕",
+      "play": "播放",
+      "pause": "暂停",
+      "replay": "重播",
+      "year": "年份",
+      "copyFailed": "图片复制失败，请重试"
+    },
     "description": "你各台电脑上 Cindy 内部产生的 token 用量，默认合并显示，也可以只看某一台。其它电脑需要在线并允许远程控制才能读取，暂时读不到时沿用上次读到的数据。记录从该功能上线起积累，不回填更早的历史。",
     "empty": "还没有用量记录。跑过对话之后，这里会开始积累。",
     "loadFailed": "无法加载用量历史。请重新打开设置后重试。",
@@ -14481,7 +14579,8 @@
         "chatModeSwitchedToTopic": "从这里开始使用话题模式",
         "chatModeSwitchedToStandard": "从这里恢复普通对话",
         "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
-        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话"
+        "chatModeSwitchedToStandardBy": "{{name}} 切换回了普通对话",
+        "openOriginalSession": "查看原对话"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -19059,6 +19158,7 @@
       "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
+      "piRetryContextUnavailable": "本次消息未发送。Pi 无法确认重试未完成的回复所需的上下文空间。可以压缩当前任务，或在新任务中继续。",
       "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
       "requestBudgetExceeded": "本次请求超出可用预算。",
       "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
@@ -25233,6 +25333,7 @@
       "doneOrca": "已一并导入 {{count}} 个协同 Worker",
       "conflictTitle": "该任务已存在",
       "conflictBody": "本机已存在相同标识的任务（此前导入过，或原任务就在本机）。重新导入将覆盖已有任务，替换为此分享包中的内容。",
+      "conflictBodyReplaceUnavailable": "本机已存在相同标识的任务。当前设备暂不支持覆盖已有任务，已有任务保持不变。",
       "conflictOverwrite": "覆盖导入",
       "conflictCancel": "取消",
       "failed": "导入失败"
@@ -27448,6 +27549,37 @@
       },
       "start": "开始",
       "next": "接下来"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "把另一台电脑上的 Cindy 搬过来",

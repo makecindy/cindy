@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Keyboard } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import type { RemoteResourceBlock } from '@cindy/device-link';
 import { normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
@@ -110,8 +110,9 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
     shortcuts: available.map(item => ({
       id: item.id, label: item.label, icon: item.icon,
       onPress: () => {
-        if (current.current === binding && AppState.currentState === 'active')
-          setOpened(previous => previous ?? { binding, entry: item });
+        if (current.current !== binding || AppState.currentState !== 'active') return;
+        Keyboard.dismiss();
+        setOpened(previous => previous ?? { binding, entry: item });
       },
     })),
     overlay: entry && deviceId && sessionId ? (

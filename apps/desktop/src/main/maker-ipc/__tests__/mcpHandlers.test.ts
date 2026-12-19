@@ -17,6 +17,10 @@ import {
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import {
+  acceptSessionRuntimeMutation, clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot,
+  settlePendingSessionRuntimeMutation,
+} from '../sessionRuntimeControl.js';
 import { createCustomMcpServerForSetup, createCustomMcpServerFromMain, registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
 import { refreshCodexMcpEnvironment } from '../codexMcpRefresh.js';
 import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
@@ -219,27 +223,42 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.listMcpServers).not.toHaveBeenCalled();
   });
 
-  it('reads the catalog of a partner without a model chain through the real route resolution', async () => {
+  it('keeps the local ACP catalog after a switch settles and the default chain becomes empty', async ({ onTestFinished }) => {
     mountDb();
     const harness = new IpcHarness();
+    const sessionId = 'canonical';
+    onTestFinished(() => clearSessionRuntimeControlState(sessionId));
+    const profile = { agentKind: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: null, fastMode: false } as const;
+    const generation = acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile, deferred: true });
+    const apply = vi.fn();
     const reconcile = createBotModelRouteReconciler({
       ownerEpoch: () => 'owner',
-      read: async () => ({
-        chain: [],
-        current: { agentKind: 'acp', model: 'plugin-model', providerId: null, effort: null, fastMode: false },
-        hasRuntimeOverride: true,
-      }),
-      apply: async () => undefined,
+      read: async (id) => {
+        if (id !== sessionId) return null;
+        const { pending, effectiveOverride } = getSessionRuntimeControlSnapshot(id);
+        return {
+          chain: [], followsCindyDefault: true,
+          current: pending ? { ...profile, agentKind: 'pi' } : profile,
+          hasRuntimeOverride: !!(pending || effectiveOverride),
+          next: pending?.profile ?? effectiveOverride ?? undefined,
+        };
+      },
+      apply,
     });
-    const deps = makeDeps({ resolveBotContext: async (sessionId, chain) => {
-      const route = await reconcile.preview(sessionId, chain);
-      return route ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId } : null;
-    } });
+    const deps = makeDeps({ resolveBotContext: (id, chain) => reconcile.preview(id, chain, 'mcp-catalog') });
     registerMcpHandlers(harness, deps);
-    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
-      agentKind: 'acp', botSessionId: 'canonical',
-    })).toEqual({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    const list = () => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex', botSessionId: sessionId });
+    const catalog = { agentKind: 'pi', engineKind: 'acp', servers: [] };
+    await expect(list()).resolves.toEqual(catalog);
+    expect(settlePendingSessionRuntimeMutation(sessionId, generation)).toBe(true);
+    expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({ pending: null, effectiveOverride: null });
+    await expect(list()).resolves.toEqual(catalog);
+    await expect(list()).resolves.toEqual(catalog);
+    expect(deps.listMcpServers).toHaveBeenCalledTimes(3);
     expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'pi' });
+    await expect(reconcile.preview(sessionId)).resolves.toBeNull();
+    await expect(reconcile(sessionId)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('evaluates the trusted SSH target for %s capability settings', async (agentKind) => {

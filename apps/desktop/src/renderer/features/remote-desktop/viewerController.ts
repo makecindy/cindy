@@ -83,6 +83,7 @@ export interface ViewerSnapshot {
   displayChangeFailed?: boolean;
   window?: { app: string; title?: string } | null;
   pasteFailure?: { code: string; attempt: number } | null;
+  fileNotice?: { key: 'fileCopied' | 'filePasted' | 'fileDownloaded' | 'fileFailed' | 'fileTooLarge' | 'fileTargetFailed' | 'fileDropSaved' | 'fileSpace' | 'clipboardCopyFailed' } | null;
   screen?: RemoteDesktopLeaseScreen | null;
   screenSize?: Size | null;
 }
@@ -328,6 +329,8 @@ export class DesktopViewerController {
     ];
   }
   private publish(patch: Partial<ViewerSnapshot>): void {
+    if (patch.safety && (patch.safety.fileProgress !== undefined) !== (this.state.safety.fileProgress !== undefined))
+      this.runtime.receive({ type: 'fileProgress', active: patch.safety.fileProgress !== undefined });
     const previousBudget = connectionBudget(this.state.caps);
     this.state = {
       ...this.state,
@@ -626,6 +629,10 @@ export class DesktopViewerController {
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: !!this.scope.target?.handoff,
+        fileClipboard: this.state.preferences.clipboardSync,
+        desktopFiles: caps.desktopFiles === true && !!this.api.files && !lease.screen &&
+          !lease.window && !this.scope.target?.handoff && typeof window !== 'undefined' &&
+          window.electronAPI?.platform !== 'linux',
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       this.runtime.receive(
@@ -983,7 +990,10 @@ export class DesktopViewerController {
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      if (revision === this.preferenceRevision) this.publish({ preferences });
+      if (revision === this.preferenceRevision) {
+        this.publish({ preferences });
+        this.runtime.receive({ type: 'fileClipboard', enabled: preferences.clipboardSync });
+      }
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)
@@ -1162,6 +1172,12 @@ export class DesktopViewerController {
     const lease = this.session.lease;
     if (!lease || !this.state.controlling) return;
     await this.request({ op: 'windowAction', action, lease: lease.lease });
+  }
+  resumeFileTransfer(): void {
+    if (this.state.safety.filePaused !== undefined) void this.transferFiles('resume');
+  }
+  cancelFileTransfer(): void {
+    void this.api.files?.(this.scope.generation, 'cancel').then(() => this.refreshSafety()).catch(() => {});
   }
   async clipboard(action: 'copy' | 'paste'): Promise<void> {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
@@ -1639,6 +1655,18 @@ export class DesktopViewerController {
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
         break;
+      case 'fileDrop': {
+        const point = message.point as { x?: unknown; y?: unknown } | undefined;
+        if (Array.isArray(message.files) && message.files.length && typeof point?.x === 'number' &&
+            typeof point.y === 'number')
+          void this.transferFiles({ files: message.files, point: { x: point.x, y: point.y } });
+        break;
+      }
+      case 'fileIntent':
+        if ((message.action === 'copy' || message.action === 'paste' || message.action === 'download') &&
+            typeof message.pasteId === 'number')
+          void this.transferFiles(message.action, message.pasteId);
+        break;
       case 'clipboardIntent':
         if (message.action === 'paste' || message.action === 'copy')
           this.clipboardIntent(message.action, message.pasteId);
@@ -1687,6 +1715,42 @@ export class DesktopViewerController {
       const { presented } = this.recoveryRelease;
       this.recoveryRelease = null;
       if (presented !== null) this.present(presented);
+    }
+  }
+  private async transferFiles(
+    action: Parameters<NonNullable<RemoteDesktopViewerApi['files']>>[1],
+    pasteId?: number,
+  ): Promise<void> {
+    const epoch = this.epoch;
+    const current = () => !this.disposed && epoch === this.epoch && this.state.controlling && this.state.ready;
+    let pasteText = false;
+    try {
+      if (!current() || !this.api.files || !this.state.caps?.desktopFiles ||
+          this.scope.target?.screen || this.scope.target?.handoff || this.state.closing) return;
+      const transferred = await this.api.files(this.scope.generation, action);
+      if (!current() || transferred === 'cancelled' || transferred === 'paused') return;
+      if (!transferred && (action === 'copy' || action === 'paste')) {
+        if (this.state.caps.clipboardSync) await this.syncClipboard(action);
+        pasteText = action === 'paste' && current();
+        return;
+      }
+      const key = !transferred ? 'fileFailed' :
+        action === 'download' || transferred === 'downloaded' ? 'fileDownloaded' :
+        action === 'copy' ? 'fileCopied' :
+        action === 'paste' || !this.state.caps.desktopFileStream ? 'filePasted' : 'fileDropSaved';
+      this.publish({ fileNotice: { key } });
+    } catch (error) {
+      const code = viewerFailureCode(error);
+      if (current()) this.publish({ fileNotice: {
+        key: action === 'copy' && code === 'DESKTOP_CLIPBOARD_COPY_FAILED' ? 'clipboardCopyFailed' :
+          code === 'CLIPBOARD_TOO_LONG' ? 'fileTooLarge' : code === 'DESKTOP_DROP_TARGET' ?
+          'fileTargetFailed' : code === 'DESKTOP_FILE_NO_SPACE' ? 'fileSpace' : 'fileFailed',
+      } });
+    } finally {
+      if (current() && (this.state.safety.fileProgress !== undefined || action === 'resume' ||
+          action === 'download' || typeof action === 'object')) void this.refreshSafety();
+      if (pasteId !== undefined && epoch === this.epoch && !this.disposed)
+        this.runtime.receive({ type: 'hostPasteDone', pasteId, pasteText });
     }
   }
   private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {

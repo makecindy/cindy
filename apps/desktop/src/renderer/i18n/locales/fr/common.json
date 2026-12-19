@@ -1489,11 +1489,24 @@
       "checkFailed": "Impossible de vérifier cet ordinateur. Vérifiez sa connexion réseau.",
       "checkInterrupted": "Impossible de confirmer l'état de cet ordinateur pour le moment. Il sera vérifié à nouveau la prochaine fois que vous l'afficherez.",
       "unresponsive": "Cet ordinateur ne répond pas pour le moment. Il sera vérifié à nouveau automatiquement dès qu'il sera rétabli.",
-      "screenRecordingRequired": "Sur le Mac distant, ouvrez Réglages Système → Confidentialité et sécurité et autorisez l'enregistrement de l'écran pour Cindy. Rouvrez Cindy si cela vous est demandé.",
+      "screenRecordingRequired": "Sur le Mac distant, autorisez l’enregistrement de l’écran pour l’app indiquée dans le guide du bureau à distance. Rouvrez cette app si nécessaire.",
       "noDisplay": "Aucun écran disponible sur cet ordinateur."
     },
     "viewer": {
       "displayPanel": "Affichage et son",
+      "fileDropHere": "Déposer ici pour enregistrer dans Téléchargements sur cet ordinateur",
+      "fileTransfer": "Transfert de fichiers…",
+      "fileCopied": "Copie locale effectuée. Collez dans un dossier.",
+      "filePasted": "Envoyé à l’ordinateur distant. Vérifiez la destination du collage.",
+      "fileDownloaded": "Enregistré dans les téléchargements locaux",
+      "fileFailed": "Échec du transfert. Vérifiez la sélection et les autorisations, puis réessayez.",
+      "filePausedDirect": "En pause. Rétablissez la connexion directe et reprenez le transfert dans les 10 minutes.",
+      "filePaused": "Transfert en pause. Reprenez dans les 10 minutes",
+      "fileResume": "Reprendre",
+      "fileDropSaved": "Enregistré dans le dossier distant",
+      "fileTargetFailed": "Déposez les fichiers sur un dossier ou une zone vide du Finder, de l’Explorateur ou du bureau",
+      "fileSpace": "Espace disque insuffisant sur l’ordinateur de destination",
+      "fileTooLarge": "En relais ou avec une ancienne version, chaque lot est limité à 1 GiB et 2 048 éléments. Réduisez les lots ou mettez à jour les deux appareils et connectez-les directement.",
       "clipboardPanel": "Presse-papiers",
       "securityPanel": "Sécurité",
       "controlGroup": "Contrôle à distance",
@@ -1587,7 +1600,7 @@
     "credentialSigningRequired": "La build de développement Mac n'a pas de configuration de signature. Redémarrez Cindy sur le Mac avec la signature configurée, puis réessayez.",
     "credentialPasswordRejected": "Le mot de passe de session du Mac n'a pas été accepté. Saisissez-le à nouveau.",
     "credentialIdentityChanged": "Impossible de vérifier l'identité de l'ordinateur. Aucun mot de passe n'a été envoyé à un appareil non vérifié.",
-    "credentialAccessibilityRequired": "Sur le Mac, vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
+    "credentialAccessibilityRequired": "Sur le Mac distant, vérifiez l’autorisation de contrôle de l’app indiquée dans le guide du bureau à distance, puis reconnectez-vous. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité.",
     "credentialUnlockUnavailable": "Impossible de déverrouiller ce Mac en toute sécurité. Sélectionnez votre compte sur son écran de verrouillage, puis reconnectez-vous ; si cela échoue encore, déverrouillez le Mac sur place.",
     "disconnecting": "Déconnexion…",
     "loadingDisplayModes": "Chargement des résolutions…",
@@ -1621,8 +1634,16 @@
     },
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
-    "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
+    "standbyIntro": "Le bureau à distance est une app distincte de Cindy, avec ses propres autorisations. Autorisez son accès sur ce Mac.",
+    "standbyScreenPurpose": "Permet de voir l’écran de ce Mac à distance.",
+    "standbyControlPurpose": "Autorisez le clavier et la souris à distance dans Accessibilité.",
+    "standbyFullControl": "Le contrôle de tout le Mac est nécessaire. Si vous ne sélectionnez que certaines apps, macOS bloque la saisie à distance.",
+    "standbyDragHint": "Autorisez {{app}} dans Réglages Système. Si elle n’apparaît pas, faites glisser l’app encadrée de la fenêtre flottante dans la liste, puis autorisez-la.",
+    "standbyAutoCheck": "Cindy vérifie automatiquement les autorisations.",
+    "standbySteps": "Voir les étapes détaillées",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
+    "listedAs": "Dans Réglages Système, cherchez",
+    "revealInFinder": "Afficher dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
@@ -9050,6 +9071,12 @@
         "groupPermissionHint": "Utilisées quand quelqu’un mentionne le bot dans un groupe ou envoie /new"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Vous seul pouvez le déclencher",
+          "follow": "Suivre l’ami",
+          "permissionHint": "Vous pouvez renforcer les règles d’approbation de ce chat à partir du prochain message.",
+          "membersHint": "Si cette option est activée, les autres membres peuvent mentionner le bot. Leurs demandes sont limitées à l’approbation automatique."
+        },
         "title": "Conversations de groupe",
         "description": "Donnez à un groupe où se trouve le bot son propre projet, modèle et autorisations, et choisissez si les autres membres peuvent poser des questions.",
         "rules": "Ce que vous ne définissez pas : un groupe lié à un projet suit ce projet dans Projets et modèles ; un groupe sans projet suit le projet du bot ou, s’il n’en a pas, ses réglages de modèle. La conversation principale d’un groupe et ses sujets partagent un même réglage.",
@@ -12817,6 +12844,77 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "oneDay": "Une journée avec Cindy",
+      "fewDays": "Ces jours avec Cindy",
+      "footprints": "Nos traces",
+      "scrubDays": "Sélectionnez un jour pour voir son utilisation",
+      "details": "Détails",
+      "poster": "Copier l’affiche",
+      "scrub": {
+        "models": "Faites défiler le classement verticalement",
+        "story": "Suivez la courbe pour voir le trio de tête",
+        "mountains": "Faites glisser les montagnes pour comparer les jours",
+        "orbit": "Tournez l’anneau extérieur pour choisir la date",
+        "train": "Touchez un arrêt pour changer de leader ou rejoindre un terminus",
+        "vinyl": "Tournez le disque pour avancer ou reculer",
+        "pulse": "Glissez vers le haut pour avancer, vers le bas pour reculer",
+        "prism": "Touchez ou parcourez le spectre pour comparer les dates",
+        "lanterns": "Touchez une lanterne en bas pour choisir le mois"
+      },
+      "story": "Mon Cindy",
+      "report": "Bilan annuel",
+      "models": "Usage par modèle",
+      "engines": "Usage par harnais",
+      "daily": "Top 3 par jour",
+      "weekly": "Top 3 sur 7 jours",
+      "pair": "Duo favori",
+      "setup": "Mon équipement",
+      "computers": "Ordinateurs actifs",
+      "providers": "Fournisseurs de modèles",
+      "accounts": "Comptes abonnés identifiés",
+      "connected": "Connectés ici actuellement",
+      "rest": "Autres",
+      "empty": "Aucun usage",
+      "tie": "Ex æquo",
+      "changes": "Changements en tête",
+      "share": "Part des tokens",
+      "lead": "La plus longue série en tête",
+      "weeks": "semaines",
+      "invite": "Votre bilan {{year}}",
+      "daysTogether": "{{days}} jours avec Cindy",
+      "dismissHint": "Fermer et retrouver le bilan dans « {{page}} »",
+      "mountains": "Montagnes",
+      "orbit": "Lettre astrale",
+      "train": "Train du soir",
+      "vinyl": "Vinyle",
+      "pulse": "Tunnel",
+      "prism": "Prisme",
+      "lanterns": "Lanternes",
+      "portrait": "Portrait",
+      "landscape": "Paysage",
+      "music": "Avec musique",
+      "save": "Enregistrer la vidéo",
+      "cancel": "Annuler",
+      "exportFailed": "Création impossible. Veuillez réessayer.",
+      "watch": "Bilan {{year}}",
+      "title": "Votre année avec Cindy",
+      "first": "Première activité enregistrée",
+      "active": "Jours actifs",
+      "cache": "Part des tokens lus en cache",
+      "includesCache": "Lecture et écriture du cache incluses",
+      "partial": "Données partielles",
+      "remote": "Appareil distant",
+      "streak": "Record de jours consécutifs",
+      "peak": "Pic de consommation",
+      "prev": "Scène précédente",
+      "next": "Scène suivante",
+      "play": "Lire",
+      "pause": "Pause",
+      "replay": "Rejouer",
+      "year": "Année",
+      "copyFailed": "Impossible de copier l’image. Réessayez."
+    },
     "description": "Consommation de jetons générée dans Cindy sur vos ordinateurs, cumulée par défaut ; vous pouvez aussi afficher un appareil à la fois. Les autres ordinateurs doivent être en ligne et autoriser le contrôle à distance pour être lus ; si l'un d'eux est injoignable, ses dernières données lues sont utilisées. Les données sont enregistrées à partir de la mise en service de la fonctionnalité ; l'historique antérieur n'est pas reconstitué.",
     "empty": "Aucune consommation enregistrée pour le moment. Les données apparaîtront dès votre première conversation.",
     "loadFailed": "Impossible de charger l'historique de consommation. Rouvrez les Paramètres pour réessayer.",
@@ -14674,7 +14772,8 @@
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
-        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard"
+        "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+        "openOriginalSession": "Voir la conversation d'origine"
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -19315,6 +19414,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "piRetryContextUnavailable": "Message non envoyé. Pi n’a pas pu confirmer suffisamment d’espace de contexte pour réessayer la réponse incomplète. Compactez la tâche ou continuez dans une nouvelle tâche.",
       "claudeSessionLoginMismatch": "Claude Code ne peut pas reprendre cette tâche avec les identifiants actuels. Utilisez le compte ou la clé API d’origine, ou démarrez une nouvelle tâche.",
       "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
@@ -25660,6 +25760,7 @@
       "doneOrca": "{{count}} Workers de collaboration également importés",
       "conflictTitle": "Cette tâche existe déjà",
       "conflictBody": "Une tâche portant le même identifiant existe déjà sur cet appareil (elle a déjà été importée ou elle provient d'ici). Importer à nouveau écrasera la tâche existante avec le contenu de ce fichier de partage.",
+      "conflictBodyReplaceUnavailable": "Une tâche portant le même identifiant existe déjà sur cet appareil. L'écrasement n'est pas encore disponible sur cet appareil, la tâche existante reste donc inchangée.",
       "conflictOverwrite": "Écraser et importer",
       "conflictCancel": "Annuler",
       "failed": "Échec de l'import"
@@ -27917,6 +28018,37 @@
       },
       "start": "Commencer",
       "next": "Ensuite"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "Rapatrier Cindy depuis votre autre ordinateur",

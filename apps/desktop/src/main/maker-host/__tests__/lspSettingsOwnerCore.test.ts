@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { createLspSettingsOwner } from '../lspSettingsOwnerCore.js';
+import { setHostClientMode } from '../../host-client-mode.js';
 import * as desktop from '../lsp-mode-store.js';
 
 const observed = vi.hoisted(() => ({ listeners: 0, profile: '' }));
@@ -50,7 +51,7 @@ async function fixture() {
     assertCallerCurrent() { if (account !== 1 || document !== 1) throw new Error('original caller retired'); },
   };
   const log = { warn() {}, info(message: string) { if (message === 'lsp mode setting written') afterCommit?.(); } };
-  const store = createLspSettingsOwner(() => profile, log);
+  const store = createLspSettingsOwner(() => profile, log, 'host');
   const file = path.join(profile, 'lsp-mode-settings.json');
   const change = (which: Change) => {
     if (which === 'hold') held = true;
@@ -134,7 +135,7 @@ it('rejects a different settings directory even when caller and lease checks sti
   const second = path.join(f.root, 'second');
   fs.mkdirSync(second);
   let active = f.profile;
-  const owner = createLspSettingsOwner(() => active, { info() {}, warn() {} });
+  const owner = createLspSettingsOwner(() => active, { info() {}, warn() {} }, 'host');
   const writer = owner.captureWriter(f.authority);
   active = second;
   expect(() => writer.writeLspModeEnabled(true)).toThrow('directory changed');
@@ -222,5 +223,44 @@ it('keeps malformed original bytes when hold starts after syncing and before pub
   vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(fd => { sync(fd); f.change('hold'); });
   expect(() => writer.writeLspModeEnabled(true)).toThrow('held');
   expect(fs.readFileSync(f.file, 'utf8')).toBe('original bytes');
+  expect(f.temps()).toEqual([]);
+});
+
+it('retires all Desktop LSP writers, including previously captured handles, when Host takes over', async () => {
+  const f = await fixture();
+  observed.profile = f.profile;
+  const cloud = desktop.getLspSettingsStore();
+  const portable = desktop.lspModePortableSettings;
+  desktop.writeLspModeEnabled(true);
+  const old = desktop.captureLspSettingsWriter(f.authority);
+  const initial = fs.readFileSync(f.file, 'utf8');
+  cleanup.push(() => setHostClientMode(false));
+  setHostClientMode(true);
+  expect(() => desktop.writeLspModeEnabled(false)).toThrow(/Host/);
+  expect(() => desktop.captureLspSettingsWriter(f.authority)).toThrow(/Host/);
+  expect(() => old.writeLspModeEnabled(false)).toThrow(/Host/);
+  expect(() => cloud.writePatch({ enabled: false })).toThrow(/Host/);
+  expect(() => cloud.reset()).toThrow(/Host/);
+  await expect(cloud.resetAtomic()).rejects.toThrow(/Host/);
+  await expect(cloud.commitAtomic({ set: { enabled: false } })).rejects.toThrow(/Host/);
+  await expect(portable.applyPatch(() => ({ enabled: false }))).rejects.toThrow(/Host/);
+  expect(fs.readFileSync(f.file, 'utf8')).toBe(initial);
+  expect(f.temps()).toEqual([]);
+  fs.writeFileSync(f.file, '{"enabled":false}');
+  expect(desktop.readLspModeSettings()).toEqual({ enabled: false });
+  fs.writeFileSync(f.file, '{');
+  expect(desktop.readLspModeSettings()).toEqual({ enabled: false });
+  expect(fs.readFileSync(f.file, 'utf8')).toBe('{');
+});
+
+it('rejects a pending cloud update when delegation starts before publish', async () => {
+  const f = await fixture();
+  observed.profile = f.profile;
+  const cloud = desktop.getLspSettingsStore();
+  cleanup.push(() => setHostClientMode(false));
+  await expect(cloud.commitAtomic({ set: { enabled: true } }, {
+    beforePublish: async () => { setHostClientMode(true); },
+  })).rejects.toThrow(/Host/);
+  expect(fs.existsSync(f.file)).toBe(false);
   expect(f.temps()).toEqual([]);
 });

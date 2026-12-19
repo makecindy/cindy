@@ -439,7 +439,7 @@ test('non-manager permissions, device rejection, WS demotion, account switch, an
   assert.equal((await win.post('maker:chat-server:status', { args: [] }, 'unregistered-doc')).status, 403);
   assert.equal((await f.device('maker:chat-server:status', {
     ...win.headers, 'x-cindy-ipc-document': win.doc.id, 'x-cindy-ipc-contract': hostIpcFingerprint(findHostIpcEntry('maker:chat-server:status')!),
-  }, { args: [], owner: getActiveDataOwnerPushStamp(), documentTicket: win.ticket() })).status, 403);
+  }, { args: [], owner: getActiveDataOwnerPushStamp(), documentTicket: win.ticket })).status, 403);
 
   f.d1.selfRole = 'owner';
   f.hooks.after = () => { f.revoke(true); };
