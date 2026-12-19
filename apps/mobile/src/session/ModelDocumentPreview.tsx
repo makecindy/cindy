@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { File } from "expo-file-system";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
@@ -62,6 +62,18 @@ export function ModelDocumentPreview({
         : null,
     [data, modelJs, name, colors.surface],
   );
+  const renderer = useMemo(() => ({}), [html, retry]);
+  const activeRenderer = useRef<typeof renderer | null>(null);
+  useLayoutEffect(() => {
+    if (!html || failed) return;
+    activeRenderer.current = renderer;
+    return () => {
+      if (activeRenderer.current === renderer) activeRenderer.current = null;
+    };
+  }, [html, failed, renderer]);
+  const failRenderer = () => {
+    if (activeRenderer.current === renderer) setFailed(true);
+  };
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       {html && !failed ? (
@@ -73,11 +85,13 @@ export function ModelDocumentPreview({
             request.url === "about:blank"
           }
           onMessage={(event) => {
+            if (activeRenderer.current !== renderer) return;
             if (event.nativeEvent.data === "ready") setReady(true);
             if (event.nativeEvent.data === "error") setFailed(true);
           }}
-          onError={() => setFailed(true)}
-          onContentProcessDidTerminate={() => setFailed(true)}
+          onError={failRenderer}
+          onRenderProcessGone={failRenderer}
+          onContentProcessDidTerminate={failRenderer}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}
           javaScriptCanOpenWindowsAutomatically={false}
