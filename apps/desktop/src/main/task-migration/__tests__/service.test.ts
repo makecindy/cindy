@@ -1679,7 +1679,7 @@ describe('resumable cross-computer copy', () => {
         writeDivider: vi.fn(async () => {}),
         bindings: {
           list: vi.fn(async () => []),
-          pack: vi.fn(async () => ({ schedules: [], goals: [] })),
+          pack: vi.fn(async () => ({ bundle: { schedules: [], goals: [] }, basis: { schedules: [], goals: [] } })),
           restore: vi.fn(async () => ({ schedules: [], goals: [] })),
           settle: vi.fn(async () => ({ moved: [], paused: [] })),
           resumeGoals: vi.fn(async () => {}),
@@ -1705,6 +1705,158 @@ describe('resumable cross-computer copy', () => {
       return requestTaskMigration({ action: 'status', sessionId: 'fork' });
     }
 
+    let currentPair: Record<string, any>;
+    let beforeSettle: ((id: string) => Promise<void>) | undefined;
+    const bindingScenarios = ['unchanged', 'edited', 'during-settle', 'replaced', 'added', 'legacy', 'normal', 'restart'] as const;
+    it.each(bindingScenarios)('settles moved automations by what was packed when the source changes them (%s)', async scenario => {
+      const { default: Database } = await import('better-sqlite3');
+      const { drizzle } = await import('drizzle-orm/better-sqlite3');
+      const { getTableConfig, SQLiteTable } = await import('drizzle-orm/sqlite-core');
+      const { is } = await import('drizzle-orm');
+      const schema = await import('../../localDb/schema');
+      const { Scheduler } = await import('@cindy/maker-scheduler');
+      const { DrizzleScheduleStorage } = await import('../../scheduler-host/storage');
+      const { createScheduleOperations, settleMovedSchedule } = await import('../../maker-ipc/scheduleOperationsCore');
+      const make = () => {
+        const raw = new Database(':memory:');
+        for (const table of Object.values(schema)) {
+          if (!is(table, SQLiteTable)) continue;
+          const { name, columns } = getTableConfig(table);
+          if (!/^schedule|^sessions$/.test(name)) continue;
+          raw.exec('CREATE TABLE IF NOT EXISTS "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
+            (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+        }
+        const db = drizzle(raw, { schema });
+        const storage = new DrizzleScheduleStorage(() => db as never, vi.fn());
+        const scheduler = new Scheduler({ storage, runner: { fire: vi.fn() } });
+        const ops = createScheduleOperations({ withScheduler: fn => fn({ storage, scheduler }),
+          isRemoteInvoke: () => false, hookPathDeps: {} as never, broadcast() {}, warn() {} });
+        return { raw, storage, scheduler, ops };
+      };
+      const a = make();
+      const b = make();
+      currentPair = { A: a, B: b };
+      beforeSettle = undefined;
+      const here = () => currentPair[device()];
+      a.raw.prepare("INSERT INTO sessions (id, status, agent_kind) VALUES (?, 'active', 'acp')").run('fork');
+      try {
+        vi.doMock('../../maker-ipc/schedule', () => ({
+          scheduleHostAccess: {
+            list: () => here().scheduler.list(),
+            settleMoved: async (id: string, decide: Parameters<typeof settleMovedSchedule>[3]) => {
+              await beforeSettle?.(id);
+              return settleMovedSchedule(fn => fn({ storage: here().storage, scheduler: here().scheduler }),
+                { broadcast() {}, warn() {} }, id, decide);
+            },
+            restoreMoved: (input: any, move: any) => {
+              here().raw.prepare("INSERT OR IGNORE INTO sessions (id, status, agent_kind) VALUES (?, 'active', 'acp')").run(input.targetSessionId);
+              return here().scheduler.restoreMovedSchedule(input, move);
+            },
+          },
+          pauseScheduleClearingUnread: (id: string) => here().scheduler.pause(id),
+        }));
+        vi.doMock('../../goal-host', () => ({ getGoalController: () => null }));
+        vi.doMock('../../hook-control/taskCards', () => ({ hasOfficialBoundTask: () => false }));
+        vi.doMock('../../device-link/sharedTaskRuntime', () => ({ closeSharedTaskForTask: vi.fn() }));
+        vi.doMock('../../im/shared/orchestrator', () => ({ getImOrchestrator: vi.fn() }));
+        vi.doMock('../../im/shared/taskMoveNotice', () => ({ taskMoveImNotice: vi.fn() }));
+        const real = await import('../moveBindings');
+        host.bindings.list.mockImplementation(real.listTaskMoveBindings);
+        host.bindings.pack.mockImplementation((ids: string[]) => real.packTaskMoveBindings(ids));
+        host.bindings.restore.mockImplementation(real.restoreTaskMoveBindings);
+        host.bindings.settle.mockImplementation(real.settleTaskMoveBindings);
+        const base = { prompt: 'check in', kind: 'cron', timezone: 'UTC', agentKind: 'acp', useWorktree: false,
+          targetSessionId: 'fork', notify: { desktop: false, feishu: false }, recurring: true } as const;
+        const original = await a.scheduler.create({ ...base, name: 'Weekly', cronExpr: '0 9 * * 1' });
+        const daily = scenario === 'restart' ? await a.scheduler.create({ ...base, name: 'Daily', cronExpr: '0 9 * * *' }) : null;
+        if (scenario !== 'normal') state.loseReply = 'receive';
+        await startMove({ autoContinue: false });
+        let result: Awaited<ReturnType<typeof requestTaskMigration>>;
+        let kept: string | null = null;
+        let added: string | null = null;
+        const edited = 'Edited after receipt loss';
+        if (scenario === 'normal') result = await moved();
+        else {
+          expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+          expect(readTaskMoveState('fork')?.state).toBe('moving');
+          const pending = migrationScope().read('fork');
+          if (pending?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+          expect(pending.bindingBasis?.schedules.map(item => item.id)).toEqual([original.id, ...(daily ? [daily.id] : [])]);
+          if (scenario === 'edited' || scenario === 'restart') {
+            await a.ops['maker:schedule:update'](original.id, { name: edited });
+            kept = original.id;
+          }
+          if (scenario === 'during-settle') beforeSettle = async id => {
+            beforeSettle = undefined;
+            await a.ops['maker:schedule:update'](id, { name: edited });
+            kept = id;
+          };
+          if (scenario === 'replaced') {
+            await a.ops['maker:schedule:delete'](original.id);
+            added = (await a.scheduler.create({ ...base, name: 'Weekly', cronExpr: '0 9 * * 1' })).id;
+          }
+          if (scenario === 'added') added = (await a.scheduler.create({ ...base, name: 'Added', cronExpr: '0 9 * * 2' })).id;
+          if (scenario === 'legacy') {
+            const { bindingBasis: _basis, ...legacy } = pending;
+            migrationScope().save(legacy);
+            kept = original.id;
+          }
+          result = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+        }
+        const record = migrationScope().read('fork');
+        if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+        expect(record).toMatchObject({ stage: 'complete', finalized: true });
+        expect(syncFs.existsSync(path.join(migrationScope().root, 'outgoing', record.id))).toBe(false);
+        expect((await b.scheduler.list()).map(x => x.name).sort()).toEqual(['Weekly', ...(daily ? ['Daily'] : [])].sort());
+        expect(state.imports).toHaveBeenCalledTimes(1);
+        expect(readTaskMoveState('fork')?.state).toBe('moved');
+        const source = async () => (await a.scheduler.list()).map(x => [x.id, x.name, x.status]).sort();
+        const expectedSource = [
+          ...(kept ? [[kept, scenario === 'legacy' ? 'Weekly' : edited, 'active']] : []),
+          ...(added ? [[added, scenario === 'added' ? 'Added' : 'Weekly', 'active']] : []),
+        ].sort();
+        expect(await source()).toEqual(expectedSource);
+        const movedNames = [...(kept ? [] : ['Weekly']), ...(daily ? ['Daily'] : [])];
+        expect(result.movedBindings ?? []).toEqual(movedNames.map(name => ({ kind: 'schedule', name, moves: true })));
+        expect(result.pausedBindings ?? []).toEqual([]);
+        if (scenario === 'restart') {
+          migrationScope().save({ ...record, finalized: undefined, movedBindings: undefined, pausedBindings: undefined });
+          host.bindings.settle.mockClear();
+          await vi.waitFor(async () => {
+            await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+            expect(migrationScope().read('fork')).toMatchObject({ finalized: true });
+          });
+          expect(host.bindings.settle).toHaveBeenCalledOnce();
+          expect(await source()).toEqual(expectedSource);
+          expect((await requestTaskMigration({ action: 'status', sessionId: 'fork' })).movedBindings)
+            .toEqual([{ kind: 'schedule', name: 'Daily', moves: true }]);
+          expect(state.imports).toHaveBeenCalledTimes(1);
+        }
+        const digests = (record.bindingBasis?.schedules ?? []).map(item => item.digest);
+        expect(digests.length).toBe(scenario === 'legacy' ? 0 : daily ? 2 : 1);
+        const targetFiles: string[] = [];
+        const walk = (dir: string) => {
+          for (const entry of syncFs.readdirSync(dir, { withFileTypes: true })) {
+            const file = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(file);
+            else targetFiles.push(syncFs.readFileSync(file, 'latin1'));
+          }
+        };
+        walk(state.context.run({ device: 'B' }, () => migrationScope().root));
+        expect(targetFiles.length).toBeGreaterThan(0);
+        for (const text of targetFiles) {
+          expect(text).not.toContain('bindingBasis');
+          for (const digest of digests) expect(text).not.toContain(digest);
+        }
+      } finally {
+        beforeSettle = undefined;
+        for (const instance of [a, b]) {
+          await instance.scheduler.stop();
+          instance.raw.close();
+        }
+      }
+    });
+
     it('moves the task, locks this copy for good and continues it on arrival', async () => {
       const goal = {
         sessionId: 'fork',
@@ -1717,12 +1869,20 @@ describe('resumable cross-computer copy', () => {
         tokensUsed: 10,
         startedAt: 1,
       };
+      const basis = {
+        schedules: ['s1', 's2'].map((id, index) => ({ id, digest: String(index).repeat(64), status: 'active',
+          binding: { kind: 'schedule', name: index ? 'Hourly' : 'Nightly', moves: true } })),
+        goals: [{ sessionId: 'fork', digest: 'f'.repeat(64) }],
+      };
       host.bindings.pack.mockResolvedValue({
-        schedules: [
-          { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
-          { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
-        ],
-        goals: [goal],
+        bundle: {
+          schedules: [
+            { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
+            { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
+          ],
+          goals: [goal],
+        },
+        basis,
       });
       host.bindings.restore.mockResolvedValue({ schedules: ['s1'], goals: ['fork'] });
       host.bindings.settle.mockResolvedValue({
@@ -1755,7 +1915,8 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
         schedules: ['s1'],
         goals: ['fork'],
-      });
+      }, basis);
+      expect(JSON.stringify(host.bindings.restore.mock.calls[0][0])).not.toContain('f'.repeat(64));
       expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
       expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
         direction: 'out',
@@ -1810,12 +1971,15 @@ describe('resumable cross-computer copy', () => {
 
     it('recovers an unfinished arrival at startup without replaying completed steps', async () => {
       host.bindings.pack.mockResolvedValue({
-        schedules: [],
-        goals: [{
-          sessionId: 'fork', objective: 'Run checks', status: 'paused',
-          budgetTokens: null, maxTurns: 20, noProgressLimit: null,
-          turnsUsed: 2, tokensUsed: 10, startedAt: 1,
-        }],
+        bundle: {
+          schedules: [],
+          goals: [{
+            sessionId: 'fork', objective: 'Run checks', status: 'paused',
+            budgetTokens: null, maxTurns: 20, noProgressLimit: null,
+            turnsUsed: 2, tokensUsed: 10, startedAt: 1,
+          }],
+        },
+        basis: { schedules: [], goals: [] },
       });
       host.bindings.restore.mockResolvedValue({ schedules: [], goals: ['fork'] });
       host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
@@ -1974,7 +2138,7 @@ describe('resumable cross-computer copy', () => {
       expect(kept.stage).toBe('complete');
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
-      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored, { schedules: [], goals: [] });
     });
 
     it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
@@ -2133,7 +2297,7 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledWith(['fork', ...state.workers], {
         schedules: [],
         goals: [],
-      });
+      }, { schedules: [], goals: [] });
       const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(done.targetSessionId!))!;
       const [sharedWorker, separateWorker] = receipt.workers!;
       const leadDir = path.join(state.root, 'shared');

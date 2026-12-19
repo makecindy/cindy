@@ -526,3 +526,27 @@ test('human actor externalId matches the trusted session issuer and account subj
   f.person.externalId = f.ownerId;
   await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
 });
+
+test('detail prefetch rechecks the original write admission when the room snapshot returns', async t => {
+  const f = await fixture(t);
+  const w = f.window();
+  const r = w.request();
+  let current = true;
+  const scope = { ...r.scope, assertBeforeCommit() {
+    r.scope.assertBeforeCommit();
+    if (!current) throw Error('WRITE_ADMISSION_ENDED');
+  } };
+  f.state.snapshot = () => { current = false; };
+  await assert.rejects(r.prefetch(r.ctx, scope, 'maker:bot-group:get', { groupId }), /WRITE_ADMISSION_ENDED/);
+  assert.equal(current, false);
+  r.finish();
+  f.state.snapshot = () => {};
+  const fresh = w.request();
+  const prepared = await fresh.prepare('maker:bot-group:get', { groupId });
+  const { authority } = prepared.capture(fresh.ctx, groupId);
+  prepared.run(() => {
+    authority.assertReadable(groupId);
+    assert.throws(() => authority.assertWritable(groupId));
+  });
+  fresh.finish();
+});

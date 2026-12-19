@@ -103,10 +103,16 @@ test('cloud group detail reads through the host path with pagination and option 
   });
   assert.equal(extras.body.result.ok, true, JSON.stringify(extras.body));
   assert.deepEqual(extras.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  const offline = f.calls.length;
   const cached = await get(f.groupId, { cacheOnly: true });
   assert.equal(cached.status, 200, JSON.stringify(cached.body));
-  assert.equal(cached.body.result.ok, false);
-  assert.equal(cached.body.result.errorCode, 'NOT_FOUND');
+  assert.equal(cached.body.result.ok, true, JSON.stringify(cached.body));
+  assert.equal(cached.body.result.group.id, f.groupId);
+  assert.deepEqual(cached.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [1, 2, 5, 8]);
+  const unseen = await get(randomUUID(), { cacheOnly: true });
+  assert.equal(unseen.body.result.ok, false);
+  assert.equal(unseen.body.result.errorCode, 'NOT_FOUND');
+  assert.deepEqual(f.calls.slice(offline), [], 'cache-only reads never reach the chat service');
   for (const options of [{ beforeSequence: -1 }, { limit: 0 }, { afterSequence: 'latest' }]) {
     const invalid = await get(f.groupId, options);
     assert.equal(invalid.status, 200, JSON.stringify(invalid.body));

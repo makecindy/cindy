@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag';
 import { DEFAULT_APPEARANCE_SETTINGS, type AppearanceSettings } from '../../shared/appearanceSettings';
 
 const mocks = vi.hoisted(() => ({
@@ -129,3 +130,25 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
     }
   });
 });
+
+it.each((['main', 'sidebar'] as const).flatMap(kind => [false, true].map(enabled => ({ kind, enabled }))))(
+  'exposes the startup retention flag as a boolean in the $kind preload (enabled=$enabled)', async ({ kind, enabled }) => {
+    // reset-modules: simulate a fresh preload process for each startup argument.
+    vi.resetModules();
+    mocks.listeners.clear();
+    mocks.expose.mockClear();
+    mocks.sendSync.mockReset().mockReturnValue({});
+    const argv = process.argv;
+    const startupArgs = argv.filter(arg => arg !== MCP_APP_RETENTION_V2_ARGUMENT);
+    process.argv = enabled ? [...startupArgs, MCP_APP_RETENTION_V2_ARGUMENT] : startupArgs;
+    try {
+      if (kind === 'main') await import('../preload');
+      else await import('../sidebarWindowPreload');
+    } finally {
+      process.argv = argv;
+    }
+    const exposed = mocks.expose.mock.calls.filter(([name]) => name === 'electronAPI');
+    expect(exposed).toHaveLength(1);
+    expect(exposed[0][1].mcpAppRetentionV2).toBe(enabled);
+  },
+);

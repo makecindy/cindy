@@ -88,7 +88,8 @@ export function createRoomFixtureLogs(context: Pick<TestContext, 'diagnostic'>) 
 }
 
 export async function createRoomFixture(context: TestContext, announce: Announce,
-  clientFor: (role: WindowRole, deny: () => never) => Client, mode: RoomMode = 'cloud') {
+  clientFor: (role: WindowRole, deny: () => never) => Client,
+  { mode = 'cloud', includeProposedPlan = false }: { mode?: RoomMode; includeProposedPlan?: boolean } = {}) {
   const local = mode === 'local';
   const ownerId = local ? LOCAL_DATA_OWNER_ID : 'fixture', issuer = 'https://auth.invalid', instance = 'host-a';
   const token = local ? randomUUID() : tokenFor(issuer, ownerId);
@@ -153,10 +154,16 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
     steps: bots.map(({ id }, position) => ({ position, botId: id, status: 'pending' })) };
   const executions: Array<{ id: string; status: string; bot_id: string; requester_id: string; plan_id: null; source_message_id: string }> = [];
+  const directId = randomUUID();
+  const peer = { id: randomUUID(), externalId: 'peer', kind: 'human', name: 'Peer' };
+  const direct = { id: directId, kind: 'direct', name: 'Peer', state: 'joined', revision: 1, archived: false };
+  const directMembers = [person, peer].map(actor => ({ ...actor, ownerActorId: actor.id, state: 'joined', role: 'member' }));
+  const directMessages = [{ ...topicRoot, id: randomUUID(), conversationId: directId, seq: '3' }];
   const writes: Array<Record<string, unknown>> = [];
   const changes: string[] = [];
   const hooks: {
     retryAt?: number; before?(): void; after?(): void | Promise<void>; snapshot?(): void | Promise<void>;
+    read?(route: string): void | Promise<void>;
     preview?(allowedCodes: readonly string[]): unknown;
   } = {};
   const dispatch = (route: string, body: Record<string, unknown>) => {
@@ -190,11 +197,23 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route.endsWith('/readers')) return { messageId: rootId, eligibleCount: 1, readCount: 1, listed: true,
       readers: [{ actorId: self, readAt: topicRoot.createdAt }] };
     if (route.includes('/reactions?')) return [{ actor_id: self }];
+    if (route === base + '/messages/' + rootId + '/continue') return {};
     if (route.startsWith(base + '/messages/')) return messages.find(m => route === base + '/messages/' + m.id);
     if (route === base + '/executions') return structuredClone(executions);
     const control = executions.find(execution => route.startsWith(base + '/executions/' + execution.id + '/control'));
     if (control) { control.status = 'stopping'; return {}; }
     if (route === base + '/plans?ids=' + planId) return [structuredClone(plan)];
+    if (route === base + '/plans') return includeProposedPlan ? [structuredClone(plan)] : [];
+    if (route.startsWith(base + '/execution-failures?')) return [];
+    if (route === '/conversations/' + directId + '/snapshot') return structuredClone({ room: direct, members: directMembers,
+      messages: directMessages, cursor: '1' });
+    if (route.startsWith('/conversations/' + directId + '/messages?')) return structuredClone(directMessages).reverse();
+    if (route.startsWith('/changes?scope=conversation:' + directId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
+    if (route.startsWith('/changes?scope=conversation:' + groupId + '&')) {
+      return { cursor: new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('after'), changes: [], hasMore: false };
+    }
     if (route === base + '/plans/' + planId) {
       assert.equal(body.expectedRevision, plan.revision);
       assert.match(String(body.operationId), /^[0-9a-f-]{36}$/);
@@ -203,8 +222,6 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     }
     if (route === '/conversations') return { id: randomUUID() };
     if (route === base) return { ...room, ...body };
-    if (route === base + '/plans') return [];
-    if (route === base + '/messages/' + rootId + '/continue') return {};
     if (route === base + '/read') return { following: body.following, readSeq: body.readSeq };
     if (route === base + '/messages') {
       const id = randomUUID();
@@ -228,6 +245,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
       return await hooks.preview(options.allowedRedactedErrorCodes ?? []) as T;
     }
     const mutation = options.method !== 'GET' && route.startsWith('/conversations');
+    if (!mutation) await hooks.read?.(route);
     if (mutation) hooks.before?.();
     options.beforeDispatch?.();
     const body = options.body as Record<string, unknown>;
@@ -236,6 +254,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
       assert.equal(options.skipAutoRefresh, true);
     }
     const value = dispatch(route, body);
+    if (route === base + '/messages/' + rootId + '/continue') assert.deepEqual(value, {});
     if (mutation) { writes.push(body); await hooks.after?.(); }
     if (route.endsWith('/snapshot')) await hooks.snapshot?.();
     return value as T;
@@ -421,7 +440,8 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, person, issuer, members, hooks, writes, calls, warnings, executions, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, directId, rootId, planId, plan, bots, person, issuer, members, hooks, writes, calls, warnings, executions, profile, self, endpoint,
+    releaseLease: occupancy.release,
     stop: () => entry!.stopExecution(),
     hold() { state.held = true; state.generation++; entry?.stopExecution(); },
     unhold() { state.held = false; },
@@ -435,6 +455,13 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     endRound: (room: string, botIds: string[]) => client.drizzle.insert(botGroupMessages).values({ id: randomUUID(), groupId: room,
       sequence: 1000 + Math.floor(Math.random() * 1000), kind: 'round-end', authorKind: 'system',
       mentionsJson: JSON.stringify({ all: false, botIds }), createdAt: Date.now() }).run(),
+    release() { state.held = false; },
+    async push(frame: object) {
+      const received = once(ws, 'message');
+      const [client] = socketServer.clients;
+      client.send(JSON.stringify(frame));
+      await received;
+    },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
       changes: [{ type: 'membership.changed', entityId: groupId, data: { actorId: self,
         ...(demote ? { role: 'guest', guestAccess: 'none', accessRevision: 2 } : { state: 'removed' }) } }] })); },
@@ -470,7 +497,7 @@ export function createPlanFixture(context: TestContext, mode: RoomMode = 'cloud'
           windowRole: role, proof: sign(null, Buffer.from(JSON.stringify(message)), privateKey).toString('base64url') };
       },
     };
-  }, mode);
+  }, { mode });
 }
 
 export async function createLocalRoomFixture(context: TestContext) {
