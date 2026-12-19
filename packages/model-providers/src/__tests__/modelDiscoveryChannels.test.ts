@@ -547,6 +547,48 @@ describe('Sub2API Codex manifest reasoning', () => {
       .toMatchObject({ efforts: ['low', 'ultra', 'persistent'] });
   });
 
+  it.each([
+    { supported_reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: ['future'] },
+    { reasoning_levels: ['future'] },
+  ])('clears only discovered efforts when a refresh reports unrecognized levels %j', fields => {
+    const id = 'relay-model';
+    const first = parseModelsListResponse({ data: [
+      { id, reasoning_levels: ['low', 'high'], default_reasoning_level: 'high' },
+    ] })!;
+    const saved = mergeDiscoveredRuntimeModels([{ id, name: id,
+      reasoningEfforts: ['medium'], reasoningDefaultEffort: 'medium' }], first);
+    expect(saved[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    const updated = mergeDiscoveredRuntimeModels(saved, JSON.parse(JSON.stringify(refresh)));
+    expect(updated[0].discoveredMetadata?.efforts).toBeUndefined();
+    expect(updated[0].discoveredMetadata?.defaultEffort).toBeUndefined();
+    expect(updated[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    const restored = mergeDiscoveredRuntimeModels(updated, first);
+    expect(restored[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    for (const models of [updated, restored]) {
+      const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: {
+        codex: { baseUrl: 'https://relay.example/v1', models },
+      } });
+      expect(provider.models.codex?.[0]).toMatchObject({ efforts: ['medium'], defaultEffort: 'medium' });
+    }
+  });
+
+  it.each([
+    {},
+    { reasoning_levels: [''] },
+    { reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: [{ other: 'future' }] },
+  ])('keeps discovered levels on an absent or malformed declaration %j', fields => {
+    const id = 'relay-model';
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(mergeDiscoveredRuntimeModels(saved, refresh)[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
   it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {
     const levels = ['high', 'future', 'low', 'high'];
     const models = parseModelsListResponse({ data: [
