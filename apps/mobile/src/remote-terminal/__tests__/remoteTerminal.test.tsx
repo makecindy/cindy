@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Platform } from 'react-native';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
+import RemoteTerminalRoute from '../../../app/devices/terminal/[deviceId]';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeviceLinkError,
@@ -99,8 +103,10 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-safe-area-context', async () => {
   const React = await import('react');
   return {
-    SafeAreaView: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
-      React.createElement('div', { 'data-testid': testID }, children),
+    SafeAreaView: ({ children, testID, style }: { children?: React.ReactNode; testID?: string; style?: unknown }) =>
+      React.createElement('div', {
+        'data-testid': testID, 'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity))),
+      }, children),
   };
 });
 
@@ -401,6 +407,50 @@ describe('RemoteTerminalScreen', () => {
 
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('remoteTerminal.errors.disabled');
+  });
+
+  it.each(['android', 'ios'])('keeps the terminal session across fold changes and limits only Android panes on %s', async (os) => {
+    const original = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+    try {
+      mocks.invoke.mockImplementation(async (_id, _channel, [req]) => {
+        if (req.op === 'status') return { version: 1, enabled: true };
+        if (req.op === 'open') return {
+          version: 1, sessionId: 'term_fold_01', generation: 'test', shellId: 'sh', shellDisplayName: 'Shell',
+          pid: 1, cwd: '/fixture', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false,
+        };
+        return { ok: true };
+      });
+      const render = async (width: number, regions: WindowGeometry['regions']) => {
+        const geometry: WindowGeometry = {
+          width, height: 720, insets: { top: 20, bottom: 16, left: 8, right: 12 }, regularWidth: width >= 600,
+          regularHeight: true, barEdge: 'none', regions, reservedRegionsSupported: true,
+        };
+        await act(async () => root.render(<GeometryContext.Provider value={geometry}>
+          <RemoteTerminalRoute />
+        </GeometryContext.Provider>));
+        const screen = container.querySelector('[data-testid="remoteTerminal.screen"]')!;
+        const { paddingLeft = 0, paddingRight = 0 } = JSON.parse(screen.getAttribute('data-style')!);
+        return [geometry.insets.left + paddingLeft, width - geometry.insets.right - paddingRight];
+      };
+      expect(await render(390, [])).toEqual([8, 378]);
+      const input = container.querySelector<HTMLInputElement>('[data-testid="remoteTerminal.input"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'draft');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const hinge = { kind: 'division' as const, x: 374, y: 0, width: 42, height: 720 };
+      expect.soft(await render(840, [hinge])).toEqual(os === 'android' ? [416, 828] : [8, 828]);
+      expect.soft(await render(840, [{ ...hinge, x: 460 }])).toEqual(os === 'android' ? [8, 460] : [8, 828]);
+      expect.soft(await render(840, [{ ...hinge, x: 418, width: 0 }])).toEqual(os === 'android' ? [418, 828] : [8, 828]);
+      expect(await render(840, [{ ...hinge, x: 0, width: 840, y: 350, height: 20 }])).toEqual([8, 828]);
+      expect(await render(840, [])).toEqual([8, 828]);
+      expect(container.querySelector('[data-testid="remoteTerminal.input"]')).toBe(input);
+      expect(input.value).toBe('draft');
+      expect(mocks.invoke.mock.calls.map(([, , [req]]) => req.op)).toEqual(['status', 'open']);
+    } finally {
+      Object.defineProperty(Platform, 'OS', original);
+    }
   });
 
   it('streams output, dispatches shortcut keys & sticky Ctrl, handles exit/restart, and closes on unmount', async () => {
