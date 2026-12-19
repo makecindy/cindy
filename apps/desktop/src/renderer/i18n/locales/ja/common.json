@@ -17652,6 +17652,7 @@
       "retryRemoteModels": "モデルを再読み込み",
       "remoteEmpty": "このデバイスには利用可能なモデルがありません",
       "effortLabel": "推論強度",
+      "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
         "fixed": "固定",
