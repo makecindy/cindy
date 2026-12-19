@@ -51,6 +51,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var awaitingResumedChunk = false
   private var interruptedVoiceCall = false
   private var voiceCaptureMutedBeforeInterruption = false
+  private var voiceCallFullDuplex = false
   private var voicePlaybackSampleRate = 24_000.0
   private var ownsAudioSession = false
   private var ownedVoiceProcessing = false
@@ -93,7 +94,8 @@ public class XdtMobileRealtimeAudioModule: Module {
           "ioBufferDurationMs": session.ioBufferDuration * 1000,
           "sessionActivatedAt": self.sessionActivatedAt,
           "engineStartedAt": self.engineStartedAt,
-          "voiceProcessingActive": self.capture.voiceProcessingActive
+          "voiceProcessingActive": self.capture.voiceProcessingActive,
+          "voiceCallFullDuplex": self.voiceCallFullDuplex
         ]
         if let availableInputs = session.availableInputs {
           input["availableInputPortTypes"] = availableInputs.map { $0.portType.rawValue }
@@ -298,11 +300,13 @@ public class XdtMobileRealtimeAudioModule: Module {
     awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     recoveryState.reset()
+    voiceCallFullDuplex = false
 
     if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
       targetSampleRate = sampleRate
     }
     let voiceProcessing = (options?["voiceProcessing"] as? Bool) ?? false
+    let fullDuplexRequested = (options?["fullDuplex"] as? Bool) ?? false
     capture.dictationStartCueEnabled = !voiceProcessing && (options?["enableStartCue"] as? Bool == true)
     let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)
     let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
@@ -341,19 +345,28 @@ public class XdtMobileRealtimeAudioModule: Module {
     do {
       let carRouteFallback = isCarAudioRoute(session)
       let engineStart = DispatchTime.now()
-      _ = try capture.start(
-        withSampleRate: targetSampleRate,
-        voiceProcessing: voiceProcessing,
-        playbackSampleRate: playbackSampleRate,
-        allowCarRouteFallback: carRouteFallback
-      )
+      do {
+        _ = try capture.start(
+          withSampleRate: targetSampleRate,
+          voiceProcessing: voiceProcessing,
+          playbackSampleRate: playbackSampleRate,
+          allowCarRouteFallback: carRouteFallback
+        )
+      } catch {
+        guard voiceProcessing else { throw error }
+        try startStandardFullDuplexCaptureLocked(session)
+        voiceCallFullDuplex = true
+      }
+      if !voiceProcessing && fullDuplexRequested {
+        voiceCallFullDuplex = true
+      }
       let captureStartMs = elapsedMilliseconds(since: engineStart)
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       allowBackgroundCapture = allowBackground
       installEngineConfigurationObserver()
       startDrainTimerLocked()
-      if !voiceProcessing {
+      if !voiceProcessing && !voiceCallFullDuplex {
         scheduleFirstChunkWatchdogLocked()
       }
       return (sessionTiming.setCategoryMs, sessionTiming.setActiveMs, captureStartMs, sessionTiming.activationDiagnostics)
@@ -362,6 +375,44 @@ public class XdtMobileRealtimeAudioModule: Module {
       capture.stop()
       scheduleDeactivateLocked()
       throw Exception(name: "ERR_AUDIO_ENGINE_START", description: "Failed to start realtime audio engine: \(error.localizedDescription)")
+    }
+  }
+
+  private func startStandardFullDuplexCaptureLocked(_ session: AVAudioSession) throws {
+    try activateAudioSessionLocked(session, voiceProcessing: false, forceReactivate: true)
+    _ = try capture.start(
+      withSampleRate: targetSampleRate,
+      fullDuplex: true,
+      voiceProcessing: false,
+      playbackSampleRate: voicePlaybackSampleRate,
+      allowCarRouteFallback: false
+    )
+  }
+
+  private func switchLiveVoiceCallToStandardFullDuplexLocked() -> Bool {
+    guard ownsAudioSession else { return false }
+    let wasMuted = capture.captureMuted
+    cancelInterruptionTimeoutLocked()
+    drainTimer?.cancel()
+    drainTimer = nil
+    capture.stop()
+    collectChunksLocked(emit: false)
+    recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: true)
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try startStandardFullDuplexCaptureLocked(session)
+      voiceCallFullDuplex = true
+      capture.captureMuted = wasMuted
+      interruptedVoiceCall = false
+      awaitingResumedChunk = false
+      interruptionReason = nil
+      engineStartedAt = Date().timeIntervalSince1970 * 1000
+      isCapturing = true
+      installEngineConfigurationObserver()
+      startDrainTimerLocked()
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -521,6 +572,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     interruptionReason = nil
     awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
+    voiceCallFullDuplex = false
     recoveryState.reset()
     allowBackgroundCapture = false
     if deactivateImmediately || ownedVoiceProcessing {
@@ -532,9 +584,15 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func emitError(_ message: String, interruptionOutcome: String? = nil, playbackFailed: Bool = false) {
+  private func emitError(
+    _ message: String,
+    interruptionOutcome: String? = nil,
+    playbackFailed: Bool = false,
+    fallbackToStandardAudio: Bool = false
+  ) {
     var fields: [String: Any] = ["message": message, "captureId": captureId]
     if playbackFailed { fields["playbackFailed"] = true }
+    if fallbackToStandardAudio { fields["fallbackToStandardAudio"] = true }
     if let interruptionOutcome {
       fields["interruptionOutcome"] = interruptionOutcome
       fields["interruptionReason"] = interruptionReason
@@ -634,7 +692,12 @@ public class XdtMobileRealtimeAudioModule: Module {
           )
           return
         }
-        if self.isCapturing { self.emitError("Realtime voice input was interrupted by the system.") }
+        if self.isCapturing {
+          self.emitError(
+            "Realtime voice input was interrupted by the system.",
+            fallbackToStandardAudio: self.voiceCallFullDuplex
+          )
+        }
         self.stopCaptureLocked(deactivateImmediately: true)
       }
       return
@@ -648,6 +711,10 @@ public class XdtMobileRealtimeAudioModule: Module {
         self.interruptedVoiceCall = false
         self.cancelInterruptionTimeoutLocked()
         guard shouldResume else {
+          if self.ownedVoiceProcessing, !self.recoveryState.currentEngineReceivedChunk,
+            self.switchLiveVoiceCallToStandardFullDuplexLocked() {
+            return
+          }
           self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "resume_denied")
           self.stopCaptureLocked(deactivateImmediately: true)
           return
@@ -680,6 +747,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
+      if self.switchLiveVoiceCallToStandardFullDuplexLocked() { return }
       emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)", interruptionOutcome: "resume_failed")
       stopCaptureLocked(deactivateImmediately: true)
     }
@@ -721,6 +789,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     forceReactivate: Bool,
     countAgainstConfigLimit: Bool
   ) {
+    guard !voiceCallFullDuplex else { return }
     switch recoveryState.beginDictationRecovery(
       isCapturing: isCapturing,
       ownedVoiceProcessing: ownedVoiceProcessing,
@@ -766,6 +835,18 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func handleEngineConfigurationChange(for engine: AVAudioEngine) {
     sessionStateQueue.async { [weak self, weak engine] in
       guard let self, let engine else { return }
+      guard self.isCapturing, self.capture.engine === engine, !self.capture.engine.isRunning else { return }
+      if self.ownedVoiceProcessing {
+        if self.switchLiveVoiceCallToStandardFullDuplexLocked() { return }
+        self.emitError(XdtDictationRecoveryState.routeConfigChangedReason, fallbackToStandardAudio: true)
+        self.stopCaptureLocked(deactivateImmediately: true)
+        return
+      }
+      if self.voiceCallFullDuplex {
+        self.emitError(XdtDictationRecoveryState.routeConfigChangedReason, fallbackToStandardAudio: true)
+        self.stopCaptureLocked(deactivateImmediately: true)
+        return
+      }
       switch self.recoveryState.handleEngineConfigurationChange(
         isCapturing: self.isCapturing,
         ownedVoiceProcessing: self.ownedVoiceProcessing,
@@ -814,6 +895,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     sessionStateQueue.async { [weak self] in
       guard let self else { return }
       self.emitCaptureRouteChangeLocked(routeFields, changedAt: changedAt)
+      guard !self.voiceCallFullDuplex else { return }
       guard self.recoveryState.shouldRecoverOnRouteChange(
         isCapturing: self.isCapturing,
         ownedVoiceProcessing: self.ownedVoiceProcessing,

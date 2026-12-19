@@ -85,9 +85,14 @@ export type MobileVoiceCallControllerDeps = {
   startAudio(options: {
     sampleRate: number;
     playbackSampleRate: number;
+    voiceProcessing?: boolean;
     canStart?: () => boolean;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-    onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
+    onError: (error: Error, recovery?: {
+      canRetry: boolean;
+      playbackFailed?: boolean;
+      fallbackToStandardAudio?: boolean;
+    }) => void;
     onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
     onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
   }): Promise<MobileVoiceCallAudioHandle>;
@@ -229,6 +234,7 @@ export class MobileVoiceCallController {
   private openingGreetingBlocked = false;
   private micRecoveryAttempts = 0;
   private micHealthySince = 0;
+  private useStandardAudio = false;
   private activePlaybackItemId: string | null = null;
   private activePlaybackPlayedMs = 0;
   private pendingThinking = false;
@@ -368,6 +374,7 @@ export class MobileVoiceCallController {
     this.allowBackground = null;
     this.micRecoveryAttempts = 0;
     this.micHealthySince = 0;
+    this.useStandardAudio = false;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
     this.lastInputLevelAt = 0;
@@ -477,6 +484,7 @@ export class MobileVoiceCallController {
     const handle = await this.deps.startAudio({
       sampleRate: PCM_SAMPLE_RATE,
       playbackSampleRate: PLAYBACK_SAMPLE_RATE,
+      voiceProcessing: !this.useStandardAudio,
       canStart: isCurrent,
       onChunk: (chunk) => {
         receivedAudio = true;
@@ -521,6 +529,7 @@ export class MobileVoiceCallController {
           return;
         }
         playbackFailed = recovery?.playbackFailed === true;
+        if (recovery?.fallbackToStandardAudio) this.useStandardAudio = true;
         if (this.snapshot.muted && !playbackFailed) return;
         failed = true;
         logMobileVoice('warn', 'voice call audio interrupted', {

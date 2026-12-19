@@ -14,7 +14,11 @@ import type {
 
 type AudioCallbacks = {
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
+  onError: (error: Error, recovery?: {
+    canRetry: boolean;
+    playbackFailed?: boolean;
+    fallbackToStandardAudio?: boolean;
+  }) => void;
   onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
   onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
 };
@@ -53,7 +57,11 @@ function makeHarness(overrides: Partial<MobileVoiceCallControllerDeps> = {}) {
     return { ok: true };
   });
 
-  const startAudioImpl = vi.fn(async (opts: AudioCallbacks & { sampleRate: number; playbackSampleRate: number }) => {
+  const startAudioImpl = vi.fn(async (opts: AudioCallbacks & {
+    sampleRate: number;
+    playbackSampleRate: number;
+    voiceProcessing?: boolean;
+  }) => {
     audioStartCount += 1;
     audioCallbacks = {
       onChunk: opts.onChunk,
@@ -299,6 +307,28 @@ describe('MobileVoiceCallController', () => {
     expect(h.getAudioStartCount()).toBe(1);
     expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toContain('end');
     expect(h.controller.getSnapshot().error).toBe('microphone');
+  });
+
+  it('switches voice call recovery to standard full-duplex audio after a native configuration change', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    expect(h.startAudioImpl.mock.calls[0]?.[0]).toMatchObject({ voiceProcessing: true });
+
+    h.getAudioCallbacks()!.onError(new Error('Realtime audio route configuration changed.'), {
+      canRetry: true,
+      fallbackToStandardAudio: true,
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(2);
+    expect(h.startAudioImpl.mock.calls[1]?.[0]).toMatchObject({ voiceProcessing: false });
+
+    h.getAudioCallbacks()!.onError(new Error('Realtime audio route configuration changed.'), {
+      canRetry: true,
+      fallbackToStandardAudio: true,
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.getAudioStartCount()).toBe(3);
+    expect(h.startAudioImpl.mock.calls[2]?.[0]).toMatchObject({ voiceProcessing: false });
   });
 
   it('recovers from mid-call microphone stalls up to 2 times before failing', async () => {
