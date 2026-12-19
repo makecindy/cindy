@@ -1,5 +1,4 @@
 import { resolveRemoteText } from '@cindy/device-link';
-import type { BotDmThreadSummary } from '@cindy/maker-shared';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
 import type { RemoteSession } from './types';
@@ -21,22 +20,6 @@ export function teammateIdentity(hosted: HostedRemoteCollectionItem): LastTeamma
     resourceKind: 'bot', resourceId: hosted.item.ref.id,
   } : null;
 }
-export function companionThreadRoute(
-  deviceId: string,
-  deviceName: string,
-  botId: string,
-  thread: Pick<BotDmThreadSummary, 'sessionId' | 'rootSessionId' | 'rootClientId'>,
-) {
-  return {
-    pathname: '/sessions/[sessionId]' as const,
-    params: {
-      sessionId: thread.sessionId, deviceId, deviceName, resourceCollectionId: 'teammates',
-      resourceKind: 'bot', resourceId: botId, resourceThreadRootSessionId: thread.rootSessionId,
-      resourceThreadRootClientId: thread.rootClientId,
-    },
-  };
-}
-
 export function teammateResourceRoute(hosted: HostedRemoteCollectionItem, locale: string, settings?: 'capabilities') {
   const conversation = hosted.item.links.find(link => link.rel === 'conversation')?.target;
   if (hosted.item.ref.kind === 'bot' && conversation?.kind === 'session') return {

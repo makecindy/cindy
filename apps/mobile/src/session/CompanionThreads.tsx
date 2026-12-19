@@ -12,8 +12,8 @@ import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { ChatThreadSummary } from './ChatThreadSummary';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
 import { normalizeRemoteMessages, type NormalizedRemoteMessage } from './messageNormalize';
+import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
-import { companionThreadRoute } from './teammateNavigation';
 import type { RemoteMessage, RemoteSession } from './types';
 
 export interface CompanionThreads {
@@ -62,9 +62,7 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
         if (!valid()) return;
         if (!task || task.id !== result.sessionId || task.source !== 'bot') throw new Error('Topic unavailable');
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
-        router.push(companionThreadRoute(deviceId, deviceName, botId, {
-          sessionId: task.id, rootSessionId: sessionId, rootClientId,
-        }));
+        router.push(companionThreadRoute(deviceId, deviceName, botId, task.id, sessionId, rootClientId));
       } catch {
         if (valid()) Alert.alert(t('groupChat.thread.title'), t('groupChat.thread.openFailed'));
       } finally {

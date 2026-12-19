@@ -133,6 +133,63 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     expect(latest.value).toBeNull();
   });
 
+  it('reports a task missing from the batch read only after the first read finishes, and clears it once a retry finds the task', async () => {
+    const task = { id: 'topic-1', title: 'Synthetic topic' };
+    let finishFirst!: (rows: unknown[]) => void;
+    h.invoke
+      .mockImplementationOnce(() => new Promise<unknown[]>(resolve => { finishFirst = resolve; }))
+      .mockResolvedValueOnce([task]);
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<typeof task>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<typeof task>('pc-1', 'local-db:sessions:get', [task.id]);
+      return null;
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    expect(h.invoke).toHaveBeenLastCalledWith('pc-1', 'local-db:sessions:get-many', [[task.id]]);
+    expect(latest.value).toBeNull();
+    expect(latest.error).toBe(false);
+    const missingWhilePending = latest.missing;
+
+    await act(async () => { finishFirst([]); });
+    expect(missingWhilePending).toBe(false);
+    expect(latest.value).toBeNull();
+    expect(latest.error).toBe(false);
+    expect(latest.missing).toBe(true);
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { latest.refresh(); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(h.invoke).toHaveBeenLastCalledWith('pc-1', 'local-db:sessions:get-many', [[task.id]]);
+    expect(latest.value).toEqual(task);
+    expect(latest.error).toBe(false);
+    expect(latest.missing).toBe(false);
+  });
+
+  it('does not reopen a cached task once a successful batch no longer contains it', async () => {
+    const task = { id: 'removed-topic', title: 'Previous title' };
+    let finish!: (rows: unknown[]) => void;
+    h.invoke.mockResolvedValueOnce([task]).mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise<unknown[]>(resolve => { finish = resolve; }));
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<typeof task>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<typeof task>('pc-removed', 'local-db:sessions:get', [task.id]);
+      return null;
+    }
+    await act(async () => root.render(createElement(Probe)));
+    expect(latest.value).toEqual(task);
+    await act(async () => { latest.refresh(); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(latest.value).toBeNull();
+    await act(async () => root.render(null));
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+    expect(latest.value).toBeNull();
+    await act(async () => { finish([]); });
+    expect(latest.missing).toBe(true);
+  });
+
   it('clears persisted companion thread when host returns logical failure', async () => {
     type ThreadResult = { ok: true; thread: { id: string } } | { ok: false; errorCode: string };
     h.invoke

@@ -50,9 +50,10 @@ import { SwipeableSectionHeader } from './SwipeableSectionHeader';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
-import { cloudCompanionRoute, companionThreadRoute, hostSupportsTeammatePin, hostTeammatePinState, type TeammatePinState } from './teammateNavigation';
-import { remoteSessionStore } from './remoteSessionStore';
+import { cloudCompanionRoute, hostSupportsTeammatePin, hostTeammatePinState, type TeammatePinState } from './teammateNavigation';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
+import { companionThreadRoute } from './companionThreadRoute';
+import { remoteSessionStore } from './remoteSessionStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
@@ -414,7 +415,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         const { deviceId, deviceName } = row.host;
         Keyboard.dismiss();
         remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
-        push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread));
+        push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
       },
     },
     onOpenTask,

@@ -203,6 +203,84 @@ it('offers a retry for a failed topic list and keeps older hosts usable', async 
   expect(node.querySelector('[data-testid="teammates.item.host.bot"]')).not.toBeNull();
 });
 
+it('distinguishes a pending title from a missing row and only opens a recovered topic', async () => {
+  const thread = { sessionId: 'topic-1', rootSessionId: 'dm', rootClientId: 'root-1', lastReplyAt: 10, replyCount: 1 };
+  const session = { id: 'topic-1', title: 'Notes', status: 'active', source: 'bot' };
+  const { show, onOpen, row } = topicList();
+  const refresh = vi.fn();
+  const button = () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.topic-1"]')!;
+  const renderTitle = async (missing: boolean, value: typeof session | null) => {
+    h.query.mockReset().mockImplementation((_device, channel) => channel === 'local-db:bots:dm-thread:list'
+      ? { online: true, value: [thread] }
+      : { online: true, error: false, missing, value, refresh });
+    await show();
+  };
+  await renderTitle(false, null);
+  expect(button().textContent).toContain('devices.resources.loading');
+  expect(button().getAttribute('aria-label')).toBe('devices.resources.loading');
+  expect(button().disabled).toBe(true);
+  await act(async () => button().click());
+  expect(refresh).not.toHaveBeenCalled();
+  await renderTitle(true, null);
+  expect(button().textContent).toContain('devices.resources.retry');
+  expect(button().getAttribute('aria-label')).toBe('devices.resources.retry');
+  expect(button().disabled).toBe(false);
+  await act(async () => button().click());
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(onOpen).not.toHaveBeenCalled();
+  await renderTitle(false, session);
+  expect(button().textContent).toContain(session.title);
+  await act(async () => button().click());
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(row, session, thread);
+});
+
+it('opens each same-named companion topic on its own device and retries a failed title row', async () => {
+  const rowA = { ...item, key: 'device-a:bot', host: { deviceId: 'device-a', deviceName: 'Device A' },
+    item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const rowB = { ...item, key: 'device-b:bot', host: { deviceId: 'device-b', deviceName: 'Device B' },
+    item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const threadA = { sessionId: 'thread-a', rootSessionId: 'dm', rootClientId: 'm-a', lastReplyAt: 10, replyCount: 1 };
+  const threadB = { sessionId: 'thread-b', rootSessionId: 'dm', rootClientId: 'm-b', lastReplyAt: 10, replyCount: 1 };
+  const sessionA = { id: 'thread-a', title: 'Topic A', status: 'active', source: 'bot' };
+  const sessionB = { id: 'thread-b', title: 'Topic B', status: 'active', source: 'bot' };
+  let failedB = true;
+  const refreshB = vi.fn();
+  h.query.mockReset().mockImplementation((device: string, channel: string, args: string[]) => {
+    if (channel === 'local-db:bots:dm-thread:list') {
+      return { online: true, value: device === 'device-a' ? [threadA] : [threadB] };
+    }
+    if (device === 'device-b' && failedB) {
+      return { online: true, value: null, error: true, cause: new Error('unavailable'), refresh: refreshB };
+    }
+    return { online: true, value: args[0] === 'thread-a' ? sessionA : sessionB };
+  });
+  const onOpen = vi.fn();
+  const show = () => act(async () => root.render(el(Rows, {
+    items: [rowA, rowB] as never, isOnline: () => true, onSelect: vi.fn(),
+    teammateKeyForRow: row => row.host.deviceId, onToggleTeammateTasks: vi.fn(),
+    expandedTasksByKey: { 'device-a': true, 'device-b': true },
+    threads: { active: true, refreshKey: 1, onOpen },
+  })));
+  await show();
+  expect(h.query).toHaveBeenCalledWith('device-a', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(h.query).toHaveBeenCalledWith('device-b', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(node.textContent).toContain('Topic A');
+  expect(node.textContent).toContain('devices.resources.retry');
+  expect(node.textContent).not.toContain('Topic B');
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-b"]')!.click());
+  expect(refreshB).toHaveBeenCalledOnce();
+  expect(onOpen).not.toHaveBeenCalled();
+  failedB = false;
+  await show();
+  expect(node.textContent).toContain('Topic B');
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-b"]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith(rowB, sessionB, threadB);
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-a"]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith(rowA, sessionA, threadA);
+});
+
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);

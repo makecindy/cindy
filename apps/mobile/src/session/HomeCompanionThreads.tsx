@@ -32,19 +32,21 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
   const session = query.value;
   if (session && (session.id !== thread.sessionId || session.source !== 'bot' || session.status !== 'active')) return null;
   const title = session?.title?.trim() || t('groupChat.thread.title');
-  const unavailable = query.error || !session;
+  const pending = !session && !query.error && !query.missing;
+  const label = pending ? t('devices.resources.loading')
+    : query.error || !session ? t('devices.resources.retry') : title;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={unavailable ? t('devices.resources.retry') : `${t('groupChat.thread.title')}, ${title}`}
-      disabled={!active || !query.online}
-      onPress={() => unavailable ? query.refresh() : onOpen(session, thread)}
+      accessibilityLabel={session && !query.error ? `${t('groupChat.thread.title')}, ${title}` : label}
+      disabled={!active || !query.online || pending}
+      onPress={() => session && !query.error ? onOpen(session, thread) : query.refresh()}
       style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
       testID={`home.teammateThread.${thread.sessionId}`}
     >
       <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
       <Text numberOfLines={1} style={styles.taskTitle}>
-        {unavailable ? t(query.error ? 'devices.resources.retry' : 'devices.resources.loading') : title}
+        {label}
       </Text>
       <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
     </Pressable>
