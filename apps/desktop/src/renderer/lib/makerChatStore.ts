@@ -751,7 +751,7 @@ function isPluginSetupInteractionPending(setup: PendingPluginSetup | null): bool
   return setup !== null && setup.terminal !== true;
 }
 
-function hasPendingPluginSetupInteraction(
+export function hasPendingPluginSetupInteraction(
   current: PendingPluginSetup | null,
   queue: readonly PendingPluginSetup[],
 ): boolean {
@@ -2459,6 +2459,7 @@ export type SessionChatLightState = Pick<
   | 'pendingAskUser'
   | 'pendingAskUserQueue'
   | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
   | 'pluginSetupViewerState'
   | 'pluginSetupCommandInFlight'
   | 'pluginSetupCommandError'
@@ -2878,6 +2879,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.protectedAskUser !== next.protectedAskUser ||
     prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
     prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
     prev.pluginSetupViewerState !== next.pluginSetupViewerState ||
     prev.pluginSetupCommandInFlight !== next.pluginSetupCommandInFlight ||
     prev.pluginSetupCommandError !== next.pluginSetupCommandError ||
@@ -10230,6 +10232,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     pendingAskUser: visibleAskUser(state),
     pendingAskUserQueue: state.pendingAskUserQueue,
     pendingPluginSetup: state.pendingPluginSetup,
+    pendingPluginSetupQueue: state.pendingPluginSetupQueue,
     pluginSetupViewerState: state.pluginSetupViewerState,
     pluginSetupCommandInFlight: state.pluginSetupCommandInFlight,
     pluginSetupCommandError: state.pluginSetupCommandError,
@@ -10301,6 +10304,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingAskUser === b.pendingAskUser &&
     a.pendingAskUserQueue === b.pendingAskUserQueue &&
     a.pendingPluginSetup === b.pendingPluginSetup &&
+    a.pendingPluginSetupQueue === b.pendingPluginSetupQueue &&
     a.pluginSetupViewerState === b.pluginSetupViewerState &&
     a.pluginSetupCommandInFlight === b.pluginSetupCommandInFlight &&
     a.pluginSetupCommandError === b.pluginSetupCommandError &&

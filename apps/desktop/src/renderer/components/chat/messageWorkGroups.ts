@@ -33,6 +33,7 @@ type AgentPlanRenderItem = {
   todos: TodoItem[];
   sourceClientIds: string[];
   createdAt?: string;
+  sealed?: true;
 };
 export type ToolSegmentRenderItem = {
   type: 'tool_segment';

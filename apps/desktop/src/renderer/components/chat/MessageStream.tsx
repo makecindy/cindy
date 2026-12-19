@@ -442,7 +442,7 @@ import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
-interface MessageStreamProps {
+type MessageStreamProps = {
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
@@ -487,7 +487,6 @@ interface MessageStreamProps {
   historyClearedAtMs?: number | null;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
-  isSessionStreaming?: boolean;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -515,7 +514,10 @@ interface MessageStreamProps {
   isLocalUserSend?: (clientId: string) => boolean;
   ownsHardwareScrollActions?: boolean;
   onInlinePlanVisibilityChange?: (state: InlinePlanVisibility | null) => void;
-}
+} & (
+  | { isSessionStreaming?: false; isPlanTurnWorking?: false }
+  | { isSessionStreaming: boolean; isPlanTurnWorking: boolean }
+);
 
 export interface InlinePlanVisibility {
   key: string;
@@ -1978,6 +1980,7 @@ export function buildRenderItems(
             todos: insertion.todos,
             sourceClientIds: insertion.sourceClientIds,
             createdAt: msg.createdAt,
+            ...(insertion.sealed && { sealed: true }),
           });
         }
         let j = i + 1;
@@ -3058,6 +3061,7 @@ export function MessageStream({
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
+  isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
   continuationInFlightProjectionCapability = 'unknown',
   onLoadMore: loadTailHistory,
@@ -3088,6 +3092,7 @@ export function MessageStream({
   const section = readingLocation && readingLocation.tail === tailView ? readingLocation.section : null;
   const historyView = section ?? tailView;
   const isSessionStreaming = !section && tailStreaming;
+  const isPlanTurnWorking = !section && tailPlanWorking;
   const [connecting, setConnecting] = useState(false);
   const pendingMessages = section ? undefined : tailPendingMessages;
   const fullHistorySnapshot = useSyncExternalStore(
@@ -7219,7 +7224,8 @@ export function MessageStream({
                             <InlinePlanCard
                               todos={item.todos}
                               animated={
-                                isSessionStreaming &&
+                                isPlanTurnWorking &&
+                                !item.sealed &&
                                 latestInlinePlanBelongsToActiveTurn &&
                                 item.key === latestInlinePlanKey
                               }
