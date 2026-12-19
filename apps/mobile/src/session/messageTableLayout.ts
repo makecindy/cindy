@@ -14,31 +14,35 @@ const CELL_HORIZONTAL_PADDING = 20;
 const TEXT_UNIT_WIDTH = 7.4;
 const DEFAULT_IMAGE_INLINE_WIDTH = 150;
 
-export function buildMobileMarkdownTableColumnWidths({
+export function buildMobileMarkdownTableColumnWidths(input: MobileMarkdownTableColumnWidthInput): number[] {
+  return fitMobileMarkdownTableColumnWidths(measureMobileMarkdownTableColumns(input), input);
+}
+
+export function measureMobileMarkdownTableColumns({
   header,
   rows,
-  availableWidth,
-  minWidth,
-  maxWidth = DEFAULT_MAX_COLUMN_WIDTH,
   linkText,
-}: MobileMarkdownTableColumnWidthInput): number[] {
+}: Pick<MobileMarkdownTableColumnWidthInput, 'header' | 'rows' | 'linkText'>): number[] {
   const columnCount = Math.max(
     header.length,
     ...rows.map((row) => row.cells.length),
   );
-  if (columnCount <= 0) return [];
-  const normalizedMaxWidth = Math.max(minWidth, maxWidth);
-  const widths = Array.from({ length: columnCount }, (_, columnIndex) => {
+  return Array.from({ length: columnCount }, (_, columnIndex) => {
     const contentWidth = Math.max(
       estimateInlineWidth(header[columnIndex] ?? [], linkText),
       ...rows.map((row) => estimateInlineWidth(row.cells[columnIndex] ?? [], linkText)),
     );
-    return clampWidth(
-      Math.ceil(contentWidth + CELL_HORIZONTAL_PADDING),
-      minWidth,
-      normalizedMaxWidth,
-    );
+    return Math.ceil(contentWidth + CELL_HORIZONTAL_PADDING);
   });
+}
+
+export function fitMobileMarkdownTableColumnWidths(
+  measured: readonly number[],
+  { availableWidth, minWidth, maxWidth = DEFAULT_MAX_COLUMN_WIDTH }:
+    Pick<MobileMarkdownTableColumnWidthInput, 'availableWidth' | 'minWidth' | 'maxWidth'>,
+): number[] {
+  const normalizedMaxWidth = Math.max(minWidth, maxWidth);
+  const widths = measured.map((width) => clampWidth(width, minWidth, normalizedMaxWidth));
   return expandColumnWidthsToAvailableSpace(widths, availableWidth);
 }
 

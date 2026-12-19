@@ -1,6 +1,6 @@
 import type { MobileMarkdownBlock, MobileMarkdownInline } from './messageMarkdown';
 import { mobileMarkdownTableToTsv } from './messageMarkdown';
-import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
+import { fitMobileMarkdownTableColumnWidths, measureMobileMarkdownTableColumns } from './messageTableLayout';
 import type { MessageContentLayout } from './messageContentLayout';
 import { buildSelectableMarkdownBlockHtml, buildSelectableMarkdownCss } from './selectableMarkdownHtml';
 import { withHtmlPreviewCsp } from './htmlPreviewCsp';
@@ -36,13 +36,18 @@ export function supportsTableMessageDocument(blocks: readonly MobileMarkdownBloc
 export const escapeTableMessageText = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
+interface TableMessageColumns {
+  blockIndex: number;
+  measured: readonly number[];
+}
+
 export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[], {
-  width, layout, copyEnabled, streaming,
-}: { width: number; layout: MessageContentLayout; copyEnabled: boolean; streaming?: boolean }): {
-  html: string; tableStyles: string; links: TableMessageLink[]; copies: TableMessageCopy[];
+  copyEnabled, streaming,
+}: { copyEnabled: boolean; streaming?: boolean }): {
+  html: string; tables: TableMessageColumns[]; links: TableMessageLink[]; copies: TableMessageCopy[];
 } {
   const links: TableMessageLink[] = [], copies: TableMessageCopy[] = [];
-  const tableStyles: string[] = [];
+  const tables: TableMessageColumns[] = [];
   const renderInline = (inline: MobileMarkdownInline): string | undefined => {
     if (inline.type !== 'link' && inline.type !== 'code') return undefined;
     if (inline.type === 'code' && !classifyInlineCodePathCandidate(inline.text)) return undefined;
@@ -60,12 +65,10 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     return `<span data-chat-link="${id}"${session ? ' data-session' : ''}${code ? ' class="doc-inline-code"' : ''}>${escapeTableMessageText(text)}</span>`;
   };
   const html = blocks.map((block, blockIndex) => {
-    const widths = block.type === 'table' ? buildMobileMarkdownTableColumnWidths({
-      header: block.header, rows: block.rows, availableWidth: width, minWidth: layout.markdownTableCellMinWidth,
-    }) : [];
+    const measured = block.type === 'table' ? measureMobileMarkdownTableColumns(block) : [];
     const padded = block.type === 'table' ? { ...block,
-      header: widths.map((_, index) => block.header[index] ?? []),
-      rows: block.rows.map(row => ({ ...row, cells: widths.map((_, index) => row.cells[index] ?? []) })),
+      header: measured.map((_, index) => block.header[index] ?? []),
+      rows: block.rows.map(row => ({ ...row, cells: measured.map((_, index) => row.cells[index] ?? []) })),
     } : block;
     const rendered = buildSelectableMarkdownBlockHtml(padded, { renderInline });
     const kind = block.type === 'table' ? 'table' : block.type === 'code' ? 'code' : null;
@@ -75,15 +78,24 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
     const id = copy.trim() ? String(copies.length) : null;
     if (id !== null) copies.push({ id, kind: kind!, text: copy });
     if (block.type === 'table') {
-      widths.forEach((width, column) => {
-        tableStyles.push(`.doc-table[data-table-index="${blockIndex}"] tr > :nth-child(${column + 1}){width:${width}px;min-width:${width}px;max-width:${width}px}`);
-      });
+      tables.push({ blockIndex, measured });
       return `<div class="doc-table" data-table-index="${blockIndex}">${rendered}${id !== null ? `<div data-copy-slot="${id}" class="doc-table-copy"></div>` : ''}</div>`;
     }
     if (block.type === 'code') return `<div class="doc-code${id !== null ? ' doc-code-copy' : ''}"${id !== null ? ` data-copy-slot="${id}"` : ''}>${rendered}</div>`;
     return rendered;
   }).join('');
-  return { html, tableStyles: tableStyles.join('\n'), links, copies };
+  return { html, tables, links, copies };
+}
+
+export function tableMessageColumnStyles(tables: readonly TableMessageColumns[], availableWidth: number, minWidth: number): string {
+  const styles: string[] = [];
+  for (const { blockIndex, measured } of tables) {
+    const widths = fitMobileMarkdownTableColumnWidths(measured, { availableWidth, minWidth });
+    widths.forEach((width, column) => {
+      styles.push(`.doc-table[data-table-index="${blockIndex}"] tr > :nth-child(${column + 1}){width:${width}px;min-width:${width}px;max-width:${width}px}`);
+    });
+  }
+  return styles.join('\n');
 }
 
 export function tableMessageCss(
