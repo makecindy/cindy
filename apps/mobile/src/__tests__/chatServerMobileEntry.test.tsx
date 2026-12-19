@@ -1490,6 +1490,67 @@ it('resolves everyone using authorized members at send time instead of the displ
 });
 
 it.each([
+  ['named only', true, false, true, undefined],
+  ['broadcast only', true, true, false, undefined],
+  ['mixed', true, true, true, 'named'],
+  ['mixed on a legacy server', false, true, true, undefined],
+] as const)('keeps broadcast and personal mention recipients separate after offline delivery (%s)', async (_case, modern, all, explicitlyNamed, personal) => {
+  const named = '00000000-0000-4000-8000-000000000003';
+  const other = '00000000-0000-4000-8000-000000000004';
+  const invited = '00000000-0000-4000-8000-000000000005';
+  const former = '00000000-0000-4000-8000-000000000006';
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const envelope: unknown[] = [];
+  let online = true;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (!online) throw new Error('offline');
+    if (path === '/v1/me' && modern) return {
+      actor: { id: self, kind: 'human' }, capabilities: { personalMentionHistory: 1, groupMentionAudiences: 1 },
+    };
+    if (path.endsWith('/members')) {
+      const [member] = await original(path, options);
+      return [member, { ...member, id: named }, { ...member, id: other },
+        { ...member, id: invited, state: 'invited' }, { ...member, id: former, state: 'left' }];
+    }
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      envelope.push(options.body);
+      if (envelope.length === 1) throw new Error('response lost');
+    }
+    return original(path, options);
+  });
+  const account = mobileDurableOutbox.getAccountId();
+  const run = () => createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client: createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} })),
+    current: () => true, canRun: () => true, accessLost: forgetChatMessages,
+  }).send(false);
+  showChat = true;
+  await render();
+  online = false;
+  const clientId = 'fixture-personal-recipient';
+  await act(async () => {
+    await chat.act('send', { text: 'Please review', clientId, mentions: { all, botIds: explicitlyNamed ? [named] : [] } });
+  });
+  expect(envelope).toHaveLength(0);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'queued' });
+  online = true;
+  await act(run);
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: true });
+  await act(async () => {
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(account);
+    await run();
+  });
+  const expected = {
+    operationId: clientId, content: [{ type: 'text', text: 'Please review' }],
+    mentions: all ? [named, other] : [named],
+    ...(modern && all ? { mentionAudience: 'humans' } : {}),
+    ...(personal ? { namedMentions: [named] } : {}),
+  };
+  expect(envelope).toEqual([expected, expected]);
+});
+
+it.each([
   ['human', false], ['human', true], ['bot', false], ['bot', true],
 ] as const)('refuses any unavailable explicit %s target before sending (everyone=%s)', async (kind, all) => {
   const target = '00000000-0000-4000-8000-000000000003';

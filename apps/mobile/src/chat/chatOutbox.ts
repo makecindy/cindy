@@ -518,6 +518,7 @@ export function createChatOutboxDelivery(deps: {
         const prepStart = Date.now();
         let input = row.chat!.input;
         let fetchedMembers: ChatMember[] | undefined;
+        let explicitMentionIds: readonly string[] | undefined;
         const hasMentions = input.mentions.all || input.mentions.allBots || input.mentions.botIds.length > 0;
         if (!row.chat!.body && hasMentions) {
           const [members, self] = await Promise.all([
@@ -527,8 +528,8 @@ export function createChatOutboxDelivery(deps: {
           fetchedMembers = members;
           const joined = members.filter(member => member.state === 'joined');
           if (input.mentions.botIds.some(id => !joined.some(member => member.id === id))) throw new Error('MENTION_UNAVAILABLE');
-          const explicit = input.conversationKind === 'direct' ? input.mentions.botIds.filter(id => id !== self) : input.mentions.botIds;
-          const recipients = [...explicit, ...joined.filter(member => member.id !== self && ((input.mentions.all && member.kind === 'human') || (input.mentions.allBots && member.kind === 'bot'))).map(member => member.id)];
+          explicitMentionIds = input.conversationKind === 'direct' ? input.mentions.botIds.filter(id => id !== self) : input.mentions.botIds;
+          const recipients = [...explicitMentionIds, ...joined.filter(member => member.id !== self && ((input.mentions.all && member.kind === 'human') || (input.mentions.allBots && member.kind === 'bot'))).map(member => member.id)];
           input = { ...input, mentions: { ...input.mentions, botIds: [...new Set(recipients)] } };
         }
         row = await store.update(row, { state: 'sending', error: undefined,
@@ -540,6 +541,7 @@ export function createChatOutboxDelivery(deps: {
         const receipt = await client.send(room, input, {
           signal: deps.signal,
           members: fetchedMembers,
+          explicitMentionIds,
           beforePost,
           body: row.chat!.body,
           save: async body => {
