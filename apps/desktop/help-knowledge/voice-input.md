@@ -23,6 +23,7 @@ Voice input lets you dictate instead of typing. The recognized text goes into th
   - **Shortcut** — click to record a new one: a key combination, a standalone F1–F24 key, or (macOS) holding Left/Right Command, Option, Control, or Fn. **Clear** removes it. Cindy rejects shortcuts that conflict with system or common editing shortcuts.
 - **Refinement:**
   - **Voice refinement** (on by default) — cleans up punctuation, terminology, and spoken phrasing. Turn it off to use the raw recognition result.
+  - **Contextual terms** — with voice refinement and the Cindy official service, the desktop chat composer checks the project folder name, current agent, and latest completed assistant reply for terms in your dictionary or a short built-in vocabulary. It sends up to eight matching terms as priority hints to supported recognition models. This step sends only the matches. Turn off voice refinement to disable these extra hints.
   - **Refinement rules** — editable instructions for your preferred style (they guide cleanup only; the model won't answer or expand content).
   - **Custom dictionary** — add names, product terms, and jargon, optionally with **Often misheard as** variants; **Import CSV** (one term per row) adds many at once. Filter by **All** / **Auto-added** / **Manual**.
   - **Auto-learning** (on by default) — when you correct dictated words by hand, Cindy records candidates and adds them to the dictionary after repeated evidence. Learning from edits in other apps is macOS-only.

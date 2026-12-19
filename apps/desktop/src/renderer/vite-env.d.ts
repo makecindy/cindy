@@ -2098,6 +2098,7 @@ interface ElectronAPI {
       refinementEnabled?: boolean;
     }) => Promise<{ ok: true }>;
     prewarmOnPress?: (payload?: {
+      contextHotwords?: string[];
       sourceLanguage?: string;
       refinementEnabled?: boolean;
     }) => Promise<{ ok: true }>;
@@ -2178,6 +2179,7 @@ interface ElectronAPI {
       recordingId?: string;
       sourceLanguage?: string;
       refinementEnabled?: boolean;
+      contextHotwords?: string[];
       refinementCacheScope?: string;
       refinementContext?: VoiceRefinementContext;
     }) => Promise<{ ok: true; runId: string } | { ok: false; error: string }>;

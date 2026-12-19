@@ -2208,6 +2208,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       refinementEnabled?: boolean;
     }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:prewarm', payload),
     prewarmOnPress: (payload?: {
+      contextHotwords?: string[];
       sourceLanguage?: string;
       refinementEnabled?: boolean;
     }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:press-prewarm', payload),
@@ -2263,6 +2264,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       recordingId?: string;
       sourceLanguage?: string;
       refinementEnabled?: boolean;
+      contextHotwords?: string[];
       refinementCacheScope?: string;
       refinementContext?: {
         uiLanguage?: string;
