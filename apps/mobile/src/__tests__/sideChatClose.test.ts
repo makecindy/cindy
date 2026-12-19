@@ -113,6 +113,31 @@ describe('closeMobileSideChat', () => {
       ['child-1', { status: 'deleted', deleteTarget: 'side-chat' }],
       ['child-1', { status: 'archived', archiveSideChatParentId: 'main-1' }],
     ]);
+    expect(params.clearDraft).not.toHaveBeenCalled();
+    expect(params.applyClosedStatus).toHaveBeenCalledExactlyOnceWith('device-1', 'child-1', 'archived');
+  });
+
+  it.each(['active', 'archived'] as const)('keeps the draft of a promoted task found %s on refresh', async (status) => {
+    const promoted = makeSession({ sideChatPromoted: true, status, orcaRole: null });
+    const params = makeParams({
+      row: makeSession(),
+      maker: { getSession: vi.fn(async () => promoted) },
+      invokePatchMeta: vi.fn(async () => ({ ...promoted, status: 'archived' as const })),
+    });
+
+    await expect(closeMobileSideChat(params)).resolves.toBe('closed');
+    if (status === 'active') {
+      expect(params.confirm).toHaveBeenLastCalledWith('promoted');
+      expect(params.invokePatchMeta).toHaveBeenCalledExactlyOnceWith('child-1', {
+        status: 'archived',
+        archiveSideChatParentId: 'main-1',
+      });
+    } else {
+      expect(params.invokePatchMeta).not.toHaveBeenCalled();
+    }
+    expect(params.removePendingId).toHaveBeenCalledExactlyOnceWith('device-1', 'main-1', 'child-1');
+    expect(params.clearDraft).not.toHaveBeenCalled();
+    expect(params.cancelOutbox).not.toHaveBeenCalled();
     expect(params.applyClosedStatus).toHaveBeenCalledExactlyOnceWith('device-1', 'child-1', 'archived');
   });
 
