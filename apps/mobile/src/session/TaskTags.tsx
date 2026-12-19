@@ -319,6 +319,13 @@ export interface TaskTagsExpandedState {
   deletion?: { message: string; onConfirm(): void };
 }
 
+function TaskTagsSurfaceContent({ children, onAttach }: { children: ReactNode; onAttach(): void }) {
+  const latestAttach = useRef(onAttach);
+  latestAttach.current = onAttach;
+  useLayoutEffect(() => { latestAttach.current(); }, []);
+  return children;
+}
+
 export function TaskTagsPanel({
   session,
   deviceId,
@@ -328,6 +335,7 @@ export function TaskTagsPanel({
   renderCompact,
   renderExpanded,
   onPageChange,
+  renderSurface,
   showDone = true,
 }: {
   session: RemoteSession;
@@ -339,6 +347,7 @@ export function TaskTagsPanel({
   renderExpanded?: (state: TaskTagsExpandedState) => ReactNode;
   onPageChange?: (page: TaskTagsPage | null, back: () => void, backDisabled: boolean) => void;
   showDone?: boolean;
+  renderSurface?: (content: ReactNode) => ReactNode;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -926,9 +935,18 @@ export function TaskTagsPanel({
         : undefined,
     });
   }
+  const renderPanelContent = (content: ReactNode) => renderSurface ? renderSurface(
+    <TaskTagsSurfaceContent onAttach={() => {
+      cancelDrag();
+      scrollOffset.current = 0;
+      setViewportHeight(0);
+      setContentHeight(0);
+      setScrollY(0);
+    }}>{content}</TaskTagsSurfaceContent>,
+  ) : content;
   if (!formOpen && (error === 'unavailable' || (!hasCatalog && (error || blocked || busy)))) {
     const reason = blocked ? 'offline' : error || 'loading';
-    return (
+    const content = (
       <View style={{ width: '100%', paddingVertical: spacing.md, gap: spacing.xs }}>
         <Text style={{ color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body }}>
           {t('taskTags.title')}
@@ -978,8 +996,9 @@ export function TaskTagsPanel({
         )}
       </View>
     );
+    return renderPanelContent(content);
   }
-  return (
+  const content = (
     <View
       style={{
         width: '100%',
@@ -1487,6 +1506,7 @@ export function TaskTagsPanel({
       )}
     </View>
   );
+  return renderPanelContent(content);
 }
 
 function TagDragHandle(props: {
