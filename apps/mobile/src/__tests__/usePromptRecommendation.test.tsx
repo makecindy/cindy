@@ -518,6 +518,41 @@ it('retries a cache miss without promoting navigation to a paid request', async 
   expect(value.prompt).toBe('Suggested next step');
 });
 
+it('reopens an exhausted cache-only lookup only after a new connection generation', async () => {
+  request.mockResolvedValue({ prompt: null });
+  await render(); await advance();
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(request).toHaveBeenCalledTimes(4);
+  request.mockResolvedValue({ prompt: 'New cached suggestion' });
+  await render(); await advance();
+  expect(request).toHaveBeenCalledTimes(4);
+  await render({ connectionEpoch: 1 }); await advance();
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(request.mock.calls.every(([args]) => args.cacheOnly === true)).toBe(true);
+  expect(value.prompt).toBe('New cached suggestion');
+});
+
+it('recovers when the connection changes before the final old cache miss settles', async () => {
+  let finishLastMiss!: (value: { prompt: null }) => void;
+  const pendingMiss = new Promise<{ prompt: null }>((resolve) => { finishLastMiss = resolve; });
+  request.mockResolvedValue({ prompt: 'Cached on the new connection' })
+    .mockResolvedValueOnce({ prompt: null })
+    .mockResolvedValueOnce({ prompt: null })
+    .mockResolvedValueOnce({ prompt: null })
+    .mockReturnValueOnce(pendingMiss);
+  await render(); await advance();
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(request).toHaveBeenCalledTimes(4);
+  await render({ connectionEpoch: 1 }); await advance();
+  expect(request).toHaveBeenCalledTimes(4);
+  await act(async () => finishLastMiss({ prompt: null })); await advance();
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(request.mock.calls.every(([args]) => args.cacheOnly === true)).toBe(true);
+  expect(value.prompt).toBe('Cached on the new connection');
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
 it('bounds cache retries and cancels them on dismissal', async () => {
   request.mockResolvedValue({ prompt: null });
   await render(); await advance();
