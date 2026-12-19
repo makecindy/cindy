@@ -97,9 +97,11 @@ export const ConversationShareSvg = forwardRef<
   ConversationShareSvgHandle,
   ConversationShareSvgProps
 >(function ConversationShareSvg(
-  { allShareableIds, colors, messages, width },
+  { allShareableIds, colors, messages, width: viewportWidth },
   ref,
 ) {
+  const [exportWidth, setExportWidth] = useState<number | null>(null);
+  const width = exportWidth ?? viewportWidth;
   const svgRef = useRef<Svg | null>(null);
   const [
     { imageKeysByUri, avatarPresetKeys, diagramKeys, initialPreview, readyAssets, diagrams },
@@ -273,6 +275,7 @@ export const ConversationShareSvg = forwardRef<
             new Error("conversation share content is too large"),
           );
         }
+        if (Platform.OS === "android") setExportWidth(width);
         let capture = (_sourceTooLarge: boolean) => {};
         let cancel = () => {};
         const promise = new Promise<string>((resolve, reject) => {
@@ -340,7 +343,7 @@ export const ConversationShareSvg = forwardRef<
         return promise;
       },
     }),
-    [assetGate, renderSize.sourceTooLarge],
+    [assetGate, renderSize.sourceTooLarge, width],
   );
 
   return (

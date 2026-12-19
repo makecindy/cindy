@@ -305,6 +305,43 @@ describe("SVG export lifecycle", () => {
     await expect(result).resolves.toBe("png");
   });
 
+  it.each(["decoding", "layout"])(
+    "keeps the Android export in the starting pane when the window resizes during %s",
+    async (phase) => {
+      native.os = "android";
+      native.density = 2;
+      const messages = [{ ...message, kind: "user" as const, body: "row\n".repeat(800) }];
+      await act(async () => render(400, false, messages));
+      const { result } = await start();
+      const outcome = result.catch((error: Error) => error.message);
+      const loadMountedImages = async () => {
+        await act(async () => {
+          for (const image of host.querySelectorAll<HTMLElement>("[data-probe]")) {
+            native.imageLoads.get(image.dataset.probe!)!();
+          }
+        });
+      };
+      if (phase === "layout") await loadMountedImages();
+      await act(async () => render(680, false, messages));
+      const mounted = host.querySelectorAll("[data-probe]").length;
+      if (phase === "decoding") await loadMountedImages();
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      await act(async () => native.barrier?.());
+      expect({ mounted, result: await outcome }).toEqual({ mounted: 3, result: "png" });
+      expect(svgNodes(bad)).toHaveLength(1);
+      expect(native.capture).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("checks the current Android size before export and still rejects oversized content", async () => {
+    native.os = "android";
+    const messages = [{ ...message, kind: "user" as const, body: "row\n".repeat(800) }];
+    await act(async () => render(400, false, messages));
+    await act(async () => render(680, false, messages));
+    await expect(ref.current!.exportPng()).rejects.toThrow("content is too large");
+    expect(native.capture).not.toHaveBeenCalled();
+  });
+
   it("keeps a tall Android conversation below the physical bitmap limit", async () => {
     native.os = "android";
     native.density = 3;
