@@ -141,9 +141,7 @@ export function YearRecapButton({
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal grid place-items-center p-3">
           <Dialog.Content
-            onPointerDownOutside={(e) => {
-              if (busy) e.preventDefault();
-            }}
+            onPointerDownOutside={(e) => e.preventDefault()}
             onEscapeKeyDown={(e) => {
               if (focused) {
                 e.preventDefault();

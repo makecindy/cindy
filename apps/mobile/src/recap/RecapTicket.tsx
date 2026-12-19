@@ -20,7 +20,7 @@ import {
 } from '@/device-link/selfHostedRelayRouting';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { useTheme } from '@/theme';
-import { fontWeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { aggregate, festiveYear, countConnections, type ConnectionCounts } from './history';
 import { digest, refreshLibrary, type PhoneLibrary } from './library';
 
@@ -220,7 +220,7 @@ function AccountTicket({
             <ActivityIndicator color={colors.textSecondary} />
           ) : days ? (
             <View style={[s.play, { backgroundColor: colors.cta }]}>
-              <Play size={14} fill={colors.ctaText} color={colors.ctaText} />
+              <Play size={iconSize.sm} fill={colors.ctaText} color={colors.ctaText} />
             </View>
           ) : !busy ? (
             <Text style={{ color: colors.textSecondary }}>{t(key + 'retry')}</Text>
@@ -235,7 +235,7 @@ function AccountTicket({
           onPress={dismiss}
           style={s.close}
         >
-          <X size={16} color={colors.textSecondary} />
+          <X size={iconSize.md} color={colors.textSecondary} />
         </Pressable>
       )}
     </View>
@@ -259,8 +259,8 @@ const s = StyleSheet.create({
   },
   cat: { width: 64, height: 52 },
   caption: { flex: 1, gap: spacing.xs },
-  title: { fontSize: typeScale.bodySmall, fontWeight: fontWeight.semibold },
-  sub: { fontSize: typeScale.caption },
+  title: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold },
+  sub: { fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   stub: {
     borderLeftWidth: 1,
     borderStyle: 'dashed',

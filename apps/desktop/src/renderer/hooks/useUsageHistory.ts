@@ -481,6 +481,8 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
   if (scope.inflight && !opts?.forceRefresh) return scope.inflight;
   if (opts?.resetPricingRetry) scope.pricingRetryDone = false;
   const seq = ++scope.loadSeq;
+  const getHistory = window.electronAPI?.maker?.usage?.getHistory;
+  if (typeof getHistory !== 'function') return null;
   setRefreshing(scope, true);
   scope.inflight = window.electronAPI.maker.usage
     .getHistory({

@@ -125,12 +125,12 @@ export function compose(
     c.translate(pad - 2 - (1 - intro) * 85 + out * 60, 0);
     label(frame.title, 2, y - 68, 319, 17, small, accent);
     const max = wide ? 349 : 317;
-    const fontSize = digits.length > 6 ? 68 : 88;
-    c.font = 'italic ' + fontSize + 'px ' + serif;
+    const numeralPx = digits.length > 6 ? 68 : 88;
+    c.font = 'italic ' + numeralPx + 'px ' + serif;
     const unitSize = unit.length > 4 ? 18 : 28;
     const reserved = unit ? Math.min(123, unit.length * unitSize * 0.68 + 10) : 0;
     const span = Math.min(max - reserved + 18, c.measureText(digits).width);
-    label(digits, -2, y, span, fontSize, 'italic @ ' + serif, text);
+    label(digits, -2, y, span, numeralPx, 'italic @ ' + serif, text);
     label(unit, span + 8, y - 2, wide ? 346 - span : 340 - span, unitSize, small, accent);
     if (!frame.stats) label(frame.note, 3, y + 33, 336, 15, small, text);
   } else {

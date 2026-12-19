@@ -208,11 +208,11 @@ function train(c: Brush, w: number, t: number, series: number[], scarf?: string)
     500,
     gradient(c, 0, 357, ['#161436', '#332859', '#624580', '#cf608e', '#ff996b', '#ffd386']),
   );
-  const shadow = c.createLinearGradient(0, 0, small ? 0 : 488, small ? 298 : 0);
-  shadow.addColorStop(0, '#1d143bb0');
-  shadow.addColorStop(0.69, '#261a47a6');
-  shadow.addColorStop(1, '#28164600');
-  rect(c, 0, 0, w, 358, shadow);
+  const skyVeil = c.createLinearGradient(0, 0, small ? 0 : 488, small ? 298 : 0);
+  skyVeil.addColorStop(0, '#1d143bb0');
+  skyVeil.addColorStop(0.69, '#261a47a6');
+  skyVeil.addColorStop(1, '#28164600');
+  rect(c, 0, 0, w, 358, skyVeil);
   const sunX = w * (small ? 0.74 : 0.781) - (scarf ? sin(t * 0.14) * 30 : t * 1.9);
   const sunY = (small ? 269 : 214) + sin(t * 0.34) * 21;
   const size = small ? 47 : 81;

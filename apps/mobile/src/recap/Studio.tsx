@@ -8,7 +8,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { File, FileMode, Paths } from 'expo-file-system';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
-import { radius, typeScale, spacing, fontWeight } from '@/theme/tokens';
+import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { base64ToUint8Array } from '@/utils/gzipBase64';
 import { loadRecapRuntime } from '@/session/webviewRuntimeAssets';
 import type { aggregate, ConnectionCounts } from './history';
@@ -200,7 +200,7 @@ export default function Studio({ connections, history, year, partial, single, cl
             style={s.close}
             onPress={close}
           >
-            <X size={21} color={palette.textPrimary} />
+            <X size={iconSize.xl} color={palette.textPrimary} />
           </Pressable>
         </View>
         <View style={s.full}>
@@ -267,7 +267,7 @@ export default function Studio({ connections, history, year, partial, single, cl
                     },
                   ]}
                 >
-                  <Icon size={16} color={color} />
+                  <Icon size={iconSize.md} color={color} />
                   <Text style={[s.action, { color }]}>{tr(action)}</Text>
                 </Pressable>
               );
@@ -293,8 +293,8 @@ const s = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg },
   close: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  meta: { fontSize: typeScale.caption },
-  action: { fontSize: typeScale.footnote, fontWeight: fontWeight.semibold, flexShrink: 1 },
+  meta: { fontSize: typeScale.caption, lineHeight: lineHeight.caption },
+  action: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, flexShrink: 1 },
   button: {
     flex: 1,
     minHeight: 48,

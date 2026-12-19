@@ -74,10 +74,10 @@ export function createThreeMovie(
       c.save();
       c.translate(narrow ? 213 : 542, 355);
       c.scale(1, 0.18);
-      const shadow = c.createRadialGradient(0, 0, 0, 0, 0, 180);
-      shadow.addColorStop(0, '#5940bb41');
-      shadow.addColorStop(1, '#694dff00');
-      c.fillStyle = shadow;
+      const floorGlow = c.createRadialGradient(0, 0, 0, 0, 0, 180);
+      floorGlow.addColorStop(0, '#5940bb41');
+      floorGlow.addColorStop(1, '#694dff00');
+      c.fillStyle = floorGlow;
       c.fillRect(-180, -180, 360, 360);
       c.restore();
     }
