@@ -42,7 +42,7 @@ interface Draft {
 
 interface Origin {
   readonly scope: { readonly registration: { readonly connection: symbol; readonly signal: AbortSignal } };
-  contribution(id: string, guard: { current(): void; status(): unknown; cancel(): void }): unknown;
+  contribution(id: string, guard: { current(): void; status(): unknown; cancel(): void; dispatched?(): boolean }): unknown;
 }
 interface Grant {
   assertCurrent(): void;
@@ -127,7 +127,7 @@ export function createContributionOwnerCore(ports: {
   const routeLimit = ports.routeLimit ?? 256;
   const drafts = new WeakMap<object, Map<string, Draft>>();
   const deviceRoutes = new Map<string, {
-    peer: string; settled: boolean; owned(): void; status(): ContributionTransferView; cancel(): void;
+    peer: string; settled: boolean; dispatched(): boolean; owned(): void; status(): ContributionTransferView; cancel(): void;
   }>();
   const deviceDrafts = new Map<string, string>();
   const unstarted = new Map<string, { runtime: HostPluginContribRuntime; table: Map<string, Draft>; draft: Draft }>();
@@ -151,12 +151,14 @@ export function createContributionOwnerCore(ports: {
     return work;
   }
 
-  function routeFinished(route: { settled: boolean; status(): ContributionTransferView }) {
+  function routeFinished(route: { settled: boolean; dispatched(): boolean; status(): ContributionTransferView }) {
     if (route.settled) return true;
     try {
       const view = route.status();
       route.settled = view.stage === 'complete' && (!view.operation || terminal(view.operation.status));
-    } catch {}
+    } catch (error) {
+      route.settled = route.dispatched() && isIpcError(error) && error.code === 'NOT_FOUND';
+    }
     return route.settled;
   }
 
@@ -259,7 +261,7 @@ export function createContributionOwnerCore(ports: {
             if (oldest) deviceRoutes.delete(oldest[0]);
           }
           deviceRoutes.set(id, {
-            peer: link.peer, settled: false,
+            peer: link.peer, settled: false, dispatched: () => guard.dispatched?.() === true,
             owned() {
               if (retired || ports.writer() !== writer || writer.runtime !== runtime) unavailable();
               prepared.assertContributionOwner(owner);
@@ -380,6 +382,7 @@ export function createContributionOwnerCore(ports: {
           let previousClaim: Claim | undefined;
           let crossedDispatch = false;
           let cancelled = false;
+          let dispatchSettled = false;
           let stop = () => {};
           try {
             await runtime.prepared.assertPreparedContent(entry);
@@ -411,6 +414,7 @@ export function createContributionOwnerCore(ports: {
             };
             origin.contribution(id, {
               current,
+              dispatched: () => dispatchSettled,
               status() {
                 const view = api.contributionTransferStatus(id);
                 if (view.stage === 'complete') active.delete(id);
@@ -464,7 +468,7 @@ export function createContributionOwnerCore(ports: {
           const claim = claims.get(draft.ghostId)!;
           let preAdmissionRejected = false;
           try {
-            const checks = [reconcile, assertCaller].filter(check => check !== undefined);
+            const checks = [assertCaller, reconcile].filter(check => check !== undefined);
             const started = await api.submitContribution(id, checks.length ? async () => { for (const check of checks) await check(); } : undefined, {
               assertCurrent() { live(); grant.assertCurrent(); writer.assertInstallationReadable(draft.ghostId); },
               assertDeliveryCurrent() { live(); grant.assertDeliveryCurrent(); },
@@ -482,6 +486,8 @@ export function createContributionOwnerCore(ports: {
               active.delete(id);
             }
             throw error;
+          } finally {
+            dispatchSettled = true;
           }
         }
         grant.assertDeliveryCurrent();

@@ -222,3 +222,26 @@ test('a finished submission nobody polls is evicted once the route table is full
   assert.equal((await f.settled(author, second)).operation?.status, 'succeeded');
   assert.equal(f.commits(), 2);
 });
+
+test('a finished route whose record the runtime already dropped is still evicted when the route table is full', async t => {
+  const f = await createSessionHarness(t, { routeLimit: 1, otherGhost: true });
+  const author = f.session('author', 'bypassPermissions');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const first = (await author.prepare()).result.preparedId as string;
+  assert.equal((await author.submit(first)).ok, true);
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline && (f.backend.statusCalls < 1 || f.journal() === null || fs.readFileSync(f.journal()!, 'utf8') !== '[]'))
+    await new Promise<void>(resolve => setImmediate(resolve));
+  await f.tempEmpty();
+  t.mock.timers.tick(31 * 60_000);
+  t.mock.timers.reset();
+
+  const second = (await author.prepare('other')).result.preparedId as string;
+  const resubmitted = await author.submit(second);
+  assert.equal(resubmitted.ok, true, JSON.stringify(resubmitted));
+  const evicted = await author.status(first);
+  assert.equal(evicted.ok, false, `the dropped finished route is evicted: ${JSON.stringify(evicted)}`);
+  assert.notEqual(evicted.errorCode, 'NOT_FOUND', `the route itself is gone, not only its record: ${JSON.stringify(evicted)}`);
+  assert.equal((await f.settled(author, second)).operation?.status, 'succeeded');
+});

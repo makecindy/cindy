@@ -48,7 +48,7 @@ interface LiveSession {
   allowed: boolean;
 }
 
-export async function createSessionHarness(context: TestContext, options: { routeLimit?: number } = {}) {
+export async function createSessionHarness(context: TestContext, options: { routeLimit?: number; otherGhost?: boolean } = {}) {
   const t = lifoCleanup(context);
   const backend = await httpDouble(context);
   const ownerId = 'fixture';
@@ -86,14 +86,16 @@ export async function createSessionHarness(context: TestContext, options: { rout
       return response;
     },
     onManager: async manager => {
-      const pkgPath = await writeTestCindyPackage(path.join(root, 'sample.cindy'), {
-        schemaVersion: 3, minCindyVersion: '0.1.61', id: 'sample', name: 'Sample', kind: 'chip',
-        version: '1.0.0', entry: 'main.js',
-        tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
-      }, { 'main.js': 'export default 1;\n' });
-      const installed = await manager.install(pkgPath, { namespace: 'local', uiCapabilityApproved: true });
-      assert.ok(!('rejection' in installed), JSON.stringify(installed));
-      instanceId = installedGhostStoragePart(installed.ghost);
+      for (const [id, name] of [['sample', 'Sample'], ...(options.otherGhost ? [['other', 'Other']] : [])]) {
+        const pkgPath = await writeTestCindyPackage(path.join(root, `${id}.cindy`), {
+          schemaVersion: 3, minCindyVersion: '0.1.61', id, name, kind: 'chip',
+          version: '1.0.0', entry: 'main.js',
+          tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
+        }, { 'main.js': 'export default 1;\n' });
+        const installed = await manager.install(pkgPath, { namespace: 'local', uiCapabilityApproved: true });
+        assert.ok(!('rejection' in installed), JSON.stringify(installed));
+        if (id === 'sample') instanceId = installedGhostStoragePart(installed.ghost);
+      }
     },
     ...(options.routeLimit ? { routeLimit: options.routeLimit } : {}),
     account: {
@@ -147,7 +149,7 @@ export async function createSessionHarness(context: TestContext, options: { rout
       live,
       replace: () => sessionObjects.set(sessionId, { instanceId: sessionInstanceId }),
       restrict: () => database().exec('DELETE FROM sessions WHERE id = ?', [sessionId]),
-      prepare: () => call({ action: 'prepare', ghostId: 'sample', namespace: 'local' }),
+      prepare: (ghostId = 'sample') => call({ action: 'prepare', ghostId, namespace: 'local' }),
       submit: (id: string) => call({ action: 'submit', id }),
       status: (id: string) => call({ action: 'status', id }),
       cancel: (id: string) => call({ action: 'cancel', id }),
