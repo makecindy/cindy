@@ -293,6 +293,7 @@ import { textComposerDocument, composerDocumentProjectedText } from '@/session/c
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
 import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
+import { tryBuildCreationOrcaEnable } from '@/session/orcaEnableOptions';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -5625,6 +5626,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         planModeCapability,
         planModeDraftOn,
         collabDraft,
+        orcaEnable: collabDraft
+          ? tryBuildCreationOrcaEnable(
+              narrowOrcaWorkerProvider(
+                collabDraft,
+                collabDraft.executionDeviceId
+                  ? collabDraft.executionDeviceId === collabWorkerDeviceId && collabDeviceProviders.ready
+                    ? collabDeviceProviders.providers
+                    : null
+                  : deviceProviders.ready
+                    ? deviceProviders.providers
+                    : null,
+              ),
+              effectiveDraft.firstMessage,
+            )
+          : undefined,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,

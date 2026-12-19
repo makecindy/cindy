@@ -1,4 +1,4 @@
-import type { OrcaWorkerFormValue } from './orcaTeam';
+import { resolveCreationOrcaEnable, type OrcaWorkerFormValue } from './orcaEnableOptions';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
@@ -430,13 +430,11 @@ export function needsHostCreation(record: DurableOutboxRecord): boolean {
 export function needsPostHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   if (!creation?.hostCreated || record.chat || record.resourceRef) return false;
-  if (record.state !== 'queued' || record.suspended || creation.cancelled || creation.editReady) return false;
-  if (record.cancelRequested || record.template || record.prepared) return false;
-  if (isDurableOutboxSettled(record) || !isDurableOutboxUnsent(record)) return false;
-  return Boolean(
-    (creation.modelRoute?.resolvedResult && !creation.modelRoute.applied)
-    || (creation.orcaEnable && !creation.collabApplied),
-  );
+  if ((record.state !== 'queued' && record.state !== 'host-owned') || record.suspended || creation.cancelled || creation.editReady) return false;
+  if (record.cancelRequested || isDurableOutboxSettled(record)) return false;
+  if (resolveCreationOrcaEnable(creation)) return true;
+  if (record.state !== 'queued' || record.template || record.prepared || !isDurableOutboxUnsent(record)) return false;
+  return Boolean(creation.modelRoute?.resolvedResult && !creation.modelRoute.applied);
 }
 
 function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {
