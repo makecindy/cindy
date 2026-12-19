@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
     "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
     "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
-    "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar"
+    "chatModeSwitchedToStandardBy": "{{name}} beralih ke obrolan standar",
+    "openOriginalSession": "Lihat percakapan asli"
   },
   "mask": {
     "toolAccess": "Izin tool",
