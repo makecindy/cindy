@@ -16,7 +16,7 @@ const handle = { type: 'object', properties: { handle: uuid } } as const;
 const results = { type: 'array', maxItems: 32, items: json } as const;
 const loginTarget = { type: 'object', properties: {
   deviceId: device,
-  name: { ...text, maxLength: 256, nullable: true },
+  name: { ...text, maxLength: 512, nullable: true },
   ordinal: { ...int, nullable: true },
 } } as const;
 const loginOpen = { type: 'object', properties: {

@@ -266,6 +266,7 @@ function cloudServer() {
   let activeAttemptId = '11111111-2222-4333-8444-555555555555';
   let activeAttemptDeviceId = deviceId;
   let releaseTag = '0.1.109';
+  let labelA = 'A';
   const calendar = { timezone: 'UTC', windows: [{ id: 'night', weekdays: [1], startLocal: '02:00', endLocal: '04:00' }] };
   const maintenance = (autoUpdate: boolean) => ({
     instanceId: remoteInstance, revision: policyRevision, defaultsRevision: 1, autoUpdate,
@@ -320,8 +321,8 @@ function cloudServer() {
       });
       return Response.json({
         instances: secondLoginInstance
-          ? [makeEntry(deviceId, remoteInstance, 'A', 1), makeEntry(deviceIdB, remoteInstanceB, 'B', 2)]
-          : [makeEntry(deviceId, remoteInstance, 'A', 1)],
+          ? [makeEntry(deviceId, remoteInstance, labelA, 1), makeEntry(deviceIdB, remoteInstanceB, 'B', 2)]
+          : [makeEntry(deviceId, remoteInstance, labelA, 1)],
       });
     }
     if (hop.path === '/instance-login/api/attempts' && hop.method === 'POST') {
@@ -379,6 +380,7 @@ function cloudServer() {
     setSecondLoginInstance(value: boolean) { secondLoginInstance = value; },
     setPollReady(value: boolean) { pollReady = value; },
     setReleaseTag(tag: string) { releaseTag = tag; },
+    setLabel(label: string) { labelA = label; },
     waitForCancellations(count: number): Promise<void> {
       if (cancellations.length >= count) return Promise.resolve();
       return new Promise(resolve => {
@@ -1021,6 +1023,28 @@ test('cloud-login-window runs end-to-end over the real HTTP Host route with open
     t.diagnostic('cloud-login-window route slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
   }
 });
+
+for (const length of [256, 257, 512, 513]) {
+  test(`cloud-login-window open over the real Host route ${length <= 512 ? 'carries' : 'refuses'} a ${length}-character instance name`, async t => {
+    const f = await cloudFixture(t);
+    f.cloud.setLoginRequired(true);
+    const label = 'n'.repeat(length);
+    f.cloud.setLabel(label);
+    const page = await f.openWindow();
+    const response = await page.callChannel(CLOUD_LOGIN_WINDOW.open, { deviceId });
+    const body = await response.json() as { ok?: boolean; result?: { target?: { deviceId?: string; name?: string | null } } };
+    if (length <= 512) {
+      assert.equal(response.status, 200);
+      assert.equal(body.ok, true);
+      assert.equal(body.result?.target?.deviceId, deviceId);
+      assert.equal(body.result?.target?.name, label);
+    } else {
+      assert.notEqual(response.status, 200);
+      assert.notEqual(body.ok, true);
+      assert.equal(f.cloud.attempts().length, 0);
+    }
+  });
+}
 
 test('cloud-login-window withholds committed delivery under legacy strict lease and revokes on owner switch', async t => {
   const f = await cloudFixture(t, { legacy: true });
