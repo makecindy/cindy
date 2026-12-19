@@ -91,6 +91,7 @@ import {
   type ReceivedCatalogInboundCallback,
   type ReceivedCatalogOutboundOptions,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
@@ -256,6 +257,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
   receivedCatalogGuard: 'service-gate',
+  companionLiveGuard: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
   projectRemoteSessionResult: 'read',
@@ -425,6 +427,7 @@ export interface HostDeviceLinkPorts {
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   piKernel?: RemoteResourceProvider;
   makerMemory?: RemoteResourceProvider;
+  companionLive?: CompanionLiveMount;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -2007,6 +2010,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return check;
     },
     receivedCatalogGuard: catalogSendGuard,
+    companionLiveGuard: (peer, result) => companionLive?.sendGuard(peer, result),
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
@@ -2693,6 +2697,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const unbind = dispatch.wireInboundDispatch(reviewTransport);
   const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
+  const companionLive = deps.companionLive && assembleCompanionLiveReader({
+    registry, captureResourceAccess, connectionFor: peer => client.connectionFor(peer),
+    captureInboundController: dispatch.captureInboundController,
+    inboundEpoch: dispatch.remoteInvokeEpoch,
+    closeEpoch: peer => remoteLinkCloseEpochs.get(peer) ?? 0,
+    isOffline: peer => offlineControllers.has(peer),
+    scrubPending: () => client.scrubUnauthorizedPending(),
+  }, deps.companionLive, activityTracker);
   function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
     const connection = client.connectionFor(deviceId);
     const connectionEpoch = connection.getConnectionEpoch();
@@ -3486,6 +3498,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true;
+      companionLive?.dispose();
       for (const stopRequest of receivedCatalogStops) {
         try { stopRequest(); } catch { }
       }
