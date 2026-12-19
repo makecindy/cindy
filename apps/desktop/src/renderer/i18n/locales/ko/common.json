@@ -5427,7 +5427,7 @@
         "saveFailed": "모델을 추가하지 못했습니다. 이 페이지를 다시 열고 시도해 주세요.",
         "manualSource": "직접 추가",
         "manualHint": "제공자가 제공한 음성 모델 ID를 입력하세요.",
-        "gpt4oMiniTtsRetirementNotice": "OpenAI는 2027-01-06에 이 모델을 종료할 예정입니다. 권장 대체 모델인 gpt-realtime-2.1-mini는 Realtime API가 필요하며 /v1/audio/speech에서는 사용할 수 없습니다."
+        "openAiSpeechRetirementNotice": "OpenAI는 2027-01-06에 이 모델을 종료할 예정입니다. 권장 대체 모델인 gpt-realtime-2.1-mini는 Realtime API가 필요하며 /v1/audio/speech에서는 사용할 수 없습니다."
       },
       "detection": {
         "keyRequired": "API 키를 입력해 계속하세요.",

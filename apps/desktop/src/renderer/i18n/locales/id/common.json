@@ -5475,7 +5475,7 @@
         "saveFailed": "Gagal menambahkan model. Buka lagi halaman ini lalu coba lagi.",
         "manualSource": "Manual",
         "manualHint": "Masukkan ID model suara yang diberikan penyediamu.",
-        "gpt4oMiniTtsRetirementNotice": "OpenAI berencana menghentikan model ini pada 2027-01-06. Pengganti yang disarankan, gpt-realtime-2.1-mini, memerlukan API Realtime dan tidak berfungsi dengan /v1/audio/speech."
+        "openAiSpeechRetirementNotice": "OpenAI berencana menghentikan model ini pada 2027-01-06. Pengganti yang disarankan, gpt-realtime-2.1-mini, memerlukan API Realtime dan tidak berfungsi dengan /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Masukkan API key untuk melanjutkan.",

@@ -2271,7 +2271,7 @@ export function AddProviderWizard({
                   )}
                   {(speechTarget || speechPicks.length > 0) && <SpeechModelChoices
                     choices={speechPicks.map(([id, value]) => {
-                      const noticeKey = speechModelRetirementNoticeKey(id);
+                      const noticeKey = speechModelRetirementNoticeKey(id, speechTarget?.service);
                       return {
                         id,
                         ...value,

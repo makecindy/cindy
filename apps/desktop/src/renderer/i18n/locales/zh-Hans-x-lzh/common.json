@@ -5427,7 +5427,7 @@
         "saveFailed": "增之未成，请重启此页后再试。",
         "manualSource": "亲增",
         "manualHint": "书供方所予之语声模型 ID。",
-        "gpt4oMiniTtsRetirementNotice": "OpenAI 拟于 2027-01-06 停用此模型。所荐替代型号 gpt-realtime-2.1-mini 须用 Realtime 接口，不支持 /v1/audio/speech。"
+        "openAiSpeechRetirementNotice": "OpenAI 拟于 2027-01-06 停用此模型。所荐替代型号 gpt-realtime-2.1-mini 须用 Realtime 接口，不支持 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填 API 密钥后方可续。",

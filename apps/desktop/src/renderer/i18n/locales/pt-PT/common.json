@@ -5566,7 +5566,7 @@
         "saveFailed": "Não foi possível adicionar modelos. Volte a abrir esta página e tente novamente.",
         "manualSource": "Manual",
         "manualHint": "Introduza o ID do modelo de voz indicado pelo seu fornecedor.",
-        "gpt4oMiniTtsRetirementNotice": "A OpenAI planeia descontinuar este modelo em 2027-01-06. O substituto sugerido, gpt-realtime-2.1-mini, requer a API Realtime e não funciona com /v1/audio/speech."
+        "openAiSpeechRetirementNotice": "A OpenAI planeia descontinuar este modelo em 2027-01-06. O substituto sugerido, gpt-realtime-2.1-mini, requer a API Realtime e não funciona com /v1/audio/speech."
       },
       "detection": {
         "keyRequired": "Introduza a sua chave de API para continuar.",
