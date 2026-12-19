@@ -3,12 +3,13 @@ import {
   MOBILE_LOCAL_SYSTEM_COMMANDS,
   buildMobileSystemCardData,
   commandNeedsRemoteSession,
+  formatAgentSwitchLocationLabel,
   formatMobileSystemCard,
   mergeMobileLocalSlashCommands,
   parseMobileLocalSystemCommand,
 } from '@/session/systemCard';
 import type { InputProjection, RemoteSession } from '@/session/types';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 
 function session(patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -258,6 +259,35 @@ describe('formatMobileSystemCard — Agent 切换', () => {
       toAgentKind: 'codex',
       toModel: 'gpt-5.6',
     }).title).toContain('Pi');
+  });
+
+  it('describes a shared connection update without claiming a device move', () => {
+    const boundary = {
+      fromAgentKind: 'cc', toAgentKind: 'cc', toModel: 'example-model',
+      fromAgentDeviceId: 'share:example', toAgentDeviceId: 'share:example',
+      fromAgentDeviceName: null, toAgentDeviceName: null,
+      handoffCoverage: 'complete',
+    };
+    expect(formatMobileSystemCard('agent-switch', boundary)).toEqual({
+      title: 'Shared model connection updated',
+      rows: [
+        { label: i18n.t('message.systemCard.modelLabel'), value: 'example-model' },
+        { label: i18n.t('message.systemCard.sessionLabel'), value: 'Full chat history carried over' },
+      ],
+    });
+    const activeLocale = i18n.language;
+    ensureLocaleResources('zh-CN');
+    const t = i18n.getFixedT('zh-CN');
+    expect(formatAgentSwitchLocationLabel(boundary, (key, options) => t(key, options))).toBe('共享模型连接已调整');
+    expect(i18n.language).toBe(activeLocale);
+  });
+
+  it('preserves a confirmed switch between named physical devices', () => {
+    expect(formatMobileSystemCard('agent-switch', {
+      fromAgentKind: 'cc', toAgentKind: 'cc',
+      fromAgentDeviceId: 'device-a', toAgentDeviceId: 'device-b',
+      fromAgentDeviceName: 'Host A', toAgentDeviceName: 'Host B',
+    }).title).toBe('Agent moved to Host B');
   });
 
   it('describes the new location when the Agent changed computers', () => {

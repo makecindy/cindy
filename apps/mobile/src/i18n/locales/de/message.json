@@ -527,6 +527,7 @@
     "agentSwitchLocation": "Agent ist zu {{device}} gewechselt",
     "agentSwitchLocationThisComputer": "Agent ist zurück zu diesem Computer gewechselt",
     "agentSwitchLocationOtherComputer": "Agent ist zu einem anderen Computer gewechselt",
+    "agentSwitchSharedConnection": "Verbindung zum geteilten Modell geändert",
     "agentSwitchLocationQuotaRebalance": "sein Kontingent sollte zuerst genutzt werden",
     "learnStarted": "Skill-Lernen gestartet",
     "learnStartedBody": "Die Destillation läuft im Hintergrund auf dem Desktop. Prüfe danach den Skill-Entwurf auf dem Desktop.",

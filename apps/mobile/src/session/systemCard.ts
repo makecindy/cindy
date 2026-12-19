@@ -16,6 +16,7 @@ import {
   readAgentSwitchLocationTarget,
 } from '@/session/sessionAgentSwitch';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
+import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 
 export type MobileSystemCardType =
   | SystemCardType
@@ -232,11 +233,14 @@ export function formatAgentSwitchLocationLabel(
 ): string | null {
   const location = readAgentSwitchLocationTarget(data);
   if (!location) return null;
+  const target = data?.toAgentDeviceId;
+  const sameShare = typeof target === 'string' && target === data?.fromAgentDeviceId
+    && isProviderShareAgentDeviceId(target);
   const place = location.kind === 'named'
     ? translate('message.systemCard.agentSwitchLocation', { device: location.name })
     : translate(location.kind === 'thisComputer'
       ? 'message.systemCard.agentSwitchLocationThisComputer'
-      : 'message.systemCard.agentSwitchLocationOtherComputer');
+      : sameShare ? 'message.systemCard.agentSwitchSharedConnection' : 'message.systemCard.agentSwitchLocationOtherComputer');
   const fallback = translate('models.pluginEngines.genericName');
   const from = mobileAgentLabelFromUnknown(data?.fromAgentKind, data?.fromEngineName, fallback);
   const to = mobileAgentLabelFromUnknown(data?.toAgentKind, data?.toEngineName, fallback);

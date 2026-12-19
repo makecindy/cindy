@@ -533,6 +533,7 @@
     "agentSwitchLocation": "Agent transferido para {{device}}",
     "agentSwitchLocationThisComputer": "Agent transferido de volta para este computador",
     "agentSwitchLocationOtherComputer": "Agent transferido para outro computador",
+    "agentSwitchSharedConnection": "Conexão com o modelo compartilhado alterada",
     "agentSwitchLocationQuotaRebalance": "a cota dele deve ser usada primeiro",
     "learnStarted": "Aprendizado de Skill iniciado",
     "learnStartedBody": "A destilação é executada em segundo plano no aplicativo para computador. Quando terminar, revise o rascunho da Skill no computador.",
