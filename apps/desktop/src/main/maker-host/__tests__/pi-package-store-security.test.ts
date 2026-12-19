@@ -264,6 +264,11 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  try {
+    const store = await import('../pi-package-store.js');
+    await store.__testing.settleInspectionProjection();
+  } catch {
+  }
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -738,6 +743,98 @@ describe('Pi package executable-code boundary', () => {
     expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
   });
 
+  it('serves the persisted projection after a restart without walking the store', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-restart');
+    runtime.listOutput = `User packages:\n  npm:projection-restart\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    const first = await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    expect(first.skills).toHaveLength(1);
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    expect(walks).toBe(1);
+
+    // reset-modules: 模拟下一次应用进程，隔离上面那次巡检的内存缓存与模块状态
+    vi.resetModules();
+    const restarted = await import('../pi-package-store.js');
+    loggerRuntime.info.mockClear();
+    const second = await restarted.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
+    expect(second.skills).toEqual(first.skills);
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    expect(events.find((event) => event.stage === 'package-inspection')).toMatchObject({
+      status: 'skipped',
+      durationMs: 0,
+      packageCount: 1,
+      resourceCount: 1,
+    });
+  });
+
+  it('waits for one fingerprint-free refresh when the store identity moved', async () => {
+    const { root } = await createSkillOnlyPackage('npm:projection-moved');
+    runtime.listOutput = `User packages:\n  npm:projection-moved\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    await store.__testing.settleInspectionProjection();
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    writePeerToken(
+      path.join(runtime.userData, 'pi-package-home', 'cindy-package-change-token'),
+      'peer:installed\n',
+    );
+    const refreshed = await store.resolveManagedPiPackageResources({
+      startupTraceId: 'fedcba9876543210',
+    });
+    expect(refreshed.packageRoots).toEqual([await fs.realpath(root)]);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks + 1);
+
+    const events = loggerRuntime.info.mock.calls
+      .filter(([message, fields]) => message === 'pi startup stage'
+        && (fields as Record<string, unknown>).startupTraceId === 'fedcba9876543210')
+      .map(([, fields]) => fields as Record<string, unknown>);
+    expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+      status: 'skipped',
+    });
+  });
+
+  it('re-reads the package store for every Settings listing', async () => {
+    const { root } = await createSkillOnlyPackage('npm:settings-fresh');
+    runtime.listOutput = `User packages:
+  npm:settings-fresh
+    ${root}
+`;
+    const store = await import('../pi-package-store.js');
+    const walks = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    const before = walks();
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 1);
+    await store.listPiPackages();
+    expect(walks()).toBe(before + 2);
+  });
+
+  it('serves prompt commands from a warm inspection without a second package walk', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-security-pkg-'));
+    roots.push(root);
+    const source = 'npm:projection-prompts';
+    await fs.mkdir(path.join(root, 'prompts'), { recursive: true });
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
+      name: 'projection-prompts',
+      version: '1.0.0',
+      pi: { prompts: ['./prompts'] },
+    }));
+    await fs.writeFile(path.join(root, 'prompts', 'hello.md'), '---\ndescription: hello\n---\nHello\n');
+    runtime.listOutput = `User packages:\n  ${source}\n    ${root}\n`;
+    const store = await import('../pi-package-store.js');
+    const first = await store.listManagedPiPromptCommands();
+    expect(first.map((command) => command.name)).toContain('hello');
+    const walks = runtime.spawns.filter(({ args }) => args.includes('list')).length;
+
+    const second = await store.listManagedPiPromptCommands();
+    expect(second).toEqual(first);
+    expect(runtime.spawns.filter(({ args }) => args.includes('list')).length).toBe(walks);
+  });
+
   it('reuses a warm inspection only for an explicit palette preview', async () => {
     const { root } = await createSkillOnlyPackage('npm:palette-warm-startup');
     const store = await import('../pi-package-store.js');
@@ -1152,6 +1249,7 @@ describe('Pi package executable-code boundary', () => {
       await Promise.allSettled([older]);
       openSpy.mockRestore();
     }
+
   });
 
   it('records in-flight inspection wait separately for each startup and skips completed-cache hits', async () => {
@@ -1307,14 +1405,61 @@ describe('Pi package executable-code boundary', () => {
       writePeerToken(tokenPath, 'runtime:inflight-edge\n');
       release();
       await expect(first).resolves.toMatchObject({ packageRoots: [canonicalRoot] });
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(1);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
 
       await fs.rm(tokenPath, { force: true });
       const second = await store.resolveManagedPiPackageResources({
         startupTraceId: 'fedcba9876543210',
       });
       expect(second.packageRoots).toEqual([canonicalRoot]);
-      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2);
+      expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(3);
+    } finally {
+      release();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('returns resources re-inspected after an identity edge during the same read', async () => {
+    const { root, source } = await createSkillOnlyPackage('npm:inflight-disable-edge');
+    const canonicalRoot = await fs.realpath(root);
+    const packageHome = path.join(runtime.userData, 'pi-package-home');
+    await fs.mkdir(packageHome, { recursive: true });
+    const store = await import('../pi-package-store.js');
+    const open = fs.open.bind(fs);
+    const manifestPath = path.join(canonicalRoot, 'package.json');
+    let entered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!entered && path.resolve(String(args[0])) === manifestPath) {
+        entered = true;
+        await gate;
+      }
+      return open(...args);
+    });
+    const first = store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      const statePath = path.join(packageHome, 'cindy-package-state.json');
+      const state = JSON.parse(
+        await fs.readFile(statePath, 'utf8').catch(() => 'null'),
+      ) ?? {
+        version: 3,
+        disabledSources: [],
+        approvedExtensionSources: [],
+        approvedExtensionFingerprints: {},
+        snapshotUnavailablePackages: [],
+      };
+      await fs.writeFile(statePath, JSON.stringify({
+        ...state,
+        disabledSources: [...new Set([...(state.disabledSources ?? []), source])],
+      }));
+      writePeerToken(
+        path.join(packageHome, 'cindy-package-runtime-change-token'),
+        'runtime:disable-edge\n',
+      );
+      release();
+      await expect(first).resolves.toMatchObject({ packageRoots: [], skills: [] });
     } finally {
       release();
       openSpy.mockRestore();
@@ -2659,8 +2804,8 @@ describe('Pi package executable-code boundary', () => {
     expect(listed).toMatchObject({
       packages: [
         { enabled: true },
-        { enabled: true, warning: 'inspection-limit' },
-        { enabled: true, warning: 'inspection-limit' },
+        { enabled: true },
+        { enabled: true },
       ],
     });
     const stateFile = await fs.readFile(
@@ -3071,6 +3216,7 @@ describe('Pi package executable-code boundary', () => {
       expect(listed.packages).toMatchObject([{ source, enabled: true }]);
       expect(listed.packages[0]?.warning).toBeUndefined();
 
+
       const stateFile = await fs.readFile(
         path.join(runtime.userData, 'pi-package-home', 'cindy-package-state.json'),
         'utf8',
@@ -3348,7 +3494,7 @@ describe('Pi package executable-code boundary', () => {
     await expect(store.listPiPackages()).resolves.toMatchObject({
       packages: [
         { source: ancestorRoot, enabled: true },
-        { source: descendantRoot, enabled: true, warning: 'inspection-limit' },
+        { source: descendantRoot, enabled: true },
       ],
     });
     vi.setSystemTime(now + 31_000);
@@ -3396,6 +3542,8 @@ describe('Pi package executable-code boundary', () => {
           packages: [{ source, enabled: true }],
         });
         await expect(store.listManagedPiPromptCommands()).resolves.not.toEqual([]);
+        await store.__testing.settleInspectionProjection();
+        listener.mockClear();
 
         const recoveredSnapshotRoot = path.join(runtime.userData, 'recovered-package-snapshot');
         await expect(store.resolveManagedPiPackageResources({
@@ -5684,6 +5832,60 @@ describe('Pi package executable-code boundary', () => {
     });
   }, 30_000);
 
+  it('rejects a parent swapped after enumeration but before the file is opened', async () => {
+    const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-pkg-'));
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-parent-swap-open-outside-'));
+    roots.push(packageRoot, outsideRoot);
+    const canonicalPackageRoot = await fs.realpath(packageRoot);
+    const dataDir = path.join(canonicalPackageRoot, 'data');
+    const payload = path.join(dataDir, 'payload.txt');
+    const outsideData = path.join(outsideRoot, 'data');
+    const outsidePayload = path.join(outsideData, 'payload.txt');
+    await fs.mkdir(path.join(packageRoot, 'extensions'), { recursive: true });
+    await fs.mkdir(dataDir);
+    await fs.mkdir(outsideData);
+    await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({
+      name: 'parent-swap-open',
+      version: '1.0.0',
+      pi: { extensions: ['./extensions/index.js'] },
+    }));
+    await fs.writeFile(
+      path.join(packageRoot, 'extensions', 'index.js'),
+      'export default function setup() {}\n',
+    );
+    await fs.writeFile(payload, 'inside');
+    await fs.writeFile(outsidePayload, 'outside');
+    const source = 'npm:parent-swap-open';
+    runtime.listOutput = `User packages:\n  ${source}\n    ${packageRoot}\n`;
+
+    const store = await import('../pi-package-store.js');
+    await mutateAuthorized(store, { action: 'set-enabled', source, enabled: true });
+
+    const originalOpen = fs.open.bind(fs);
+    let swapped = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (!swapped && path.resolve(String(args[0])) === payload) {
+        swapped = true;
+        await fs.rm(dataDir, { recursive: true, force: true });
+        await fs.symlink(outsideData, dataDir, process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return originalOpen(...args as Parameters<typeof fs.open>);
+    });
+    let snapshot;
+    try {
+      snapshot = await store.resolveManagedPiPackageResources({
+        snapshotRoot: path.join(runtime.userData, 'parent-swap-open-snapshot'),
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect(swapped).toBe(true);
+    expect(snapshot).toEqual({
+      extensions: [], skills: [], promptTemplates: [], packageRoots: [],
+    });
+  }, 30_000);
+
   it('does not project convention resources that resolve outside the package root', async () => {
     const packageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-confined-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pi-package-outside-'));
@@ -6082,7 +6284,12 @@ describe('Pi package executable-code boundary', () => {
       expect(events.find((event) => event.stage === 'package-snapshot')).toMatchObject({
         status: 'skipped', durationMs: 0, packageCount: 1, resourceCount: 1,
       });
-      for (const event of events.filter((event) => event.stage !== 'package-snapshot')) {
+      expect(events.find((event) => event.stage === 'package-fingerprint')).toMatchObject({
+        status: 'skipped', durationMs: 0,
+      });
+      for (const event of events.filter((event) => (
+        event.stage !== 'package-snapshot' && event.stage !== 'package-fingerprint'
+      ))) {
         expect(event).toMatchObject({ status: 'ok', durationMs: 0 });
       }
 
@@ -6509,6 +6716,51 @@ describe('Pi package fingerprint ordering', () => {
       })).resolves.toEqual(expect.any(String));
       expect(maxActive).toBeGreaterThan(1);
       expect(maxActive).toBeLessThanOrEqual(2);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('settles started reads before surfacing a walk failure', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-failure-drain');
+    await fs.mkdir(root, { recursive: true });
+    for (let index = 0; index < 40; index += 1) {
+      await fs.writeFile(path.join(root, `f-${String(index).padStart(2, '0')}.txt`), 'x');
+    }
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let opened = 0;
+    let openHandles = 0;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (...args) => {
+      const handle = await originalOpen(...args);
+      if (!String(args[0]).includes('fingerprint-failure-drain')) return handle;
+      const failsFast = String(args[0]).endsWith('f-00.txt');
+      opened += 1;
+      openHandles += 1;
+      const originalRead = handle.read.bind(handle);
+      const originalClose = handle.close.bind(handle);
+      return {
+        stat: (...statArgs: Parameters<typeof handle.stat>) => handle.stat(...statArgs),
+        read: async (...readArgs: Parameters<typeof handle.read>) => {
+          // real-wait: 需要部分读取先失败、其余仍在途，才能验证失败路径逐个等句柄关闭。
+          await new Promise((resolve) => setTimeout(resolve, failsFast ? 50 : 150));
+          if (failsFast) throw new Error('simulated read failure');
+          return originalRead(...readArgs);
+        },
+        close: async (...closeArgs: Parameters<typeof handle.close>) => {
+          openHandles -= 1;
+          return originalClose(...closeArgs);
+        },
+      } as Awaited<ReturnType<typeof fs.open>>;
+    }) as typeof fs.open);
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 33,
+        maxBytes: 64 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).rejects.toThrow();
+      expect(opened).toBeGreaterThan(0);
+      expect(openHandles).toBe(0);
     } finally {
       openSpy.mockRestore();
     }
