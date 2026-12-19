@@ -42,18 +42,17 @@ import {
 } from 'lucide-react';
 import { useNavigate, useMatch, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 
 import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
+import { useSidebarSessionScope, useSidebarSessionStatus } from './SessionNotificationProvider';
 import { toast } from '@/lib/toast';
 import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { useCCSessions } from '@/hooks/useCCSessions';
 import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -88,7 +87,6 @@ import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { CountBadge } from '@/components/ui/badge';
-import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { sharedTaskErrorKey } from '@/features/device-link/sharedTaskCompatibility';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -121,29 +119,15 @@ import {
 } from '@/lib/worktreeRemovalWarning';
 import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
-import {
-  BOT_GROUP_LANE_SESSION,
-  botOwnedSessionNotificationTitle,
-  findSessionNotificationSession,
-  isReviewSessionNotificationTarget,
-  isBackgroundTaskNotificationTarget,
-  sendSessionEventNotification,
-} from '@/lib/sessionEventNotification';
-import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   clearSystemSessionAttention,
-  registerActiveViewedSession,
   releaseManualUnreadHold,
   useSessionAttentionSnapshot,
-  useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
 import {
-  findOrcaLeadSessionIdForWorker,
-  formatOrcaWorkerNotificationTitle,
   pendingOrcaWorkerQuestion,
   mergeOrcaLeadNotifications,
-  shouldNotifyOrcaWorkerEvent,
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
@@ -208,7 +192,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
   isProjectHidden,
@@ -297,6 +281,11 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import {
+  findSidebarSessionLocation,
+  SidebarSessionLocationContext,
+  useSidebarSessionLocator,
+} from './sidebar/useSidebarSessionLocator';
 import { useTaskInboxSettlement } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -594,18 +583,11 @@ export function CCAgentSidebarUpper() {
   const { mode: taskListMode } = useTaskListMode();
   const includeArchived = sidebarFilter.status;
   const sessionsHook = useCCSessions({ includeArchived });
-  const allSessionsForAttentionRaw = useCCSessionsAllStatuses();
-  const allSessionsForAttention = useMemo(
-    () => CINDY_MAKE_ENABLED
-      ? allSessionsForAttentionRaw
-      : allSessionsForAttentionRaw.filter((session) => !isCindyMakeSource(session.source)),
-    [allSessionsForAttentionRaw],
-  );
-  const remoteProjectSessionsRaw = useSyncExternalStore(
-    remoteProjectsStore.subscribe,
-    remoteProjectsStore.getMergedRemoteSessions,
-  );
-  const remoteProjectSessions = useRemoteProjectSessions();
+  const {
+    allSessionsForAttention, remoteProjectSessions, activeSessionId, filesSessionId, viewedSessionId,
+    allSessionsForNotification: allSessionsForAttentionRaw,
+    activeViewedSessionId, activeViewedDeviceId, viewedSessionSource,
+  } = useSidebarSessionScope();
   const pluginSourceOptions = useMemo(() => [...new Map(
     [...allSessionsForAttention, ...remoteProjectSessions].flatMap(session => session.pluginSession
       ? [[session.pluginSession.instanceId, session.pluginSession] as const] : []),
@@ -753,37 +735,7 @@ export function CCAgentSidebarUpper() {
     () => mergeOrcaLeadNotifications(rawAttentionNotifications, orcaLeadWorkerAttention),
     [rawAttentionNotifications, orcaLeadWorkerAttention],
   );
-  const match = useMatch('/cc-agent/:sessionId');
-  const orcaMatch = useMatch('/cc-agent/orca/:sessionId');
-  const filesMatch = useMatch('/cc-agent/files/:sessionId');
-  const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTask, provisionalDraftTaskId);
-  const routeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
   const { search } = useLocation();
-  const activeSessionId =
-    routeSessionId === 'new' && provisionalDraftId ? provisionalDraftId : routeSessionId;
-  const filesSessionId = filesMatch?.params.sessionId;
-  const viewedBotSessionId = useViewedBotSessionId();
-  const viewedSessionId = activeSessionId ?? filesSessionId;
-  const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
-  const rawRouteDeviceId = viewedSessionId ? new URLSearchParams(search).get('device') : null;
-  const activeViewedDeviceId = activeViewedSessionId
-    ? rawRouteDeviceId === 'local'
-      ? undefined
-      : rawRouteDeviceId ??
-        (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
-          ? getSessionDeviceId(viewedSessionId) ??
-            remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId
-          : undefined)
-    : undefined;
-  useEffect(() => {
-    if (!activeViewedSessionId) return;
-    return registerActiveViewedSession(activeViewedSessionId, activeViewedDeviceId);
-  }, [activeViewedSessionId, activeViewedDeviceId]);
-  const viewedDetailSource = useViewedSessionSource(viewedSessionId);
-  const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
-    ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
-  const viewedSessionSource = viewedDetailSource !== undefined ? viewedDetailSource
-    : viewedListRow ? viewedListRow.source ?? null : viewedSessionId ? undefined : null;
   const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const unreadFailedScheduleSessionIds = useMemo(() => {
@@ -952,7 +904,7 @@ export function CCAgentSidebarUpper() {
     <Tooltip.Provider skipDelayDuration={1500}>
       <PluginSessionCatalog devices={remotePluginDevices}>
       <SessionAttentionUrgencyProvider urgentSessionIds={unreadFailedScheduleSessionIds}>
-        {!isSecondaryWindow() && typeof window.electronAPI?.catMiniPublish === 'function' && <MiniSidebarSync sessions={projectAliasMembers} viewed={viewedSessionId ?? viewedBotSessionId} notifications={railNotifications} urgent={unreadFailedScheduleSessionIds} schedules={unreadFailedScheduleSessionIds} />}
+        {!isSecondaryWindow() && typeof window.electronAPI?.catMiniPublish === 'function' && <MiniSidebarSync sessions={projectAliasMembers} viewed={activeViewedSessionId} notifications={railNotifications} urgent={unreadFailedScheduleSessionIds} schedules={unreadFailedScheduleSessionIds} />}
         <div ref={sidebarRootRef} className="relative flex flex-1 flex-col overflow-hidden">
           <div
             className={cn(
@@ -984,14 +936,11 @@ export function CCAgentSidebarUpper() {
                 sessionsHook={sessionsHook}
                 allSessionsForAttention={allSessionsForAttention}
                 unreadPluginPageIds={unreadPluginPageIds}
-                allSessionsForNotification={allSessionsForAttentionRaw}
-                remoteSessionsForNotification={remoteProjectSessionsRaw}
                 navigate={navigate}
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
                 viewedSessionDeviceId={activeViewedDeviceId}
-                attentionSessionId={viewedSessionId ?? viewedBotSessionId}
                 filter={filter}
                 hiddenProjects={hiddenProjects}
                 projectAliases={projectAliases}
@@ -1022,7 +971,7 @@ export function CCAgentSidebarUpper() {
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
-              attentionSessionId={viewedSessionId ?? viewedBotSessionId}
+              attentionSessionId={activeViewedSessionId}
               notifications={railNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
               pinnedSortBy={filter.pinnedSortBy}
@@ -1043,14 +992,11 @@ interface ExpandedProps {
   sessionsHook: SessionsHook;
   allSessionsForAttention: Session[];
   unreadPluginPageIds: readonly string[];
-  allSessionsForNotification: Session[];
-  remoteSessionsForNotification: Session[];
   navigate: ReturnType<typeof useNavigate>;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
   viewedSessionDeviceId: string | undefined;
-  attentionSessionId: string | undefined;
   filter: ReturnType<typeof useSidebarFilter>;
   hiddenProjects: UseHiddenProjectsReturn;
   projectAliases: ReturnType<typeof useProjectAliases>;
@@ -1089,14 +1035,11 @@ function ExpandedView({
   sessionsHook,
   allSessionsForAttention,
   unreadPluginPageIds,
-  allSessionsForNotification,
-  remoteSessionsForNotification,
   navigate,
   activeSessionId,
   viewedSessionId,
   viewedSessionSource,
   viewedSessionDeviceId,
-  attentionSessionId,
   filter,
   hiddenProjects,
   projectAliases,
@@ -1357,88 +1300,10 @@ function ExpandedView({
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const allSessionsForNotificationRef = useRef(allSessionsForNotification);
-  allSessionsForNotificationRef.current = allSessionsForNotification;
-  const remoteSessionsForNotificationRef = useRef(remoteSessionsForNotification);
-  remoteSessionsForNotificationRef.current = remoteSessionsForNotification;
-  const unnamedLabelRef = useRef('');
-  unnamedLabelRef.current = t('ccAgent.common.unnamedSession');
-  const fireSessionNotification = useStableCallback(
-    (sessionId: string, kind: 'done' | 'error' | 'needs-reply', options?: {
-      inputHandoff?: true;
-      inputHandoffRequestId?: string;
-      alertEventId?: string;
-    }) => {
-      const session = findSessionNotificationSession(sessionId, [
-        sessionsRef.current,
-        allSessionsForNotificationRef.current,
-        remoteSessionsForNotificationRef.current,
-      ]);
-      if (!CINDY_MAKE_ENABLED && session && isCindyMakeSource(session.source)) return;
-      if (session && isOrcaWorkerSession(session)) {
-        if (!shouldNotifyOrcaWorkerEvent(kind, session)) return;
-        const leadSessionId = findOrcaLeadSessionIdForWorker(sessionId);
-        const leadSession = leadSessionId
-          ? findSessionNotificationSession(leadSessionId, [
-              sessionsRef.current,
-              allSessionsForNotificationRef.current,
-            ])
-          : null;
-        const title = formatOrcaWorkerNotificationTitle(
-          projectDraftSessionTitle(session.title, unnamedLabelRef.current),
-          leadSession ? projectDraftSessionTitle(leadSession.title, unnamedLabelRef.current) : null,
-        );
-        if (options) sendSessionEventNotification(sessionId, title, kind, options);
-        else sendSessionEventNotification(sessionId, title, kind);
-        return;
-      }
-      if (session && isReviewSessionSource(session.source)) return;
-      if (session && isBackgroundTaskNotificationTarget(session)) return;
-      if (session) {
-        if (session.companion?.role === 'group' || session.companion?.role === 'channel') return;
-        const title = projectDraftSessionTitle(session.title, unnamedLabelRef.current);
-        sendSessionEventNotification(sessionId, title, kind, {
-          remoteDevice: !!session.deviceLinkDeviceId,
-          remoteDeviceId: session.deviceLinkDeviceId,
-          ...options,
-        });
-        return;
-      }
-      void (async () => {
-        if (await isReviewSessionNotificationTarget(sessionId)) return;
-        const botTitle = await botOwnedSessionNotificationTitle(sessionId);
-        if (botTitle === BOT_GROUP_LANE_SESSION) return;
-        if (options) sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind, options);
-        else sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind);
-      })();
-    },
-  );
-  const handleSessionDone = useStableCallback((sessionId: string) =>
-    fireSessionNotification(sessionId, 'done'),
-  );
-  const handleSessionError = useStableCallback((sessionId: string, alertEventId?: string) =>
-    fireSessionNotification(sessionId, 'error', alertEventId ? { alertEventId } : undefined),
-  );
-  const handleSessionNeedsReply = useStableCallback(
-    (sessionId: string, options?: {
-      inputHandoff?: true;
-      inputHandoffRequestId?: string;
-      alertEventId?: string;
-    }) => fireSessionNotification(sessionId, 'needs-reply', options),
-  );
 
   const attachedSessionIds = useAttachedSessionIds();
 
-  const { runningSessionIds, notifications, clearNotification } = useSessionRunningStatus(
-    attentionSessionId,
-    {
-      viewedSessionSource,
-      viewedSessionDeviceId,
-      onSessionDone: handleSessionDone,
-      onSessionError: handleSessionError,
-      onSessionNeedsReply: handleSessionNeedsReply,
-    },
-  );
+  const { runningSessionIds, notifications, clearNotification } = useSidebarSessionStatus(sessions);
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
@@ -2386,6 +2251,23 @@ function ExpandedView({
   });
   const [topFade, setTopFade] = useState(false);
   const searchActive = Boolean(search.trimmed);
+  const sessionLocation = useMemo(
+    () => taskListMode === 'tasks' && !searchActive
+      ? findSidebarSessionLocation(activeSessionId, viewedSessionDeviceId, {
+          pinned: sortedPinnedEntries,
+          projects: visibleProjectsWithVendor,
+          dialogues: visibleDialogues,
+          unclassified: railUnclassified,
+        })
+      : null,
+    [
+      taskListMode, searchActive, activeSessionId, viewedSessionDeviceId, sortedPinnedEntries,
+      visibleProjectsWithVendor, visibleDialogues, railUnclassified,
+    ],
+  );
+  const { locating, onLocateSession } = useSidebarSessionLocator(
+    sessionLocation, sidebarScrollRef, collapse.expand,
+  );
   const searchActiveRef = useRef(searchActive);
   searchActiveRef.current = searchActive;
   const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
@@ -3858,7 +3740,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
-          className="flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1"
+          data-sidebar-locating={locating ? '' : undefined}
+          className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}
           style={
             {
@@ -3972,7 +3855,7 @@ function ExpandedView({
                 </div>
               </>
             ) : (
-              <>
+              <SidebarSessionLocationContext.Provider value={locating}>
                 {remoteSessionBootstrapFailures.length > 0 && (
                   <RemoteSidebarLoadNotice
                     kind="tasks"
@@ -4051,6 +3934,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  onLocateSession={onLocateSession}
                   scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
@@ -4109,7 +3993,7 @@ function ExpandedView({
                   onCreateDialogue={handleCreateDialogue}
                   isCreateDialogueDisabled={dialogueCreatePending}
                 />
-              </>
+              </SidebarSessionLocationContext.Provider>
             )}
           </div>
         </div>

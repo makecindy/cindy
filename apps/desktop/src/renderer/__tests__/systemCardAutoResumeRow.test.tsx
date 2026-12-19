@@ -458,4 +458,24 @@ describe('成功切机后的来源错误展示', () => {
       reason: undefined,
     });
   });
+
+  it('uses the source-unavailable switch copy instead of the auth copy', () => {
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={{
+          agentSwitch: { from: 'local', to: 'remote', cause: 'source-unavailable' },
+          attempt: 1,
+          maxAttempts: 3,
+          sessionTotal: 1,
+          outcome: 'succeeded',
+        }}
+      />,
+    );
+
+    const status = screen.getByRole('button');
+    expect(status.textContent).toContain('chat.systemCard.autoResume.agentSwitch.source-unavailable');
+    expect(status.textContent).toContain('{"from":"local","to":"remote"}');
+    expect(status.textContent).not.toContain('chat.systemCard.autoResume.agentSwitch.auth');
+  });
 });

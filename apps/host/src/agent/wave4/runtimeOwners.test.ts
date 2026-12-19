@@ -68,6 +68,10 @@ import { createWave4RuntimeOwners, createWave4WindowRegistrar, createHostWindowK
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 
 type RoomMode = 'local' | 'cloud';
 async function ownerFixture(context: TestContext, rooms?: RoomMode) {
@@ -1574,6 +1578,8 @@ async function thirdFixture(t: TestContext) {
   const entry: Entry = {
     captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
     readGroupDetail: async () => deny(),
+    isHiddenGroup: () => false, hasChatWorkspace: () => false, upgradedRoom: async () => null,
+    firstGroupPage: () => null, watchDepartures: () => () => undefined,
     nativeGroupCommands(grant) {
       return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
         grant.check();
@@ -1765,7 +1771,8 @@ test('batch three calls the original help model once per step and rejects a late
 });
 async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: RoomMode) {
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID(), planId = randomUUID();
-  const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
+  const issuer = 'https://auth.invalid';
+  const person = { id: self, externalId: `${issuer}#fixture`, kind: 'human', name: 'Human' };
   const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
@@ -1852,7 +1859,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
     const endpoint = () => 'http://127.0.0.1:' + address.port;
     const send = createHostGroupChatRequest({ endpoint, serverApi });
     f.roomPorts.entry = createHostGroupEntry({
-      endpoint, token: () => 'fixture', openSocket: async url => ws = new WebSocket(url),
+      endpoint, token: () => tokenFor(issuer, 'fixture'), openSocket: async url => ws = new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => f.state.held, profileHoldGeneration: () => f.state.generation,
       captureAccess: deny, request: (...args) => send(endpoint(), ...args),
       execution: { deviceId: () => 'device', log: error => subscribed.reject(error),

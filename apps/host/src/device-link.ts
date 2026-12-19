@@ -3014,6 +3014,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       !desktopOwnsSettings && current() && deps.canRegister()),
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
+    readRelaySettings() {
+      if (!current()) return null;
+      const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
+      return { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved };
+    },
     async listCompanionDevices() {
       assertCurrent();
       if (!companionControl || !deps.canRegister()) return [];

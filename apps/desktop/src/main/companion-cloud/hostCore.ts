@@ -44,6 +44,7 @@ import {
   COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY,
   COMPANION_PROFILE_KEY,
+  COMPANION_SESSION_CLEAR_KEY,
   COMPANION_SKILL_PREFIX,
   COMPANION_SKILL_FILES_PREFIX,
   COMPANION_WORKBENCH_KEY,
@@ -85,7 +86,8 @@ export interface CompanionCloudHostPorts {
   applyLegacyTodos?: CompanionMaterializeHost['applyLegacyTodos'];
   upgradeArrived?: CompanionCloudHost['upgradeArrived'];
   commitImages(sessionId: string, urls: string[], fence: CompanionWriteFence): Promise<{ failed: number }>;
-  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown }, fence: CompanionWriteFence): Promise<unknown>;
+  insertHistory(sessionId: string, body: { clientId: string; role: 'user' | 'assistant'; createdAt: number; content: unknown },
+    fence: CompanionWriteFence, expectedClearBoundaryMs: number | null): Promise<unknown>;
   flushAssistantSamplingMetadata(sessionId: string): Promise<boolean>;
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
@@ -97,6 +99,7 @@ export interface CompanionCloudHostPorts {
   parseBlobUrl(url: string): { hash: string } | null;
   deliverToCanonical: CompanionCloudHost['deliverToCanonical'];
   ensureCanonicalSession: CompanionMaterializeHost['ensureCanonicalSession'];
+  applySessionClearedAt?: CompanionMaterializeHost['applySessionClearedAt'];
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
   isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
@@ -153,6 +156,20 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
+    await part(COMPANION_SESSION_CLEAR_KEY, async () => {
+      const resolved = await resolveBotCanonicalSession(botId);
+      if (resolved.status === 'conflict') throw new Error('COMPANION_TASK_CONFLICT');
+      if (resolved.status !== 'resolved') return [];
+      const [sessionRow] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, resolved.sessionId))
+        .limit(1);
+      const clearedAt = sessionRow?.clearedAt;
+      return typeof clearedAt === 'number' && Number.isSafeInteger(clearedAt) && clearedAt > 0
+        ? [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearedAt } }]
+        : [];
+    });
     await assertWorkspaceMoveReady(userDataDir, botId);
     return values;
   }
@@ -318,6 +335,28 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))
       .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId,
         ...(row.rewindAt !== null || row.role === 'message_tombstone' ? { removed: true } : {}) })),
+    sessionClearedAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
+    },
+    ...(input.applySessionClearedAt ? { applySessionClearedAt: input.applySessionClearedAt } : {}),
+    latestContextRebuildAt: async (sessionId) => {
+      const [row] = await getDbClient().drizzle
+        .select({ createdAt: messages.createdAt })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          inArray(messages.role, ['context_rebuild', 'agent_switch']),
+          eq(messages.role, 'context_rebuild'),
+        ))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      return typeof row?.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : null;
+    },
     insertHistory: async (sessionId, row, fence) => {
       fence.assertCurrent();
       const files = row.attachments ?? [];
@@ -329,7 +368,8 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         fence.assertCurrent();
       }
       await input.insertHistory(sessionId, { clientId: row.clientId, role: row.role, createdAt: row.createdAt,
-        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) }, fence);
+        content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) },
+      fence, row.expectedClearBoundaryMs ?? null);
     },
     rebuildContext: input.rebuildContext,
   };
