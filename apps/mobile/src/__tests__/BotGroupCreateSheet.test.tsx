@@ -71,3 +71,73 @@ it('clears selections on account change and keeps a rejected remote creation ope
   expect(h.invoke.mock.calls[0][2].input.botIds).toEqual([]);
   expect(created).not.toHaveBeenCalled(); expect(props.onClose).not.toHaveBeenCalled();
 });
+
+function toggleMember(id: string) {
+  node.querySelector<HTMLButtonElement>(`[data-testid="botGroup.create.member.${id}"]`)!.click();
+}
+
+it('submits the final name and excludes a companion unchecked just before Create', async () => {
+  await render();
+  await act(async () => {
+    h.input.onChangeText('Before');
+    toggleMember('linux');
+    toggleMember('local');
+  });
+  await act(async () => {
+    toggleMember('linux');
+    h.input.onChangeText('  Latest  ');
+    h.submit.onPress();
+    h.submit.onPress();
+  });
+  expect(h.openLink).toHaveBeenCalledOnce();
+  expect(h.invoke).toHaveBeenCalledOnce();
+  expect(h.invoke.mock.calls[0][2].input).toEqual({ name: 'Latest', botIds: ['local'] });
+});
+
+it('keeps candidate order through multiple last-moment checks and a retry', async () => {
+  await render();
+  await act(async () => h.input.onChangeText('Group'));
+  h.invoke.mockRejectedValueOnce(new Error('MEMBER_UNAVAILABLE'));
+  await act(async () => {
+    toggleMember('linux');
+    toggleMember('local');
+    h.submit.onPress();
+  });
+  expect(h.invoke.mock.calls[0][2].input.botIds).toEqual(['local', 'linux']);
+  expect(created).not.toHaveBeenCalled();
+  await act(async () => {
+    toggleMember('linux');
+    h.submit.onPress();
+  });
+  expect(h.invoke.mock.calls[1][2].input.botIds).toEqual(['local']);
+  expect(created).toHaveBeenCalledOnce();
+});
+
+it('does not create the previously named group when the last edit clears its name', async () => {
+  await render();
+  await act(async () => h.input.onChangeText('Group'));
+  await act(async () => {
+    h.input.onChangeText('   ');
+    h.submit.onPress();
+  });
+  expect(h.openLink).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(node.textContent).toContain('groupChat.create.nameRequired');
+});
+
+it('does not submit the next device or account draft through an earlier action', async () => {
+  await render();
+  const beforeSwitch = h.submit.onPress;
+  await act(async () => root.render(el(BotGroupCreateSheet, {
+    ...props, host: { deviceId: 'desk', deviceName: 'Desk' },
+  })));
+  await act(async () => h.input.onChangeText('Desk group'));
+  const beforeLogout = h.submit.onPress;
+  await act(async () => beforeSwitch());
+  h.generation++;
+  await render();
+  await act(async () => h.input.onChangeText('New account'));
+  await act(async () => beforeLogout());
+  expect(h.openLink).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+});
