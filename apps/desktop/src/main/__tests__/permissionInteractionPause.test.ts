@@ -98,6 +98,7 @@ function harness() {
     orcaWorkerPermissionConfirmBridge: emptyBridge,
     ghostGrantConfirmBridge: emptyBridge,
     getInputHandoffService: () => undefined,
+    providerGroupService: { resetUserSendExclusions: vi.fn() },
     usageLimitAutoResume: { noteUserAction: vi.fn() },
     networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     scheduleBotRemoteResourceChangedForSession: vi.fn(),
@@ -161,6 +162,7 @@ function harness() {
   };
   return { ...runtime, request, entries, turn, invalidate: deps.scheduleBotRemoteResourceChangedForSession, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
     turnNotificationRegistry: deps.turnNotificationRegistry, touchUserSendInDb: deps.touchUserSendInDb,
+    resetUserSendExclusions: deps.providerGroupService.resetUserSendExclusions,
     setPaused: (id: string, paused: boolean) => coordinator.setExecutionPaused(id, paused),
     setSharedTask: (peer?: SharedTaskPeerCapture) => { sharedTask = peer; } };
 }
@@ -259,6 +261,7 @@ it('keeps interaction reminders when new input only updates user activity', () =
   const h = harness();
   h.request('permission', 'task');
   h.userAction('task');
+  expect(h.resetUserSendExclusions).toHaveBeenCalledExactlyOnceWith('task');
   expect(h.entries.has('permission')).toBe(true);
   expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
 });

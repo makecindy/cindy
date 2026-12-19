@@ -15,7 +15,7 @@ import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop
 import type { ProviderGroupDirectory, ResolvedMemberState, ResolvedProviderGroupMember } from '../directory';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../cooling';
 import { createProviderGroupGuestSwitch, PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../guestSwitch';
-import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../router';
+import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_TURN_WINDOW_MS } from '../router';
 import { providerGroupCodexUsageSnapshot, type ProviderGroupCodexUsageSnapshot } from '../usage';
 import {
   createProviderGroupService,
@@ -759,6 +759,306 @@ describe('onTurnError (automatic switch)', () => {
     await flush();
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(h.deps.fallback).toHaveBeenCalledWith('s1', { sdkError: 'rate_limit' }, 2);
+  });
+
+  it('keeps model-incompatible candidates excluded across recovery resets while retryable failures remain eligible', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const fourth = member('device', 'tablet', 'anthropic-9a0b1c2d');
+    const fifth = member('device', 'laptop', 'anthropic-3c4d5e6f');
+    const members = [LOCAL, MINI, third, fourth, fifth];
+    const h = harness({ members });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const attempts: string[] = [];
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      const target = members.find(candidate => candidate.agentDeviceId === route.agentDeviceId
+        && candidate.providerId === route.providerId);
+      if (!target) throw new Error('synthetic route did not match a group member');
+      attempts.push(target.key);
+      if (target.key === MINI.key) throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE] model not offered');
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+
+    await h.service.onTurnError('s1', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+      codexErrorInfo: 'modelNotFound',
+    }, 1);
+    await h.service.onTurnError('s1', {
+      errorStatus: 403,
+      sdkError: 'invalid_request',
+      message: 'unexpected status 403 Forbidden: This model is not available for this remote task.',
+    }, 2);
+    await h.service.onTurnError('s1', { errorStatus: 403, message: 'Forbidden' }, 3);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 4);
+    await h.service.onTurnError('s1', {
+      errorStatus: 502, message: 'API Error: 502 Bad Gateway',
+    }, 5);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 6);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 7);
+
+    expect(attempts).toEqual([MINI.key, third.key, fourth.key, fifth.key, fourth.key, fifth.key]);
+    expect(attempts.filter(key => key === LOCAL.key)).toHaveLength(0);
+    expect(attempts.filter(key => key === MINI.key)).toHaveLength(1);
+    expect(attempts.filter(key => key === third.key)).toHaveLength(1);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(5);
+    for (let callNumber = 1; callNumber <= 5; callNumber++) {
+      expect(h.deps.continueSession).toHaveBeenNthCalledWith(callNumber, 's1', expect.any(Number),
+        expect.objectContaining({ attempt: 1, maxAttempts: 1 }));
+    }
+    expect(h.deps.fallback).toHaveBeenCalledTimes(2);
+    for (const candidate of members) {
+      expect(h.router.coolingUntil('anthropic', candidate.key, MODEL)).toBeNull();
+    }
+
+    h.service.noteUserAction('s1');
+    expect(h.router.triedThisTurn('s1').size).toBe(0);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 8);
+    expect(attempts.slice(0, 6)).toEqual([MINI.key, third.key, fourth.key, fifth.key, fourth.key, fifth.key]);
+    expect([LOCAL.key, MINI.key, third.key, fourth.key]).toContain(attempts[6]);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(6);
+    for (let callNumber = 1; callNumber <= 6; callNumber++) {
+      expect(h.deps.continueSession).toHaveBeenNthCalledWith(callNumber, 's1', expect.any(Number),
+        expect.objectContaining({ attempt: 1, maxAttempts: 1 }));
+    }
+  });
+
+  it('attributes a nested start model rejection to the rejecting member, not the first switch target', async () => {
+    const h = harness({ members: [LOCAL, MINI, STUDIO], offline: [LOCAL.key] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const attempts: string[] = [];
+    const contextFor = (target: ProviderGroupMember) => ({
+      sessionId: 's1',
+      groupProviderId: 'anthropic',
+      groupDeviceId: null,
+      agentKind: 'claude-code' as const,
+      model: MODEL,
+      member: target,
+      route: { agentDeviceId: target.agentDeviceId, providerId: target.providerId },
+      overrideRoute: false,
+      localProviderId: 'anthropic',
+      config: h.config,
+    });
+    const nestedFailure = Object.assign(
+      new Error('403 Forbidden: This model is not available for this remote task.'),
+      { errorStatus: 403, sdkError: 'invalid_request' },
+    );
+    h.deps.switchAgentLocation.mockImplementationOnce(async (_sessionId, route) => {
+      const target = [MINI, STUDIO].find(candidate => candidate.agentDeviceId === route.agentDeviceId
+        && candidate.providerId === route.providerId);
+      if (target?.key !== MINI.key) throw new Error('synthetic route did not match the first switch target');
+      attempts.push(target.key);
+      const next = await h.service.nextAfterStartFailure(
+        contextFor(MINI),
+        new Error('API Error: 502 Bad Gateway'),
+      );
+      if (next?.member.key !== STUDIO.key) throw new Error('synthetic bootstrap did not retry on the second target');
+      await expect(h.service.nextAfterStartFailure(next, nestedFailure)).resolves.toBeNull();
+      throw nestedFailure;
+    });
+
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 1);
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
+
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      if (route.agentDeviceId !== MINI.agentDeviceId || route.providerId !== MINI.providerId) {
+        throw new Error('synthetic recovery did not return to the transiently failed member');
+      }
+      attempts.push(MINI.key);
+      h.row.agentDeviceId = MINI.agentDeviceId;
+      h.row.providerId = MINI.providerId;
+    });
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 2);
+    expect(attempts).toEqual([MINI.key, MINI.key]);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('bounds exit when every member rejects the model and retries after the turn window', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const members = [LOCAL, MINI, third];
+    const h = harness({ members });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const attempts: string[] = [];
+    let thirdAccepts = false;
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      const target = members.find(candidate => candidate.agentDeviceId === route.agentDeviceId
+        && candidate.providerId === route.providerId);
+      if (!target) throw new Error('synthetic route did not match a group member');
+      attempts.push(target.key);
+      if (target.key === MINI.key) throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE] that computer does not offer this model');
+      if (target.key === third.key && !thirdAccepts) {
+        throw Object.assign(new Error('403 Forbidden: This model is not available for this remote task.'), {
+          errorStatus: 403,
+          sdkError: 'invalid_request',
+        });
+      }
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+
+    await h.service.onTurnError('s1', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+      codexErrorInfo: 'modelNotFound',
+    }, 1);
+    expect(attempts).toEqual([MINI.key, third.key]);
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+
+    await h.service.onTurnError('s1', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+      codexErrorInfo: 'modelNotFound',
+    }, 2);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 3);
+    expect(attempts).toEqual([MINI.key, third.key]);
+    expect(h.deps.fallback).toHaveBeenCalledTimes(3);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    for (const candidate of members) {
+      expect(h.router.coolingUntil('anthropic', candidate.key, MODEL)).toBeNull();
+    }
+
+    h.advance(PROVIDER_GROUP_TURN_WINDOW_MS + 1);
+    thirdAccepts = true;
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 4);
+    expect(attempts).toEqual([MINI.key, third.key, MINI.key, third.key]);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.deps.continueSession).toHaveBeenCalledWith('s1', expect.any(Number),
+      expect.objectContaining({ attempt: 1, maxAttempts: 1 }));
+  });
+
+  it('does not exclude a computer whose provider was temporarily disconnected during handoff', async () => {
+    const members = [LOCAL, MINI];
+    const h = harness({ members });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    const attempts: string[] = [];
+    let miniAccepts = false;
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      const target = members.find(candidate => candidate.agentDeviceId === route.agentDeviceId
+        && candidate.providerId === route.providerId);
+      if (!target) throw new Error('synthetic route did not match a group member');
+      attempts.push(target.key);
+      if (target.key === MINI.key && !miniAccepts) {
+        throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE] The selected provider (anthropic) is disconnected on the execution computer.');
+      }
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+
+    await h.service.onTurnError('s1', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+      codexErrorInfo: 'modelNotFound',
+    }, 1);
+    expect(attempts).toEqual([MINI.key]);
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+
+    miniAccepts = true;
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 2);
+    expect(attempts).toEqual([MINI.key, MINI.key]);
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  it('carries model exclusions through start fallback until the user acts again', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const h = harness({ members: [LOCAL, MINI, third] });
+    const localFailure = new Error('[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.');
+    const remoteFailure = Object.assign(new Error('403 Forbidden: This model is not available for this remote task.'), {
+      errorStatus: 403,
+      sdkError: 'invalid_request',
+    });
+    const first = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    expect(first?.member.key).toBe(LOCAL.key);
+    const next = await h.service.nextAfterStartFailure(first!, localFailure);
+    expect(next?.member.key).toBe(MINI.key);
+    const last = await h.service.nextAfterStartFailure(
+      next!, new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE] that computer does not offer this model'),
+    );
+    expect(last?.member.key).toBe(third.key);
+    expect(await h.service.nextAfterStartFailure(last!, remoteFailure)).toBeNull();
+
+    const restarted = await h.service.assignBeforeStart({ sessionId: 's1', agentKind: 'claude-code', model: MODEL });
+    expect(restarted?.member.key).toBe(third.key);
+    expect(await h.service.nextAfterStartFailure(restarted!, remoteFailure)).toBeNull();
+
+    h.service.noteUserAction('s1');
+    const afterUser = await h.service.nextAfterStartFailure(restarted!, remoteFailure);
+    expect(afterUser?.member.key).toBe(LOCAL.key);
+  });
+
+  it('keeps members rejected before sending out of later automatic recoveries', async () => {
+    const h = harness({
+      members: [LOCAL, MINI, STUDIO],
+      offline: [MINI.key],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.deps.directory.offlineForMs = vi.fn(async () => PROVIDER_GROUP_RECENT_DROP_MS + 1);
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    const attempts: string[] = [];
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      attempts.push(route.agentDeviceId ?? 'local');
+      throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.'), {
+        codexErrorInfo: 'modelNotFound',
+      });
+    });
+
+    await h.service.beforeSend('s1');
+    expect(attempts).toEqual(['local', 'share:s1']);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 1);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 2);
+    expect(attempts).toEqual(['local', 'share:s1']);
+    expect(h.deps.fallback).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps model rejections from moving away from a paused member across later recoveries', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const h = harness({
+      members: [LOCAL, { ...MINI, paused: true }, third],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    const attempts: string[] = [];
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      attempts.push(route.agentDeviceId ?? 'local');
+      throw Object.assign(new Error('403 Forbidden: This model is not available for this remote task.'), {
+        errorStatus: 403,
+        sdkError: 'invalid_request',
+      });
+    });
+
+    await expect(h.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(attempts).toEqual(['local', 'studio']);
+    await h.service.onTurnError('s1', { errorStatus: 502, message: 'API Error: 502 Bad Gateway' }, 1);
+    expect(attempts).toEqual(['local', 'studio']);
+    expect(h.deps.fallback).toHaveBeenCalledOnce();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves model rejections discovered during send preparation through the durable user action', async () => {
+    const third = member('device', 'studio', 'anthropic-5e6f7a8b');
+    const h = harness({
+      members: [LOCAL, { ...MINI, paused: true }, third],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    const attempts: string[] = [];
+    h.deps.switchAgentLocation.mockImplementation(async (_sessionId, route) => {
+      attempts.push(route.agentDeviceId ?? 'local');
+      if (route.agentDeviceId === null) {
+        throw Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] the selected model is unavailable for this connection'), {
+          codexErrorInfo: 'modelNotFound',
+        });
+      }
+      h.row.agentDeviceId = route.agentDeviceId;
+      h.row.providerId = route.providerId;
+    });
+
+    await h.service.beforeSend('s1');
+    expect(attempts).toEqual(['local', third.agentDeviceId]);
+
+    h.service.noteUserAction('s1', undefined, { preserveModelUnavailable: true });
+    h.config.members = h.config.members.map(member => member.key === third.key ? { ...member, paused: true } : member);
+    await expect(h.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    expect(attempts).toEqual(['local', third.agentDeviceId]);
   });
 
   it('passes the earliest other member reset to fallback when all provider-group computers are usage-limited', async () => {

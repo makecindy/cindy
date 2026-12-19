@@ -186,10 +186,41 @@ const TASK_STATE_CODES = new Set([
 ]);
 
 const HOST_SEND_PREFIX = /^\s*[A-Z][A-Z0-9_]+:\s+/;
+const LOCAL_MODEL_UNAVAILABLE_CODE = 'MODEL_SELECTION_UNAVAILABLE';
+const LOCAL_MODEL_UNAVAILABLE_MESSAGE = 'The selected model is unavailable for this connection.';
+const LOCAL_MODEL_NOT_OFFERED_MESSAGE = 'the saved model is no longer offered by its execution computer';
+const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
+const USER_MODEL_ACCESS_DENIED = 'user_model_access_denied';
+const MODEL_NOT_FOUND_SDK_ERROR = 'model_not_found';
+const REMOTE_MODEL_UNAVAILABLE_CODE = 'REMOTE_AGENT_MODEL_UNAVAILABLE';
+const REMOTE_PROVIDER_DISCONNECTED_MESSAGE = 'disconnected on the execution computer';
+const REMOTE_TASK_MODEL_UNAVAILABLE_CODE = 'remote_model_not_allowed';
+const REMOTE_TASK_MODEL_UNAVAILABLE_MESSAGE = 'This model is not available for this remote task.';
 
 function errorCodeOf(message: string): string | null {
   const inner = message.replace(HOST_SEND_PREFIX, '');
   return REMOTE_CODE.exec(inner)?.[1] ?? LEADING_CODE.exec(inner)?.[1] ?? null;
+}
+
+export function isProviderGroupModelUnavailable(signals: InterruptedTurnErrorSignals | null | undefined): boolean {
+  if (!signals) return false;
+  const message = typeof signals.message === 'string' ? signals.message : '';
+  const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
+  const text = sdkError ? `${message}\n${sdkError}` : message;
+  const code = errorCodeOf(message) ?? errorCodeOf(sdkError);
+  const remoteModelNotOffered = code === REMOTE_MODEL_UNAVAILABLE_CODE
+    && !text.includes(REMOTE_PROVIDER_DISCONNECTED_MESSAGE);
+  return signals.codexErrorInfo === 'modelNotFound'
+    || signals.reason === CODEX_MODEL_UNAVAILABLE_REASON
+    || signals.reason === USER_MODEL_ACCESS_DENIED
+    || signals.sdkError === MODEL_NOT_FOUND_SDK_ERROR
+    || signals.sdkError === USER_MODEL_ACCESS_DENIED
+    || remoteModelNotOffered
+    || (code === LOCAL_MODEL_UNAVAILABLE_CODE && (
+      text.includes(LOCAL_MODEL_UNAVAILABLE_MESSAGE) || text.includes(LOCAL_MODEL_NOT_OFFERED_MESSAGE)
+    ))
+    || text.includes(REMOTE_TASK_MODEL_UNAVAILABLE_CODE)
+    || text.includes(REMOTE_TASK_MODEL_UNAVAILABLE_MESSAGE);
 }
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
@@ -238,6 +269,7 @@ export function decideProviderGroupFailure(
     && !signals.usageLimit && !signals.codexErrorInfo) {
     return { action: 'stay', why: 'no-signal' };
   }
+  const modelUnavailable = isProviderGroupModelUnavailable(signals);
 
   if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };
@@ -245,7 +277,7 @@ export function decideProviderGroupFailure(
   const code = errorCodeOf(message);
   if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
   if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
-  if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
+  if (phase !== 'run' && code && TASK_STATE_CODES.has(code) && !modelUnavailable) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;
   if (subscriptionCause) return switchTo(subscriptionCause, null);
   if (code && SUBSCRIPTION_ACCOUNT_TRANSIENT_CODES.has(code)) return switchTo('failed', null);
@@ -259,7 +291,7 @@ export function decideProviderGroupFailure(
   if (TOOL_FAILURE_TEXT.test(message)) return { action: 'stay', why: 'local' };
   if (isContextOverflowErrorData(signals) || isOversizedHistoryErrorData(signals)) return { action: 'stay', why: 'context' };
   const codexStay = signals.codexErrorInfo ? STAY_CODEX_ERRORS.get(signals.codexErrorInfo) : undefined;
-  if (codexStay) return { action: 'stay', why: codexStay };
+  if (codexStay && !(modelUnavailable && codexStay === 'invalid-request')) return { action: 'stay', why: codexStay };
   if (signals.sdkError === 'content_filter' || isProviderSafetyRefusalError(message, reason)) {
     return { action: 'stay', why: 'policy' };
   }
@@ -277,6 +309,8 @@ export function decideProviderGroupFailure(
   ) {
     return switchTo('auth', null);
   }
+
+  if (modelUnavailable) return switchTo('unavailable', null);
 
   if (
     signals.sdkError === 'invalid_request'

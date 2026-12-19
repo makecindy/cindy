@@ -8,6 +8,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  isProviderGroupModelUnavailable,
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
@@ -173,6 +174,76 @@ describe('decideProviderGroupFailure — that computer cannot be reached or cann
     ['wrapped code in the middle', { message: 'open failed: [REMOTE_AGENT_DEVICE_UNREACHABLE] gone' }, switchTo('unavailable', 'lost')],
   ])('%s → switch (no cooling)', (_name, signals, expected) => {
     for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(expected);
+  });
+});
+
+describe('decideProviderGroupFailure — this member cannot run the selected model', () => {
+  it.each([
+    ['local Codex modelNotFound', { codexErrorInfo: 'modelNotFound', message: 'model not found' }],
+    ['local Codex model_unavailable reason', { reason: 'model_unavailable', message: 'model unavailable' }],
+    ['local Codex modelNotFound with badRequest tag', {
+      codexErrorInfo: 'badRequest',
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+    }],
+    ['local MODEL_SELECTION_UNAVAILABLE', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection.',
+    }],
+    ['local model no longer offered', {
+      message: '[MODEL_SELECTION_UNAVAILABLE] the saved model is no longer offered by its execution computer',
+    }],
+    ['Claude explicit model access denial', {
+      reason: 'user_model_access_denied',
+      sdkError: 'user_model_access_denied',
+      errorStatus: 403,
+      message: 'The upstream account cannot access this model. Select another model or check its access with the provider.',
+    }],
+    ['remote model not offered', {
+      message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] that computer does not offer this model to other computers',
+    }],
+    ['explicit remote-task model refusal', {
+      errorStatus: 403,
+      sdkError: 'invalid_request',
+      message: 'unexpected status 403 Forbidden: {"error":{"code":"remote_model_not_allowed","message":"This model is not available for this remote task."}}',
+    }],
+    ['explicit remote-task model refusal by message', {
+      errorStatus: 403,
+      sdkError: 'invalid_request',
+      message: '403 Forbidden: This model is not available for this remote task.',
+    }],
+    ['explicit remote-task model refusal in sdkError', {
+      errorStatus: 403,
+      message: '403 Forbidden',
+      sdkError: 'API Error: 403 {"error":{"code":"remote_model_not_allowed"}}',
+    }],
+  ] as const)('%s → switch as unavailable without cooling', (_label, signals) => {
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(switchTo('unavailable'));
+  });
+
+  it('does not treat generic 403, unrelated model selection failures, or short 502 as a member model mismatch', () => {
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ errorStatus: 403, message: 'Forbidden' }, phase)).toEqual(switchTo('failed'));
+      expect(decideProviderGroupFailure({
+        errorStatus: 403, sdkError: 'invalid_request', message: 'Forbidden',
+      }, phase)).toEqual(stay('invalid-request'));
+      expect(decideProviderGroupFailure({ errorStatus: 502, message: 'Bad Gateway' }, phase)).toEqual(switchTo('failed'));
+      expect(decideProviderGroupFailure({
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      }, phase)).toEqual(switchTo('failed'));
+      expect(decideProviderGroupFailure({
+        message: '[MODEL_SELECTION_UNAVAILABLE] Model catalog unavailable',
+      }, phase)).toEqual(switchTo('failed'));
+    }
+  });
+
+  it('keeps a temporarily disconnected provider eligible instead of treating it as a missing model', () => {
+    const signals = {
+      message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] The selected provider (anthropic) is disconnected on the execution computer.',
+    };
+    expect(isProviderGroupModelUnavailable(signals)).toBe(false);
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(switchTo('unavailable'));
+    expect(isProviderGroupModelUnavailable({
+      message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] that computer does not offer this model to other computers',
+    })).toBe(true);
   });
 });
 

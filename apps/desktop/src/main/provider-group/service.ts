@@ -54,6 +54,7 @@ import {
   ProviderGroupMemberBlockedError,
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  isProviderGroupModelUnavailable,
   providerGroupUnavailableError,
   providerGroupFailureSignals,
   type ProviderGroupFailureCause,
@@ -242,7 +243,12 @@ export interface ProviderGroupService {
   claimGuestStartSwitch(sessionId: string): boolean;
   prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; offerOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
   trackGuestStartRecovery(sessionId: string): { signal: AbortSignal; isCurrent(): boolean; dispose(): void };
-  noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void;
+  resetUserSendExclusions(sessionId: string): void;
+  noteUserAction(
+    sessionId: string,
+    ownReconnectRecoverySignal?: AbortSignal,
+    options?: { preserveModelUnavailable?: boolean },
+  ): void;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
   rebalanceSuggestion(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
   rebalanceDecision(sessionId: string, memberKey: string, remember: boolean, clientId?: string): Promise<boolean>;
@@ -282,6 +288,8 @@ export const PROVIDER_GROUP_PROBE_TIMEOUT_MS = 10_000;
 export const PROVIDER_GROUP_RECENT_DROP_MS = 2 * 60_000;
 
 export const PROVIDER_GROUP_PRE_SEND_FAILED_TTL_MS = 2 * 60_000;
+
+const MODEL_UNAVAILABLE_SESSION_LIMIT = 256;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : '';
@@ -384,6 +392,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   const reconnects = new Map<string, Map<string, { used: number; at: number }>>();
   const preSendFailed = new Map<string, { keys: string[]; at: number }>();
   const acceptedRebalance = new Map<string, Map<string, { memberKey: string; at: number }>>();
+  const modelUnavailableBySession = new Map<string, {
+    at: number;
+    ownerDeviceId: string | null;
+    providerId: string;
+    model: string;
+    memberKeys: Set<string>;
+  }>();
   function pruneAcceptedRebalance(): void {
     for (const [sessionId, messages] of acceptedRebalance) {
       for (const [clientId, decision] of messages) {
@@ -598,6 +613,52 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     router.resetTurn(sessionId);
     reconnects.delete(sessionId);
     accountSwitches.delete(sessionId);
+  }
+
+  function modelUnavailableRecord(sessionId: string, source: GroupSource, providerId: string, model: string) {
+    const record = modelUnavailableBySession.get(sessionId);
+    if (!record) return null;
+    if (deps.now() - record.at > PROVIDER_GROUP_TURN_WINDOW_MS
+      || record.ownerDeviceId !== source.ownerDeviceId || record.providerId !== providerId || record.model !== model) {
+      modelUnavailableBySession.delete(sessionId);
+      return null;
+    }
+    return record;
+  }
+
+  function rememberModelUnavailable(sessionId: string, source: GroupSource, providerId: string, model: string, memberKey: string): void {
+    const now = deps.now();
+    for (const [storedSessionId, record] of modelUnavailableBySession) {
+      if (now - record.at > PROVIDER_GROUP_TURN_WINDOW_MS) modelUnavailableBySession.delete(storedSessionId);
+    }
+    const record = modelUnavailableRecord(sessionId, source, providerId, model) ?? {
+      at: now,
+      ownerDeviceId: source.ownerDeviceId,
+      providerId,
+      model,
+      memberKeys: new Set<string>(),
+    };
+    record.at = now;
+    record.memberKeys.add(memberKey);
+    modelUnavailableBySession.delete(sessionId);
+    while (modelUnavailableBySession.size >= MODEL_UNAVAILABLE_SESSION_LIMIT) {
+      const oldest = modelUnavailableBySession.keys().next().value;
+      if (oldest === undefined) break;
+      modelUnavailableBySession.delete(oldest);
+    }
+    modelUnavailableBySession.set(sessionId, record);
+  }
+
+  function addModelUnavailableExclusions(
+    sessionId: string,
+    source: GroupSource,
+    providerId: string,
+    model: string,
+    exclude: Set<string>,
+  ): void {
+    const record = modelUnavailableRecord(sessionId, source, providerId, model);
+    if (!record) return;
+    for (const memberKey of record.memberKeys) exclude.add(memberKey);
   }
 
   async function readAccountSwitch(sessionId: string, orphanOnly = false): Promise<string | null> {
@@ -1607,6 +1668,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     if (decision.cool && !accountSwitch) {
       source.cool(binding.providerId, current.key, cause, deps.readResetAt(signals), row.model);
     }
+    if (cause === 'unavailable' && isProviderGroupModelUnavailable(signals)) {
+      rememberModelUnavailable(sessionId, source, binding.providerId, row.model, current.key);
+    }
     source.invalidate(current);
     const triedOnce = accountSwitch ? null : router.markTried(sessionId, current.key);
     const tried = () => triedOnce ?? router.triedThisTurn(sessionId);
@@ -1633,13 +1697,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
     for (;;) {
       if (!isCurrent()) return;
+      const exclude = skipped.exclusion(switchExclusion(current, tried(), accountSwitch !== null));
+      addModelUnavailableExclusions(sessionId, source, binding.providerId, row.model, exclude);
       const pick = await source.pick({
         sessionId,
         providerId: binding.providerId,
         config,
         agentKind: row.agentKind,
         model: row.model,
-        exclude: skipped.exclusion(switchExclusion(current, tried(), accountSwitch !== null)),
+        exclude,
         allowOffline: false,
       });
       if (!isCurrent()) return;
@@ -1683,6 +1749,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }, { isCurrent, ...(input.onRelocationMutationStart
           ? { onRelocationMutationStart: input.onRelocationMutationStart } : {}) });
       } catch (error) {
+        const failedTargetKey = deps.readBinding(sessionId)?.memberKey ?? pick.member.key;
         await restoreBindingAfterFailedSwitch(sessionId, source, binding.providerId, config);
         const targetSignals = providerGroupFailureSignals(error);
         const target = decide(sessionId, targetSignals, 'target', pick.member.key);
@@ -1696,6 +1763,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           member: pick.member.key,
           error: errorText(error),
         });
+        if (target.cause === 'unavailable' && isProviderGroupModelUnavailable(targetSignals)) {
+          rememberModelUnavailable(sessionId, source, binding.providerId, row.model, failedTargetKey);
+        }
         router.markTried(sessionId, pick.member.key);
         const targetResetAt = deps.readResetAt(targetSignals);
         if (target.cause === 'usage-limit') recordOtherReset(targetResetAt);
@@ -1962,16 +2032,21 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (decision.cool && !accountSwitch) {
         source.cool(context.groupProviderId, context.member.key, cause, deps.readResetAt(signals), context.model);
       }
+      if (cause === 'unavailable' && isProviderGroupModelUnavailable(signals)) {
+        rememberModelUnavailable(context.sessionId, source, context.groupProviderId, context.model, context.member.key);
+      }
       source.invalidate(context.member);
       const triedOnce = accountSwitch ? null : router.markTried(context.sessionId, context.member.key);
       const tried = triedOnce ?? router.triedThisTurn(context.sessionId);
+      const exclude = switchExclusion(context.member, tried, accountSwitch !== null);
+      addModelUnavailableExclusions(context.sessionId, source, context.groupProviderId, context.model, exclude);
       const pick = await source.pick({
         sessionId: context.sessionId,
         providerId: context.groupProviderId,
         config,
         agentKind: context.agentKind,
         model: context.model,
-        exclude: switchExclusion(context.member, tried, accountSwitch !== null),
+        exclude,
         allowOffline: context.offlineRouting === true,
       });
       if (pick.kind !== 'member') {
@@ -2260,13 +2335,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         try {
           for (;;) {
             if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+            const exclude = skipped.exclusion(new Set([...tried, blockedKey]));
+            addModelUnavailableExclusions(sessionId, source, binding.providerId, row.model, exclude);
             const pick = await source.pick({
               sessionId,
               providerId: binding.providerId,
               config,
               agentKind: row.agentKind,
               model: row.model,
-              exclude: skipped.exclusion(new Set([...tried, blockedKey])),
+              exclude,
               allowOffline: false,
             });
             if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
@@ -2319,6 +2396,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
                 member: pick.member.key,
                 error: errorText(error),
               });
+              if (target.cause === 'unavailable' && isProviderGroupModelUnavailable(targetSignals)) {
+                rememberModelUnavailable(sessionId, source, binding.providerId, row.model, pick.member.key);
+              }
               if (!failedTargets.includes(pick.member.key)) failedTargets.push(pick.member.key);
               router.markTried(sessionId, pick.member.key);
               if (target.cool) source.cool(binding.providerId, pick.member.key, target.cause, deps.readResetAt(targetSignals), row.model);
@@ -2399,13 +2479,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       try {
         for (;;) {
           if (!isCurrent()) return;
+          const exclude = skipped.exclusion(switchExclusion(current, tried));
+          addModelUnavailableExclusions(sessionId, source, binding.providerId, row.model, exclude);
           const pick = await source.pick({
             sessionId,
             providerId: binding.providerId,
             config,
             agentKind: row.agentKind,
             model: row.model,
-            exclude: skipped.exclusion(switchExclusion(current, tried)),
+            exclude,
             allowOffline: false,
           });
           if (!isCurrent()) return;
@@ -2453,6 +2535,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
               member: pick.member.key,
               error: errorText(error),
             });
+            if (target.cause === 'unavailable' && isProviderGroupModelUnavailable(targetSignals)) {
+              rememberModelUnavailable(sessionId, source, binding.providerId, row.model, pick.member.key);
+            }
             if (!failedTargets.includes(pick.member.key)) failedTargets.push(pick.member.key);
             router.markTried(sessionId, pick.member.key);
             if (target.cool) source.cool(binding.providerId, pick.member.key, target.cause, deps.readResetAt(targetSignals), row.model);
@@ -2553,13 +2638,19 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
     },
 
-    noteUserAction(sessionId, ownReconnectRecoverySignal) {
+    resetUserSendExclusions(sessionId) {
+      router.resetTurn(sessionId);
+      modelUnavailableBySession.delete(sessionId);
+    },
+
+    noteUserAction(sessionId, ownReconnectRecoverySignal, options) {
       for (const run of runningSwitches.get(sessionId) ?? []) {
         if (ownReconnectRecoverySignal && run.recoverySignal === ownReconnectRecoverySignal) continue;
         run.superseded = true;
         run.onSuperseded?.();
       }
       resetRound(sessionId);
+      if (!options?.preserveModelUnavailable) modelUnavailableBySession.delete(sessionId);
       deps.guestSwitch?.drop(sessionId);
     },
 
