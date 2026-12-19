@@ -400,7 +400,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const result = child ? child.output : run?.returnedResult;
   return <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed}
     initialSnap="full" title={run?.title?.trim() || t('message.piSubagentControl.title')}
-    testID="piSubagent.sheet">
+    androidFoldMinContentWidth={240} testID="piSubagent.sheet">
     <View style={styles.body}>
       {loading && !run ? <Text style={styles.note}>{t('message.piSubagentControl.loading')}</Text> : null}
       {!loading && !run && !loadError ? <Text style={styles.note}>{t('message.piSubagentControl.unavailable')}</Text> : null}

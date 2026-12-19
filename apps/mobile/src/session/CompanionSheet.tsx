@@ -14,8 +14,9 @@ export type CompanionSheetProps = ComposerSheetProps & {
   balanceTitleForTrailingAction?: boolean;
   onShow?(): void;
   keyboardAvoidingBehavior?: 'height' | 'padding';
+  androidFoldMinContentWidth?: number;
 };
-export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBack, children, footer, testID, preventDismiss, leadingAction, trailingAction, balanceTitleForTrailingAction, initialSnap = 'half', keyboardAvoidingBehavior = 'padding' }: CompanionSheetProps) {
+export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBack, children, footer, testID, preventDismiss, leadingAction, trailingAction, balanceTitleForTrailingAction, initialSnap = 'half', keyboardAvoidingBehavior = 'padding', androidFoldMinContentWidth }: CompanionSheetProps) {
   const { colors } = useTheme();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -25,7 +26,8 @@ export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBa
   const [snap, setSnap] = useState<ContextSheetSnap>(initialSnap);
   useEffect(() => { if (visible) setSnap(initialSnap); }, [visible, initialSnap]);
   const heights = useMemo(() => computeContextSheetSnapHeights({ screenHeight: height, safeAreaTopInset: insets.top }), [height, insets.top]);
-  return <SheetModal visible={visible} onBackdropPress={() => { if (!preventDismiss) onClose(); }} onRequestClose={requestClose} onClosed={onClosed} onShow={onShow} keyboardAvoiding keyboardAvoidingBehavior={keyboardAvoidingBehavior}>
+  return <SheetModal visible={visible} onBackdropPress={() => { if (!preventDismiss) onClose(); }} onRequestClose={requestClose} onClosed={onClosed} onShow={onShow} keyboardAvoiding keyboardAvoidingBehavior={keyboardAvoidingBehavior}
+    androidFoldMinContentWidth={androidFoldMinContentWidth}>
     <SheetSurface key={surfaceEpoch} title={title} heights={heights} snap={snap} onSnapChange={setSnap} bottomInset={insets.bottom} onClose={dismiss} onBack={onBack} footer={footer} testID={testID}
       balanceTitleForTrailingAction={balanceTitleForTrailingAction}
       headerLeading={leadingAction ? <Pressable accessibilityRole="button"
