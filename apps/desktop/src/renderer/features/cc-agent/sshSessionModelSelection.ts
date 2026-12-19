@@ -52,16 +52,19 @@ export function workdirBuiltinSshModelPreference(
 }
 
 export async function loadSshSessionModelSelection(
-  hostId: string, args: Parameters<typeof resolveSshSessionModelSelection>[0] = {
+  hostId: string, args: Parameters<typeof resolveSshSessionModelSelection>[0] & {
+    honorCodexPreferred?: boolean;
+  } = {
     agentKind: 'codex', providers: [], loading: false, loadFailed: false,
   },
 ): Promise<ReturnType<typeof resolveSshSessionModelSelection>> {
-  if (args.agentKind !== 'codex') return resolveSshSessionModelSelection(args);
+  const { honorCodexPreferred = false, ...resolveArgs } = args;
+  if (resolveArgs.agentKind !== 'codex') return resolveSshSessionModelSelection(resolveArgs);
   try {
     const providers = await window.electronAPI.remoteSsh.listCodexModels(hostId);
     return resolveSshSessionModelSelection({
-      ...args, providers, loading: false, loadFailed: false,
-      preferred: undefined,
+      ...resolveArgs, providers, loading: false, loadFailed: false,
+      preferred: honorCodexPreferred ? resolveArgs.preferred : undefined,
       getPresetEffort: undefined, getPresetFast: undefined,
     });
   } catch (error) {

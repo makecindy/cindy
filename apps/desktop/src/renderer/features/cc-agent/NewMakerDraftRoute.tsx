@@ -226,6 +226,7 @@ import {
   setWorkdirModelChoice,
   type RestoredWorkdirDraftState,
   type WorkdirModelChoice,
+  type WorkdirModelSelectability,
   type WorkdirModelSelectabilityContext,
 } from '@/state/workdirModelMemory';
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
@@ -471,6 +472,7 @@ import { resolveNewMakerDraftRightSidebar } from './newMakerDraftRightSidebar';
 import { resolveNewMakerDraftEffort, savedDraftModelIssue } from './newMakerDraftModelPrefs';
 import {
   loadSshSessionModelSelection,
+  resolveSshSessionModelSelection,
   SshModelSelectionError,
   workdirBuiltinSshModelPreference,
 } from './sshSessionModelSelection';
@@ -2202,10 +2204,32 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const sshDraftCatalog: SshCodexCatalog | undefined = sshDraftHostId
     ? sshCatalogHostId ? sshCodexDraft : { providers: [], status: 'idle', refresh: requestSshCatalog }
     : undefined;
+  const sshCodexDraftPreferred = useMemo(() => {
+    if (isDeviceLinkDraft || !effectiveRemoteHostId || !effectiveWorkingDir) return null;
+    const remembered = getWorkdirModelChoice(effectiveWorkingDir, { remoteHostId: effectiveRemoteHostId });
+    if (remembered?.kind !== 'builtin' || remembered.vendor !== 'codex') return null;
+    return {
+      model: remembered.model,
+      ...(remembered.effort ? { effort: remembered.effort } : {}),
+      fastMode: remembered.fastMode ?? false,
+    };
+  }, [isDeviceLinkDraft, effectiveRemoteHostId, effectiveWorkingDir, draft.vendor, activeRestoredWorkdir]);
   const { selection: sshDraftSelection, patch: patchSshDraftSelection } = useSshCodexDraftSelection(
     sshDraftHostId,
     sshCodexDraft.providers,
+    { projectKey: currentWorkdirKey, preferred: sshCodexDraftPreferred },
   );
+  useEffect(() => {
+    if (!sshDraftHostId || sshCodexDraftHostId) return;
+    const waiting = pendingWorkdirRestoreRef.current;
+    if (
+      waiting?.remoteHostId === sshDraftHostId &&
+      waiting.choice.kind === 'builtin' &&
+      waiting.choice.vendor === 'codex'
+    ) {
+      setSshCatalogRequestedHost(sshDraftHostId);
+    }
+  }, [sshDraftHostId, sshCodexDraftHostId, pendingWorkdirModelRestore]);
   const chatPrefs = sshCodexDraftHostId ? {
     ...currentPrefs,
     model: sshDraftSelection?.model ?? '',
@@ -3687,6 +3711,44 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
 
+  const evaluateWorkdirRestoreSelectability = useCallback(
+    (choice: WorkdirModelChoice, remoteHostId: string | null): WorkdirModelSelectability => {
+      if (
+        !isDeviceLinkDraft &&
+        !effectiveAgentDeviceId &&
+        remoteHostId &&
+        choice.kind === 'builtin' &&
+        choice.vendor === 'codex'
+      ) {
+        if (sshDraftHostId !== remoteHostId) return 'loading';
+        const status = sshDraftCatalog?.status ?? 'loading';
+        if (status === 'error') return 'unavailable';
+        if (status !== 'ready') return 'loading';
+        const resolved = resolveSshSessionModelSelection({
+          agentKind: 'codex',
+          providers: sshDraftCatalog?.providers ?? [],
+          loading: false,
+          loadFailed: false,
+          preferred: {
+            model: choice.model,
+            providerId: choice.providerId,
+            ...(choice.effort ? { effort: choice.effort } : {}),
+            fastMode: choice.fastMode ?? false,
+          },
+        });
+        return resolved.ok && resolved.model === choice.model ? 'selectable' : 'unavailable';
+      }
+      return evaluateWorkdirModelChoiceSelectability(choice, workdirModelSelectabilityContext);
+    },
+    [
+      isDeviceLinkDraft,
+      effectiveAgentDeviceId,
+      sshDraftHostId,
+      sshDraftCatalog,
+      workdirModelSelectabilityContext,
+    ],
+  );
+
   const buildRestoredWorkdirChoicePlan = useCallback(
     (
       workdirKey: string,
@@ -3819,7 +3881,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const status = isDeviceLinkDraft || effectiveAgentDeviceId
         ? 'loading'
-        : evaluateWorkdirModelChoiceSelectability(savedWorkdirChoice, workdirModelSelectabilityContext);
+        : evaluateWorkdirRestoreSelectability(savedWorkdirChoice, remoteHostId);
       if (status === 'loading') {
         pendingWorkdirRestoreRef.current = {
           workdirKey,
@@ -3851,7 +3913,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       clearPendingLocalWorkdirModelRestore,
       effectiveAgentDeviceId,
       isDeviceLinkDraft,
-      workdirModelSelectabilityContext,
+      evaluateWorkdirRestoreSelectability,
       shownModelSignature,
       setAlternateModel,
       buildRestoredWorkdirChoicePlan,
@@ -3876,9 +3938,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setPendingWorkdirModelRestore(false);
       return;
     }
-    const status = evaluateWorkdirModelChoiceSelectability(
+    const status = evaluateWorkdirRestoreSelectability(
       pending.choice,
-      workdirModelSelectabilityContext,
+      pending.remoteHostId,
     );
     if (status === 'loading') return;
     pendingWorkdirRestoreRef.current = null;
@@ -3895,7 +3957,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveAgentDeviceId,
     effectiveWorkingDir,
     dataOwnerGeneration,
-    workdirModelSelectabilityContext,
+    evaluateWorkdirRestoreSelectability,
     shownModelSignature,
     setAlternateModel,
     buildRestoredWorkdirChoicePlan,
@@ -4318,13 +4380,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             availableAgentsLoaded: sshLocalAgentsLoaded,
           }
         : workdirModelSelectabilityContext;
-      const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
-      if (status === 'loading') {
-        const retry = usesDeviceCatalog ? retrySshLocalAgents : retryAvailableAgents;
-        retry?.();
-        throw new SshModelSelectionError(localProvidersLoadFailed || retry ? 'catalog-error' : 'catalog-loading');
+      let selectableWorkdirChoice: WorkdirModelChoice | null = null;
+      let projectedSelection: Awaited<ReturnType<typeof loadSshSessionModelSelection>> | null = null;
+      if (remembered?.vendor === 'codex') {
+        const codexSelection = await loadSshSessionModelSelection(target.hostId, {
+          providers: localProviders,
+          loading: localProvidersLoading,
+          loadFailed: localProvidersLoadFailed,
+          agentKind: 'codex',
+          preferred: {
+            model: remembered.model,
+            providerId: remembered.providerId,
+            ...(remembered.effort ? { effort: remembered.effort } : {}),
+            fastMode: remembered.fastMode ?? false,
+          },
+          honorCodexPreferred: true,
+        });
+        if (!isDataOwnerGenerationCurrent(sshOwner)) return;
+        if (!codexSelection.ok) {
+          throw new SshModelSelectionError(codexSelection.reason);
+        }
+        if (codexSelection.model === remembered.model) {
+          selectableWorkdirChoice = remembered;
+          projectedSelection = codexSelection;
+        }
+      } else {
+        const status = remembered && evaluateWorkdirModelChoiceSelectability(remembered, sshContext);
+        if (status === 'loading') {
+          const retry = usesDeviceCatalog ? retrySshLocalAgents : retryAvailableAgents;
+          retry?.();
+          throw new SshModelSelectionError(localProvidersLoadFailed || retry ? 'catalog-error' : 'catalog-loading');
+        }
+        selectableWorkdirChoice = status === 'selectable' ? remembered : null;
       }
-      const selectableWorkdirChoice = status === 'selectable' ? remembered : null;
       const sshPreference = workdirBuiltinSshModelPreference(selectableWorkdirChoice, {
         agentKind: capabilityAgentKind,
         preferred: {
@@ -4336,7 +4424,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       });
       const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
-      const selection = await loadSshSessionModelSelection(target.hostId, {
+      const selection = projectedSelection ?? await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
         loadFailed: localProvidersLoadFailed,
@@ -4525,6 +4613,37 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setRemoteDraftPluginEngine(null);
       }
       if (sshCodexDraftHostId) {
+        if (activeRestoredWorkdir?.builtin) {
+          const nextBuiltin = {
+            ...activeRestoredWorkdir.builtin,
+            model: newModelId,
+            favoriteUid: null,
+          };
+          setRestoredWorkdirModel({
+            ...activeRestoredWorkdir,
+            kind: 'builtin',
+            modelGroup: null,
+            builtin: nextBuiltin,
+          });
+          rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+            keepRestoredOverlay: true,
+          });
+        } else {
+          markDefaultTupleCustomized();
+          patchVendorPrefs('codex', {
+            model: newModelId,
+            providerId: chatInitialProviderId ?? 'openai',
+          });
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: 'codex',
+              model: newModelId,
+              providerId: chatInitialProviderId ?? 'openai',
+              fastMode: false,
+              favoriteUid: null,
+            }),
+          );
+        }
         patchSshDraftSelection({ model: newModelId, effort: undefined, fastMode: false });
         return;
       }
@@ -4616,7 +4735,37 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handleFastModeChange = useCallback(
     (enabled: boolean | 'ultrafast') => {
       if (sshCodexDraftHostId) {
-        if (supportsFastMode) patchSshDraftSelection({ fastMode: enabled });
+        if (!supportsFastMode) return;
+        patchSshDraftSelection({ fastMode: enabled });
+        if (activeRestoredWorkdir?.builtin) {
+          const nextBuiltin = { ...activeRestoredWorkdir.builtin, fastMode: enabled };
+          setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+          if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'model-group',
+                modelGroup: activeRestoredWorkdir.modelGroup,
+                builtin: nextBuiltin,
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else {
+            rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+              keepRestoredOverlay: true,
+            });
+          }
+        } else if (calibratedDraftModel) {
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: 'codex',
+              model: calibratedDraftModel,
+              providerId: chatInitialProviderId ?? 'openai',
+              effort: draftInitialEffort ?? undefined,
+              fastMode: enabled,
+              favoriteUid: selectedFavoriteUid,
+            }),
+          );
+        }
         return;
       }
       if (usesDeviceCatalog) {
@@ -4697,6 +4846,35 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (newEffort: Effort) => {
       if (sshCodexDraftHostId) {
         patchSshDraftSelection({ effort: newEffort });
+        if (activeRestoredWorkdir?.builtin) {
+          const nextBuiltin = { ...activeRestoredWorkdir.builtin, effort: newEffort };
+          setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+          if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'model-group',
+                modelGroup: activeRestoredWorkdir.modelGroup,
+                builtin: nextBuiltin,
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else {
+            rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+              keepRestoredOverlay: true,
+            });
+          }
+        } else if (calibratedDraftModel) {
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: 'codex',
+              model: calibratedDraftModel,
+              providerId: chatInitialProviderId ?? 'openai',
+              effort: newEffort,
+              fastMode: effectiveFastMode,
+              favoriteUid: selectedFavoriteUid,
+            }),
+          );
+        }
         return;
       }
       if (usesDeviceCatalog) {
@@ -5066,12 +5244,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return;
       }
       if (effectiveRemoteHostId && !catalogDeviceId && selection.vendor === 'codex') {
-        if (!selection.fromRecent) rememberLocalWorkdirModelChoice(null);
+        const nextPrefs = {
+          model: selection.modelId,
+          providerId: selection.providerId,
+          ...(selection.effort ? { effort: selection.effort } : {}),
+        };
         patchSshDraftSelection({
           model: selection.modelId,
           effort: selection.effort,
           fastMode: selection.fast,
         });
+        if (selection.resetToRecommended) {
+          patchVendorPrefsPreservingModelChoice('codex', nextPrefs);
+          clearDefaultTupleTuningCustomization({
+            modelId: selection.modelId,
+            hasExternalOverrides:
+              hasAnyModelEngineOverride() || hasAnyProviderModelOverride(),
+          });
+          rememberLocalWorkdirModelChoice(null);
+        } else {
+          markDefaultTupleCustomized();
+          patchVendorPrefs('codex', nextPrefs);
+          if (selection.fromRecent) return;
+          rememberLocalWorkdirModelChoice(
+            buildBuiltinWorkdirModelChoice({
+              vendor: 'codex',
+              model: selection.modelId,
+              providerId: selection.providerId,
+              effort: selection.effort,
+              fastMode: selection.fast,
+              favoriteUid: selection.favoriteUid,
+            }),
+          );
+        }
         return;
       }
       const nextPrefs = {
