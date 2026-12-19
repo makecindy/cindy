@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
-import { checkHostIpcValue, findHostIpcEntry, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcArgs, checkHostIpcValue, findHostIpcEntry, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostDiscord } from '../discord.js';
 import { createHostFeishu } from '../feishu.js';
@@ -13,6 +13,12 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { imMountFamily } from './im-mount.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { createSessionControlAdmission } from './wiring/services.js';
+
+test('Host contract accepts minimal Feishu progress preferences', () => {
+  const entry = findHostIpcEntry('botImConnection:set-feishu-reply-setting')!;
+  assert.equal(checkHostIpcArgs(entry, [{ id: 'personal', setting: 'minimalProgressCard', enabled: true }]), null);
+  assert.match(checkHostIpcArgs(entry, [{ id: 'personal', setting: 'unknown', enabled: true }]) ?? '', /setting/);
+});
 
 test('mounted IM keeps queued writes with the original native document, generation and physical writer', async t => {
   const profileDir = await realpath(await mkdtemp(path.join(tmpdir(), 'im-mount-')));

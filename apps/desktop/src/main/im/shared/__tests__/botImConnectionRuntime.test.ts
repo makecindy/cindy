@@ -636,7 +636,24 @@ describe('bot im connection runtime', () => {
     expect(() => handler({}, { setting, id: feishu.id, enabled: 'yes' })).toThrow(/INVALID_PARAMS/);
   });
 
-  it.each(['reactions', 'progressCard'])('rejects Feishu %s while the Host manages IM in client mode', async (setting) => {
+  it('persists minimal Feishu progress through the settings IPC', async () => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;
+    for (const id of [feishu.id, 'personal']) {
+      expect(await handler({}, { setting: 'minimalProgressCard', id, enabled: true })).toEqual({ enabled: true });
+      const enabled = await h.ipcHandlers.get('botImConnection:list')!({}, undefined);
+      expect(enabled).toMatchObject(id === 'personal'
+        ? { personalFeishuReply: { minimalProgressCard: true } }
+        : { connections: [expect.objectContaining({ id, feishuReply: { minimalProgressCard: true } })] });
+      expect(await handler({}, { setting: 'minimalProgressCard', id, enabled: false })).toEqual({ enabled: false });
+      const disabled = await h.ipcHandlers.get('botImConnection:list')!({}, undefined);
+      if (id === 'personal') expect(disabled).not.toHaveProperty('personalFeishuReply');
+      else expect(connectionStore.readBotImConnection(id)?.feishuReply).toBeUndefined();
+    }
+  });
+
+  it.each(['reactions', 'progressCard', 'minimalProgressCard'])('rejects Feishu %s while the Host manages IM in client mode', async (setting) => {
     const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
     registerBotImConnectionIpc();
     const handler = h.ipcHandlers.get('botImConnection:set-feishu-reply-setting')!;

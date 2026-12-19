@@ -183,6 +183,7 @@ const host: IMHost = {
 
 export const feishuIm: FeishuIM = createFeishuIM(host, {
   resultOnlyReplies: () => personalFeishuReply()?.progressCard === false,
+  minimalProgressReplies: () => personalFeishuReply()?.minimalProgressCard === true,
   reactionsEnabled: () => personalFeishuReply()?.reactions !== false,
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
