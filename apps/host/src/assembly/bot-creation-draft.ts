@@ -166,7 +166,9 @@ export const botCreationDraftFamily = {
     return {
       async 'local-db:bots:generate-draft'([raw], request) {
         const captured = captureDraftRequest(ctx, request);
-        const generate = createHostBotCreationDraftGenerator(captured.runtime);
+        const windowLocale = request.uiLocale;
+        const generate = createHostBotCreationDraftGenerator(
+          windowLocale ? { ...captured.runtime, resolveLocale: () => windowLocale } : captured.runtime);
         return generate(raw, captured.scope);
       },
       async 'local-db:bots:create:v2'([raw], request) {

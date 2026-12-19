@@ -34,6 +34,7 @@ import { botSkillsDir } from '../../../desktop/src/main/maker-ipc/botSkillStore.
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
+import { resolveSystemLocale, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { defaultHostBotCreationDraftStore } from '../agent/wave4/botCreationDraftCore.js';
 import { projectHostAuthState } from '../auth-state.ts';
@@ -67,7 +68,7 @@ function makeFakeWindow(id = randomUUID()) {
   };
 }
 
-async function setupRouteFixture(t: TestContext) {
+async function setupRouteFixture(t: TestContext, options: { systemLocale?: SupportedLocale | null } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bot-draft-route-')));
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'owner-route-a', true);
@@ -93,6 +94,7 @@ async function setupRouteFixture(t: TestContext) {
   let llmCalls = 0;
   let draftCounter = 0;
   let beforeLlmReturn: (() => void) | null = null;
+  const prompts: string[] = [];
   let onResolveModel: (() => Promise<void> | void) | null = null;
   let onReply: (() => void) | null = null;
   let onProfileChanged: ((botId: string, change?: 'created' | 'updated') => void) | null = null;
@@ -191,8 +193,9 @@ async function setupRouteFixture(t: TestContext) {
           }),
           waitForVisibilityMirror: async () => {},
           getVisibilityOverride: () => undefined,
-          resolveLocale: () => 'zh-CN',
-          requestUtilityText: async () => {
+          ...(options.systemLocale !== null && { resolveLocale: () => options.systemLocale ?? 'zh-CN' }),
+          requestUtilityText: async (prompt: string) => {
+            prompts.push(prompt);
             llmCalls++;
             const idx = ++draftCounter;
             beforeLlmReturn?.();
@@ -307,10 +310,12 @@ async function setupRouteFixture(t: TestContext) {
   }
 
   let activeStream = await subscribe();
-  const makeProxy = (getStream: () => typeof activeStream | undefined = () => activeStream) => createHostIpcProxy({
+  const makeProxy = (getStream: () => typeof activeStream | undefined = () => activeStream,
+    readUiLocale?: () => SupportedLocale) => createHostIpcProxy({
     baseUrl,
     token,
     instanceId,
+    readUiLocale,
     modelConnection: () => getStream() as never,
     readOwner: () => ({ ...owner(), canEnterApp: !!owner().dataOwnerId }),
     applyAuthState() {},
@@ -378,6 +383,7 @@ async function setupRouteFixture(t: TestContext) {
     setOnProfileChanged(fn: ((botId: string, change?: 'created' | 'updated') => void) | null) { onProfileChanged = fn; },
     get lastIpcResponse() { return lastIpcResponse; },
     get llmCalls() { return llmCalls; },
+    prompts,
   };
 }
 
@@ -649,6 +655,25 @@ test('draft creation enforces real native window SSE document lifetime across po
     t.diagnostic(`slow-fs bot-draft-route ops=${trace.first.length} max=${Math.max(...trace.first)}ms`);
   }
 });
+
+const localeCases: Array<[SupportedLocale | null, SupportedLocale | undefined, string]> = [
+  ['en', 'zh-CN', 'zh-CN'],
+  ['zh-CN', 'en', 'en'],
+  [null, undefined, resolveSystemLocale(Intl.DateTimeFormat().resolvedOptions().locale)],
+  ['ja', undefined, 'ja'],
+];
+for (const [systemLocale, windowLocale, expected] of localeCases) {
+  test(`generate-draft writes in ${expected} for Host system locale ${systemLocale ?? 'unset'} and window locale ${windowLocale ?? 'unset'}`, async (t) => {
+    const f = await setupRouteFixture(t, { systemLocale });
+    const proxy = f.makeProxy(undefined, windowLocale && (() => windowLocale));
+    await proxy.invoke(findHostIpcEntry('local-db:bots:generate-draft')!, [{
+      prompt: 'Create a triage companion',
+      modelRoute: { agentKind: 'claude-code', providerId: 'cindy', model: 'claude-sonnet-4-6' },
+    }], makeFakeWindow().doc);
+    assert.equal(f.prompts.length, 1);
+    assert.match(f.prompts[0], new RegExp(`Write in ${expected}\\.`));
+  });
+}
 
 test('local-db:bots:generate-draft and local-db:bots:create:v2 refuse Device Link callers with zero writes', async (t) => {
   const f = await setupRouteFixture(t);

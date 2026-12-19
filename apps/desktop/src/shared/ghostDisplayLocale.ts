@@ -7,7 +7,7 @@ export function usesGhostDisplayLocale(channel: string): boolean {
 }
 
 export function usesHostUiLocale(channel: string): boolean {
-  return usesGhostDisplayLocale(channel) || channel === 'maker:remote-ssh:connect';
+  return usesGhostDisplayLocale(channel) || channel === 'maker:remote-ssh:connect' || channel === 'local-db:bots:generate-draft';
 }
 
 export function readGhostDisplayLocale(value: unknown): SupportedLocale | undefined {
