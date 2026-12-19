@@ -211,7 +211,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, [historyScope, historyRun, rootFrame, showBubble, windowWidth, windowHeight]);
   useLayoutEffect(() => {
     if (!historyScope) return;
-    // Request fresh positions even if a fixed-height child emits no new layout event.
     const frame = requestAnimationFrame(measureHistoryControls);
     return () => { cancelAnimationFrame(frame); ++controlsMeasureRevisionRef.current; };
   }, [historyScope, measureHistoryControls]);
