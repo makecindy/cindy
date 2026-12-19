@@ -156,6 +156,7 @@ vi.mock('react-native', () => {
   const box = (tag: string) => ({ children, testID, accessibilityLabel, style, onLayout, onTouchStart, ref }: any) =>
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
       'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
+      'data-native-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))),
       onTouchStart, ref: (node: any) => {
         if (node) {
           node.nativeLayout = onLayout ? (event: any) => { node.mockLayout = event.nativeEvent.layout; h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined;
@@ -7437,4 +7438,70 @@ describe('Topic Mode interactive UI flows', () => {
     await click('botGroup.mentionsDismiss');
     expect(byId('botGroup.mentionHint')).toBeNull();
   });
+});
+
+it.each([
+  ['Android tablet 320dp split', { width: 1200, height: 800 }, 320, true],
+  ['Android tablet 240dp split', { width: 1200, height: 800 }, 240, true],
+  ['Android tablet 800dp window', { width: 1200, height: 800 }, 800, true],
+  ['Android phone', { width: 390, height: 844 }, 390, false],
+] as const)('keeps the full More hit target inside the quick-reaction row: %s', async (_label, screen, windowWidth, tablet) => {
+  const { Dimensions } = await import('react-native');
+  const previous = h.window;
+  const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(name => name === 'screen'
+    ? { ...h.window, ...screen } : h.window);
+  try {
+    h.platform.OS = 'android';
+    h.window = { ...previous, width: windowWidth, height: 710 };
+    h.chat.server = true;
+    await render(group({ openPlan: null, messages: [
+      message('reaction-hit', 1, { authorKind: 'user', content: 'Hold for reactions' }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('reaction-hit');
+    const shell = byId('botGroup.messageMenu.quickReactions')!;
+    const more = byId('botGroup.messageMenu.react.more')!;
+    const stylesOf = (node: HTMLElement) => JSON.parse(node.getAttribute('data-native-style') ?? node.getAttribute('data-style') ?? '{}');
+    const outer = stylesOf(shell.parentElement!.parentElement!);
+    const shellStyle = stylesOf(shell);
+    const row = stylesOf(more.parentElement!);
+    const moreWidth = Number(stylesOf(more).width);
+    const hitSlop = Number(more.getAttribute('data-hitslop'));
+    const choices = [...shell.querySelectorAll<HTMLElement>('[data-testid^="botGroup.messageMenu.react."]')].filter(node => node !== more);
+    expect(choices).toHaveLength(6);
+    expect(shellStyle.overflow).toBe('hidden');
+    const border = Number(shellStyle.borderWidth ?? 0);
+    const padding = Number(row.paddingHorizontal ?? 0);
+    const gap = Number(row.gap ?? 0);
+    const available = windowWidth - (outer.paddingLeft ?? outer.paddingHorizontal ?? 0)
+      - (outer.paddingRight ?? outer.paddingHorizontal ?? 0);
+    const intrinsicStripWidth = choices.reduce((width, node) => width + Number(stylesOf(node).width), 0) + (choices.length - 1) * gap;
+    const shellWidth = Math.min(available, 2 * (border + padding) + intrinsicStripWidth + gap + moreWidth);
+    const leading = border + padding;
+    const viewport = h.scrolls['botGroup.messageMenu.reactionViewport'];
+    const viewportStyle = Object.assign({}, ...[viewport?.style].flat(Infinity).filter(Boolean));
+    const stripWidth = viewport?.horizontal && viewportStyle.flexShrink === 1
+      ? Math.min(viewportStyle.width, shellWidth - 2 * leading - gap - moreWidth)
+      : intrinsicStripWidth;
+    const moreLeft = leading + stripWidth + gap;
+    expect(moreWidth + hitSlop * 2).toBe(44);
+    expect(moreLeft - hitSlop).toBeGreaterThanOrEqual(0);
+    expect(moreLeft + moreWidth + hitSlop, `More right edge relative to clipped shell ${shellWidth}dp`).toBeLessThanOrEqual(shellWidth);
+    if (!tablet) expect(viewport).toBeUndefined();
+    if (tablet && windowWidth <= 320) {
+      expect(viewport?.horizontal).toBe(true);
+      expect(viewportStyle.width).toBe(intrinsicStripWidth);
+      const scrolledToEnd = intrinsicStripWidth - stripWidth;
+      const lastWidth = Number(stylesOf(choices.at(-1)!).width);
+      const lastCenter = intrinsicStripWidth - lastWidth / 2 - scrolledToEnd;
+      expect(scrolledToEnd).toBeGreaterThan(0);
+      expect(lastCenter - lastWidth / 2).toBeGreaterThanOrEqual(0);
+      expect(lastCenter + lastWidth / 2).toBeLessThanOrEqual(stripWidth);
+    }
+    await click('botGroup.messageMenu.react.more');
+    expect(byId('botGroup.reactions.pickerSheet')).not.toBeNull();
+    expect(byId('botGroup.messageMenu.quickReactions')).toBeNull();
+  } finally {
+    dimensions.mockRestore();
+    h.window = previous;
+  }
 });

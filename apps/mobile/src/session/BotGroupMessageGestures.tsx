@@ -22,6 +22,7 @@ import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
 import { useLiquidGlassAvailable } from './useLiquidGlassAvailable';
+import { BotGroupQuickReactionViewport } from './BotGroupQuickReactionViewport';
 
 const SWIPE_REPLY_THRESHOLD = 52;
 const SWIPE_MAX_DRAG = 80;
@@ -436,24 +437,29 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
                 <View style={styles.quickBar}>
-                  {quickReactions.map(emoji => {
-                    const selected = activeEmojis.has(emoji);
-                    return (
-                      <Pressable
-                        key={emoji}
-                        accessibilityRole="button"
-                        accessibilityLabel={emoji}
-                        accessibilityState={{ selected }}
-                        hitSlop={2}
-                        onPressIn={() => playHaptic('selection')}
-                        onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
-                        style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
-                        testID={`botGroup.messageMenu.react.${emoji}`}
-                      >
-                        <Text style={styles.quickEmoji}>{emoji}</Text>
-                      </Pressable>
-                    );
-                  })}
+                  <BotGroupQuickReactionViewport
+                    shortcutCount={quickReactions.length}
+                    shortcutWidth={styles.quickEmojiButton.width}
+                  >
+                    {quickReactions.map(emoji => {
+                      const selected = activeEmojis.has(emoji);
+                      return (
+                        <Pressable
+                          key={emoji}
+                          accessibilityRole="button"
+                          accessibilityLabel={emoji}
+                          accessibilityState={{ selected }}
+                          hitSlop={2}
+                          onPressIn={() => playHaptic('selection')}
+                          onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
+                          style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
+                          testID={`botGroup.messageMenu.react.${emoji}`}
+                        >
+                          <Text style={styles.quickEmoji}>{emoji}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </BotGroupQuickReactionViewport>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('groupChat.reactions.morePicker')}
