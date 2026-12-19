@@ -1563,6 +1563,8 @@
     "privacyScreen": "Écran de confidentialité pendant la connexion",
     "privacyScreenHint": "Masque l'écran de cet ordinateur pendant la prise en main à distance. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
+    "windowsPrivacyScreenHint": "Masque tous les écrans de l’ordinateur distant avant la connexion. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
+    "windowsPrivacyActive": "L’écran de confidentialité est activé. Pour couper la connexion, appuyez deux fois sur Échap sur l’ordinateur distant.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
     "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",

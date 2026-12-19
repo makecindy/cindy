@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
-import { safeAttachmentFileName } from './chatAttachmentName.js';
+import { foregroundAttachmentName, safeAttachmentFileName } from './chatAttachmentName.js';
 import type { BotGroupAttachment } from '../../shared/botGroupChat.js';
 import type { ChatApi, ChatContentBlock } from './chatServerMigration.js';
 
@@ -322,7 +322,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           const verified = isImage && sniffMediaMime(buffer, media.type);
           if (isImage && (typeof verified !== 'string' || !verified.startsWith('image/'))) throw new Error('INVALID_MEDIA_IMAGE');
           const mimeType = verified || mediaType || 'application/octet-stream';
-          const name = safeAttachmentFileName(media.name);
+          const name = foregroundAttachmentName(media.name);
           return ports.persistForegroundFile(roomId, mediaId, name, mimeType, buffer, checkDownload);
         }
         if (isImage) {

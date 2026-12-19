@@ -1680,6 +1680,7 @@ export function RemoteDesktopSession({
           type: "init",
           trickleIce: result.trickleIce === true,
           epoch: next.lease,
+          ...(privacyRequired.current && next.privacyActive === true && { privacyActive: true }),
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
@@ -1866,6 +1867,7 @@ export function RemoteDesktopSession({
   };
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
+      if (enabled && !safety.privacyAvailable) return;
       protectedWindowsDevice.current = enabled ? deviceId : null;
       if (!enabled) privacyConfirmedDevice.current = null;
       recovery.current.enabled = false;
@@ -2104,6 +2106,7 @@ export function RemoteDesktopSession({
             meter.frameAt = Date.now();
             send({
               type: "frame",
+              epoch: current.lease,
               jpeg: result.jpeg,
               ...(displayRevision ? { displayRevision } : {}),
               ...(isRemoteDesktopCursor(result.cursor) || result.cursor === null
@@ -2413,6 +2416,10 @@ export function RemoteDesktopSession({
                 },
           );
         }
+        break;
+      case "channelClosed":
+        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+          fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
         if (typeof message.id === "string" && message.sent !== true)
@@ -4783,7 +4790,6 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
-                            privacyStartUnavailable: windowsDesktop && caps?.privacyScreenOnStart !== true,
                             onPrivacy: changePrivacy,
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,
