@@ -51,6 +51,8 @@ interface Sources {
   log: Runtime['log'];
 }
 
+const NATIVE_WINDOW_RECEIPT_CALLER = 'renderer';
+
 function unavailable(reason: string): never {
   throwIpcError('PRECONDITION_FAILED', reason);
 }
@@ -196,7 +198,7 @@ export async function openSessionHistoryForkSources(ports: Sources) {
       forkExecution(command) {
         let completed: { execution: string; child: string; resource: string } | undefined;
         return {
-          caller: callerDocument, db: snapshot.client, assertWrite: write, assertReply: reply,
+          caller: NATIVE_WINDOW_RECEIPT_CALLER, db: snapshot.client, assertWrite: write, assertReply: reply,
           enqueue: work => enqueue(id, work),
           bindExecution(child, execution) {
             const resource = physicalHistoryDirectory(ports.historyDirectory(id));
@@ -228,6 +230,12 @@ export async function openSessionHistoryForkSources(ports: Sources) {
     });
     const operation = enqueue(id, async () => {
       try {
+        if (!compact) {
+          const [source] = await snapshot.client.drizzle.select({ agentDeviceId: sessions.agentDeviceId })
+            .from(sessions).where(eq(sessions.id, id)).limit(1);
+          write();
+          if (source?.agentDeviceId) throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+        }
         const result = await action(commands, { lease, assertOwner: checkOwner, assertReply: reply, assertHistoryWriter: write });
         reply();
         return result;
@@ -259,9 +267,9 @@ export async function openSessionHistoryForkSources(ports: Sources) {
         return receipt;
       });
     },
-    [MAKER_INVOKE.SIDE_CHAT](call: Call, parent: string, child: string) {
+    [MAKER_INVOKE.SIDE_CHAT](call: Call, parent: string, child?: string) {
       return run(call, parent, false, (commands, request) => {
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(child))
+        if (child !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(child))
           throwIpcError('INVALID_PARAMS', 'Invalid side chat ID');
         return commands.sideChat(parent, child, request);
       });

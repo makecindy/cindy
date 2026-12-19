@@ -130,12 +130,17 @@ try {
     ['local-db:sessions:discard-unused', ['e2e-session']],
     ['local-db:sessions:patch-meta', ['e2e-session', { title: 'e2e' }]],
     ['local-db:sessions:project-archive', [{ directory: '/e2e', operation: 'apply', action: 'archive' }]],
+    ['maker:compact-session', ['e2e-session', 'Keep the decision']],
+    ['maker:fork', [{ version: 1, action: 'create', requestId: '6d3b8b1e-2f52-4d0a-9c5e-6f1d2a7b9c01',
+      sourceSessionId: 'e2e-session', messageClientId: 'e2e-message' }]],
+    ['maker:fork-strip-encrypted', ['e2e-session']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
     ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
+    ['maker:side-chat:v1', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
@@ -182,7 +187,7 @@ try {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
         const mailPreview = entry.channel === 'ghosts:mail-preview';
-        const invalidCode = entry.channel.startsWith('local-db:') || mailPreview ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
         if (mailPreview) {
           const writeArgs = [args[0], args[1], true];
