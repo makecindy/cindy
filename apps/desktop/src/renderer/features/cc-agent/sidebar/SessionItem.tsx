@@ -55,6 +55,8 @@ import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
+import { sessionRowKey } from './sessionRowKey';
+import { SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { isAutomationGeneratedSession } from '../lib/scheduledSessionGrouping';
 import {
   canHighlightSessionDisplayTitle,
@@ -1004,6 +1006,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       suppressContent={menuPos !== null}
       rowRef={rowRef}
       data-session-id={session.id}
+      data-sidebar-session-key={navigationOnly ? undefined : sessionRowKey(session)}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
@@ -1082,6 +1085,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                 menuPos !== null && 'bg-sidebar-item-hover',
               ),
         isSelected && 'ring-1 ring-inset ring-[var(--focus-ring-soft)]',
+        SIDEBAR_LOCATED_ROW_CLASS,
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-pressed={isSelected || undefined}

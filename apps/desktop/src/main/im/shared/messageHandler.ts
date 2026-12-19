@@ -105,7 +105,7 @@ export function createMessageHandler(
       return;
     }
 
-    if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
+    if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
         options.guestGate.ownerSpoke(event);
       } else if (!(await options.guestGate.admit(event, async (text) => {

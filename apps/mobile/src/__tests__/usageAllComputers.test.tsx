@@ -17,6 +17,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'user-a', membershipKind: 'personal' },
 }));
+vi.mock('@/recap/RecapTicket', () => ({ RecapTicket: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 
 const deviceLink = vi.hoisted(() => ({

@@ -125,6 +125,7 @@ import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/se
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
+import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import { getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
@@ -681,6 +682,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     accept: (id, payload) => sandbox.acceptGatewayDelivery(id, payload), publish,
   });
   const readSessionStateRows = createHostPluginSessionStateReader(getDbClient);
+  const nativeUi = createHostPluginNativeUi({
+    owner: () => (current() && !pausedReason() ? getActiveDataOwnerPushStamp() : null),
+    ghost: id => getGhost(id) ?? undefined,
+    deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
+  });
   const pluginPipe = createHostPluginPipeCore({
     ownerId: options.ownerId,
     signal: () => delivery.signal,
@@ -718,6 +724,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     hasModelRegistry: options.hasModelRegistry,
     catalogServicesForCapabilities: options.catalogServicesForCapabilities,
     pluginWindowPrompts: options.pluginWindowPrompts,
+    nativeUi,
     handleNotify: (id, payload) => notify.handleNotify(id, payload),
     handleBadge: (id, payload) => badge.handleBadge(id, payload),
     replaceRecommendations: (id, items) => replaceGhostRecommendations(id, items),
@@ -1683,6 +1690,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     closed = true;
     taskOrigins.reset(false);
     pluginPipe.close();
+    nativeUi.close();
     unbindWindowPrompts?.();
     cardDelivery.close();
     delivery.abort();
@@ -1753,6 +1761,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
   };
   return {
+    nativeUi: { subscribe: nativeUi.subscribe },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     archiveServices: { bindingStore, handoff, taskPlugins },

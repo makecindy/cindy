@@ -280,6 +280,11 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import {
+  findSidebarSessionLocation,
+  SidebarSessionLocationContext,
+  useSidebarSessionLocator,
+} from './sidebar/useSidebarSessionLocator';
 import { useTaskInboxSettlement } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -2244,6 +2249,23 @@ function ExpandedView({
   });
   const [topFade, setTopFade] = useState(false);
   const searchActive = Boolean(search.trimmed);
+  const sessionLocation = useMemo(
+    () => taskListMode === 'tasks' && !searchActive
+      ? findSidebarSessionLocation(activeSessionId, viewedSessionDeviceId, {
+          pinned: sortedPinnedEntries,
+          projects: visibleProjectsWithVendor,
+          dialogues: visibleDialogues,
+          unclassified: railUnclassified,
+        })
+      : null,
+    [
+      taskListMode, searchActive, activeSessionId, viewedSessionDeviceId, sortedPinnedEntries,
+      visibleProjectsWithVendor, visibleDialogues, railUnclassified,
+    ],
+  );
+  const { locating, onLocateSession } = useSidebarSessionLocator(
+    sessionLocation, sidebarScrollRef, collapse.expand,
+  );
   const searchActiveRef = useRef(searchActive);
   searchActiveRef.current = searchActive;
   const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
@@ -3716,7 +3738,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
-          className="flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1"
+          data-sidebar-locating={locating ? '' : undefined}
+          className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}
           style={
             {
@@ -3830,7 +3853,7 @@ function ExpandedView({
                 </div>
               </>
             ) : (
-              <>
+              <SidebarSessionLocationContext.Provider value={locating}>
                 {remoteSessionBootstrapFailures.length > 0 && (
                   <RemoteSidebarLoadNotice
                     kind="tasks"
@@ -3909,6 +3932,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  onLocateSession={onLocateSession}
                   scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
@@ -3967,7 +3991,7 @@ function ExpandedView({
                   onCreateDialogue={handleCreateDialogue}
                   isCreateDialogueDisabled={dialogueCreatePending}
                 />
-              </>
+              </SidebarSessionLocationContext.Provider>
             )}
           </div>
         </div>
