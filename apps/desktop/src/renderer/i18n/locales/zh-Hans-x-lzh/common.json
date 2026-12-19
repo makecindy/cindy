@@ -2949,6 +2949,10 @@
           "hint": "键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
           "system": "从系统熄屏之时"
         },
+        "externalRemote": {
+          "label": "外控断联即启隐私画面",
+          "hint": "适用于 Apple 屏幕共享、Apple Remote Desktop、Yosei、RustDesk 及网易 UU 远程。确认诸连接尽断，即试遮屏。本机键鼠操作不能中止。侦测或迟或漏。遮屏未成，则试锁定 Mac。隐私画面不可代系统锁屏。"
+        },
         "hintWindows": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "hintLinux": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",

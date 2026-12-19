@@ -155,7 +155,10 @@ import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+  type ExternalRemoteProviderId,
 } from '../../../shared/awayGuard';
+import { AWAY_GUARD_PREVIEW_MS, AwayGuardController } from '../awayGuard';
 import {
   coverRemoteDesktopExit,
   registerAwayGuardIpc,
@@ -163,7 +166,7 @@ import {
   startAwayGuard,
 } from '../awayGuardService';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
-import { ipcMain, powerMonitor, screen } from 'electron';
+import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
@@ -390,7 +393,7 @@ it('rejects Windows privacy activation when one monitor cannot exclude its mask'
   }
 });
 
-function fixture(heldInput?: () => void) {
+function fixture(heldInput?: () => void, nonActivating = false) {
   const stopped = vi.fn();
   const excluded = vi.fn();
   const resume = vi.fn(async () => {});
@@ -408,7 +411,11 @@ function fixture(heldInput?: () => void) {
     failed = onFailed;
     return monitor;
   });
-  const masks = new PrivacyScreen(excluded, stopped, suspend, watch, { heldInput, failed: stopped });
+  const masks = new PrivacyScreen(excluded, stopped, suspend, watch, {
+    heldInput,
+    nonActivating,
+    failed: stopped,
+  });
   return {
     masks,
     watch,
@@ -780,6 +787,138 @@ it.each(['closed', 'render-process-gone'] as const)(
   },
 );
 
+it.each([0, 1, 2])('keeps both Mac masks when virtual display %i vanishes during startup', async (index) => {
+  usePlatform('darwin');
+  state.displays.push({ id: 2, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+  state.displays.splice(index, 0, { id: 3, bounds: { x: 1440, y: 0, width: 950, height: 668 } });
+  const f = fixture(undefined, true);
+  f.watch.mockImplementationOnce(async () => {
+    state.displays = state.displays.filter(display => display.id !== 3).reverse();
+    state.displays[0].bounds = { x: 1440, y: 0, width: 900, height: 1200 };
+    return f.monitor;
+  });
+  await f.masks.set(true, () => true);
+  await settle();
+  const remaining = state.windows.filter(window => !window.destroyed);
+  expect(state.windows[index].destroyed).toBe(true);
+  expect(remaining.map(window => window.getBounds())).toEqual([state.displays[1].bounds, state.displays[0].bounds]);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith(remaining.map(window => window.id));
+  expect(f.monitor.stop).not.toHaveBeenCalled();
+  expect(f.stopped).not.toHaveBeenCalled();
+  expect(f.masks.active).toBe(true);
+  f.masks.stop();
+  expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+});
+
+it.each(['gone', 'replacement', 'destroyed', 'duplicate'] as const)(
+  'rejects incomplete Mac coverage after a screen change (%s)', async (change) => {
+    usePlatform('darwin');
+    const f = fixture(undefined, true);
+    f.watch.mockImplementationOnce(async () => {
+      if (change === 'gone') state.displays = [];
+      if (change === 'replacement') state.displays = [{ ...state.displays[0], id: 4 }];
+      if (change === 'duplicate') state.displays = [state.displays[0], state.displays[0]];
+      if (change === 'destroyed') state.windows[0].destroy();
+      return f.monitor;
+    });
+    await expect(f.masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(f.masks.active).toBe(false);
+    expect(f.monitor.stop).toHaveBeenCalledOnce();
+    expect(f.excluded).toHaveBeenLastCalledWith([]);
+  },
+);
+
+it('keeps existing Mac masks when displays are added during startup so extend can cover them', async () => {
+  usePlatform('darwin');
+  const f = fixture(undefined, true);
+  const added = { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } };
+  f.watch.mockImplementationOnce(async () => {
+    state.displays.push(added);
+    return f.monitor;
+  });
+  await f.masks.set(true, () => true);
+  await settle();
+  expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(1);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith([state.windows[0].id]);
+  expect(f.monitor.stop).not.toHaveBeenCalled();
+  expect(f.masks.active).toBe(true);
+  await f.masks.extend();
+  const visible = state.windows.filter((window) => !window.destroyed);
+  expect(visible.map((window) => window.getBounds())).toEqual([state.displays[0].bounds, added.bounds]);
+  expect(f.excluded).toHaveBeenLastCalledWith(visible.map((window) => window.id));
+  f.masks.stop();
+  expect(screen.listenerCount('display-metrics-changed')).toBe(0);
+});
+
+it('covers successive displays added during Mac idle-cover startup and extension', async () => {
+  usePlatform('darwin');
+  const f = fixture(undefined, true);
+  const lockAndHideMasks = vi.fn(async () => f.masks.stop());
+  const notifyFailure = vi.fn();
+  let now = 0;
+  const guard = new AwayGuardController({
+    enabled: () => true,
+    screenLocked: () => false,
+    msSinceOwnerInput: () => Infinity,
+    awayAfterMs: () => 30_000,
+    keepDisplayAwake: () => {},
+    showMasks: () => f.masks.set(true, () => true),
+    coverNewDisplays: () => f.masks.extend(),
+    lockAndHideMasks,
+    hideMasks: () => f.masks.stop(),
+    notifyFailure,
+    now: () => now,
+    log: () => {},
+  });
+  const second = { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } };
+  const third = { id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } };
+  let finishWatch!: () => void;
+  let finishSecondLoad!: () => void;
+  let spy: { mockRestore(): void } | undefined;
+  f.watch.mockImplementationOnce(
+    () => new Promise((resolve) => {
+      finishWatch = () => resolve(f.monitor);
+    }),
+  );
+  try {
+    now = 30_000;
+    const ticking = guard.tick();
+    await settle();
+    expect(state.windows).toHaveLength(1);
+
+    state.displays.push(second);
+    void guard.displaysChanged();
+    spy = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        finishSecondLoad = resolve;
+      }),
+    );
+    finishWatch();
+    await settle();
+    expect(state.windows).toHaveLength(2);
+
+    state.displays.push(third);
+    const extendThird = guard.displaysChanged();
+    finishSecondLoad();
+    await Promise.all([ticking, extendThird]);
+
+    const visible = state.windows.filter((window) => !window.destroyed);
+    expect(visible).toHaveLength(3);
+    expect(visible.map((window) => window.getBounds())).toEqual([
+      state.displays[0].bounds,
+      second.bounds,
+      third.bounds,
+    ]);
+    expect(f.excluded).toHaveBeenLastCalledWith(visible.map((window) => window.id));
+    expect(guard.inputShielded).toBe(true);
+    expect(notifyFailure).not.toHaveBeenCalled();
+    expect(lockAndHideMasks).not.toHaveBeenCalled();
+  } finally {
+    spy?.mockRestore();
+    f.masks.stop();
+  }
+});
+
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');
   const f = fixture();
@@ -943,6 +1082,9 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     }),
   );
   let enabled = true;
+  let externalRemoteEnabled = false;
+  let externalProviders: ExternalRemoteProviderId[] = [];
+  let hidIdleMs = 45_000;
   const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
@@ -953,17 +1095,27 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
+      externalRemoteEnabled: () => externalRemoteEnabled,
+      cindyRemoteActive: () => false,
       screenLocked: () => false,
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
+      probeExternalRemote: async () => [...externalProviders],
+      probeHidIdleMs: async () => hidIdleMs,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled }),
       writeEnabled: (next) => { enabled = next; },
       writeDelay: vi.fn(),
+      writeExternalRemote: (next) => {
+        externalRemoteEnabled = next;
+      },
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+    const setExternalRemote = vi.mocked(ipcMain.handle).mock.calls.find(
+      ([key]) => key === AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+    )![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     expect(away.shortcutEnabled()).toBe(true);
@@ -981,7 +1133,10 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(0);
     away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
-      permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
+      permission: 'unknown',
+      permissionAppPath: '/Applications/Cindy Personal.app',
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
     });
     expect(await preview(event)).toEqual({ ok: false, reason: 'checkFailed' });
     away.permission.mockResolvedValue('missing');
@@ -1068,6 +1223,77 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
 
+    const beforeExternalWindows = state.windows.length;
+    await expect(setExternalRemote(event, true)).resolves.toMatchObject({
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: true,
+    });
+    hidIdleMs = 0;
+    externalProviders = ['yosei'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    screen.emit('display-removed');
+    await settle();
+    expect(state.windows.length).toBe(beforeExternalWindows);
+    externalProviders = [];
+    screen.emit('display-removed');
+    await settle();
+    expect(state.windows.length).toBeGreaterThan(beforeExternalWindows);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    const beforeActivePoll = state.windows.length;
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(250);
+    expect(state.windows.length).toBeGreaterThan(beforeActivePoll);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    const beforeIdlePoll = state.windows.length;
+    hidIdleMs = 45_000;
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(state.windows.length).toBeGreaterThan(beforeIdlePoll);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    await expect(preview(event)).resolves.toEqual({ ok: true });
+    const promotedMask = state.windows.at(-1);
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_MS + 4_000);
+    expect(promotedMask?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    state.createFails = true;
+    const beforeFallback = away.lock.mock.calls.length;
+    externalProviders = ['rustdesk'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: 'unavailable',
+    });
+    expect(away.lock).toHaveBeenCalledTimes(beforeFallback + 1);
+    state.createFails = false;
+    await expect(preview(event)).resolves.toEqual({ ok: true });
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: undefined,
+    });
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    await expect(setExternalRemote(event, false)).resolves.toMatchObject({
+      externalRemoteEnabled: false,
+    });
+
     enabled = true;
     await coverRemoteDesktopExit();
     const covered = state.windows.at(-1);
@@ -1153,11 +1379,12 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.mocked(ipcMain.handle).mockClear();
     logWarn.mockClear();
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled: false }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      writeExternalRemote: vi.fn(),
     });
     const setEnabled = vi
       .mocked(ipcMain.handle)

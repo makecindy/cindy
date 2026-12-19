@@ -818,6 +818,7 @@ import { loadDesktopIceServers, loadDesktopVideoIceConfig } from './remote-deskt
 let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
+  isRemoteDesktopSessionActive,
   registerRemoteDesktopIpc,
   showMacStandbyPermissions,
   syncControlledOverlay,
@@ -1408,6 +1409,7 @@ import {
   writeLinuxCloseBehavior,
   writeAwayGuard,
   writeAwayGuardDelay,
+  writeAwayGuardExternalRemote,
   writeSwallowActivationClick,
   writeWindowsCloseBehavior,
 } from './window-behavior-settings-store.js';
@@ -4105,10 +4107,15 @@ registerMenubarIpc(async () => {
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
-    return { enabled: settings.awayGuard, delaySeconds: settings.awayGuardDelaySeconds };
+    return {
+      enabled: settings.awayGuard,
+      delaySeconds: settings.awayGuardDelaySeconds,
+      externalRemoteEnabled: settings.awayGuardExternalRemote,
+    };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
+  writeExternalRemote: writeAwayGuardExternalRemote,
 });
 
 registerProcessMonitorIpc({
@@ -6468,6 +6475,8 @@ const registerIpcHandlers = () => {
       needsDisplay: () => displayDemand.needed(),
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
+      externalRemoteEnabled: () => readWindowBehaviorSettings().awayGuardExternalRemote,
+      cindyRemoteActive: isRemoteDesktopSessionActive,
       screenLocked: isDesktopScreenLocked,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),

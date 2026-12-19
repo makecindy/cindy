@@ -2987,6 +2987,10 @@
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "Zeit bis Bildschirm aus"
         },
+        "externalRemote": {
+          "label": "Sichtschutz nach Ende externer Fernsteuerung anzeigen",
+          "hint": "Unterstützt Apple-Bildschirmfreigabe, Apple Remote Desktop, Yosei, RustDesk und NetEase UU Remote. Sobald das Ende der letzten Verbindung feststeht, versucht die App, den Bildschirm abzudecken. Eingaben am Mac verhindern das nicht. Die Erkennung kann sich verzögern oder ausbleiben. Scheitert der Sichtschutz, versucht die App, den Mac zu sperren. Der Sichtschutz ersetzt keine Bildschirmsperre."
+        },
         "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",

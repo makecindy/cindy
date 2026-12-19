@@ -2984,6 +2984,10 @@
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Waktu layar mati"
         },
+        "externalRemote": {
+          "label": "Tampilkan penutup layar setelah kendali jarak jauh eksternal berakhir",
+          "hint": "Mendukung Berbagi Layar Apple, Apple Remote Desktop, Yosei, RustDesk, dan NetEase UU Remote. Begitu koneksi terakhir dipastikan terputus, aplikasi mencoba menutupi layar. Keyboard atau mouse di Mac ini tidak membatalkannya. Deteksi bisa terlambat atau gagal. Jika layar gagal ditutupi, aplikasi mencoba mengunci Mac. Layar privasi tidak menggantikan penguncian sistem."
+        },
         "hintWindows": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",

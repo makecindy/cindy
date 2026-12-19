@@ -419,6 +419,11 @@ export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
 }
 
+export function isRemoteDesktopSessionActive(): boolean {
+  const bridge = getActiveRemoteDaemonBridge();
+  return Boolean(remoteDesktop.state || (bridge?.isConnected && bridge.currentRemoteDesktop));
+}
+
 function supportsNativePrivacyScreen(): boolean {
   return (
     (process.platform === 'darwin' &&

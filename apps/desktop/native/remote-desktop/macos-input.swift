@@ -1534,6 +1534,18 @@ func ownedConsoleSession() -> [String: Any]? {
     state[kCGSessionLoginDoneKey as String] as? Bool == true else { return nil }
   return state
 }
+if CommandLine.arguments == [CommandLine.arguments[0], "--hid-idle-ms"] {
+  guard inputCaller.code() != nil, let session = ownedConsoleSession(),
+    session["CGSSessionScreenIsLocked"] as? Bool != true else { exit(2) }
+  let events: [CGEventType] = [
+    .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .leftMouseDragged,
+    .rightMouseDragged, .otherMouseDragged, .keyDown, .flagsChanged, .scrollWheel, .tabletPointer,
+  ]
+  let times = events.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }
+  guard times.allSatisfy({ $0.isFinite && $0 >= 0 }), let idle = times.min() else { exit(2) }
+  print(idle * 1000)
+  exit(0)
+}
 enum SessionLockFailure: String {
   case session
   case caller

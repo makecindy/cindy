@@ -3035,6 +3035,10 @@
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Délai d’extinction"
         },
+        "externalRemote": {
+          "label": "Afficher l’écran de confidentialité après une prise en main externe",
+          "hint": "Compatible avec Partage d’écran Apple, Apple Remote Desktop, Yosei, RustDesk et NetEase UU Remote. Dès que la fin de la dernière connexion est confirmée, l’app tente de masquer l’écran. Utiliser le clavier ou la souris du Mac ne l’empêche pas. La détection peut tarder ou échouer. Si le masquage échoue, l’app tente de verrouiller le Mac. Le masque ne remplace pas le verrouillage du système."
+        },
         "hintWindows": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "hintLinux": "Le système n’éteint et ne verrouille plus l’écran de lui-même. En votre absence, un écran de confidentialité le masque pour que l’IA continue de travailler ; une touche ou un clic le verrouille.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",

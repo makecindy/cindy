@@ -3035,6 +3035,10 @@
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
           "system": "Tiempo de apagado"
         },
+        "externalRemote": {
+          "label": "Mostrar pantalla de privacidad al finalizar control remoto externo",
+          "hint": "Compatible con Compartir pantalla de Apple, Apple Remote Desktop, Yosei, RustDesk y NetEase UU Remote. Al confirmar el fin de la última conexión, la app intenta ocultar la pantalla de inmediato. Usar el teclado o el ratón del Mac no lo impide. La detección puede tardar o fallar. Si no logra ocultar la pantalla, la app intenta bloquear el Mac. La pantalla de privacidad no sustituye al bloqueo del sistema."
+        },
         "hintWindows": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
