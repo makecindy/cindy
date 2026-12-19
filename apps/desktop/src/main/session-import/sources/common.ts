@@ -142,6 +142,7 @@ export async function walkFiles(
 ): Promise<Array<{ file: string; mtimeMs: number; size: number }>> {
   const out: Array<{ file: string; mtimeMs: number; size: number }> = [];
   const maxDepth = opts.maxDepth ?? 6;
+  const statBatchSize = 4;
   const visit = async (dir: string, depth: number): Promise<void> => {
     if (depth > maxDepth) return;
     let entries: Dirent[];
@@ -150,16 +151,26 @@ export async function walkFiles(
     } catch {
       return;
     }
+    const pending: string[] = [];
+    const flush = async () => {
+      const stats = await Promise.all(pending.map((file) =>
+        fsp.stat(file).then((stat) => ({ file, mtimeMs: stat.mtimeMs, size: stat.size }), () => null),
+      ));
+      pending.length = 0;
+      for (const stat of stats) if (stat) out.push(stat);
+    };
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (pending.length > 0) await flush();
         if (opts.skipDir?.(entry.name)) continue;
         await visit(full, depth + 1);
       } else if (entry.isFile() && match(entry.name, full)) {
-        const stat = await fsp.stat(full).catch(() => null);
-        if (stat) out.push({ file: full, mtimeMs: stat.mtimeMs, size: stat.size });
+        pending.push(full);
+        if (pending.length === statBatchSize) await flush();
       }
     }
+    if (pending.length > 0) await flush();
   };
   await visit(root, 0);
   return out;
