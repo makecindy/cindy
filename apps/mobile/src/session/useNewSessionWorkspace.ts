@@ -674,11 +674,18 @@ export function useRegisteredProjects(
     }
     let disposed = false;
     const cached = readsRef.current.get(deviceId);
-    const reusable = cached
-      && !cached.failed
-      && (!cached.done || cached.epoch === (connectionEpoch ?? 0))
-      ? cached
-      : null;
+    const epoch = connectionEpoch ?? 0;
+    if (cached && !cached.done && cached.epoch !== epoch) {
+      cached.cancelled = true;
+      const resume = () => {
+        if (!disposed && readsRef.current.get(deviceId) === cached) {
+          setRefreshToken((token) => token + 1);
+        }
+      };
+      void cached.promise.then(resume, resume);
+      return () => { disposed = true; };
+    }
+    const reusable = cached && !cached.failed && !cached.cancelled && cached.epoch === epoch ? cached : null;
     let read = reusable;
     if (!read && breakerOpen) {
       setState((previous) => keepPreviousRows(previous, deviceId, false));
@@ -697,7 +704,7 @@ export function useRegisteredProjects(
         promise: Promise.resolve(),
         done: false,
         failed: false,
-        epoch: connectionEpoch ?? 0,
+        epoch,
         cancelled: false,
       };
       const pacing = pacingFor(deviceId);
@@ -713,6 +720,7 @@ export function useRegisteredProjects(
       created.promise.then(
         () => {
           created.done = true;
+          if (created.cancelled || unmountedRef.current) return;
           noteProjectCatalogReadSettled(pacing, true);
         },
         (error: unknown) => {

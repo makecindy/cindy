@@ -372,8 +372,9 @@ describe('new task page reads the host project catalog', () => {
     let catalog!: RegisteredProjectsCatalog;
     let availability = initial.availability ?? null;
     let deviceId = initial.deviceId ?? 'a';
+    let epoch = 0;
     function Harness() {
-      catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
+      catalog = useRegisteredProjects(deviceId, invoke, availability, epoch);
       return null;
     }
     root = createRoot(document.createElement('div'));
@@ -394,8 +395,9 @@ describe('new task page reads the host project catalog', () => {
       async retry() {
         await act(async () => { catalog.retry(); });
       },
-      async setAvailability(next: boolean | null) {
+      async setAvailability(next: boolean | null, nextEpoch = epoch) {
         availability = next;
+        epoch = nextEpoch;
         await act(async () => { root!.render(createElement(Harness)); });
       },
       async setDevice(next: string) {
@@ -512,6 +514,31 @@ describe('new task page reads the host project catalog', () => {
 
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it.each(['reply', 'error'])('rechecks the latest connection once and ignores an in-flight catalog %s', async outcome => {
+    let finish!: () => void;
+    const row = (path: string) => ({ path, lastUsedAt: '2026-09-01T00:00:00Z', exists: true });
+    const invoke = vi.fn<() => Promise<unknown>>()
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => outcome === 'reply'
+          ? resolve([row('/old')])
+          : reject(Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }));
+      }))
+      .mockResolvedValue([row('/current')]);
+    const page = await mountRegisteredProjects(invoke, { availability: true });
+
+    await page.setAvailability(null, 1);
+    await page.setAvailability(true, 2);
+    await page.refreshOnOpen();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finish(); });
+    expect(page.allRows).toEqual([row('/current')]);
+    expect(page.authoritative).toBe(true);
+    expect(page.incomplete).toBe(false);
+    await page.refreshOnOpen();
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it('reads the catalog again after the unresponsive breaker recovers', async () => {
