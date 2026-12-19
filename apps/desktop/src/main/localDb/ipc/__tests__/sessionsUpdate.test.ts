@@ -1059,6 +1059,22 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(getAttentionCount()).toBe(1);
   });
 
+  it.each([
+    ['local-db:sessions:update', (title: string) => invokeUpdate('codex-local', { title })],
+    ['local-db:sessions:patch-meta', (title: string) => patchSessionMetaInDb('codex-local', { title })],
+  ])('notifies plugins with did-session-updated after a title change via %s', async (_path, rename) => {
+    await rename('Renamed');
+    await vi.dynamicImportSettled();
+    expect(notifyGhostSessionEvent).toHaveBeenCalledWith('updated', { sessionId: 'codex-local', changes: { title: 'Renamed' } });
+  });
+
+  it('keeps plugins unaware of patches that leave the title alone', async () => {
+    await patchSessionMetaInDb('codex-local', { pinnedAt: new Date().toISOString() });
+    broadcastSessionPatched('codex-local', { contextTokens: 10 });
+    await vi.dynamicImportSettled();
+    expect(notifyGhostSessionEvent).not.toHaveBeenCalledWith('updated', expect.anything());
+  });
+
   it('rechecks window trust for both movement broadcasts after navigation', async () => {
     const trusted = {
       trusted: true,
