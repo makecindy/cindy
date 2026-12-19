@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
+  Platform,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -114,6 +115,10 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const [query, setQuery] = useState('');
   const [searchResetToken, setSearchResetToken] = useState(0);
   const deferredQuery = useDeferredValue(query);
+  const androidSplit = wide && Platform.OS === 'android';
+  const [wasAndroidSplit, setWasAndroidSplit] = useState(androidSplit);
+  const followDirectory = androidSplit || wasAndroidSplit;
+  const directoryQuery = followDirectory && !wide ? query : deferredQuery;
   const [visibleLimit, setVisibleLimit] = useState(LIST_INITIAL_VISIBLE_COUNT);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const [devicePickerSnap, setDevicePickerSnap] = useState<ContextSheetSnap>('half');
@@ -131,8 +136,14 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (androidSplit !== wasAndroidSplit && (androidSplit || query === deferredQuery)) {
+      setWasAndroidSplit(androidSplit);
+    }
+  }, [androidSplit, deferredQuery, query, wasAndroidSplit]);
+
+  useEffect(() => {
     setVisibleLimit(LIST_INITIAL_VISIBLE_COUNT);
-  }, [deviceFilter, statusFilter, deferredQuery]);
+  }, [deviceFilter, statusFilter, directoryQuery]);
 
   useEffect(() => {
     if (!focused) return;
@@ -166,9 +177,9 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
         items: data.items,
         deviceId: deviceFilter,
         statusFilter,
-        query: deferredQuery,
+        query: directoryQuery,
       }),
-    [data.items, deferredQuery, deviceFilter, statusFilter],
+    [data.items, directoryQuery, deviceFilter, statusFilter],
   );
 
   const pagedItems = useMemo(
@@ -177,9 +188,13 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   );
   const hasMoreListItems = visibleItems.length > pagedItems.length;
 
+  const selectionItems = followDirectory ? visibleItems : data.items;
+  const detailKey = Platform.OS === 'android' && !wide && modalDetailItem?.key !== selectedKey
+    ? null
+    : selectedKey;
   const rawSelectedItem = useMemo(
-    () => data.items.find((item) => item.key === selectedKey) ?? null,
-    [data.items, selectedKey],
+    () => detailKey ? selectionItems.find((item) => item.key === detailKey) ?? null : null,
+    [selectionItems, detailKey],
   );
 
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;

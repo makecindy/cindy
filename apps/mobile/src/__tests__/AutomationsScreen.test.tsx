@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
@@ -758,6 +758,120 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 40]);
     expect(container.querySelector('[data-testid="automations.run.run-22"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
+  });
+
+  describe('filtered automation details', () => {
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    const tap = (id: string) => act(async () => byId(id)!.click());
+
+    const search = (text: string) => {
+      const input = byId('search')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    async function directory(platform: 'android' | 'ios', width: number, onRender = () => {}) {
+      const rn = await import('react-native');
+      const os = vi.spyOn(rn.Platform, 'OS', 'get').mockReturnValue(platform);
+      const dimensions = vi.spyOn(rn, 'useWindowDimensions');
+      onTestFinished(() => {
+        dimensions.mockRestore();
+        os.mockRestore();
+      });
+      h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+        if (channel !== 'maker:schedule:list') return [];
+        const mac = deviceId === 'mac-1';
+        return [{
+          id: 'shared', name: mac ? 'Morning review' : 'Evening review',
+          prompt: mac ? 'Check breakfast' : 'Check dinner', status: mac ? 'active' : 'paused',
+          cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+        } satisfies RemoteSchedule];
+      });
+      const resize = async (nextWidth: number, beforeRender?: () => void) => {
+        dimensions.mockReturnValue({ width: nextWidth, height: 844, scale: 1, fontScale: 1 });
+        await act(async () => {
+          beforeRender?.();
+          root.render(<Profiler id="directory" onRender={onRender}><AutomationsScreen /></Profiler>);
+        });
+        await flush();
+      };
+      await resize(width);
+      return resize;
+    }
+
+    it.each(['computer', 'status', 'search'])('replaces a hidden Android pane selection after a %s filter', async (filter) => {
+      const resize = await directory('android', 1024);
+      await tap('row.shared');
+      expect(byId('detail.prompt')?.textContent).toBe('Check breakfast');
+      if (filter === 'computer') {
+        await tap('computerButton');
+        await tap('computerOption.win-2');
+      } else if (filter === 'status') {
+        await tap('filter.paused');
+      } else {
+        await act(async () => search('evening'));
+      }
+      expect(byId('row.shared')?.textContent).toContain('Evening review');
+      expect(byId('detail.prompt')?.textContent).toBe('Check dinner');
+      expect(h.invoke).toHaveBeenCalledWith('win-2', 'maker:schedule:list-runs', ['shared', 15]);
+      await resize(620);
+      expect(byId('detailSheet')?.textContent ?? '').not.toContain('Check breakfast');
+    });
+
+    it.each(['status', 'search'])('never opens a stale sheet when Android resize and %s coincide', async (filter) => {
+      const shown: string[] = [];
+      const resize = await directory('android', 1024, () => {
+        const sheet = byId('detailSheet');
+        if (sheet) shown.push(sheet.textContent ?? '');
+      });
+      await tap('row.shared');
+      expect(byId('detail.prompt')?.textContent).toBe('Check breakfast');
+      await resize(620, () => {
+        if (filter === 'status') byId('filter.paused')!.click();
+        else search('evening');
+      });
+      expect(byId('row.shared')?.textContent).toContain('Evening review');
+      expect(byId('detailSheet')).toBeNull();
+      expect(shown).toEqual([]);
+    });
+
+    it('keeps an explicit matching Android selection when search and resize coincide', async () => {
+      const resize = await directory('android', 1024);
+      await tap('row.shared');
+      await resize(620, () => search('morning'));
+      expect(byId('detailSheet')?.textContent).toContain('Check breakfast');
+      await resize(1024);
+      expect(byId('detail.prompt')?.textContent).toBe('Check breakfast');
+    });
+
+    it('does not resurrect Android details when an empty split view narrows', async () => {
+      const resize = await directory('android', 1024);
+      await tap('row.shared');
+      await tap('computerButton');
+      await tap('computerOption.mac-1');
+      await tap('filter.paused');
+      expect(byId('empty.clearFilters')).not.toBeNull();
+      expect(byId('detail')).toBeNull();
+      await resize(620);
+      expect(byId('detailSheet')).toBeNull();
+      await tap('empty.clearFilters');
+      expect(byId('detailSheet')).toBeNull();
+      await resize(1024);
+      expect(byId('detail.prompt')?.textContent).toBe('Check breakfast');
+    });
+
+    it.each(['android', 'ios'] as const)('keeps a matching explicit choice while widening the %s directory', async (platform) => {
+      const resize = await directory(platform, 390);
+      await tap('filter.paused');
+      expect(byId('detailSheet')).toBeNull();
+      await tap('row.shared');
+      expect(byId('detailSheet')?.textContent).toContain('Check dinner');
+      await resize(1024);
+      await tap('filter.all');
+      expect(byId('detail.prompt')?.textContent).toBe('Check dinner');
+      await resize(620);
+      expect(byId('detailSheet')?.textContent).toContain('Check dinner');
+    });
   });
 
   it('renders fast computer items immediately while a slow peer is still syncing, delays the syncing banner to prevent flicker, and retries only failed computers', async () => {
