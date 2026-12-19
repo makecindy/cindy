@@ -6155,6 +6155,94 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
   }
 });
 
+function threadSearchPage(id: string) {
+  return {
+    threads: [{
+      rootId: id, rootAuthorName: 'Alice', rootAuthorBotId: 'alice', rootText: id,
+      rootCreatedAt: Date.now(), replyCount: 1, following: true, participated: true,
+      unread: { count: 0, mentioned: false },
+      lastReply: { authorName: 'Alice', text: id, createdAt: Date.now() },
+    }],
+    hasMore: false, nextBefore: null,
+  };
+}
+
+async function openThreadSearch(listThreads: ReturnType<typeof vi.fn>, platform = 'android', shortEdge = 800) {
+  const { Dimensions } = await import('react-native');
+  h.platform.OS = platform;
+  const metrics = vi.spyOn(Dimensions, 'get').mockImplementation(kind =>
+    kind === 'screen' ? { ...h.window, width: shortEdge, height: shortEdge === 390 ? 844 : 1280 } : h.window);
+  document.body.appendChild(node);
+  onTestFinished(() => { metrics.mockRestore(); node.remove(); });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({ serverBacked: true, supportsGroupThreadIndex: true, threads: [] }), 'ready', undefined, '');
+  await click('botGroup.threadsButton');
+  const id = 'botGroup.threadIndex.search';
+  const input = byId(id)!;
+  input.focus();
+  vi.useFakeTimers();
+  return {
+    input,
+    change: (text: string) => act(async () => { h.inputs[id].onChangeText(text); }),
+    submit: (text: string) => act(async () => {
+      const { onSubmitEditing, submitBehavior } = h.inputs[id];
+      onSubmitEditing?.({ nativeEvent: { text } });
+      if (submitBehavior !== 'submit') input.blur();
+    }),
+    advance: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+  };
+}
+
+it('replaces the previous results immediately on Android tablet Search and retains keyboard focus', async () => {
+  const list = vi.fn().mockResolvedValueOnce(threadSearchPage('initial'))
+    .mockResolvedValueOnce(threadSearchPage('prior')).mockResolvedValueOnce(threadSearchPage('release'));
+  const search = await openThreadSearch(list);
+  await search.change('prior');
+  await search.advance(200);
+  expect(byId('botGroup.threadIndex.row.prior')).not.toBeNull();
+  await search.change('release');
+  expect(list).toHaveBeenCalledTimes(2);
+  await search.submit('release');
+  expect(byId('botGroup.threadIndex.row.prior')).toBeNull();
+  expect(byId('botGroup.threadIndex.row.release')).not.toBeNull();
+  expect(document.activeElement).toBe(search.input);
+  await search.submit('release');
+  await search.advance(500);
+  expect(list).toHaveBeenCalledTimes(3);
+});
+
+it('uses the final tablet editor text and ignores a late response for the previous query', async () => {
+  let finish!: (value: ReturnType<typeof threadSearchPage>) => void;
+  const list = vi.fn().mockResolvedValueOnce(threadSearchPage('initial'))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(threadSearchPage('completed'));
+  const search = await openThreadSearch(list);
+  await search.change('prior');
+  await search.advance(200);
+  const previous = list.mock.calls[1]![1] as AbortSignal;
+  await search.change('complet');
+  await search.submit(' completed ');
+  expect(previous.aborted).toBe(true);
+  expect(list).toHaveBeenLastCalledWith({ scope: 'mine', limit: 20, query: 'completed' }, expect.anything());
+  await act(async () => finish(threadSearchPage('prior')));
+  await search.advance(500);
+  expect(byId('botGroup.threadIndex.row.completed')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.prior')).toBeNull();
+  expect(list).toHaveBeenCalledTimes(3);
+});
+
+it.each([['android', 390], ['ios', 800]] as const)('keeps the existing thread search delay on %s at %i dp', async (platform, shortEdge) => {
+  const list = vi.fn().mockResolvedValueOnce(threadSearchPage('initial')).mockResolvedValueOnce(threadSearchPage('release'));
+  const search = await openThreadSearch(list, platform, shortEdge);
+  await search.change('release');
+  await search.submit('release');
+  await search.advance(199);
+  expect(list).toHaveBeenCalledOnce();
+  await search.advance(1);
+  expect(byId('botGroup.threadIndex.row.release')).not.toBeNull();
+});
+
 it('resets active mobile search pagination on live updates so newly matching historical threads load', async () => {
   const now = Date.now();
   const makeRow = (rootId: string, rootText: string, lastReplySeq: string, lastText = 'reply') => ({

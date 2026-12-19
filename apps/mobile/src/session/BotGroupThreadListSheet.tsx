@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, Dimensions, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
@@ -206,6 +206,8 @@ export function BotGroupThreadListSheet({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
   const serverIndexEnabled = typeof listThreads === 'function';
+  const screen = visible && serverIndexEnabled && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const tabletSearch = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const pageCacheRef = useRef<Map<string, ChatThreadListPage>>(new Map());
   const requestSeqRef = useRef(0);
   const loadMoreTokenRef = useRef(0);
@@ -667,6 +669,11 @@ export function BotGroupThreadListSheet({
             placeholderTextColor={colors.textPlaceholder}
             accessibilityLabel={t(key('searchPlaceholder'))}
             returnKeyType="search"
+            submitBehavior={tabletSearch ? 'submit' : undefined}
+            onSubmitEditing={tabletSearch ? ({ nativeEvent: { text } }) => {
+              setQuery(text);
+              setDebouncedQuery(text.trim());
+            } : undefined}
             testID="botGroup.threadIndex.search"
             style={styles.searchInput}
           />
