@@ -7786,6 +7786,7 @@ function CCAgentSessionContent({
                   denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
+                  focusOnOpen={focusComposerOnOpen && !disableAutofocus && paneFocused}
                   leadTeamEntry={showLeadTeamEntry && collabSessionId && rightSidebarDeviceLinkDeviceId !== undefined ? (
                     <OrcaLeadComposerTeam
                       key={JSON.stringify([collabSessionId, rightSidebarDeviceLinkDeviceId])}
