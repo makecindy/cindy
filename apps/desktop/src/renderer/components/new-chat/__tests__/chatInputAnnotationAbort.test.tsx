@@ -402,7 +402,7 @@ it('keeps package, file, mention and task-link drops separate from card resource
   supplyRangeGeometry();
   const open = vi.spyOn(cindyImport, 'importCindyFile').mockResolvedValue(undefined);
   redeemDrag.mockReset().mockResolvedValue(undefined);
-  render(<GlobalDropImportListener onOpenShareImport={vi.fn()} />);
+  render(<MemoryRouter><GlobalDropImportListener onOpenShareImport={vi.fn()} /></MemoryRouter>);
   const view = renderComposer({ sessionId: 'composer-regression' });
   await waitFor(() => expect(h.editor).not.toBeNull());
   const target = h.editor!.view.dom.closest('[data-split-group-composer-drop-target]')!;
