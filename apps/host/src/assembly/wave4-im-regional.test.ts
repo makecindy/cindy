@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from 'node:crypto';
 import fs from 'node:fs';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -20,6 +20,7 @@ import { writePersonalChannelChoice, readPersonalChannelChoice } from '../../../
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import type { ImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
 import { writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { canonicalizeWechatCompatibilityManifestPayload } from '../../../desktop/src/main/im/wechat/compatibilityPolicy.js';
 import { WechatTaskStore } from '../../../desktop/src/main/im/wechat/taskStore.js';
 import type { WechatIM } from '../../../desktop/src/main/im/wechat/WechatIMCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -71,6 +72,10 @@ interface SimulatedDingStream {
 interface FixtureOptions {
   useProductionWiring?: boolean;
   delegateRegional?: RegionalChannelsPorts['delegateRegional'];
+  version?: string;
+  wechatCompatibilityPolicy?: RegionalChannelsOverrides['wechatCompatibilityPolicy'];
+  useDefaultWechatTransport?: boolean;
+  includeProductionWritableListeners?: boolean;
 }
 
 function createFakeDingStream(
@@ -242,6 +247,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
     occupancy.admission!.assertCurrent();
   };
   const holdListeners = new Set<() => void>();
+  const writableListeners = new Set<() => void>();
   const ownerStopListeners = new Set<() => void>();
   const publishedEvents: Array<{ type: string; channel?: string; payload?: unknown; ownerStamp?: unknown }> = [];
   const rawEvents = createEventHub();
@@ -278,14 +284,23 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
   } as unknown as Wave4OwnerSources);
   t.after(owners.retire);
 
+  const telegramReadyListeners = new Set<() => void>();
+  let telegramResourcesReady = true;
   const telegramRuntime = {
-    captureRegionalResources: (guard: () => void) => ({
-      media: () => ({ cacheImage: unused, getCachedImage: unused, resolveMediaUrl: unused }),
-      files: () => ({ stage: unused }),
-      reportDeliveryFailure: async () => { guard(); },
-      authDeps: {} as never,
-      personal: {} as never,
-    }),
+    captureRegionalResources: (guard: () => void) => {
+      if (!telegramResourcesReady) throwIpcError('PRECONDITION_FAILED', 'Regional IM runtime retired');
+      return {
+        media: () => ({ cacheImage: unused, getCachedImage: unused, resolveMediaUrl: unused }),
+        files: () => ({ stage: unused }),
+        reportDeliveryFailure: async () => { guard(); },
+        authDeps: {} as never,
+        personal: {} as never,
+      };
+    },
+    onRegionalResourcesReady: (listener: () => void) => {
+      telegramReadyListeners.add(listener);
+      return () => { telegramReadyListeners.delete(listener); };
+    },
   };
 
   const dingStreams: SimulatedDingStream[] = [];
@@ -309,7 +324,8 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
 
   const overrides: RegionalChannelsOverrides = {
     stream: ({ appKey }) => createFakeDingStream(appKey, dingStreams, hooks),
-    createWechatTransport: () => createFakeWechatTransport(wechatStats),
+    ...(options.useDefaultWechatTransport ? {} : { createWechatTransport: () => createFakeWechatTransport(wechatStats) }),
+    ...(options.wechatCompatibilityPolicy ? { wechatCompatibilityPolicy: options.wechatCompatibilityPolicy } : {}),
     async fetch(url, init, beforeDispatch) {
       beforeDispatch();
       const body = typeof init.body === 'string' ? init.body : '';
@@ -349,6 +365,8 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
       ownerBoundary: { onStop: (fn: () => void) => { ownerStopListeners.add(fn); return () => ownerStopListeners.delete(fn); } },
       profileDir: profile,
       profileHolds: { subscribe: (fn: () => void) => { holdListeners.add(fn); return () => holdListeners.delete(fn); } },
+      ...(options.version ? { layout: { ...layout, version: options.version } } : {}),
+      ...(options.includeProductionWritableListeners ? { profileWritableListeners: writableListeners } : {}),
       taskWriteAdmission: {
         readOwnerStamp,
         isOwnerBoundaryPending: () => false,
@@ -376,6 +394,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
   } else {
     customRuntime = createRegionalChannelsRuntime({
       profileDir: profile,
+      version: options.version,
       admission: () => occupancy.admission,
       readOwnerStamp,
       readRealm: () => state.realm,
@@ -388,6 +407,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
       captureScope: request => owners.capture(request)?.scope ?? null,
       delegateRegional: options.delegateRegional,
       subscribeHold: fn => { holdListeners.add(fn); return () => holdListeners.delete(fn); },
+      subscribeProfileWritable: fn => { writableListeners.add(fn); return () => writableListeners.delete(fn); },
       subscribeOwnerStop: fn => { ownerStopListeners.add(fn); return () => ownerStopListeners.delete(fn); },
       log: { info() {}, warn() {}, error() {} },
     }, overrides);
@@ -563,11 +583,21 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
     fetchCalls,
     hooks,
     customRuntime,
+    writableListeners,
     openWindow,
     hold(on: boolean) {
       state.held = on;
       state.generation += 1;
       if (on) for (const fn of holdListeners) fn();
+    },
+    notifyProfileWritable() {
+      for (const fn of writableListeners) fn();
+    },
+    setTelegramResourcesReady(ready: boolean) {
+      telegramResourcesReady = ready;
+      if (ready) {
+        for (const fn of [...telegramReadyListeners]) fn();
+      }
     },
     switchOwner(nextOwner: string) {
       state.ownerId = nextOwner;
@@ -1097,4 +1127,312 @@ test('WeChat set-companion keeps active polling transport alive after reply comp
   assert.equal(f.wechatStats.activePolls, 0);
   assert.equal(f.wechatStats.stops, 1);
   assert.equal((await win.fail('wechatBot:set-companion', [BOT_ACTIVE_B, { allowReassign: true }])).data.error.code, 'PRECONDITION_FAILED');
+});
+
+function buildSignedWechatManifest(input: {
+  privateKey: KeyObject;
+  sequence: number;
+  now: number;
+  minVersion: string;
+  maxVersion: string;
+}) {
+  const payload = {
+    schemaVersion: 1 as const,
+    sequence: input.sequence,
+    generatedAt: input.now - 1_000,
+    expiresAt: input.now + 60 * 60 * 1_000,
+    rules: [
+      {
+        minVersion: input.minVersion,
+        maxVersion: input.maxVersion,
+        action: 'disable' as const,
+        reason: 'host-policy-kill',
+      },
+    ],
+  };
+  const signature = sign(
+    null,
+    Buffer.from(canonicalizeWechatCompatibilityManifestPayload(payload), 'utf8'),
+    input.privateKey,
+  ).toString('base64');
+  return JSON.stringify({ ...payload, signature });
+}
+
+async function seedBoundWechat(f: Awaited<ReturnType<typeof createFixture>>, epoch = 'epoch-bound') {
+  const key = Buffer.alloc(32, 9);
+  const taskStore = new WechatTaskStore(f.dbClient, key);
+  await taskStore.activateBindingEpoch({ bindingEpoch: epoch, expectedActiveEpoch: null, now: 1 });
+  taskStore.destroy();
+  assert.equal(f.secrets.write('wechat_data_key_v1', key.toString('base64')), true);
+  assert.equal(
+    f.secrets.write(`wechat_credentials_${epoch}`, JSON.stringify({
+      bindingEpoch: epoch,
+      botToken: 'tok-bound',
+      ilinkBotId: 'bot-bound',
+      userId: 'user-bound',
+      baseUrl: 'https://fixture.weixin.qq.com',
+      boundAt: 1,
+    })),
+    true,
+  );
+}
+
+async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await setImmediate();
+  }
+  assert.fail('condition not satisfied before timeout');
+}
+
+test('WeChat compatibility policy disables startup polling from signed cache and during live refresh', async t => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const publicKeySpkiBase64 = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const now = 1_800_000_000_000;
+  const manifestJson = buildSignedWechatManifest({
+    privateKey,
+    sequence: 1,
+    now,
+    minVersion: '1.0.0',
+    maxVersion: '2.0.0',
+  });
+
+  const fCached = await createFixture(t, {
+    version: '1.5.0',
+    wechatCompatibilityPolicy: {
+      manifestUrl: null,
+      publicKeySpkiBase64,
+      trustedHelpUrlPrefixes: [],
+      now: () => now,
+    },
+  });
+  await seedBoundWechat(fCached, 'epoch-cached-policy');
+  const policyDir = path.join(fCached.profile, 'controlled-config');
+  await mkdir(policyDir, { recursive: true });
+  await writeFile(path.join(policyDir, 'wechat-compatibility-policy.v1.json'), manifestJson, 'utf8');
+
+  const winCached = await fCached.openWindow();
+  const cachedState = await winCached.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(cachedState.phase, 'disabled_by_policy');
+  assert.equal(cachedState.bound, true);
+  assert.equal(fCached.wechatStats.starts, 0);
+  assert.equal(fCached.wechatStats.activePolls, 0);
+
+  fCached.hold(true);
+  await setImmediate();
+  const offlineDisabled = await winCached.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(offlineDisabled.phase, 'disabled_by_policy');
+  assert.equal(offlineDisabled.bound, true);
+
+  const fetchGate = Promise.withResolvers<void>();
+  let policyFetchCount = 0;
+  const fLive = await createFixture(t, {
+    version: '1.5.0',
+    wechatCompatibilityPolicy: {
+      manifestUrl: 'https://policy.example.com/wechat-compatibility.json',
+      publicKeySpkiBase64,
+      trustedHelpUrlPrefixes: [],
+      now: () => now,
+      refreshIntervalMs: 0,
+      fetch: async () => {
+        policyFetchCount += 1;
+        await fetchGate.promise;
+        return new Response(manifestJson, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    },
+  });
+  await seedBoundWechat(fLive, 'epoch-live-policy');
+
+  const winLive = await fLive.openWindow();
+  const connected = await winLive.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(connected.phase, 'connected');
+  assert.equal(fLive.wechatStats.activePolls, 1);
+  assert.equal(policyFetchCount, 1);
+
+  fetchGate.resolve();
+  await waitUntil(() => fLive.wechatStats.activePolls === 0);
+  const disabled = await winLive.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(disabled.phase, 'disabled_by_policy');
+  assert.equal(disabled.bound, true);
+});
+
+test('hold release automatically recovers active DingTalk and WeChat connections and respects fences', async t => {
+  const f = await createFixture(t);
+  await seedBoundWechat(f, 'epoch-hold-recover');
+  const win = await f.openWindow();
+  const saved = await win.ok<{ status: { kind: string } }>('dingtalkBot:save', [{
+    appKey: 'ding-auto-key', appSecret: 'ding-auto-secret',
+  }]);
+  assert.equal(saved.status.kind, 'connected');
+  const wxState = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(wxState.phase, 'connected');
+  assert.equal(f.wechatStats.activePolls, 1);
+  const streamBeforeHold = f.dingStreams[f.dingStreams.length - 1]!;
+  assert.equal(streamBeforeHold.connected, true);
+
+  const pollExited = Promise.withResolvers<void>();
+  f.wechatStats.onPollExit = () => { if (f.wechatStats.activePolls === 0) pollExited.resolve(); };
+  f.hold(true);
+  await pollExited.promise;
+  assert.equal(streamBeforeHold.connected, false);
+  assert.equal(f.wechatStats.activePolls, 0);
+
+  const streamsBeforeResume = f.dingStreams.length;
+  f.hold(false);
+  f.notifyProfileWritable();
+  await waitUntil(() => f.dingStreams.length > streamsBeforeResume
+    && f.dingStreams[f.dingStreams.length - 1]!.connected
+    && f.wechatStats.activePolls === 1);
+
+  const connectEntered = Promise.withResolvers<void>();
+  const connectRelease = Promise.withResolvers<void>();
+  t.after(() => connectRelease.resolve());
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0 && f.dingStreams[f.dingStreams.length - 1]!.connected === false);
+  f.hooks.beforeConnect = async () => {
+    connectEntered.resolve();
+    await connectRelease.promise;
+  };
+  f.hold(false);
+  f.notifyProfileWritable();
+  await connectEntered.promise;
+  f.hold(true);
+  connectRelease.resolve();
+  f.hooks.beforeConnect = undefined;
+  await setImmediate();
+  assert.equal(f.wechatStats.activePolls, 0);
+
+  const streamsBeforeSecondResume = f.dingStreams.length;
+  f.hold(false);
+  f.notifyProfileWritable();
+  await waitUntil(() => f.dingStreams.length > streamsBeforeSecondResume
+    && f.dingStreams[f.dingStreams.length - 1]!.connected
+    && f.wechatStats.activePolls === 1);
+
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0);
+  f.secrets.remove('dingtalk-bot-app-key');
+  f.secrets.remove('dingtalk-bot-app-secret');
+  f.db.prepare('UPDATE wechat_sync_state SET is_active = 0').run();
+  const streamsWhileCleared = f.dingStreams.length;
+  const pollsWhileUnbound = f.wechatStats.starts;
+  const dingRuntimesBefore = f.dingRuntimes.length;
+  const wechatRuntimesBefore = f.wechatRuntimes.length;
+  f.hold(false);
+  f.notifyProfileWritable();
+  await waitUntil(() => f.dingRuntimes.length > dingRuntimesBefore && f.wechatRuntimes.length > wechatRuntimesBefore);
+  await setImmediate();
+  assert.equal(f.dingStreams.length, streamsWhileCleared);
+  assert.equal(f.wechatStats.starts, pollsWhileUnbound);
+  const idleDing = await win.ok<{ status: { kind: string } }>('dingtalkBot:get-state');
+  const unboundWechat = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(idleDing.status.kind, 'idle');
+  assert.equal(unboundWechat.phase, 'disconnected');
+  assert.equal(unboundWechat.bound, false);
+});
+
+test('hold recovery retries automatically when Telegram resources become ready after notifyProfileWritable', async t => {
+  const f = await createFixture(t);
+  await seedBoundWechat(f, 'epoch-telegram-delayed');
+  const win = await f.openWindow();
+  await win.ok('dingtalkBot:save', [{ appKey: 'ding-tg-key', appSecret: 'ding-tg-secret' }]);
+  await win.ok('wechatBot:get-state');
+  assert.equal(f.wechatStats.activePolls, 1);
+
+  f.setTelegramResourcesReady(false);
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0 && f.dingStreams[f.dingStreams.length - 1]!.connected === false);
+
+  const streamsBefore = f.dingStreams.length;
+  f.hold(false);
+  f.notifyProfileWritable();
+  await setImmediate();
+  assert.equal(f.dingStreams.length, streamsBefore);
+  assert.equal(f.wechatStats.activePolls, 0);
+
+  f.setTelegramResourcesReady(true);
+  await waitUntil(() => f.dingStreams.length > streamsBefore
+    && f.dingStreams[f.dingStreams.length - 1]!.connected
+    && f.wechatStats.activePolls === 1);
+
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0);
+  f.hold(false);
+  f.notifyProfileWritable();
+  await f.customRuntime!.retire();
+  await setImmediate();
+  assert.equal(f.wechatStats.activePolls, 0);
+});
+
+test('failed background WeChat recovery does not trap subsequent get-state in disconnected state', async t => {
+  const f = await createFixture(t);
+  await seedBoundWechat(f, 'epoch-init-retry');
+  const win = await f.openWindow();
+  const initial = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(initial.phase, 'connected');
+  assert.equal(f.wechatStats.activePolls, 1);
+
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0);
+
+  const originalWithMember = f.dbClient.withMemberDatabase;
+  let failOnce = true;
+  f.dbClient.withMemberDatabase = ((fn: Parameters<NonNullable<typeof originalWithMember>>[0]) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('SQLITE_BUSY');
+    }
+    return originalWithMember!.call(f.dbClient, fn);
+  }) as typeof originalWithMember;
+
+  const wechatRuntimesBefore = f.wechatRuntimes.length;
+  f.hold(false);
+  f.notifyProfileWritable();
+  await waitUntil(() => f.wechatRuntimes.length > wechatRuntimesBefore);
+  await setImmediate();
+
+  const recovered = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(recovered.phase, 'connected');
+  assert.equal(recovered.bound, true);
+  assert.equal(f.wechatStats.activePolls, 1);
+});
+
+test('owner switch and dispose clear pending hold recovery and unsubscribe profileWritableListeners', async t => {
+  const f = await createFixture(t);
+  await seedBoundWechat(f, 'epoch-owner-clear');
+  const win = await f.openWindow();
+  await win.ok('dingtalkBot:save', [{ appKey: 'ding-owner-key', appSecret: 'ding-owner-secret' }]);
+  await win.ok('wechatBot:get-state');
+  assert.equal(f.writableListeners.size, 1);
+
+  f.hold(true);
+  await waitUntil(() => f.wechatStats.activePolls === 0);
+  const streamsBeforeSwitch = f.dingStreams.length;
+  const pollsBeforeSwitch = f.wechatStats.starts;
+  f.switchOwner('owner-b');
+  f.hold(false);
+  f.notifyProfileWritable();
+  await setImmediate();
+  assert.equal(f.dingStreams.length, streamsBeforeSwitch);
+  assert.equal(f.wechatStats.starts, pollsBeforeSwitch);
+
+  await f.customRuntime!.dispose();
+  assert.equal(f.writableListeners.size, 0);
+});
+
+test('production wiring forwards layout.version and profileWritableListeners when provided', async t => {
+  const f = await createFixture(t, {
+    useProductionWiring: true,
+    version: '2.3.4',
+    includeProductionWritableListeners: true,
+  });
+  const win = await f.openWindow();
+  assert.deepEqual(await win.ok('wechatBot:get-state'), {
+    phase: 'disconnected', bound: false, queuedTasks: 0,
+  });
+  assert.equal(f.writableListeners.size, 1);
 });

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { createPublicKey, randomUUID } from 'node:crypto';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
   createDefaultDingTalkStreamClient, createDingTalkIM,
@@ -25,6 +25,14 @@ import { createImOrchestrator, type ImOrchestrator } from '../../../../desktop/s
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { buildWechatAdapter } from '../../../../desktop/src/main/im/wechat/adapter.js';
 import { readWechatChannelSettings, resolveWechatWorkingDir } from '../../../../desktop/src/main/im/wechat/channelSettings.js';
+import {
+  evaluateWechatCompatibilityManifest,
+  parseAndVerifyWechatCompatibilityManifest,
+  WECHAT_COMPATIBILITY_MANIFEST_MAX_BYTES,
+  WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG,
+  WechatCompatibilityPolicyService,
+  type WechatCompatibilityPolicyOptions,
+} from '../../../../desktop/src/main/im/wechat/compatibilityPolicy.js';
 import { createWechatMediaStaging } from '../../../../desktop/src/main/im/wechat/mediaStagingCore.js';
 import { decodeWechatSilkToWav } from '../../../../desktop/src/main/im/wechat/silkDecoder.js';
 import {
@@ -73,7 +81,9 @@ export const REGIONAL_IM_PUSH_CHANNELS = [
 type Check = () => void;
 type Codec = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt'>;
 type LeaseWithDelivery = AdmissionLease & { assertDeliveryCurrent?(): void };
-type TelegramRuntime = Pick<Awaited<ReturnType<typeof createHostTelegramRuntime>>, 'captureRegionalResources'>;
+type TelegramRuntime = Pick<Awaited<ReturnType<typeof createHostTelegramRuntime>>, 'captureRegionalResources'> & {
+  onRegionalResourcesReady?(listener: () => void): () => void;
+};
 type RegionalResources = ReturnType<TelegramRuntime['captureRegionalResources']>;
 type OutboundFetch = (input: string, init: RequestInit, beforeDispatch: Check) => Promise<Response>;
 
@@ -104,6 +114,7 @@ export interface RegionalChannelsPorts {
   captureScope(request: HostIpcHandlerContext): RegionalChannelsScope | null;
   delegateRegional?(request: HostIpcHandlerContext, channel: RegionalImChannel): ((args: readonly unknown[]) => Promise<unknown>) | null;
   subscribeHold?(listener: () => void): () => void;
+  subscribeProfileWritable?(listener: () => void): () => void;
   subscribeOwnerStop?(listener: () => void): () => void;
   log: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
 }
@@ -114,6 +125,10 @@ export interface RegionalChannelsOverrides {
   createWechatTransport?: WechatIMDeps['createTransport'];
   decodeSilkToWav?: (silk: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>;
   isWechatCompatibilityDisabled?: () => boolean;
+  wechatCompatibilityPolicy?: Partial<Pick<
+    WechatCompatibilityPolicyOptions,
+    'manifestUrl' | 'publicKeySpkiBase64' | 'trustedHelpUrlPrefixes' | 'now' | 'refreshIntervalMs' | 'fetchTimeoutMs' | 'cachePath' | 'appVersion' | 'fetch'
+  >>;
   onDingTalkOrchestrator?: (orchestrator: ImOrchestrator) => void;
   onWechatOrchestrator?: (orchestrator: ImOrchestrator) => void;
   onWechatRuntime?: (runtime: WechatIM) => void;
@@ -160,6 +175,7 @@ interface OwnerSession {
   readonly ownerKey: string;
   readonly storageKey: string;
   readonly root: string;
+  readonly physicalProfile: string;
   readonly lease: LeaseWithDelivery;
   readonly db: ReturnType<typeof captureImOwnerDatabase>;
   readonly telegram: TelegramRuntime;
@@ -188,7 +204,30 @@ interface NotificationRequestContext {
   assertDelivery(): void;
 }
 
+interface HoldRecoveryTarget {
+  readonly dataOwnerId: string;
+  readonly ownerGeneration: number;
+  readonly ownerKey: string;
+  readonly lease: LeaseWithDelivery;
+  readonly telegram: TelegramRuntime;
+  dingtalk: boolean;
+  wechat: boolean;
+  retryAttempts: number;
+  warnedDingTalk: boolean;
+  warnedWechat: boolean;
+}
+
 const VALID_BOT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const HOLD_RECOVERY_RETRY_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
+
+function safeDiagnosticCode(error: unknown, fallback: string): string {
+  if (error instanceof Error) {
+    const bracketed = /^\[([A-Z][A-Z0-9_]{1,63})\]/.exec(error.message)?.[1];
+    if (bracketed) return bracketed;
+    if (/^[A-Z][A-Z0-9_]{1,63}$/.test(error.message)) return error.message;
+  }
+  return fallback;
+}
 
 function unavailable(message: string): never {
   throwIpcError('PRECONDITION_FAILED', message);
@@ -242,6 +281,9 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
   let runtimeClosed = false;
   let transitionGate: Promise<unknown> = Promise.resolve();
   let delegatedOwner: { ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime } | null = null;
+  let pendingHoldRecovery: HoldRecoveryTarget | null = null;
+  let recoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let offRegionalReady: (() => void) | undefined;
   let nextAccountEpoch = 1;
   const drainingSessions = new Set<Promise<void>>();
   const unconfirmedCloses = new Set<PhasedHandle>();
@@ -250,6 +292,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
   let subscribed = false;
   let offOwner: (() => void) | undefined;
   let offHold: (() => void) | undefined;
+  let offProfileWritable: (() => void) | undefined;
   let offOwnerStop: (() => void) | undefined;
 
   const outboundFetch: OutboundFetch = overrides.fetch
@@ -316,21 +359,252 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     if (unconfirmedCloses.size > 0) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
   }
 
+  function readWechatCompatibilityConfig() {
+    const custom = overrides.wechatCompatibilityPolicy;
+    return {
+      manifestUrl: custom?.manifestUrl ?? WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG.manifestUrl,
+      publicKeySpkiBase64: custom?.publicKeySpkiBase64 ?? WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG.publicKeySpkiBase64,
+      trustedHelpUrlPrefixes: custom?.trustedHelpUrlPrefixes ?? WECHAT_COMPATIBILITY_POLICY_PRODUCTION_CONFIG.trustedHelpUrlPrefixes,
+      now: custom?.now,
+      refreshIntervalMs: custom?.refreshIntervalMs,
+      fetchTimeoutMs: custom?.fetchTimeoutMs,
+      cachePath: custom?.cachePath,
+      appVersion: custom?.appVersion,
+      fetch: custom?.fetch,
+    };
+  }
+
+  function isOfflineWechatCompatibilityDisabled(physicalProfile: string, delivery: Check): boolean {
+    if (overrides.isWechatCompatibilityDisabled?.() === true) return true;
+    const config = readWechatCompatibilityConfig();
+    if (!config.publicKeySpkiBase64) return false;
+    try {
+      delivery();
+      const cachePath = config.cachePath
+        ? config.cachePath()
+        : path.join(physicalProfile, 'controlled-config', 'wechat-compatibility-policy.v1.json');
+      const stat = lstatSync(cachePath);
+      if (!stat.isFile() || stat.size > WECHAT_COMPATIBILITY_MANIFEST_MAX_BYTES) return false;
+      const bytes = readFileSync(cachePath);
+      const publicKey = createPublicKey({
+        key: Buffer.from(config.publicKeySpkiBase64, 'base64'),
+        format: 'der',
+        type: 'spki',
+      });
+      const now = (config.now ?? Date.now)();
+      const manifest = parseAndVerifyWechatCompatibilityManifest(bytes, publicKey, config.trustedHelpUrlPrefixes, now);
+      const appVersion = (config.appVersion?.() ?? ports.version)?.trim() || '1.0.0';
+      return evaluateWechatCompatibilityManifest(manifest, appVersion, now).disabled;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearRecoveryRetry(): void {
+    if (recoveryRetryTimer) {
+      clearTimeout(recoveryRetryTimer);
+      recoveryRetryTimer = null;
+    }
+    offRegionalReady?.();
+    offRegionalReady = undefined;
+  }
+
+  function scheduleRecoveryRetry(
+    target: HoldRecoveryTarget,
+    telegram: TelegramRuntime,
+    expectedHold: number,
+  ): void {
+    if (runtimeClosed || pendingHoldRecovery !== target) return;
+    if (!target.dingtalk && !target.wechat) return;
+    if (ports.holdGeneration() !== expectedHold) return;
+    clearRecoveryRetry();
+    const trigger = () => {
+      clearRecoveryRetry();
+      if (runtimeClosed || pendingHoldRecovery !== target || closeScope.getStore()) return;
+      if (ports.holdGeneration() !== expectedHold) return;
+      void recoverAfterHold().catch(error => {
+        ports.log.warn('regional IM hold recovery failed', { code: safeDiagnosticCode(error, 'RECOVERY_FAILED') });
+      });
+    };
+    if (typeof telegram.onRegionalResourcesReady === 'function') {
+      offRegionalReady = telegram.onRegionalResourcesReady(trigger);
+    }
+    if (target.retryAttempts < HOLD_RECOVERY_RETRY_DELAYS_MS.length) {
+      const delay = HOLD_RECOVERY_RETRY_DELAYS_MS[target.retryAttempts]!;
+      target.retryAttempts += 1;
+      recoveryRetryTimer = setTimeout(trigger, delay);
+      recoveryRetryTimer.unref?.();
+    }
+  }
+
+  function clearPendingRecoveryChannel(
+    owner: { dataOwnerId: string | null; ownerGeneration: number; ownerKey: string; lease: LeaseWithDelivery; telegram: TelegramRuntime },
+    channel: 'dingtalk' | 'wechat',
+  ): void {
+    const target = pendingHoldRecovery;
+    if (!target) return;
+    if (
+      target.dataOwnerId !== owner.dataOwnerId
+      || target.ownerGeneration !== owner.ownerGeneration
+      || target.ownerKey !== owner.ownerKey
+      || target.lease !== owner.lease
+      || target.telegram !== owner.telegram
+    ) {
+      return;
+    }
+    target[channel] = false;
+    if (!target.dingtalk && !target.wechat && pendingHoldRecovery === target) {
+      pendingHoldRecovery = null;
+      clearRecoveryRetry();
+    }
+  }
+
+  async function recoverAfterHold(): Promise<void> {
+    clearRecoveryRetry();
+    const target = pendingHoldRecovery;
+    if (!target || runtimeClosed || closeScope.getStore()) return;
+    if (isDelegatedToRegional(target.ownerKey, target.lease, target.telegram)) {
+      if (pendingHoldRecovery === target) pendingHoldRecovery = null;
+      return;
+    }
+    let context: ReturnType<typeof captureOwnerContext>;
+    try {
+      context = captureOwnerContext();
+    } catch {
+      return;
+    }
+    if (
+      context.stamp.dataOwnerId !== target.dataOwnerId
+      || context.stamp.ownerGeneration !== target.ownerGeneration
+      || context.ownerKey !== target.ownerKey
+      || context.lease !== target.lease
+      || context.telegram !== target.telegram
+    ) {
+      if (pendingHoldRecovery === target) pendingHoldRecovery = null;
+      return;
+    }
+    const hold = ports.holdGeneration();
+    const deliveryCheck = () => {
+      if (runtimeClosed || pendingHoldRecovery !== target) unavailable('Regional IM recovery cancelled');
+      context.assertOwner();
+      if (isDelegatedToRegional(target.ownerKey, target.lease, target.telegram)) {
+        unavailable('Regional IM delegated');
+      }
+    };
+    const writeCheck = () => {
+      deliveryCheck();
+      if (ports.holdGeneration() !== hold) unavailable('IM writer changed');
+      context.lease.assertCurrent();
+      ports.assertWritable();
+    };
+    if (!isValid(writeCheck)) return;
+    let session: OwnerSession;
+    try {
+      session = await acquireSession({ deliveryCheck, writeCheck, hold });
+    } catch {
+      if (pendingHoldRecovery === target && isValid(writeCheck)) {
+        scheduleRecoveryRetry(target, context.telegram, hold);
+      }
+      return;
+    }
+    if (target.dingtalk && isValid(writeCheck)) {
+      try {
+        await recoverDingTalk(session);
+        if (pendingHoldRecovery === target) target.dingtalk = false;
+      } catch (error) {
+        if (isValid(writeCheck) && !target.warnedDingTalk) {
+          target.warnedDingTalk = true;
+          ports.log.warn('regional dingtalk hold recovery failed', { code: safeDiagnosticCode(error, 'DINGTALK_RECOVERY_FAILED') });
+        }
+      }
+    }
+    if (target.wechat && isValid(writeCheck)) {
+      try {
+        await recoverWechat(session);
+        if (pendingHoldRecovery === target) target.wechat = false;
+      } catch (error) {
+        if (isValid(writeCheck) && !target.warnedWechat) {
+          target.warnedWechat = true;
+          ports.log.warn('regional wechat hold recovery failed', { code: safeDiagnosticCode(error, 'WECHAT_RECOVERY_FAILED') });
+        }
+      }
+    }
+    if (pendingHoldRecovery === target) {
+      if (!target.dingtalk && !target.wechat) {
+        pendingHoldRecovery = null;
+        clearRecoveryRetry();
+      } else if (isValid(writeCheck)) {
+        scheduleRecoveryRetry(target, context.telegram, hold);
+      }
+    }
+  }
+
   function installSubscriptions(): void {
     if (subscribed) return;
     subscribed = true;
     offOwner = onAppSessionInvalidated(() => {
       delegatedOwner = null;
+      pendingHoldRecovery = null;
+      clearRecoveryRetry();
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
     });
     if (typeof ports.subscribeHold === 'function') {
       offHold = ports.subscribeHold(() => {
-        if (activeSession) void drainSession(activeSession, false).catch(() => undefined);
+        clearRecoveryRetry();
+        const session = activeSession;
+        if (session && !session.ownerClosed) {
+          const dingtalk = Boolean(session.dingtalk);
+          const wechat = Boolean(session.wechat);
+          if (dingtalk || wechat) {
+            const ownerId = session.stamp.dataOwnerId;
+            if (ownerId) {
+              if (
+                pendingHoldRecovery
+                && pendingHoldRecovery.dataOwnerId === ownerId
+                && pendingHoldRecovery.ownerGeneration === session.stamp.ownerGeneration
+                && pendingHoldRecovery.ownerKey === session.ownerKey
+                && pendingHoldRecovery.lease === session.lease
+                && pendingHoldRecovery.telegram === session.telegram
+              ) {
+                pendingHoldRecovery.dingtalk ||= dingtalk;
+                pendingHoldRecovery.wechat ||= wechat;
+                pendingHoldRecovery.retryAttempts = 0;
+                pendingHoldRecovery.warnedDingTalk = false;
+                pendingHoldRecovery.warnedWechat = false;
+              } else {
+                pendingHoldRecovery = {
+                  dataOwnerId: ownerId,
+                  ownerGeneration: session.stamp.ownerGeneration,
+                  ownerKey: session.ownerKey,
+                  lease: session.lease,
+                  telegram: session.telegram,
+                  dingtalk,
+                  wechat,
+                  retryAttempts: 0,
+                  warnedDingTalk: false,
+                  warnedWechat: false,
+                };
+              }
+            }
+          }
+        }
+        if (session) void drainSession(session, false).catch(() => undefined);
+      });
+    }
+    if (typeof ports.subscribeProfileWritable === 'function') {
+      offProfileWritable = ports.subscribeProfileWritable(() => {
+        if (runtimeClosed || !pendingHoldRecovery || closeScope.getStore()) return;
+        pendingHoldRecovery.retryAttempts = 0;
+        void recoverAfterHold().catch(error => {
+          ports.log.warn('regional IM hold recovery failed', { code: safeDiagnosticCode(error, 'RECOVERY_FAILED') });
+        });
       });
     }
     if (typeof ports.subscribeOwnerStop === 'function') {
       offOwnerStop = ports.subscribeOwnerStop(() => {
         delegatedOwner = null;
+        pendingHoldRecovery = null;
+        clearRecoveryRetry();
         if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       });
     }
@@ -377,11 +651,11 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
   }
 
   function createSession(expectedHold: number): OwnerSession {
-    const { lease, stamp: frozenStamp, ownerKey, storageKey, root, db, telegram, assertOwner } = captureOwnerContext();
+    const { lease, stamp: frozenStamp, ownerKey, storageKey, root, physicalProfile, db, telegram, assertOwner } = captureOwnerContext();
     const transportLife = new AbortController();
     const accountEpoch = nextAccountEpoch++;
     const session: OwnerSession = {
-      stamp: frozenStamp, ownerKey, storageKey, root, lease, db, telegram, hold: expectedHold,
+      stamp: frozenStamp, ownerKey, storageKey, root, physicalProfile, lease, db, telegram, hold: expectedHold,
       transportLife, accountEpoch, writesRetired: false, ownerClosed: false, queue: Promise.resolve(),
       assertOwnerDelivery() {
         if (session.ownerClosed) unavailable('Regional IM owner changed');
@@ -601,171 +875,236 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     const store = session.secrets(check);
     const instanceScope = buildDomesticScope(session, 'wechat', check, deliver, session.transportLife.signal);
     const appVersion = ports.version?.trim() || '1.0.0';
-    const imHost: IMHost = {
-      secrets: store,
-      paths: {
-        feishuMediaDir: path.join(session.root, 'feishu-media'),
-        wecomMediaDir: path.join(session.root, 'wecom-media'),
-      },
-      media: resources.media(check),
-      files: resources.files(check),
-      ipc: {
-        throwIpcError,
-        handle() { throw new Error('Direct IPC registration unavailable'); },
-        broadcast(channel, payload) {
-          if (channel !== 'wechatBot:state-changed') return;
-          publishEvent(session, channel, payload, deliver);
-        },
-      },
-      httpPostForm: async (url, body) => {
+    const policyConfig = readWechatCompatibilityConfig();
+    const policy = new WechatCompatibilityPolicyService({
+      manifestUrl: policyConfig.manifestUrl,
+      publicKeySpkiBase64: policyConfig.publicKeySpkiBase64,
+      trustedHelpUrlPrefixes: policyConfig.trustedHelpUrlPrefixes,
+      cachePath() {
         check();
-        const response = await outboundFetch(url, { method: 'POST', body, signal: session.transportLife.signal }, check);
-        return { status: response.status, body: await response.json() };
+        return policyConfig.cachePath
+          ? policyConfig.cachePath()
+          : path.join(session.physicalProfile, 'controlled-config', 'wechat-compatibility-policy.v1.json');
       },
+      appVersion() {
+        check();
+        return (policyConfig.appVersion?.() ?? ports.version)?.trim() || '1.0.0';
+      },
+      fetch(url, init) {
+        check();
+        const signal = AbortSignal.any([session.transportLife.signal, init.signal]);
+        return policyConfig.fetch
+          ? policyConfig.fetch(url, { ...init, signal })
+          : outboundFetch(url, { ...init, signal }, check);
+      },
+      ...(policyConfig.now ? { now: policyConfig.now } : {}),
+      ...(policyConfig.refreshIntervalMs !== undefined ? { refreshIntervalMs: policyConfig.refreshIntervalMs } : {}),
+      ...(policyConfig.fetchTimeoutMs !== undefined ? { fetchTimeoutMs: policyConfig.fetchTimeoutMs } : {}),
+    });
+    const isPolicyDisabled = () => overrides.isWechatCompatibilityDisabled?.() === true || policy.isDisabled();
+    let policyStopped = false;
+    let unsubscribePolicy: (() => void) | undefined;
+    const stopPolicy = () => {
+      if (policyStopped) return;
+      policyStopped = true;
+      unsubscribePolicy?.();
+      unsubscribePolicy = undefined;
+      policy.stop();
     };
-    const createTransport: WechatIMDeps['createTransport'] = overrides.createWechatTransport ?? (({ credentials: binding, onAuthorizationEvent }) => {
-      check();
-      return new TencentIlinkTransport({
-        baseUrl: binding?.baseUrl ?? WECHAT_AUTH_BASE_URL,
-        token: binding?.botToken,
-        appId: binding?.ilinkBotId,
-        botAgent: `Cindy/${appVersion}`,
-        authorizationObserver: onAuthorizationEvent ? { onEvent: onAuthorizationEvent } : undefined,
-        fetch(input, init = {}) {
-          const url = input.toString();
-          const isStop = new URL(url).pathname.endsWith('/ilink/bot/msg/notifystop');
-          const guard = () => {
-            if (isStop) deliver();
-            else check();
-            init.signal?.throwIfAborted();
-          };
-          guard();
-          return outboundFetch(url, init, guard);
+    session.transportLife.signal.addEventListener('abort', stopPolicy, { once: true });
+    try {
+      const imHost: IMHost = {
+        secrets: store,
+        paths: {
+          feishuMediaDir: path.join(session.root, 'feishu-media'),
+          wecomMediaDir: path.join(session.root, 'wecom-media'),
         },
-      }) as WechatTransport;
-    });
-    const runtime = new WechatIM({
-      host: imHost,
-      instanceScope,
-      getDbClient() { deliver(); return session.db.client; },
-      createTransport,
-      async openAuthorizationUrl() { unavailable('WECHAT_AUTHORIZATION_UNAVAILABLE'); },
-      captureAccountGeneration: () => isValid(deliver) ? session.accountEpoch : null,
-      isAccountGenerationCurrent: token => token === session.accountEpoch && isValid(deliver),
-      isCompatibilityDisabled: () => overrides.isWechatCompatibilityDisabled?.() === true,
-    }, createWechatMediaStaging({
-      ownerPath(...parts) { deliver(); return path.join(session.root, ...parts); },
-      blobStore: hostBlobStore,
-      ingestMedia(params) {
-        deliver();
-        return hostMediaIngest.ingestMedia(params, session.db.client.drizzle);
-      },
-      decodeSilkToWav(silk, signal) {
-        deliver();
-        return overrides.decodeSilkToWav
-          ? overrides.decodeSilkToWav(silk, signal)
-          : decodeWechatSilkToWav(silk, signal, hostRuntimeLayout().wechatSilkWorker);
-      },
-    }));
-    const config = {
-      agentKind: IM_DEFAULT_SETTINGS.agentKind,
-      defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-      defaultPermissionMode: IM_DEFAULT_SETTINGS.permissionMode,
-      effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-    };
-    const adapter = buildWechatAdapter(runtime, config);
-    adapter.sessions.ensureWorkingDir = bot => { check(); return resolveWechatWorkingDir(bot, session.root); };
-    const orchestrator = createImOrchestrator(adapter, {
-      companionBotId() { check(); return readWechatChannelSettings(session.root, 'write').companionBotId ?? null; },
-    });
-    runtime.attachTurnRuntime({
-      runner: orchestrator.turnRunner,
-      repo: orchestrator.repo,
-      config,
-      publishExpiry(rows) {
-        for (const { sessionId, id, rowid, text, createdAt } of rows) {
-          publishEvent(session, 'local-db:messages:created', {
-            sessionId,
-            message: {
-              id, clientId: id, rowid, sessionId, role: 'assistant', content: text,
-              toolUseId: null, agentMeta: null, createdAt: new Date(createdAt).toISOString(),
-            },
-          }, check);
-        }
-      },
-      resetSessionToDefaults(id, cfg, prepared) {
+        media: resources.media(check),
+        files: resources.files(check),
+        ipc: {
+          throwIpcError,
+          handle() { throw new Error('Direct IPC registration unavailable'); },
+          broadcast(channel, payload) {
+            if (channel !== 'wechatBot:state-changed') return;
+            publishEvent(session, channel, payload, deliver);
+          },
+        },
+        httpPostForm: async (url, body) => {
+          check();
+          const response = await outboundFetch(url, { method: 'POST', body, signal: session.transportLife.signal }, check);
+          return { status: response.status, body: await response.json() };
+        },
+      };
+      const createTransport: WechatIMDeps['createTransport'] = overrides.createWechatTransport ?? (({ credentials: binding, onAuthorizationEvent }) => {
         check();
-        return resetImSessionToChannelDefaults(id, cfg, prepared, 'wechat');
-      },
-    });
-    const operations = createDomesticWechatOperations(runtime, {
-      ownerRoot: () => session.root,
-      committed: deliver,
-      withLocks: withBotProfileLocks,
-      async botActive(id) {
-        check();
-        const status = await session.db.readBotStatus(id);
-        check();
-        return status === 'active';
-      },
-      changed(ownerId, settings) {
-        if (ownerId === session.stamp.dataOwnerId) {
-          publishEvent(session, 'wechatBot:channel-settings-changed', settings, deliver);
-        }
-      },
-    });
-    overrides.onWechatRuntime?.(runtime);
-    overrides.onWechatOrchestrator?.(orchestrator);
+        return new TencentIlinkTransport({
+          baseUrl: binding?.baseUrl ?? WECHAT_AUTH_BASE_URL,
+          token: binding?.botToken,
+          appId: binding?.ilinkBotId,
+          botAgent: `Cindy/${appVersion}`,
+          authorizationObserver: onAuthorizationEvent ? { onEvent: onAuthorizationEvent } : undefined,
+          fetch(input, init = {}) {
+            const url = input.toString();
+            const isStop = new URL(url).pathname.endsWith('/ilink/bot/msg/notifystop');
+            const guard = () => {
+              if (isStop) {
+                deliver();
+              } else {
+                check();
+                if (isPolicyDisabled()) unavailable('WECHAT_DISABLED_BY_POLICY');
+              }
+              init.signal?.throwIfAborted();
+            };
+            guard();
+            return outboundFetch(url, init, guard);
+          },
+        }) as WechatTransport;
+      });
+      policy.start();
+      const runtime = new WechatIM({
+        host: imHost,
+        instanceScope,
+        getDbClient() { deliver(); return session.db.client; },
+        createTransport,
+        async openAuthorizationUrl() { unavailable('WECHAT_AUTHORIZATION_UNAVAILABLE'); },
+        captureAccountGeneration: () => isValid(deliver) ? session.accountEpoch : null,
+        isAccountGenerationCurrent: token => token === session.accountEpoch && isValid(deliver),
+        isCompatibilityDisabled: isPolicyDisabled,
+      }, createWechatMediaStaging({
+        ownerPath(...parts) { deliver(); return path.join(session.root, ...parts); },
+        blobStore: hostBlobStore,
+        ingestMedia(params) {
+          deliver();
+          return hostMediaIngest.ingestMedia(params, session.db.client.drizzle);
+        },
+        decodeSilkToWav(silk, signal) {
+          deliver();
+          return overrides.decodeSilkToWav
+            ? overrides.decodeSilkToWav(silk, signal)
+            : decodeWechatSilkToWav(silk, signal, hostRuntimeLayout().wechatSilkWorker);
+        },
+      }));
+      const config = {
+        agentKind: IM_DEFAULT_SETTINGS.agentKind,
+        defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
+        defaultPermissionMode: IM_DEFAULT_SETTINGS.permissionMode,
+        effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
+      };
+      const adapter = buildWechatAdapter(runtime, config);
+      adapter.sessions.ensureWorkingDir = bot => { check(); return resolveWechatWorkingDir(bot, session.root); };
+      const orchestrator = createImOrchestrator(adapter, {
+        companionBotId() { check(); return readWechatChannelSettings(session.root, 'write').companionBotId ?? null; },
+      });
+      runtime.attachTurnRuntime({
+        runner: orchestrator.turnRunner,
+        repo: orchestrator.repo,
+        config,
+        publishExpiry(rows) {
+          for (const { sessionId, id, rowid, text, createdAt } of rows) {
+            publishEvent(session, 'local-db:messages:created', {
+              sessionId,
+              message: {
+                id, clientId: id, rowid, sessionId, role: 'assistant', content: text,
+                toolUseId: null, agentMeta: null, createdAt: new Date(createdAt).toISOString(),
+              },
+            }, check);
+          }
+        },
+        resetSessionToDefaults(id, cfg, prepared) {
+          check();
+          return resetImSessionToChannelDefaults(id, cfg, prepared, 'wechat');
+        },
+      });
+      const operations = createDomesticWechatOperations(runtime, {
+        ownerRoot: () => session.root,
+        committed: deliver,
+        withLocks: withBotProfileLocks,
+        async botActive(id) {
+          check();
+          const status = await session.db.readBotStatus(id);
+          check();
+          return status === 'active';
+        },
+        changed(ownerId, settings) {
+          if (ownerId === session.stamp.dataOwnerId) {
+            publishEvent(session, 'wechatBot:channel-settings-changed', settings, deliver);
+          }
+        },
+      });
+      overrides.onWechatRuntime?.(runtime);
+      overrides.onWechatOrchestrator?.(orchestrator);
 
-    const live: WechatLive = {
-      session,
-      label: 'wechat',
-      runtime,
-      orchestrator,
-      operations,
-      initialized: false,
-      runtimeDisposed: false,
-      unregistered: false,
-      sessionsDrained: false,
-      async close() {
-        if (live.runtimeDisposed && live.unregistered && live.sessionsDrained) {
+      const live: WechatLive = {
+        session,
+        label: 'wechat',
+        runtime,
+        orchestrator,
+        operations,
+        initialized: false,
+        runtimeDisposed: false,
+        unregistered: false,
+        sessionsDrained: false,
+        async close() {
+          stopPolicy();
+          if (live.runtimeDisposed && live.unregistered && live.sessionsDrained) {
+            if (session.wechat === live) session.wechat = undefined;
+            return true;
+          }
+          if (!live.runtimeDisposed) {
+            try {
+              await live.runtime.dispose();
+              live.runtimeDisposed = true;
+            } catch (error) {
+              ports.log.warn(`regional wechat dispose failed: ${String(error)}`);
+              return false;
+            }
+          }
+          if (!live.unregistered) {
+            try {
+              live.orchestrator.unregister();
+              live.unregistered = true;
+            } catch (error) {
+              ports.log.warn(`regional wechat unregister failed: ${String(error)}`);
+              return false;
+            }
+          }
+          if (!live.sessionsDrained) {
+            try {
+              await live.orchestrator.disposeAllSessions();
+              if (live.orchestrator.turnRunner?.hasActiveWork()) throw new Error('IM_SESSION_STILL_ACTIVE');
+              live.sessionsDrained = true;
+            } catch (error) {
+              ports.log.warn(`regional wechat drain sessions failed: ${String(error)}`);
+              return false;
+            }
+          }
           if (session.wechat === live) session.wechat = undefined;
           return true;
-        }
-        if (!live.runtimeDisposed) {
+        },
+      };
+      let policySubscribed = false;
+      unsubscribePolicy = policy.subscribe(() => {
+        if (!policySubscribed || policyStopped) return;
+        if (!isValid(check)) return;
+        void (async () => {
+          if (live.initializing) await live.initializing.catch(() => undefined);
+          if (policyStopped || !isValid(check) || !live.initialized) return;
           try {
-            await live.runtime.dispose();
-            live.runtimeDisposed = true;
+            await runtime.setCompatibilityDisabled(isPolicyDisabled());
           } catch (error) {
-            ports.log.warn(`regional wechat dispose failed: ${String(error)}`);
-            return false;
+            live.initialized = false;
+            live.initializing = undefined;
+            ports.log.warn('regional wechat policy transition failed', { code: safeDiagnosticCode(error, 'POLICY_TRANSITION_FAILED') });
           }
-        }
-        if (!live.unregistered) {
-          try {
-            live.orchestrator.unregister();
-            live.unregistered = true;
-          } catch (error) {
-            ports.log.warn(`regional wechat unregister failed: ${String(error)}`);
-            return false;
-          }
-        }
-        if (!live.sessionsDrained) {
-          try {
-            await live.orchestrator.disposeAllSessions();
-            if (live.orchestrator.turnRunner?.hasActiveWork()) throw new Error('IM_SESSION_STILL_ACTIVE');
-            live.sessionsDrained = true;
-          } catch (error) {
-            ports.log.warn(`regional wechat drain sessions failed: ${String(error)}`);
-            return false;
-          }
-        }
-        if (session.wechat === live) session.wechat = undefined;
-        return true;
-      },
-    };
-    session.wechat = live;
-    return live;
+        })();
+      });
+      policySubscribed = true;
+      session.wechat = live;
+      return live;
+    } catch (error) {
+      stopPolicy();
+      throw error;
+    }
   }
 
   function recoverWechat(session: OwnerSession): Promise<WechatLive> {
@@ -778,9 +1117,8 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       await live.runtime.init();
       session.assertSessionWrite(session.hold);
       live.initialized = true;
-    }).catch(error => {
+    }).finally(() => {
       if (live.initializing === task) live.initializing = undefined;
-      throw error;
     });
     live.initializing = task;
     return task.then(() => live);
@@ -923,13 +1261,22 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     return { status: { kind: 'idle' }, appKey, hasSecret, ownerUserId };
   }
 
-  function readOfflineWechatState(db: ReturnType<typeof captureImOwnerDatabase>, delivery: Check) {
+  function readOfflineWechatState(
+    db: ReturnType<typeof captureImOwnerDatabase>,
+    physicalProfile: string,
+    delivery: Check,
+  ) {
     delivery();
     const bound = Boolean(db.client.withMemberDatabase?.(raw =>
       raw.prepare('SELECT 1 FROM wechat_sync_state WHERE is_active = 1 LIMIT 1').get(),
     ));
+    const disabled = isOfflineWechatCompatibilityDisabled(physicalProfile, delivery);
     delivery();
-    return { phase: 'disconnected' as const, bound, queuedTasks: 0 };
+    return {
+      phase: disabled ? ('disabled_by_policy' as const) : ('disconnected' as const),
+      bound,
+      queuedTasks: 0,
+    };
   }
 
   function invoke(request: HostIpcHandlerContext, channel: RegionalImChannel): (args: readonly unknown[]) => Promise<unknown> {
@@ -940,6 +1287,8 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       const regionalOp = ports.delegateRegional?.(request, channel) ?? null;
       if (regionalOp) {
         await runTransition(async () => {
+          pendingHoldRecovery = null;
+          clearRecoveryRetry();
           if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
           await confirmAllDrained();
           delegatedOwner = { ownerKey, lease, telegram };
@@ -970,7 +1319,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel === 'dingtalkBot:get-state') {
         const existing = sessionMatching(admitted);
-        if (existing?.dingtalk) {
+        if (existing?.dingtalk && (existing.dingtalk.initialized || !canWriteNow())) {
           const delivery = () => { requestDelivery(); existing.assertOwnerDelivery(); };
           delivery();
           const state = existing.dingtalk.im.getPublicState();
@@ -987,6 +1336,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         };
         const session = await acquireSession({ deliveryCheck: requestDelivery, writeCheck: readWrite, hold: currentHold });
         const live = await recoverDingTalk(session);
+        clearPendingRecoveryChannel({ dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, ownerKey, lease, telegram }, 'dingtalk');
         const delivery = () => { requestDelivery(); session.assertOwnerDelivery(); };
         delivery();
         const state = live.im.getPublicState();
@@ -996,14 +1346,14 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel === 'wechatBot:get-state') {
         const existing = sessionMatching(admitted);
-        if (existing?.wechat) {
+        if (existing?.wechat && (existing.wechat.initialized || !canWriteNow())) {
           const delivery = () => { requestDelivery(); existing.assertOwnerDelivery(); };
           delivery();
           const state = existing.wechat.runtime.getState();
           delivery();
           return state;
         }
-        if (!canWriteNow()) return readOfflineWechatState(db, requestDelivery);
+        if (!canWriteNow()) return readOfflineWechatState(db, physicalProfile, requestDelivery);
         const currentHold = ports.holdGeneration();
         const readWrite = () => {
           requestDelivery();
@@ -1013,6 +1363,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         };
         const session = await acquireSession({ deliveryCheck: requestDelivery, writeCheck: readWrite, hold: currentHold });
         const live = await recoverWechat(session);
+        clearPendingRecoveryChannel({ dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, ownerKey, lease, telegram }, 'wechat');
         const delivery = () => { requestDelivery(); session.assertOwnerDelivery(); };
         delivery();
         const state = live.runtime.getState();
@@ -1027,6 +1378,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel.startsWith('dingtalkBot:')) {
         const live = await recoverDingTalk(session);
+        clearPendingRecoveryChannel({ dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, ownerKey, lease, telegram }, 'dingtalk');
         return enqueue(session, async () => {
           write();
           const retainsConnection = channel === 'dingtalkBot:save' || channel === 'dingtalkBot:reconnect';
@@ -1076,6 +1428,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel.startsWith('wechatBot:')) {
         const live = await recoverWechat(session);
+        clearPendingRecoveryChannel({ dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration, ownerKey, lease, telegram }, 'wechat');
         return enqueue(session, async () => {
           write();
           const domesticScope = buildDomesticScope(session, 'wechat', write, delivery, scope.signal);
@@ -1165,6 +1518,8 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     async retire(): Promise<void> {
       if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       delegatedOwner = null;
+      pendingHoldRecovery = null;
+      clearRecoveryRetry();
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       await confirmAllDrained();
     },
@@ -1172,8 +1527,10 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       runtimeClosed = true;
       delegatedOwner = null;
-      offOwner?.(); offHold?.(); offOwnerStop?.();
-      offOwner = undefined; offHold = undefined; offOwnerStop = undefined; subscribed = false;
+      pendingHoldRecovery = null;
+      clearRecoveryRetry();
+      offOwner?.(); offHold?.(); offProfileWritable?.(); offOwnerStop?.();
+      offOwner = undefined; offHold = undefined; offProfileWritable = undefined; offOwnerStop = undefined; subscribed = false;
       if (activeSession) void drainSession(activeSession, true).catch(() => undefined);
       while (drainingSessions.size > 0) await Promise.allSettled([...drainingSessions]);
       for (const handle of [...unconfirmedCloses]) await closeHandle(handle);

@@ -523,8 +523,14 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       store: bindingStore, owner: getActiveDataOwnerPushStamp(), isCurrent: ports.isCurrent, publish: ports.publish,
       cleanup: (identity, previous) => getImOrchestrator(identity.channel)?.detachFromSession(previous),
     });
+    const regionalReadyListeners = new Set<() => void>();
     return {
       source: telegram.source,
+      onRegionalResourcesReady(listener: () => void) {
+        if (closed) return () => undefined;
+        regionalReadyListeners.add(listener);
+        return () => { regionalReadyListeners.delete(listener); };
+      },
       captureRegionalResources(checkRound: () => void) {
         const original = boundary;
         const hold = input.profileHoldGeneration();
@@ -652,6 +658,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             official?.start();
             officialProjection.start();
             bindingChanges.refresh();
+            for (const listener of [...regionalReadyListeners]) {
+              try { listener(); } catch {}
+            }
           } catch (error) {
             stopIngress();
             throw error;
@@ -669,6 +678,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       },
       close() {
         closed = true;
+        regionalReadyListeners.clear();
         stopIngress();
         bindingChanges.close();
         return (closing ??= (async () => {
