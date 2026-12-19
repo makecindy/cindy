@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import type { ChatMessage, PendingAskUser } from '@/lib/makerChatStore';
 import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
@@ -60,6 +61,91 @@ function renderPrompt(
   );
   return { view, onAnswer };
 }
+
+describe('AskUserQuestionPrompt paste ownership', () => {
+  const card = (
+    sessionId: string,
+    enabled: boolean,
+    focused: boolean,
+    { freeText = false, hostVisible = true, minimized = false, allowImages = true } = {},
+  ) => (
+    <SplitPaneFocusContext.Provider value={focused}>
+      <AskUserQuestionPrompt
+        sessionId={sessionId}
+        keyboardShortcutsEnabled={enabled}
+        allowImageAttachments={allowImages}
+        hostVisible={hostVisible}
+        pending={{ requestId: sessionId, delivery: 'async', questions: [{
+          question: sessionId, options: freeText ? [] : [{ label: 'Select' }],
+        }] }}
+        onAnswer={vi.fn()}
+        viewerState={minimized ? 'minimized' : 'expanded'}
+        onViewerStateChange={vi.fn()}
+        draft={null}
+        onDraftChange={vi.fn()}
+      />
+    </SplitPaneFocusContext.Provider>
+  );
+
+  const pasteImage = async (target: EventTarget) => {
+    const file = makeImageFile('clip.png');
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+    });
+    await act(async () => { target.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+
+  it.each([
+    { enabled: false, focused: true },
+    { enabled: true, focused: false },
+  ])('routes unfocused paste to the active task, not the first listener ($enabled, $focused)', async ({ enabled, focused }) => {
+    const pair = (activeFirst: boolean) => (
+      <>
+        {card('A', activeFirst || enabled, activeFirst || focused)}
+        {card('B', !activeFirst || enabled, !activeFirst || focused)}
+      </>
+    );
+    const view = render(pair(false));
+    expect(await pasteImage(document.body)).toBe(true);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'B' }));
+    view.rerender(pair(true));
+    expect(await pasteImage(document.body)).toBe(true);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'A' }));
+  });
+
+  it.each([{ hostVisible: false }, { minimized: true }, { allowImages: false }])(
+    'does not intercept a window paste when unavailable (%j)',
+    async (options) => {
+      render(card('A', true, true, options));
+      expect(await pasteImage(document.body)).toBe(false);
+      expect(electronApiMocks.cacheImageFromBuffer).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps native text paste and leaves another input alone', async () => {
+    const view = render(<><input aria-label="Search" />{card('A', true, true, { freeText: true })}</>);
+    expect(document.activeElement).toBe(view.getByPlaceholderText('Type your answer…'));
+    expect(fireEvent.paste(document.body, {
+      clipboardData: { items: [{ kind: 'string', type: 'text/plain' }] },
+    })).toBe(true);
+    expect(await pasteImage(view.getByLabelText('Search'))).toBe(false);
+    expect(electronApiMocks.cacheImageFromBuffer).not.toHaveBeenCalled();
+  });
+
+  it('does not steal focus or global paste but still accepts a paste directly into the inactive answer field', async () => {
+    const view = render(<><input aria-label="Search" autoFocus />{card('A', false, true, { freeText: true })}</>);
+    expect(document.activeElement).toBe(view.getByLabelText('Search'));
+    expect(await pasteImage(document.body)).toBe(false);
+    expect(electronApiMocks.cacheImageFromBuffer).not.toHaveBeenCalled();
+    const answer = view.getByPlaceholderText('Type your answer…');
+    answer.focus();
+    expect(await pasteImage(answer)).toBe(true);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'A' }));
+  });
+});
 
 describe('AskUserQuestionPrompt local async image attachments', () => {
   it.each([false, true])('submits a pasted image without fabricating text (empty DOM file: %s)', async empty => {
