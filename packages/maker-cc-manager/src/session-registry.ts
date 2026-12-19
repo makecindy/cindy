@@ -361,6 +361,7 @@ export class SessionRegistry {
 
     const hooks = createToolGuardHooks(
       opts.toolGuards,
+      opts.allowedTools,
       resolveSubagentModelAccess,
       () => sessionRef?.toolGuardSelectionText ?? '',
       () => sessionRef?.toolGuardMcpServerNames ?? EMPTY_MCP_SERVER_NAMES,
@@ -388,7 +389,7 @@ export class SessionRegistry {
       ...(opts.tools !== undefined ? { tools: opts.tools } : {}),
       ...(opts.resumeSdkSessionId ? { resume: opts.resumeSdkSessionId } : {}),
       ...(opts.extraOptions ? { extraOptions: opts.extraOptions } : {}),
-      ...(hooks ? { hooks } : {}),
+      hooks,
       ...(canUseTool ? { canUseTool } : {}),
       ...(getOAuthToken ? { getOAuthToken } : {}),
     };
@@ -964,6 +965,7 @@ function subagentModelDenialReason(model: string): string {
 
 function createToolGuardHooks(
   toolGuards: readonly QueryToolGuard[] | undefined,
+  allowedTools: readonly string[] | undefined,
   resolveSubagentModelAccess: ((
     toolName: string,
     toolInput: unknown,
@@ -971,9 +973,7 @@ function createToolGuardHooks(
   getSelectionText: () => string,
   getMcpServerNames: () => ReadonlySet<string>,
   onDeny: (toolName: string, guard: QueryToolGuard) => void,
-): SdkHooks | undefined {
-  if ((!toolGuards || toolGuards.length === 0) && !resolveSubagentModelAccess) return undefined;
-
+): SdkHooks {
   const guardTool: SdkHookCallback = async (rawInput) => {
     if (typeof rawInput !== 'object' || rawInput === null) return { continue: true };
     const input = rawInput as Record<string, unknown>;
@@ -1000,7 +1000,22 @@ function createToolGuardHooks(
       getMcpServerNames(),
       typeof input.agent_id === 'string' ? input.agent_id : undefined,
     );
-    if (!guard) return { continue: true };
+    if (!guard) {
+      if (input.permission_mode === 'plan' && (
+        toolName === 'Bash' || toolName === 'PowerShell'
+        || (toolName.startsWith('mcp__') && !allowedTools?.includes(toolName))
+      )) {
+        return {
+          continue: true,
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'ask',
+            permissionDecisionReason: 'Cindy checks this tool against the active Plan turn.',
+          },
+        };
+      }
+      return { continue: true };
+    }
 
     onDeny(toolName, guard);
     return {
