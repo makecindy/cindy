@@ -5,7 +5,14 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
-import { CHAT_BACKGROUND_MODES, type ChatBackgroundMode, isChatBackgroundSupported, readChatBackgroundMode, writeChatBackgroundMode } from '@/notifications/chatBackground';
+import {
+  CHAT_BACKGROUND_MODES,
+  type ChatBackgroundMode,
+  isChatBackgroundSupported,
+  readChatBackgroundMode,
+  subscribeChatBackground,
+  writeChatBackgroundMode,
+} from '@/notifications/chatBackground';
 import {
   enablePushNotifications,
   isPushSupported,
@@ -45,11 +52,21 @@ export default function NotificationSettingsScreen() {
       if (!cancelled) setPushEnabled(enabled);
     });
     void readPushPreviewEnabled().then(value => { if (!cancelled) setPushPreview(value); });
-    const refreshBackground = () => { void readChatBackgroundMode().then(value => { if (!cancelled) setChatBackground(value); }); };
+    let backgroundRead = 0;
+    const refreshBackground = () => {
+      if (!isChatBackgroundSupported()) return;
+      const read = ++backgroundRead;
+      void readChatBackgroundMode().then(
+        value => { if (!cancelled && read === backgroundRead) setChatBackground(value); },
+        error => { if (!cancelled && read === backgroundRead) setPushMessage(formatRemoteError(error)); },
+      );
+    };
+    const unsubscribe = subscribeChatBackground(refreshBackground);
     refreshBackground();
     const foreground = AppState.addEventListener('change', state => { if (state === 'active') refreshBackground(); });
     return () => {
       cancelled = true;
+      unsubscribe();
       foreground.remove();
     };
   }, []);
