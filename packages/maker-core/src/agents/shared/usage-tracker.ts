@@ -69,6 +69,11 @@ export class UsageTracker {
   private lastContextSegmentIndex = -1;
 
   private lastApi = { input: 0, cacheRead: 0, cacheCreate: 0 };
+  private contextMeasured = false;
+
+  get hasMeasuredContext(): boolean {
+    return this.contextMeasured;
+  }
 
   private contextWindow = 0;
 
@@ -167,6 +172,7 @@ export class UsageTracker {
     if (input + cacheRead + cacheCreate === 0 && confirmed?.inputTokens === undefined) return;
     this.lastContextSegmentIndex = index;
     this.lastApi = { input, cacheRead, cacheCreate };
+    this.contextMeasured = true;
   }
 
   private appendUsageSegment(usage: UsageSegment, updateContext = true, confirmed?: ConfirmedPrompt): void {
@@ -247,6 +253,7 @@ export class UsageTracker {
     if (postTokens > 0) {
       this.lastContextSegmentIndex = this.currentTurnSegments.length;
       this.lastApi = { input: postTokens, cacheRead: 0, cacheCreate: 0 };
+      this.contextMeasured = true;
     }
   }
 
@@ -259,12 +266,14 @@ export class UsageTracker {
       this.contextWindow = this.contextWindow > 0
         ? Math.min(this.contextWindow, measured.contextWindow) : measured.contextWindow;
       this.lastApi = { input: measured.promptTokens, cacheRead: 0, cacheCreate: 0 };
+      this.contextMeasured = true;
       return;
     }
     if (this.contextWindow <= 0) return;
     const current = this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate;
     if (current >= this.contextWindow) return;
     this.lastApi = { input: this.contextWindow, cacheRead: 0, cacheCreate: 0 };
+    this.contextMeasured = true;
   }
 
   getTurnUsage(): {
@@ -306,6 +315,9 @@ export class UsageTracker {
         this.lastApi.input = turnUsage.inputTokens;
         this.lastApi.cacheRead = cacheRead;
         this.lastApi.cacheCreate = cacheCreate;
+        if (turnUsage.inputTokens + cacheRead + cacheCreate > 0 || turnUsage.outputTokens > 0) {
+          this.contextMeasured = true;
+        }
       }
       if (turnUsage.lastApiCacheCompletion) {
         this.lastApi = {
@@ -313,6 +325,7 @@ export class UsageTracker {
           cacheRead: turnUsage.lastApiCacheCompletion.cacheReadTokens,
           cacheCreate: turnUsage.lastApiCacheCompletion.cacheCreateTokens,
         };
+        this.contextMeasured = true;
       }
     }
     const snap = this.snapshot();
