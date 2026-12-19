@@ -14,8 +14,8 @@ const EMPTY_ENTRY_HEADER_OPTIONS = {
   headerRight: undefined,
 } as const;
 
-export function SessionEntryStatus({ title, copy, loading, resetHeader = false, children }: {
-  title: string; copy: string; loading?: boolean; resetHeader?: boolean; children?: ReactNode;
+export function SessionEntryStatus({ title, copy, loading, resetHeader = false, insetLeft = 0, children }: {
+  title: string; copy: string; loading?: boolean; resetHeader?: boolean; insetLeft?: number; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -25,7 +25,7 @@ export function SessionEntryStatus({ title, copy, loading, resetHeader = false, 
   return (
     <SafeAreaView style={styles.root}>
       {StackScreen ? <StackScreen options={EMPTY_ENTRY_HEADER_OPTIONS} /> : null}
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} style={insetLeft > 0 ? { marginLeft: insetLeft } : undefined}>
         <MainWindowEmptyState title={title} copy={copy} centered style={styles.card} testID="session.entryStatus">
           {loading ? <ActivityIndicator color={colors.textSecondary} /> : null}
           <View style={styles.actions}>
