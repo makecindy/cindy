@@ -392,6 +392,51 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it('closes a replacement thread on the executor before publishing a successful strict resume', async () => {
+    const close = vi.fn(async () => {});
+    const host = createHost(undefined, undefined, input => ({ ...fakeHostedAgent(input), id: 'replacement', close }));
+    try {
+      await expect(startRemoteAgentSession('codex', {
+        sessionId: 'history-mismatch', workingDir: project, model: 'm', resumeSessionId: 'original',
+        vendorOptions: { _cindyRequireNativeResume: true },
+      }, makeDeps(host))).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('restores the original %s history on a linked computer before a history action', async kind => {
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const rewind = vi.fn(async () => undefined);
+    const invalidResume = vi.fn(async () => true);
+    const host = createHost(undefined, undefined, async input => {
+      expect(await input.onInvalidResumeSession!('sdk-session-1')).toBe(false);
+      return { ...fakeHostedAgent(input), compactSession: compact, commitRewindFiles: rewind };
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'history-action', workingDir: project, model: 'm', resumeSessionId: 'sdk-session-1',
+        vendorOptions: { _cindyRequireNativeResume: true }, onInvalidResumeSession: invalidResume,
+      }, makeDeps(host));
+      expect(hostedStartOptions(hostInputs[0])).toMatchObject({
+        resumeSessionId: 'sdk-session-1', vendorOptions: { _cindyRequireNativeResume: true },
+      });
+      expect(invalidResume).not.toHaveBeenCalled();
+      if (kind === 'claude-code') {
+        await handle.commitRewindFiles!('', 'previous-assistant');
+        expect(rewind).toHaveBeenCalledOnce();
+      } else {
+        await expect(handle.compactSession!('keep decisions')).resolves.toEqual({ tokensBefore: 100 });
+        expect(compact).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.runIf(process.platform === 'win32').each(['cmd', 'bash'])('reports the Windows executor shell to the hosted agent: %s', async shell => {
     const host = createHost();
     try {
@@ -5885,10 +5930,14 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
-  it.each(['handle', 'snapshot', 'early state', 'none'])('checks strict shared Codex resume before rewind (mismatch in %s)', async mismatch => {
+  it.each([
+    ['codex', 'handle'], ['codex', 'snapshot'], ['codex', 'early state'], ['codex', 'none'],
+    ['pi', 'handle'], ['pi', 'none'], ['claude-code', 'unconfirmed'], ['claude-code', 'none'],
+  ] as const)('checks strict shared %s resume before rewind (mismatch in %s)', async (kind, mismatch) => {
     const f = fixture();
+    f.state.agentKind = kind;
     f.state.duration = 60_000;
-    const opening = f.start({ agentKind: 'codex', deviceId: f.owner, options: {
+    const opening = f.start({ agentKind: kind, deviceId: f.owner, options: {
       sessionId: 'historical', workingDir: project, model: 'm', resumeSessionId: 'native-original',
       vendorOptions: { _cindyRequireNativeResume: true },
     } });
@@ -5898,6 +5947,7 @@ describe('shared startup lease budget', () => {
     if (mismatch === 'early state') f.emit(run, { t: 'state', state: { id: 'fresh-thread' } });
     f.emit(run, { t: 'started', handle: {
       id: mismatch === 'handle' ? 'fresh-thread' : 'native-original', model: 'm',
+      ...(kind === 'claude-code' && mismatch !== 'unconfirmed' ? { nativeResumeConfirmed: true } : {}),
       methods: ['commitRewindFiles'], state: { id: mismatch === 'snapshot' ? 'fresh-thread' : 'native-original' },
     } });
     if (mismatch !== 'none') {
@@ -5909,9 +5959,10 @@ describe('shared startup lease budget', () => {
     }
     const handle = await opening;
     try {
-      const boundary = { tailTurnsToDrop: 1, lastTurnId: 'prior-turn' };
-      await handle.commitRewindFiles!('', '', boundary);
-      expect(f.wireCalls).toEqual([{ method: 'commitRewindFiles', args: ['', '', boundary] }]);
+      const boundary = kind === 'claude-code' ? undefined : { tailTurnsToDrop: 1, lastTurnId: 'prior-turn' };
+      const prior = kind === 'claude-code' ? 'previous-assistant' : '';
+      await handle.commitRewindFiles!('', prior, boundary);
+      expect(f.wireCalls).toEqual([{ method: 'commitRewindFiles', args: ['', prior, boundary ?? null] }]);
     } finally { await handle.close(); }
   });
 

@@ -900,8 +900,7 @@ async function prepareAndStartRemoteAgentSession(
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
     const requiredNativeSessionId = deps.requiredNativeSessionId
-      ?? (kind === 'codex' && opts.vendorOptions?._cindyRequireNativeResume === true
-        ? (reconnect ? expectedResume : opts.resumeSessionId) : undefined);
+      ?? (payload.options.requireNativeResume ? expectedResume : undefined);
     const capture = reconnectOfferCapture.getStore();
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
@@ -1181,7 +1180,8 @@ async function prepareAndStartRemoteAgentSession(
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
       const wrongThread = (id: unknown) => typeof id === 'string' && id !== requiredNativeSessionId;
-      const historyMismatch = requiredNativeSessionId && (wrongThread(started.id) || wrongThread(started.state.id)
+      const unconfirmedClaudeResume = kind === 'claude-code' && payload.options.requireNativeResume && raw.nativeResumeConfirmed !== true;
+      const historyMismatch = requiredNativeSessionId && (unconfirmedClaudeResume || wrongThread(started.id) || wrongThread(started.state.id)
         || early.some(item => item.type === 'state' && wrongThread(item.value.id)));
       if (historyMismatch
           || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
@@ -1189,7 +1189,7 @@ async function prepareAndStartRemoteAgentSession(
         await closeStartedRun(client).catch(() => undefined);
         const code = requiredNativeSessionId || endedNativeResumeRequired
           ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
-        throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
+        throw new Error(`[${code}] The original conversation could not be resumed.`);
       }
       if (!projectionReady) applyProjection(started, started.virtualWorkspace ? started.mirrorRoot : undefined);
       opened = true;
