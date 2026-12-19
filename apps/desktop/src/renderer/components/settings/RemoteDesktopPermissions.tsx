@@ -104,6 +104,7 @@ export function RemoteDesktopPermissions() {
           size="xs"
           compact
           type="button"
+          data-settings-search-action="Recheck the current remote desktop permission status"
           className="gap-1 px-2.5 text-12"
           onClick={() => {
             setError(null);
@@ -150,18 +151,19 @@ export function RemoteDesktopPermissions() {
         <div className="flex flex-col gap-1.5">
           <button
             type="button"
+            data-settings-search-action="Show or hide instructions for granting remote desktop permissions"
             aria-expanded={detailsOpen}
             onClick={() => setDetailsOpen((value) => !value)}
             className={cn(
               'inline-flex h-6 items-center gap-1 self-start rounded-full px-1.5 -ml-1.5 text-12 font-medium text-[var(--text-secondary)]',
-              'transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)]',
+              'transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)]',
               'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             )}
           >
             {t(detailsOpen
               ? 'settings.computerUse.directControl.permissions.hideDetails'
               : 'settings.computerUse.directControl.permissions.moreDetails')}
-            <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform duration-200', detailsOpen && 'rotate-180')} />
+            <ChevronDown size={12} aria-hidden="true" className={cn('transition-transform duration-[var(--motion-base)]', detailsOpen && 'rotate-180')} />
           </button>
           {detailsOpen && (
             <div className="flex flex-col gap-1.5">

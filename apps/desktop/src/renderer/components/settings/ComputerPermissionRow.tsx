@@ -45,7 +45,7 @@ export function ComputerPermissionRow({
       data-state={pending ? 'pending' : granted ? 'granted' : 'missing'}
       className={cn(
         'group flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-left',
-        'transition-colors duration-150 enabled:hover:bg-[var(--surface-hover-soft)] enabled:active:bg-[var(--surface-hover)]',
+        'transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover-soft)] enabled:active:bg-[var(--surface-hover)]',
         'disabled:cursor-default',
         'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
       )}
@@ -74,7 +74,7 @@ export function ComputerPermissionRow({
         <span
           className={cn(
             'ml-auto inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full pl-2.5 pr-1.5 text-12 font-medium',
-            'bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)] transition-colors duration-150',
+            'bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)] transition-colors duration-[var(--motion-fast)]',
             'group-enabled:group-hover:bg-[var(--button-cta-hover)] group-enabled:group-active:bg-[var(--button-cta-pressed)]',
             'group-disabled:opacity-50',
           )}
@@ -116,7 +116,7 @@ export function PermissionAppIdentity({
         type="button"
         data-settings-search-action="Reveals the running Cindy application in Finder"
         title={path}
-        className="inline-flex h-6 items-center rounded-full px-1.5 text-12 text-[var(--text-secondary)] underline-offset-2 transition-colors duration-150 hover:text-[var(--text-primary)] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className="inline-flex h-6 items-center rounded-full px-1.5 text-12 text-[var(--text-secondary)] underline-offset-2 transition-colors duration-[var(--motion-fast)] hover:text-[var(--text-primary)] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         onClick={onReveal}
       >
         {t('remoteDesktop.revealInFinder')}
