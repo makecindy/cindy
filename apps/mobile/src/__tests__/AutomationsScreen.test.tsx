@@ -1252,6 +1252,94 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.row.cached-1"]')).toBeNull();
   });
 
+  function automationRow(deviceId: string) {
+    return container.querySelector(`[data-testid="automations.row.scope-${deviceId}"]`);
+  }
+
+  function mockScopeSchedules() {
+    h.invoke.mockImplementation(async (deviceId: string, channel: string) => channel === 'maker:schedule:list'
+      ? [{ id: `scope-${deviceId}`, name: `Schedule for ${deviceId}`, status: 'active' }]
+      : []);
+  }
+
+  it.each(['contains', 'omits'] as const)('waits for the directory before clearing the requested computer when it eventually %s it', async (outcome) => {
+    mockScopeSchedules();
+    const [mac, pc] = h.devices;
+    h.devices = [mac!];
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(automationRow('mac-1')).not.toBeNull();
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    h.devices = [];
+    h.devicesLoading = true;
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="win-2" />));
+    await flush();
+    expect(automationRow('mac-1')).toBeNull();
+    expect(container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+
+    h.devicesLoading = false;
+    h.devicesError = 'Directory unavailable';
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="win-2" />));
+    expect(container.textContent).toContain('Directory unavailable');
+    expect(automationRow('mac-1')).toBeNull();
+
+    h.devicesError = null;
+    h.devices = outcome === 'contains' ? [mac!, pc!] : [mac!];
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="win-2" />));
+    await flush();
+    expect(Boolean(automationRow('win-2'))).toBe(outcome === 'contains');
+    expect(Boolean(automationRow('mac-1'))).toBe(outcome === 'omits');
+  });
+
+  it('follows explicit computer switches and does not keep that filter in the unscoped directory', async () => {
+    mockScopeSchedules();
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="win-2" />));
+    await flush();
+    expect(automationRow('win-2')).not.toBeNull();
+    expect(automationRow('mac-1')).toBeNull();
+
+    const mac = h.devices[0]!;
+    const spare = { ...mac, deviceId: 'spare', name: 'Spare computer' };
+    h.devices = [mac, spare];
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    expect(automationRow('win-2')).toBeNull();
+    expect(automationRow('spare')).toBeNull();
+    expect(automationRow('mac-1')).not.toBeNull();
+
+    await act(async () => root.render(<AutomationsScreen />));
+    expect(automationRow('spare')).not.toBeNull();
+    expect(automationRow('mac-1')).not.toBeNull();
+  });
+
+  it('keeps a manual All computers choice when a delayed device directory arrives', async () => {
+    mockScopeSchedules();
+    const cached = h.devices;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    h.devices = [];
+    h.devicesLoading = true;
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="spare" />));
+    const computerPicker = container.querySelector<HTMLElement>('[data-testid="automations.computerButton"]')!;
+    await act(async () => computerPicker.click());
+    const all = container.querySelector<HTMLButtonElement>('[data-testid="automations.computerOption.all"]')!;
+    await act(async () => all.click());
+    expect(automationRow('mac-1')).not.toBeNull();
+    expect(automationRow('win-2')).not.toBeNull();
+
+    h.devicesLoading = false;
+    h.devices = [...cached, { ...cached[0]!, deviceId: 'spare', name: 'Spare computer' }];
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="spare" />));
+    await flush();
+    expect(automationRow('mac-1')).not.toBeNull();
+    expect(automationRow('win-2')).not.toBeNull();
+    expect(automationRow('spare')).not.toBeNull();
+  });
+
   it('keeps same-account cached schedules when device directory fetch fails, and clears on authoritative empty directory', async () => {
     const cachedSchedule: RemoteSchedule = {
       id: 'cached-err-1',

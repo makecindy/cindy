@@ -215,8 +215,9 @@ export function useAutomationsData(focused: boolean) {
     initialCacheRef.current?.targets ?? [],
   );
 
+  const deviceDirectoryAuthoritative = !devicesState.loading && !devicesState.error;
   const targets = useMemo<AutomationHostTarget[]>(() => {
-    const directoryPendingOrFailed = devicesState.loading || Boolean(devicesState.error);
+    const directoryPendingOrFailed = !deviceDirectoryAuthoritative;
     const useCachedTargets =
       directoryPendingOrFailed &&
       devicesState.devices.length === 0 &&
@@ -245,8 +246,7 @@ export function useAutomationsData(focused: boolean) {
     return next;
   }, [
     devicesState.devices,
-    devicesState.error,
-    devicesState.loading,
+    deviceDirectoryAuthoritative,
     getPresenceAvailability,
     presenceVersion,
   ]);
@@ -1102,7 +1102,7 @@ export function useAutomationsData(focused: boolean) {
 
   const isScopeInitialLoading = useCallback(
     (scopeDeviceId: string): boolean => {
-      if (devicesState.loading && targets.length === 0) return true;
+      if (devicesState.loading && !targets.some((t) => !scopeDeviceId || t.deviceId === scopeDeviceId)) return true;
       const scopedOnline = targets.filter(
         (t) => t.online && (!scopeDeviceId || t.deviceId === scopeDeviceId),
       );
@@ -1148,6 +1148,7 @@ export function useAutomationsData(focused: boolean) {
     loadingDevices,
     refreshing,
     devicesError: devicesState.error,
+    deviceDirectoryAuthoritative,
     deviceErrors,
     refresh,
     retryFailedDevices,

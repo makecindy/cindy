@@ -142,18 +142,19 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   }, [focused]);
 
   useEffect(() => {
-    if (initialDeviceId) setDeviceFilter(initialDeviceId);
+    setDeviceFilter(initialDeviceId);
   }, [initialDeviceId]);
 
   useEffect(() => {
     if (
+      data.deviceDirectoryAuthoritative &&
       deviceFilter &&
       data.targets.length > 0 &&
       !data.targets.some((target) => target.deviceId === deviceFilter)
     ) {
-      setDeviceFilter('');
+      setDeviceFilter((current) => current === deviceFilter ? '' : current);
     }
-  }, [data.targets, deviceFilter]);
+  }, [data.deviceDirectoryAuthoritative, data.targets, deviceFilter]);
 
   const counts = useMemo(
     () => countHostedAutomationsByStatus(data.items, deviceFilter),
