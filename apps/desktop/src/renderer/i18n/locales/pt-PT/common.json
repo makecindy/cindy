@@ -20129,6 +20129,11 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
+    "draftFrame": {
+      "defaultTitle": "Rascunho",
+      "copy": "Copiar",
+      "copied": "Copiado"
+    },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",
       "legend": "Destacado = injetado a partir do manifesto do plugin · o restante é o modelo fixo do sistema",

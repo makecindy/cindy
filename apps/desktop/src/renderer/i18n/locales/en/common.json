@@ -19960,6 +19960,11 @@
       "locateProject": "Locate project",
       "shiftClick": "Shift+click"
     },
+    "draftFrame": {
+      "defaultTitle": "Draft",
+      "copy": "Copy",
+      "copied": "Copied"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive appended for the model",
       "legend": "Highlighted = injected from the plugin's manifest · the rest is the fixed system template",

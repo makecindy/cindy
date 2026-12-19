@@ -368,4 +368,42 @@ describe('generated reply image attachments', () => {
     await expect(prepareChatReplyImages(`![image](${url})`, 'lane', () => { if (!current) throw new Error('STALE_EXECUTOR'); })).rejects.toThrow('STALE_EXECUTOR');
     expect(f.stat).not.toHaveBeenCalled();
   });
+
+  it('strips private local and managed images inside cindy-draft when local images are disabled', async () => {
+    const source = `Intro\n\n\`\`\`cindy-draft title="Draft" width=narrow\n![local](/Users/alice/secret.png) ![managed](${url}) ![web](https://example.test/ok.png)\n\`\`\`\n\nOutro`;
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], false);
+    expect(result).toEqual({
+      attachments: [],
+      text: 'Intro\n\n```cindy-draft title="Draft" width=narrow\nlocal managed ![web](https://example.test/ok.png)\n```\n\nOutro',
+    });
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(f.canRead).not.toHaveBeenCalled();
+    expect(f.stat).not.toHaveBeenCalled();
+  });
+
+  it('collects and imports local images inside cindy-draft with accurate offsets and strips raw media links', async () => {
+    const local = 'xdt-image:///task/draft-chart.png';
+    const source = `Intro\n\n\`\`\`cindy-draft title="Report"\nParagraph ![chart](${local}) end.\n\`\`\`\n\nOutro`;
+    f.materialize.mockResolvedValue({
+      text: `![](<${url}>)`,
+      replacements: new Map([[local, url]]),
+      failures: [],
+    });
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn());
+    expect(f.materialize).toHaveBeenCalledExactlyOnceWith(
+      'lane',
+      `![](<${local}>)`,
+      undefined,
+      { requireWorkingDir: true },
+    );
+    expect(result.attachments).toEqual([
+      expect.objectContaining({
+        url,
+        category: 'image',
+        sourceOffset: source.indexOf('![chart]'),
+      }),
+    ]);
+    expect(result.text).toBe('Intro\n\n```cindy-draft title="Report"\nParagraph chart end.\n```\n\nOutro');
+  });
 });

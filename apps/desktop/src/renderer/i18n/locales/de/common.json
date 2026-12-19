@@ -19925,6 +19925,11 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
+    "draftFrame": {
+      "defaultTitle": "Entwurf",
+      "copy": "Kopieren",
+      "copied": "Kopiert"
+    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",

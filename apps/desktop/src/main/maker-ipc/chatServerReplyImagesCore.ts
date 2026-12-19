@@ -7,11 +7,11 @@ import type { createBlobStore } from '../cindy-media/blobStore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import type { createTaskImageDelivery } from '../cindy-media/taskImageDeliveryCore.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
-import { hasLocalTaskImages, localTaskImagePath, taskImageReferences, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown.js';
+import { hasLocalTaskImages, localTaskImagePath, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import type { getDbClient } from '../localDb/client/current.js';
 import { fileRefusedHere } from './chatServerErrors.js';
-import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, replyImageLabel, stripReplyImageLinks } from './chatServerReplyAttachments.js';
+import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, replyImageLabel, rewriteReplyTaskImageReferences, stripReplyImageLinks } from './chatServerReplyAttachments.js';
 
 const isManagedMediaUrl = (url: string) => /^(cindy-media|xdt-image):\/\//.test(url);
 
@@ -37,9 +37,16 @@ function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof crea
 } {
   const markdown = taskImageReferences(text);
   let invalidComponentCount = 0;
-  const refs = splitRichAnswer(text).flatMap<ReplyImageReference>(part => {
-    if (part.kind === 'markdown') return markdown.filter(ref =>
-      ref.start >= part.key && ref.start < part.key + part.source.length);
+  const parts = splitRichAnswer(text);
+  const refs = parts.flatMap<ReplyImageReference>((part, index) => {
+    if (part.kind === 'markdown') {
+      const end = parts[index + 1]?.key ?? text.length;
+      return markdown.filter(ref => ref.start >= part.key && ref.start < end);
+    }
+    if (part.kind === 'draft') {
+      const baseOffset = part.bodyStart ?? part.key;
+      return taskImageReferences(part.source).map(ref => ({ ...ref, start: baseOffset + ref.start }));
+    }
     const doc = new RichAnswerStream().update(part.source, true);
     if (doc.issues) return [];
     const images: ReplyImageReference[] = [];
@@ -129,7 +136,7 @@ export function createChatReplyImagePreparer(ports: {
       }
       fileOnly.set(ref.url, ref.url);
     }
-    text = rewriteTaskImageReferences(text, fileOnly, replyImageLabel);
+    text = rewriteReplyTaskImageReferences(text, fileOnly, replyImageLabel);
     let refs = originalImages.filter(ref => !fileOnly.has(ref.url));
     const imageMarkdown = imageReferenceMarkdown(refs);
     let replacements = new Map<string, string>();
@@ -138,7 +145,7 @@ export function createChatReplyImagePreparer(ports: {
       const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown, undefined, { requireWorkingDir: true });
       assertCurrent();
       replacements = imported.replacements;
-      if (replacements.size) text = rewriteTaskImageReferences(text, replacements);
+      if (replacements.size) text = rewriteReplyTaskImageReferences(text, replacements);
       for (const failedUrl of imported.failures) {
         stripped.set(failedUrl, failedUrl);
         unavailableImages++;

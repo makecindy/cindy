@@ -19941,6 +19941,11 @@
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
     },
+    "draftFrame": {
+      "defaultTitle": "Draf",
+      "copy": "Salin",
+      "copied": "Disalin"
+    },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
       "legend": "Disorot = disuntikkan dari manifes Plugin · sisanya template sistem tetap",

@@ -20129,6 +20129,11 @@
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
     },
+    "draftFrame": {
+      "defaultTitle": "Borrador",
+      "copy": "Copiar",
+      "copied": "Copiado"
+    },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
       "legend": "Resaltado = inyectado desde el manifiesto del complemento · el resto es la plantilla fija del sistema",

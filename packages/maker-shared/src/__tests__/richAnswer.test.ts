@@ -1,6 +1,6 @@
 import { youtubeVideo } from '../richAnswer';
 import { describe, expect, it } from 'vitest';
-import { RichAnswerStream, RichInteractionMemory, hasRichAnswer, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
+import { RichAnswerStream, RichInteractionMemory, compactRichAnswer, hasDraftFrame, hasRichAnswer, parseDraftFrameAttrs, richAnswerText, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
 describe('streaming answer documents', () => {
   it('counts physical lines and preserves safe identifiers without exposing rejected content', () => {
@@ -1033,5 +1033,116 @@ describe('richAnswerText external IM degradation', () => {
   ])('handles %s', async (_label, input, expected) => {
     const { richAnswerText } = await import('../richAnswer');
     expect(richAnswerText(input)).toBe(expected);
+  });
+});
+
+describe('draft frame blocks (cindy-draft)', () => {
+  it('streams unclosed single-paragraph growth progressively before newline or closing fence and preserves blank lines when closed', () => {
+    const prefix = '前言说明。\n\n```cindy-draft title="模拟稿" width=narrow align=justify\n';
+    const chunk1 = prefix + '第一段前半句';
+    const chunk2 = chunk1 + '，不换行继续增长';
+    const chunk3 = chunk2 + '，直到写完第一段。';
+    const full = chunk3 + '\n\n第二段正文，保留段间空行。\n```\n\n后记说明。';
+
+    const p1 = splitRichAnswer(chunk1);
+    expect(p1).toHaveLength(2);
+    expect(p1[0]).toMatchObject({ kind: 'markdown', source: '前言说明。\n\n', complete: true });
+    expect(p1[1]).toMatchObject({
+      kind: 'draft',
+      source: '第一段前半句',
+      complete: false,
+      draft: { title: '模拟稿', width: '52ch', align: 'justify' },
+    });
+
+    const p2 = splitRichAnswer(chunk2);
+    expect(p2[1]).toMatchObject({ kind: 'draft', source: '第一段前半句，不换行继续增长', complete: false });
+
+    const p3 = splitRichAnswer(chunk3);
+    expect(p3[1]).toMatchObject({ kind: 'draft', source: '第一段前半句，不换行继续增长，直到写完第一段。', complete: false });
+
+    const finalParts = splitRichAnswer(full);
+    expect(finalParts).toHaveLength(3);
+    expect(finalParts[0]).toMatchObject({ kind: 'markdown', source: '前言说明。\n\n', complete: true });
+    expect(finalParts[1]).toMatchObject({
+      kind: 'draft',
+      source: '第一段前半句，不换行继续增长，直到写完第一段。\n\n第二段正文，保留段间空行。',
+      complete: true,
+      draft: { title: '模拟稿', width: '52ch', align: 'justify' },
+    });
+    expect(finalParts[1]?.bodyStart).toBe(prefix.length);
+    expect(finalParts[2]).toMatchObject({ kind: 'markdown', source: '\n后记说明。', complete: false });
+
+    expect(hasDraftFrame(full)).toBe(true);
+    expect(hasRichAnswer(full)).toBe(false);
+  });
+
+  it('parses key=value and JSON header attributes safely and ignores unsafe CSS values', () => {
+    expect(parseDraftFrameAttrs('title="关于 \\"Q4\\" 计划" width=medium align=center')).toEqual({
+      title: '关于 "Q4" 计划',
+      width: '68ch',
+      align: 'center',
+    });
+    expect(parseDraftFrameAttrs("title='周报' width=60ch align=right")).toEqual({
+      title: '周报',
+      width: '60ch',
+      align: 'right',
+    });
+    expect(parseDraftFrameAttrs('{"title":"正式函件","width":"640px","align":"justify"}')).toEqual({
+      title: '正式函件',
+      width: '640px',
+      align: 'justify',
+    });
+    expect(parseDraftFrameAttrs('width=5ch align=LEFT')).toEqual({ width: '20ch', align: 'left' });
+    expect(parseDraftFrameAttrs('width=9999px')).toEqual({ width: '1200px' });
+    expect(parseDraftFrameAttrs('width=wide')).toEqual({ width: '82ch' });
+    expect(parseDraftFrameAttrs('width=calc(100vw) align=invalid title=""')).toEqual({});
+    expect(parseDraftFrameAttrs('width="url(https://evil.test)" align="start; color:red"')).toEqual({});
+  });
+
+  it('leaves ordinary code fences and quoted cindy-draft blocks untouched and supports 4-backtick outer draft fences', () => {
+    const ordinary = '```ts\nconst x = 1;\n```\n\n```cindy-draft-example\nnot a draft\n```';
+    expect(hasDraftFrame(ordinary)).toBe(false);
+    expect(splitRichAnswer(ordinary)).toEqual([{ kind: 'markdown', key: 0, source: ordinary, complete: false }]);
+
+    const quoted = '````markdown\n```cindy-draft title="x"\nhello\n```\n````';
+    expect(hasDraftFrame(quoted)).toBe(false);
+    expect(splitRichAnswer(quoted).every((part) => part.kind === 'markdown')).toBe(true);
+
+    const nestedCode = '````cindy-draft title="含代码片段"\n正文\n\n```ts\nconst ok = true;\n```\n````';
+    const parts = splitRichAnswer(nestedCode);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({
+      kind: 'draft',
+      complete: true,
+      draft: { title: '含代码片段' },
+      source: '正文\n\n```ts\nconst ok = true;\n```',
+    });
+  });
+
+  it('projects draft body cleanly in richAnswerText and preserves draft fence verbatim in compactRichAnswer', () => {
+    const draftOnly = '前言\n\n```cindy-draft title="标题" width=narrow\n第一段\n\n第二段\n```\n\n后记';
+    expect(richAnswerText(draftOnly)).toBe('前言\n\n第一段\n\n第二段\n\n后记');
+
+    const mixed = draftOnly + '\n\n```cindy-ui\n' + line(1, { op: 'create', id: 'a', kind: 'text', props: { text: '组件' } }) + '```\n';
+    expect(compactRichAnswer(mixed)).toContain('```cindy-draft title="标题" width=narrow\n第一段\n\n第二段\n```');
+  });
+
+  it('ignores inline backtick code spans mentioning cindy-draft at line start without swallowing following blocks', () => {
+    const inlineOnly = '```cindy-draft title="x"``` is the draft syntax.\n\nNext paragraph.';
+    expect(hasDraftFrame(inlineOnly)).toBe(false);
+    expect(splitRichAnswer(inlineOnly)).toEqual([
+      { kind: 'markdown', key: 0, source: inlineOnly, complete: false },
+    ]);
+
+    const followedByReal = `${inlineOnly}\n\n\`\`\`cindy-draft title="Real"\nActual body\n\`\`\``;
+    const parts = splitRichAnswer(followedByReal);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatchObject({ kind: 'markdown', source: `${inlineOnly}\n\n`, complete: true });
+    expect(parts[1]).toMatchObject({
+      kind: 'draft',
+      source: 'Actual body',
+      complete: true,
+      draft: { title: 'Real' },
+    });
   });
 });
