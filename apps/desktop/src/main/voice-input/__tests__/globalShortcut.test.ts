@@ -2788,10 +2788,18 @@ describe('voice input global shortcut registration', () => {
 
       setPlatform('linux');
       mocks.linuxX11IsReady.mockReturnValue(false);
+      const plainCallback = mocks.registeredShortcuts.get('F5');
+      const { voiceShortcutRegistration } = await import('../voiceShortcutRegistration.js');
+      const released = vi.spyOn(voiceShortcutRegistration, 'emit');
+      mocks.linuxX11SetShortcut.mockResolvedValueOnce({ ok: false, error: 'helper failed' });
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toMatchObject({ ok: false });
+      expect(mocks.registeredShortcuts.get('F5')).toBe(plainCallback);
       await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
         ok: true,
       });
       expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+      expect(released).not.toHaveBeenCalledWith('released', 'F5');
+      released.mockRestore();
 
       mocks.focusedWindow.webContents.send.mockClear();
       mocks.registeredShortcuts.get('F5')?.();

@@ -1354,7 +1354,8 @@ import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
 import { registerHostProjectSearch } from './file-browser/search/hostProjectSearch.js';
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
-import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
+import { registerGlobalAppShortcuts } from './app-shortcuts/registerGlobalAppShortcuts.js';
+import { initRegionScreenshot, setRegionScreenshotLocale, startRegionScreenshot, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
@@ -5669,7 +5670,7 @@ const startupGate = runSingleInstanceStartupGate({
   },
 });
 
-const createWindow = () => {
+const createWindow = (initialRoute?: '/cc-agent') => {
   let resourceUsagePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const platformOptions =
     process.platform === 'darwin'
@@ -6045,9 +6046,9 @@ const createWindow = () => {
     });
   });
 
-  const devOrigin = MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : null;
+  const devWindowUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL) : null;
+  if (devWindowUrl && initialRoute) devWindowUrl.hash = initialRoute;
+  const devOrigin = devWindowUrl?.origin ?? null;
   const isInternalUrl = (url: string): boolean => {
     if (!devOrigin) return false;
     try {
@@ -6114,12 +6115,12 @@ const createWindow = () => {
       rendererGuardLog.error(
         `did-fail-load code=${errorCode} desc=${errorDescription} url=${validatedURL}`,
       );
-      if (MAIN_WINDOW_VITE_DEV_SERVER_URL && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
+      if (devWindowUrl && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
         devLoadRetries += 1;
         const delayMs = 1000 * devLoadRetries;
         rendererGuardLog.info(`retrying loadURL in ${delayMs}ms (attempt ${devLoadRetries}/5)`);
         setTimeout(() => {
-          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(devWindowUrl.href);
         }, delayMs);
       } else if (personalMonitorEnvironment) {
         personalLoadFailures.set(mainWindow, errorCode);
@@ -6127,8 +6128,8 @@ const createWindow = () => {
     },
   );
 
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  if (devWindowUrl) {
+    mainWindow.loadURL(devWindowUrl.href);
     rendererBootGuard?.dispose();
     rendererBootGuard = new RendererBootGuard(mainWindow.webContents, {
       logError: (msg) => rendererGuardLog.error(msg),
@@ -6140,7 +6141,7 @@ const createWindow = () => {
       rendererBootGuard = null;
     });
   } else {
-    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { hash: initialRoute });
   }
 };
 
@@ -6522,6 +6523,13 @@ const registerIpcHandlers = () => {
 
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
+  onQuit('global-app-shortcuts', registerGlobalAppShortcuts({
+    showMainWindow: () => {
+      if (isQuitting || !startupWindowCreationAllowed) return;
+      if (!activateMainWindow()) createWindow('/cc-agent');
+    },
+    captureRegion: () => { void startRegionScreenshot(); },
+  }));
 
   registerSecondaryWindowIpc({
     bindForegroundInput: bindPluginUsageForegroundInput,
