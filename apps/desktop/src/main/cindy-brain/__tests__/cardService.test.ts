@@ -505,3 +505,126 @@ describe('parseCardHeightReport(report-height IPC 校验 + clamp 纯函数)', ()
     expect(parseCardHeightReport('c1', '300').ok).toBe(false);
   });
 });
+
+describe('GhostCardService tool update of a swept card', () => {
+  function sweptShowCard(overrides: Partial<GhostCardServiceDeps> = {}) {
+    const made = makeService(overrides);
+    const { svc, advance } = made;
+    svc.registerCall('show', { ghostId: 'fx', toolUseId: 'tu-show', sessionId: 's' });
+    expect(svc.handleCardUpdate('fx', update('show', 'move-base')).accepted).toBe(true);
+    svc.finalizeCall('show');
+    advance(40_000);
+    svc.registerCall('move', { ghostId: 'fx', toolUseId: 'tu-move', sessionId: 's' });
+    expect(svc.callInfoOf('show')).toBeNull();
+    expect(svc.handleCardUpdate('fx', update('move', 'moved')).accepted).toBe(true);
+    return made;
+  }
+  const storedRow = (row: Partial<{ ghostId: string; sessionId: string | null }> = {}) =>
+    ({ ghostId: 'fx', sessionId: 's', ...row });
+  const pendingRead = () => {
+    let resolve!: (row: { ghostId: string; sessionId: string | null } | null) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<{ ghostId: string; sessionId: string | null } | null>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { read: vi.fn(() => promise), resolve, reject };
+  };
+  const moveUpdate = (callId = 'show', source = 'move') =>
+    update(callId, 'moved-away', { supersededBy: source, sourceCallId: source });
+
+  it('hides the stored card when the moving tool returns while its card is still being read back', async () => {
+    const { svc, persist, broadcast } = sweptShowCard();
+    const stored = pendingRead();
+    const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), stored.read, () => true);
+    svc.finalizeCall('move');
+    stored.resolve(storedRow());
+    await expect(accepted).resolves.toBe(true);
+    expect(stored.read).toHaveBeenCalledWith('show');
+    const marked = '<div data-cindy-superseded-by="move" hidden></div>S:moved-away';
+    expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', ghostId: 'fx', sessionId: 's', html: marked }));
+    expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', sessionId: 's', html: marked, animatedHtml: null }));
+    expect(readGhostCardSupersededBy(marked)).toBe('move');
+  });
+
+  it('keeps the in-memory path without reading the store', async () => {
+    const { svc, advance, broadcast } = makeService();
+    svc.registerCall('show', { ghostId: 'fx', toolUseId: null, sessionId: 's' });
+    svc.handleCardUpdate('fx', update('show'));
+    svc.finalizeCall('show');
+    advance(5_000);
+    svc.registerCall('move', { ghostId: 'fx', toolUseId: null, sessionId: 's' });
+    const read = vi.fn(async () => storedRow());
+    const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), read, () => true);
+    expect(broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'show', html: expect.stringContaining('data-cindy-superseded-by="move"') }));
+    await expect(accepted).resolves.toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen when the moving tool had already returned before the update arrived', async () => {
+    const { svc, persist } = sweptShowCard();
+    svc.finalizeCall('move');
+    const read = vi.fn(async () => storedRow());
+    await expect(svc.handleToolCardUpdate('fx', moveUpdate(), read, () => true)).resolves.toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    const writes = persist.mock.calls.length;
+    expect(svc.handleCardUpdate('fx', moveUpdate()).reason).toBe('unknown-call');
+    expect(persist).toHaveBeenCalledTimes(writes);
+  });
+
+  it('does not hide a card of another task, another plugin or an unknown card', async () => {
+    for (const row of [storedRow({ sessionId: 'other-task' }), storedRow({ sessionId: null }), storedRow({ ghostId: 'other-plugin' }), null]) {
+      const { svc, persist } = sweptShowCard();
+      const stored = pendingRead();
+      const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), stored.read, () => true);
+      svc.finalizeCall('move');
+      stored.resolve(row);
+      await expect(accepted).resolves.toBe(false);
+      const writes = persist.mock.calls.length;
+      expect(svc.handleCardUpdate('fx', moveUpdate()).reason).toBe('unknown-call');
+      expect(persist).toHaveBeenCalledTimes(writes);
+    }
+  });
+
+  it('does not reopen for another sender, a missing source or a script source', async () => {
+    const { svc } = sweptShowCard();
+    svc.registerCall('script', { ghostId: 'fx', toolUseId: null, sessionId: 's', channel: 'script' });
+    const read = vi.fn(async () => storedRow());
+    await expect(svc.handleToolCardUpdate('other-plugin', moveUpdate(), read, () => true)).resolves.toBe(false);
+    await expect(svc.handleToolCardUpdate('fx', moveUpdate('show', 'missing'), read, () => true)).resolves.toBe(false);
+    await expect(svc.handleToolCardUpdate('fx', moveUpdate('show', 'script'), read, () => true)).resolves.toBe(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(svc.handleCardUpdate('fx', moveUpdate()).reason).toBe('unknown-call');
+  });
+
+  it('only reopens the requested card and leaves other earlier cards alone', async () => {
+    const { svc, persist } = sweptShowCard();
+    const stored = pendingRead();
+    const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), stored.read, () => true);
+    svc.finalizeCall('move');
+    stored.resolve(storedRow());
+    await expect(accepted).resolves.toBe(true);
+    expect(svc.handleCardUpdate('fx', moveUpdate('show-2')).reason).toBe('unknown-call');
+    expect(persist).not.toHaveBeenCalledWith(expect.objectContaining({ callId: 'show-2' }));
+  });
+
+  it('does not reopen after the plugin or account changed during the read', async () => {
+    const { svc } = sweptShowCard();
+    const stored = pendingRead();
+    const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), stored.read, () => false);
+    svc.finalizeCall('move');
+    stored.resolve(storedRow());
+    await expect(accepted).resolves.toBe(false);
+    expect(svc.handleCardUpdate('fx', moveUpdate()).reason).toBe('unknown-call');
+  });
+
+  it('surfaces a failed read without reopening the card', async () => {
+    const { svc } = sweptShowCard();
+    const stored = pendingRead();
+    const accepted = svc.handleToolCardUpdate('fx', moveUpdate(), stored.read, () => true);
+    svc.finalizeCall('move');
+    stored.reject(new Error('db closed'));
+    await expect(accepted).rejects.toThrow('db closed');
+    expect(svc.handleCardUpdate('fx', moveUpdate()).reason).toBe('unknown-call');
+  });
+});

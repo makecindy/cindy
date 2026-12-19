@@ -11175,16 +11175,14 @@ export function registerGhostIpc(
       return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
-      const card = payload as { callId?: unknown; sourceCallId?: unknown };
-      if (card.sourceCallId !== undefined) {
-        if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
+      const service = getGhostCardService();
+      if ((payload as { sourceCallId?: unknown }).sourceCallId !== undefined) {
         const scope = captureDataOwnerBroadcastScope();
-        const service = getGhostCardService();
-        const target = service.callInfoOf(card.callId) ?? await getGhostCard(card.callId);
-        if (!target || !isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id ||
-            !service.reopenForTool(id, card.callId, card.sourceCallId, { ghostId: target.ghostId, sessionId: target.sessionId ?? null })) return { ok: true };
+        await service.handleToolCardUpdate(id, payload, getGhostCard,
+          () => isDataOwnerBroadcastScopeCurrent(scope) && ghostIdForLogicWebContents(event.sender.id) === id);
+      } else {
+        service.handleCardUpdate(id, payload);
       }
-      getGhostCardService().handleCardUpdate(id, payload);
       return { ok: true };
     }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) {

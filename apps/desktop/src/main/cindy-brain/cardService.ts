@@ -230,12 +230,40 @@ export class GhostCardService {
     return { ghostId: e.ghostId, sessionId: e.sessionId, ...(e.sessionInstanceId ? { sessionInstanceId: e.sessionInstanceId } : {}), remoteHostId: e.remoteHostId, scriptWorkdir: e.scriptWorkdir, scriptWritePath: e.scriptWritePath, channel: e.channel, ...(e.tool !== undefined ? { tool: e.tool } : {}) };
   }
 
-  reopenForTool(sender: string, callId: string, sourceCallId: string, target: { ghostId: string; sessionId: string | null }): boolean {
+  private toolSession(sender: string, sourceCallId: string): string | null {
     const source = this.inFlightCallInfoOf(sourceCallId);
-    if (!source || source.ghostId !== sender || target.ghostId !== sender ||
-        source.channel !== 'session' || !source.sessionId || source.sessionId !== target.sessionId) return false;
+    return source?.ghostId === sender && source.channel === 'session' ? source.sessionId : null;
+  }
+
+  reopenForTool(sender: string, callId: string, sourceCallId: string, target: { ghostId: string; sessionId: string | null }): boolean {
+    return this.reopenForToolSession(sender, callId, this.toolSession(sender, sourceCallId), target);
+  }
+
+  private reopenForToolSession(
+    sender: string,
+    callId: string,
+    sessionId: string | null,
+    target: { ghostId: string; sessionId: string | null },
+  ): boolean {
+    if (!sessionId || target.ghostId !== sender || sessionId !== target.sessionId) return false;
     this.reopenForAction(callId, target);
     return true;
+  }
+
+  async handleToolCardUpdate(
+    sender: string,
+    payload: unknown,
+    readTarget: (callId: string) => Promise<{ ghostId: string; sessionId: string | null } | null>,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (!payload || typeof payload !== 'object') return false;
+    const { callId, sourceCallId } = payload as { callId?: unknown; sourceCallId?: unknown };
+    if (typeof callId !== 'string' || typeof sourceCallId !== 'string') return false;
+    const sessionId = this.toolSession(sender, sourceCallId);
+    if (!sessionId) return false;
+    const target = this.callInfoOf(callId) ?? await readTarget(callId);
+    if (!target || !current() || !this.reopenForToolSession(sender, callId, sessionId, target)) return false;
+    return this.handleCardUpdate(sender, payload).accepted;
   }
 
   reopenForAction(callId: string, info: { ghostId: string; sessionId: string | null }): void {
