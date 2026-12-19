@@ -96,6 +96,7 @@ export interface BotGroupLaneTerminal {
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   undispatched?: boolean;
+  workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
 }
 
@@ -1013,15 +1014,16 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         },
       });
     } catch (error) {
-      dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
+      dispatched = { ok: false, errorCode: 'DISPATCH_FAILED',
+        message: error instanceof Error ? error.message : String(error) };
     }
     readyToAbort.resolve(dispatched.ok);
     if (!dispatched.ok) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
       deps.log?.warn('Bot group turn was not accepted', { groupId: turn.groupId, errorCode: dispatched.errorCode });
       if (turn.isCancelled()) return { kind: 'cancelled' };
-      return { kind: 'failed', notice: dispatched.errorCode === 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? 'workdir-unavailable' : 'member-failed',
-        ...(dispatched.errorCode !== 'BOT_GROUP_WORKDIR_UNAVAILABLE' ? { failureCode: botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }) } : {}) };
+      return { kind: 'failed', notice: 'member-failed',
+        failureCode: botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }) };
     }
     await turn.afterDispatch?.().catch(() => undefined);
     if (turn.isCancelled()) {
@@ -1663,6 +1665,10 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
     waiters.delete(terminal.sessionId);
     if (terminal.outcome === 'error') {
       if (terminal.undispatched) await deps.abortLane(terminal.sessionId).catch(() => undefined);
+      if (terminal.workdirUnavailable) {
+        waiter.settle({ kind: 'failed', notice: 'workdir-unavailable' });
+        return true;
+      }
       waiter.settle({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
       return true;
     }

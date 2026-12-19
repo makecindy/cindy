@@ -17,6 +17,7 @@ import {
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import { PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
+import { isBotPlanWorkDirUnavailableText } from './botWorkspaceRuntime.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
@@ -153,6 +154,7 @@ export async function settleUndispatchedBotGroupTurn(
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', sessionId),
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
+    workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
   });
 }
 
