@@ -7981,7 +7981,28 @@
           "workingDeviceLabel": "Komputer kerja: {{name}}",
           "workingDeviceThisComputer": "Komputer ini",
           "workingDeviceUnknown": "Komputer kerja belum disinkronkan",
-          "workingDeviceUnnamed": "Komputer tanpa nama"
+          "workingDeviceUnnamed": "Komputer tanpa nama",
+          "groupSettings": {
+            "title": "Obrolan grup",
+            "deviceHint": "Setelan chat grup disimpan di komputer ini. Jika beralih komputer kerja, setelan di komputer baru akan digunakan.",
+            "requireMention": "Wajib @menyebut Cindy di grup",
+            "requireMentionHint": "Jika diaktifkan, Cindy hanya membalas pesan grup yang menyebutnya dengan @, termasuk pesan dalam utas dan balasan langsung kepada Cindy. Obrolan pribadi tidak terpengaruh.",
+            "alwaysUseThread": "Selalu balas di utas",
+            "alwaysUseThreadHint": "Jika aktif, Cindy memakai utas untuk setiap balasan. Jika nonaktif, Cindy membalas di tempat pesan dikirim tanpa membuka utas baru.",
+            "overrides": "Balasan utas per grup",
+            "overrideCount_other": "{{count}} grup disesuaikan",
+            "default": "Bawaan",
+            "mentionRequired": "Wajib @menyebut",
+            "threadReply": "Balasan dalam utas",
+            "inherit": "Ikuti pengaturan umum",
+            "replyInPlace": "Jangan wajibkan utas",
+            "groupsHint": "Grup biasa tempat Anda pernah menyebut Cindy akan tampil di sini.",
+            "empty": "Belum ada grup.",
+            "loading": "Memuat grup…",
+            "listFailed": "Daftar grup tidak dapat dimuat.",
+            "retry": "Coba lagi",
+            "saveFailed": "Pengaturan grup gagal disinkronkan. Coba lagi."
+          }
         },
         "discord": {
           "description": "Tautkan akun Discord-mu dan kirim tugas ke Cindy lewat bot resmi, di pesan langsung atau server.",

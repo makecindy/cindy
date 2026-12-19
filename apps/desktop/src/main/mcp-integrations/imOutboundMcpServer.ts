@@ -440,6 +440,7 @@ export interface ImOutboundCallerAuthorizerDeps<TDb = unknown> {
     requesterIsOwner: boolean;
     assertCurrent?: () => void;
   } | null;
+  resolveFeishuPlacement?(context: LiziMcpSessionContext): FeishuOutboundPlacement | undefined;
   isSharedGuestTurnActive(sessionId: string): boolean;
   isActiveInputAccountScoped(sessionId: string): boolean;
   loadSessionRow(
@@ -513,8 +514,16 @@ export function createImOutboundCallerAuthorizer<TDb>(
       throw new ImOutboundError(decision.code, decision.message);
     }
     assertCurrent();
-    return { assertCurrent };
+    const feishuPlacement = deps.resolveFeishuPlacement?.(context);
+    return { assertCurrent, ...(feishuPlacement ? { feishuPlacement } : {}) };
   };
+}
+
+export interface FeishuOutboundPlacement {
+  requestId: string;
+  appId: string;
+  openId: string;
+  chatId: string;
 }
 
 export interface ImOutboundAdapter {
@@ -537,6 +546,7 @@ export interface ImOutboundAdapter {
       silent?: boolean;
       format?: 'auto' | 'plain';
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -553,6 +563,7 @@ export interface ImOutboundAdapter {
       asDocument?: boolean;
       silent?: boolean;
       idempotencyKey: string;
+      feishuPlacement?: FeishuOutboundPlacement;
     },
     assertCurrent: () => void,
   ): Promise<ImOutboundSendOutcome>;
@@ -619,7 +630,7 @@ export interface ImOutboundAdapter {
 
 export interface ImOutboundMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
-  authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
+  authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void; feishuPlacement?: FeishuOutboundPlacement }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;
   peer?: PeerOutboundPort;
@@ -810,7 +821,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_im', version: '2.0.0' });
 
   async function runAuthorized<T>(
-    work: (ctx: LiziMcpSessionContext, assertCurrent: () => void) => Promise<T>,
+    work: (ctx: LiziMcpSessionContext, assertCurrent: () => void, feishuPlacement?: FeishuOutboundPlacement) => Promise<T>,
   ) {
     let assertCurrent: (() => void) | null = null;
     try {
@@ -818,7 +829,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       const lease = await deps.authorizeCaller(ctx);
       assertCurrent = lease.assertCurrent;
       assertCurrent();
-      const data = await work(ctx, assertCurrent);
+      const data = await work(ctx, assertCurrent, lease.feishuPlacement);
       assertCurrent();
       return jsonResult(data, (data as { ok?: boolean } | null)?.ok === false);
     } catch (error) {
@@ -887,7 +898,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement) => {
         const trimmed = text.trim();
         if (!trimmed) {
           throw new ImOutboundError('INVALID_ARGS', 'text must be non-empty.');
@@ -909,6 +920,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(silent !== undefined ? { silent } : {}),
             ...(format ? { format } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );
@@ -922,7 +934,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_FILE_SCHEMA,
     },
     ({ target_id, path: rawPath, display_name, caption, thread_id, reply_to_message_id, as_document, silent, idempotency_key }) =>
-      runAuthorized(async (ctx, assertCurrent) => {
+      runAuthorized(async (ctx, assertCurrent, feishuPlacement) => {
         const target = requireTarget(target_id);
         if (ctx.remoteHostId) {
           throw new ImOutboundError('FILE_HOST_UNAVAILABLE', 'Sending files from a remote SSH host is not supported.');
@@ -989,6 +1001,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
             ...(as_document !== undefined ? { asDocument: as_document } : {}),
             ...(silent !== undefined ? { silent } : {}),
             idempotencyKey: idempotency_key?.trim() || randomUUID(),
+            ...(feishuPlacement ? { feishuPlacement } : {}),
           },
           assertCurrent,
         );

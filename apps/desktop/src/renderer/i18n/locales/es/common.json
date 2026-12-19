@@ -8084,7 +8084,30 @@
           "workingDeviceLabel": "Computadora de trabajo: {{name}}",
           "workingDeviceThisComputer": "Esta computadora",
           "workingDeviceUnknown": "Computadora de trabajo aún sin sincronizar",
-          "workingDeviceUnnamed": "Computadora sin nombre"
+          "workingDeviceUnnamed": "Computadora sin nombre",
+          "groupSettings": {
+            "title": "Chats de grupo",
+            "deviceHint": "Los ajustes de chat de grupo se guardan en este ordenador. Si cambias de ordenador de trabajo, se usan los ajustes del nuevo.",
+            "requireMention": "Requerir menciones con @ en los grupos",
+            "requireMentionHint": "Al activar esta opción, Cindy solo responde a los mensajes de grupo que la mencionen con @, incluidos los mensajes en hilos y las respuestas directas a Cindy. Los chats privados no se ven afectados.",
+            "alwaysUseThread": "Responder siempre en un hilo",
+            "alwaysUseThreadHint": "Si lo activas, Cindy usa un hilo para cada respuesta. Si lo desactivas, responde donde se envió el mensaje sin abrir un hilo nuevo.",
+            "overrides": "Respuestas en hilos por grupo",
+            "overrideCount_many": "{{count}} grupos configurados",
+            "overrideCount_one": "{{count}} grupo configurado",
+            "overrideCount_other": "{{count}} grupos configurados",
+            "default": "Predeterminado",
+            "mentionRequired": "Mención con @ obligatoria",
+            "threadReply": "Respuestas en hilos",
+            "inherit": "Seguir los ajustes generales",
+            "replyInPlace": "No exigir hilo",
+            "groupsHint": "Aquí aparecen los grupos normales donde has mencionado a Cindy.",
+            "empty": "Aún no hay grupos.",
+            "loading": "Cargando grupos…",
+            "listFailed": "No se pudo cargar la lista de grupos.",
+            "retry": "Reintentar",
+            "saveFailed": "No se pudieron sincronizar los ajustes del grupo. Inténtalo de nuevo."
+          }
         },
         "discord": {
           "description": "Vincula tu cuenta de Discord y envía tareas a Cindy a través del bot oficial, por mensaje directo o en servidores.",

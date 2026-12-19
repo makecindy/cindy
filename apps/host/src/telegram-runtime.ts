@@ -625,6 +625,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         return telegram.control(input, scope);
       },
       officialInboxScope: () => official?.inboxScope() ?? null,
+      officialFeishuSettings: () => official?.officialSettings() ?? null,
       officialStatus() {
         return ports.official?.isCurrent() ? official?.status() : undefined;
       },
