@@ -827,6 +827,9 @@ test('Host spawnHarness uses validated workingDir only for local harnesses and k
         buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
+        if (msg.writeFixture && process.cwd() === msg.writeFixture) {
+          process.getBuiltinModule('node:fs').writeFileSync('legacy-output.txt', 'sample', { flag: 'wx' });
+        }
         process.stdout.write(JSON.stringify({ id: msg.id, cwd: process.cwd() }) + '\\n');
       }
     });
@@ -844,12 +847,12 @@ test('Host spawnHarness uses validated workingDir only for local harnesses and k
   });
   t.after(() => broker.destroyAll());
 
-  const readHarnessCwd = async (options) => {
+  const readHarnessCwd = async (options, writeFixture) => {
     const proc = await broker.spawnHarness(ghostKey, 'engine', options);
     const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
     try {
       const reply = new Promise((resolve) => transport.onLine((line) => resolve(JSON.parse(line))));
-      transport.write(JSON.stringify({ id: 1, method: 'cwd' }));
+      transport.write(JSON.stringify({ id: 1, method: 'cwd', writeFixture }));
       return fs.realpathSync((await reply).cwd);
     } finally {
       await transport.close();
@@ -862,7 +865,11 @@ test('Host spawnHarness uses validated workingDir only for local harnesses and k
   const realIsolated = fs.realpathSync(resolvePluginProcessCwd());
   assert.notEqual(realIsolated, realTmp);
   assert.notEqual(realIsolated, realPluginDir);
-  assert.equal(await readHarnessCwd({ workingDir: projectDir }), realProject);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir }, realProject), realProject);
+  assert.equal(fs.readFileSync(path.join(projectDir, 'legacy-output.txt'), 'utf8'), 'sample');
+  assert.equal(fs.existsSync(path.join(pluginDir, 'legacy-output.txt')), false);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, guestWorkspace: true }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, hostToolsOnly: true }), realIsolated);
   assert.equal(await readHarnessCwd({ workingDir: pluginDir }), realIsolated);
   assert.equal(await readHarnessCwd({ workingDir: missingDir }), realIsolated);
   assert.equal(await readHarnessCwd({ workingDir: regularFile }), realIsolated);

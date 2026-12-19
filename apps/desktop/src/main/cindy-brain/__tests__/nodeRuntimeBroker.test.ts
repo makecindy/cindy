@@ -1,3 +1,4 @@
+import { resolvePluginChildCwd } from '../nodeRuntimeBroker';
 import { PluginRetirement } from '../pluginRetirement.js';
 import { GhostIdleReaper } from '../ghostIdleReaper.js';
 import { GhostRuntime } from '../runtime/GhostRuntime.js';
@@ -4785,5 +4786,69 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally {
       broker.destroyAll();
     }
+  });
+});
+
+describe('resolvePluginChildCwd link boundaries', () => {
+
+  const cwdTestDirs: string[] = [];
+
+  function tempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    cwdTestDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    cleanupPluginProcessCwd();
+    for (const dir of cwdTestDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('distinguishes nested dot-prefixed directories from parents and peers', () => {
+    const project = tempDir('cindy-acp-workspace-');
+    const root = path.join(project, 'plugin');
+    const nested = path.join(root, '..cache');
+    const sibling = path.join(project, 'plugin-sample');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.mkdirSync(sibling);
+    expect(resolvePluginChildCwd(project, root)).toBe(project);
+    expect(resolvePluginChildCwd(sibling, root)).toBe(sibling);
+    expect(resolvePluginChildCwd(nested, root)).toBe(resolvePluginProcessCwd());
+  });
+
+  it('falls back to the isolated cwd when a project link resolves into the plugin root', () => {
+    const projectDir = tempDir('cindy-acp-link-project-');
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const pluginNodeDir = path.join(pluginRoot, 'node');
+    fs.mkdirSync(pluginNodeDir);
+    const rootLink = path.join(projectDir, 'root-link');
+    const nodeLink = path.join(projectDir, 'node-link');
+    fs.symlinkSync(pluginRoot, rootLink, 'junction');
+    fs.symlinkSync(pluginNodeDir, nodeLink, 'junction');
+
+    const isolated = resolvePluginProcessCwd();
+    expect(resolvePluginChildCwd(rootLink, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(nodeLink, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(projectDir, rootLink)).toBe(projectDir);
+  });
+
+  it('keeps a linked project directory outside the plugin root as given', () => {
+    const realProject = tempDir('cindy-acp-link-real-');
+    const holder = tempDir('cindy-acp-link-holder-');
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const projectLink = path.join(holder, 'project-link');
+    fs.symlinkSync(realProject, projectLink, 'junction');
+
+    expect(resolvePluginChildCwd(projectLink, pluginRoot)).toBe(projectLink);
+  });
+
+  it('rejects blank, NUL-bearing and missing candidates without touching the plugin root', () => {
+    const pluginRoot = tempDir('cindy-acp-link-plugin-');
+    const isolated = resolvePluginProcessCwd();
+
+    expect(resolvePluginChildCwd('   ', pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(`${pluginRoot}\0x`, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(undefined, pluginRoot)).toBe(isolated);
+    expect(resolvePluginChildCwd(path.join(pluginRoot, 'missing'), undefined)).toBe(isolated);
   });
 });
