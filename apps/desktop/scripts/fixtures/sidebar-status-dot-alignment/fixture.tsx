@@ -5,6 +5,7 @@ import { MainViewHistoryProvider } from '../../../src/renderer/contexts/MainView
 import { SidebarTopNav } from '../../../src/renderer/components/sidebar/SidebarTopNav';
 import { ProjectsSection } from '../../../src/renderer/features/cc-agent/sidebar/sections/ProjectsSection';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
+import { useSidebarHierarchy } from '../../../src/renderer/hooks/useSidebarHierarchy';
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
 import {
   DIALOGUE_GROUP_ALL_KEY,
@@ -34,9 +35,11 @@ const sidebarSettingsSnapshot = {
   hiddenProjectKeys: [],
   hiddenMainViewGhostIds: [],
 };
-const isList = ctx.case === 'list' || ctx.case === 'devices-list';
-const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
+const hierarchyCase = ctx.case === 'hierarchy-text' || ctx.case === 'hierarchy-list';
+const isList = ctx.case === 'list' || ctx.case === 'devices-list' || ctx.case === 'hierarchy-list';
+const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list' || hierarchyCase;
 const isRemoteRows = ctx.case === 'remote-rows';
+const avatarData = typeof ctx.data?.avatarData === 'string' ? ctx.data.avatarData : null;
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
@@ -54,8 +57,11 @@ function seedSidebarStorage() {
       `${AUTOMATIONS_GROUP_KEY}:remote-open`,
     ]),
   );
-  persistDeviceGroupCollapsedKeys(new Set(isDevices ? ['local', 'remote-collapsed'] : []));
-  if (isRemoteRows) persistTaskInfoFields(['time', 'project', 'remote']);
+  persistDeviceGroupCollapsedKeys(
+    new Set(hierarchyCase ? ['remote-collapsed'] : isDevices ? ['local', 'remote-collapsed'] : []),
+  );
+  if (hierarchyCase) persistTaskInfoFields(['time', 'harness']);
+  else if (isRemoteRows) persistTaskInfoFields(['time', 'project', 'remote']);
 }
 
 const now = Date.now();
@@ -84,13 +90,27 @@ const makeSession = (
 
 const localProjectSessions = [
   makeSession('proj-collapsed-done', '整理侧栏对齐细节', {
+    agentKind: 'cc',
+    preview: hierarchyCase ? '已完成示例图标和间距核对。' : null,
     workingDir: '/Projects/Cindy',
     updatedAt: new Date(now - 10_000).toISOString(),
   }),
-  makeSession('proj-open-done', '检查所有状态点对齐', {
+  makeSession('proj-open-done', hierarchyCase ? '整理示例项目的长任务标题并检查狭窄侧栏' : '检查所有状态点对齐', {
+    agentKind: 'codex',
+    preview: hierarchyCase ? '这是一条用于检查浅色和深色主题的示例摘要。' : null,
     workingDir: '/Projects/Toolkit',
     updatedAt: new Date(now - 20_000).toISOString(),
   }),
+  ...(hierarchyCase
+    ? [
+        makeSession('proj-open-second', '核对模型图标与树形缩进对齐', {
+          agentKind: 'cc',
+          preview: '确认开启模型小图标后整行与摘要仍对齐。',
+          workingDir: '/Projects/Toolkit',
+          updatedAt: new Date(now - 35_000).toISOString(),
+        }),
+      ]
+    : []),
 ];
 
 const automationSessions = [
@@ -152,6 +172,8 @@ const remoteSessions = isDevices || isRemoteRows
         updatedAt: new Date(now - 12_000).toISOString(),
       }),
       makeSession('remote-open-proj', '远端项目任务', {
+        agentKind: 'pi',
+        preview: hierarchyCase ? '跨设备分组下的二级目录与三级任务示例。' : null,
         deviceLinkDeviceId: 'remote-open',
         deviceLinkDeviceName: 'Workstation',
         workingDir: '/Remote/Repo',
@@ -168,6 +190,11 @@ const allSessions = [
 ];
 
 const notifications = new Set(allSessions.map((s) => s.id));
+if (hierarchyCase) {
+  notifications.delete('proj-open-done');
+  notifications.delete('proj-open-second');
+  notifications.delete('remote-open-proj');
+}
 const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   [
     'auto-group-1',
@@ -195,9 +222,15 @@ const remoteDeviceIndex = isDevices || isRemoteRows
   : null;
 
 function SidebarSpecimen() {
+  const { enabled: strongerHierarchy, guideLine: hierarchyGuideLine } = useSidebarHierarchy();
   const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot);
   const [collapsed, setCollapsed] = useState<Set<string>>(
-    () => new Set(['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo']),
+    () =>
+      new Set(
+        hierarchyCase
+          ? ['local:/Projects/Cindy']
+          : ['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo'],
+      ),
   );
   const grouped = useMemo(() => groupSessions(allSessions), []);
   const projects = grouped.projects;
@@ -206,11 +239,14 @@ function SidebarSpecimen() {
   return (
     <aside
       data-ui-page-subject
+      data-sidebar-stronger-hierarchy={strongerHierarchy || undefined}
+      data-sidebar-hierarchy-guides={strongerHierarchy ? hierarchyGuideLine : undefined}
       className="flex h-screen flex-col gap-2 overflow-y-auto bg-sidebar pt-2 pb-4 text-foreground"
       style={{ scrollbarGutter: 'stable' }}
     >
       <SidebarTopNav section="scrollable" />
       <ProjectsSection
+        activeSessionId={hierarchyCase ? 'proj-open-done' : undefined}
         unclassified={[]}
         projects={projects}
         dialogues={dialogues}
@@ -291,12 +327,21 @@ void mountPage({
       projectAliases: {
         snapshot: async () => ({
           aliases: [],
-          icons: {},
+          icons: hierarchyCase
+            ? {
+                'local:/Projects/Toolkit': 'symbol:Code:purple',
+              }
+            : {},
           platform: 'darwin',
           settingsSupported: true,
           settingsVersion: 5,
           ownerStamp: { dataOwnerId: 'fixture', ownerGeneration: 1 },
         }),
+        iconImage: async () => null,
+        autoIcon: async ({ projectKey }: { projectKey: string }) =>
+          hierarchyCase && projectKey === 'local:/Projects/Cindy' && avatarData
+            ? { image: avatarData, source: 'assets/icon.png', kind: 'local', candidate: false }
+            : null,
         onChanged: subscription('projectInfoChanged'),
       },
     },

@@ -41,6 +41,8 @@ import {
 import { sessionRowKey } from '../sessionRowKey';
 import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -1059,4 +1061,52 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
 
   expect(rowIds('inbox')).toEqual(['quiet-waiting', 'active-task']);
   expect(rowIds('working')).toEqual(['quiet-running']);
+});
+
+it('wires stronger hierarchy tree markers and chevrons onto TaskInbox sections when enabled', () => {
+  const mode = renderHook(useTaskListMode);
+  const hierarchy = renderHook(useSidebarHierarchy);
+  try {
+    act(() => {
+      mode.result.current.setMode('inbox');
+      hierarchy.result.current.setEnabled(false);
+    });
+    const session = {
+      id: 'inbox-hierarchy-task',
+      title: 'Inbox Hierarchy Task',
+      status: 'active',
+      workingDir: '/repos/demo',
+    } as Session;
+    const view = render(
+      <TaskInbox
+        sessions={[session]}
+        priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set()}
+        attachedSessionIds={new Set()}
+        notifications={new Set()}
+        onSessionClick={() => {}}
+        onAction={() => {}}
+        onRename={() => {}}
+        onTogglePin={() => {}}
+        onScheduleAction={() => {}}
+      />,
+    );
+    const inboxSection = view.container.querySelector('[data-task-inbox-section="inbox"]')!;
+    expect(inboxSection.querySelector('[data-sidebar-tree-chevron="true"]')).toBeNull();
+    expect(inboxSection.querySelector('[data-sidebar-project-children]')).not.toBeNull();
+
+    act(() => {
+      hierarchy.result.current.setEnabled(true);
+    });
+    expect(inboxSection.querySelector('[data-sidebar-tree-chevron="true"]')).not.toBeNull();
+    expect(inboxSection.querySelector('[data-sidebar-project-title]')).not.toBeNull();
+    expect(inboxSection.querySelector('[data-sidebar-project-children]')).not.toBeNull();
+  } finally {
+    act(() => {
+      hierarchy.result.current.setEnabled(false);
+      mode.result.current.setMode('tasks');
+    });
+    hierarchy.unmount();
+    mode.unmount();
+  }
 });

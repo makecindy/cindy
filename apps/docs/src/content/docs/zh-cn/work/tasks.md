@@ -32,6 +32,19 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/DeviceSectionHeader.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/ProjectIcon.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxSectionList.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionCard.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionInfoMeta.tsx"
+  - "apps/desktop/src/renderer/styles/globals.css"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
@@ -88,6 +101,10 @@ verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+## 让项目和任务更容易区分
+
+在桌面侧栏，打开任务列表标题旁的显示设置，勾选 **加强层级**。项目/分组与对话任务会以更清晰的缩进树状结构呈现（当有已连接的远程设备且开启按设备分组时，顶部会展示电脑分组形成三级树；收件箱模式下则按各收件箱分组缩进），项目行在已配置或自动识别到图标时直接展示对应图标，任务行（含开启时显示的行首模型图标）清晰归属在对应分组下；开启后还可在 **树形引导线** 中自定义选择 **无 / 柔和 / 明显**。这个选项默认关闭，任务列表和收件箱分别记住你的选择。
 
 ## 在飞书等聊天中继续项目任务
 

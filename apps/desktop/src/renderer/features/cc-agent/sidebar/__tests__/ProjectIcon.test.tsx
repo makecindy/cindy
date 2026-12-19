@@ -412,3 +412,212 @@ it('accepts host-returned base64 PNG icons up to 300,000 decoded bytes (>300,000
     __resetProjectIconCacheForTests();
   }
 });
+
+it('queues >128 concurrent automatic icon lookups below the pending cap without dropping later projects', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'queue-many-projects' };
+  const total = 160;
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const pendingResolvers: Array<() => void> = [];
+  const cachedAutoIcon = vi.fn(({ projectKey }: { projectKey: string }) => {
+    inFlight++;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    if (inFlight > 128) {
+      inFlight--;
+      return Promise.resolve(null);
+    }
+    const index = Number(projectKey.split('-').pop());
+    const hex = index.toString(16).padStart(64, '0');
+    return new Promise((resolve) => {
+      pendingResolvers.push(() => {
+        inFlight--;
+        resolve({
+          image: `cindy-media://blobs/${hex}.png`,
+          source: 'local',
+          kind: 'local',
+          candidate: false,
+          cacheExpiresAt: Date.now() + 60_000,
+        });
+      });
+    });
+  });
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          {Array.from({ length: total }, (_, index) => (
+            <ProjectIcon
+              key={index}
+              value={null}
+              projectKey={`local:/repo-${index}`}
+              projectName={`Repo ${index}`}
+            />
+          ))}
+        </>,
+      );
+    });
+    expect(peakInFlight).toBe(32);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(32);
+    while (pendingResolvers.length > 0) {
+      const batch = pendingResolvers.splice(0, pendingResolvers.length);
+      await act(async () => {
+        batch.forEach((resolve) => resolve());
+      });
+    }
+    expect(peakInFlight).toBeLessThanOrEqual(32);
+    expect(cachedAutoIcon).toHaveBeenCalledTimes(total);
+    expect(element.querySelectorAll('img')).toHaveLength(total);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
+it('cancels queued automatic lookups when unmounted or owner changes while keeping shared subscribers alive', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'queue-cancel-owner-1' };
+  const busyResolvers: Array<() => void> = [];
+  const requestedKeys: string[] = [];
+  const sharedImage = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+  const cachedAutoIcon = vi.fn(({ projectKey }: { projectKey: string }) => {
+    requestedKeys.push(projectKey);
+    if (projectKey.startsWith('local:/busy-')) {
+      return new Promise((resolve) => {
+        busyResolvers.push(() =>
+          resolve({
+            image: `cindy-media://blobs/${'1'.repeat(64)}.png`,
+            source: 'local',
+            kind: 'local',
+            candidate: false,
+            cacheExpiresAt: Date.now() + 60_000,
+          }),
+        );
+      });
+    }
+    return Promise.resolve({
+      image: sharedImage,
+      source: 'local',
+      kind: 'local',
+      candidate: false,
+      cacheExpiresAt: Date.now() + 60_000,
+    });
+  });
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          {Array.from({ length: 32 }, (_, index) => (
+            <ProjectIcon
+              key={`busy-${index}`}
+              value={null}
+              projectKey={`local:/busy-${index}`}
+              projectName={`Busy ${index}`}
+            />
+          ))}
+          <ProjectIcon value={null} projectKey="local:/cancelled" projectName="Cancelled" />
+          <ProjectIcon key="shared-1" value={null} projectKey="local:/shared" projectName="Shared" />
+          <ProjectIcon key="shared-2" value={null} projectKey="local:/shared" projectName="Shared" />
+        </>,
+      );
+    });
+    expect(busyResolvers).toHaveLength(32);
+    expect(requestedKeys).not.toContain('local:/cancelled');
+
+    await act(async () => {
+      root.render(
+        <>
+          {Array.from({ length: 32 }, (_, index) => (
+            <ProjectIcon
+              key={`busy-${index}`}
+              value={null}
+              projectKey={`local:/busy-${index}`}
+              projectName={`Busy ${index}`}
+            />
+          ))}
+          <ProjectIcon key="shared-2" value={null} projectKey="local:/shared" projectName="Shared" />
+        </>,
+      );
+    });
+    await act(async () => {
+      busyResolvers.splice(0, busyResolvers.length).forEach((resolve) => resolve());
+    });
+    expect(requestedKeys).not.toContain('local:/cancelled');
+    expect(requestedKeys.filter((key) => key === 'local:/shared')).toHaveLength(1);
+    expect(element.querySelector(`img[src="${sharedImage}"]`)).not.toBeNull();
+
+    await act(async () => {
+      root.render(<ProjectIcon value={null} projectKey="local:/cancelled" projectName="Cancelled" />);
+    });
+    expect(requestedKeys).toContain('local:/cancelled');
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
+it('skips queued automatic lookups if the data owner changes before a slot opens', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'owner-before-switch' };
+  const busyResolvers: Array<() => void> = [];
+  const requestedKeys: string[] = [];
+  const cachedAutoIcon = vi.fn(({ projectKey }: { projectKey: string }) => {
+    requestedKeys.push(projectKey);
+    if (projectKey.startsWith('local:/busy-')) {
+      return new Promise((resolve) => {
+        busyResolvers.push(() => resolve(null));
+      });
+    }
+    return Promise.resolve({
+      image: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+      source: 'local',
+      kind: 'local',
+      candidate: false,
+      cacheExpiresAt: Date.now() + 60_000,
+    });
+  });
+  Object.assign(window, { electronAPI: { localDb: { projectAliases: { cachedAutoIcon } } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          {Array.from({ length: 32 }, (_, index) => (
+            <ProjectIcon
+              key={`busy-${index}`}
+              value={null}
+              projectKey={`local:/busy-${index}`}
+              projectName={`Busy ${index}`}
+            />
+          ))}
+          <ProjectIcon value={null} projectKey="local:/stale-queued" projectName="Stale" />
+        </>,
+      );
+    });
+    expect(busyResolvers).toHaveLength(32);
+    expect(requestedKeys).not.toContain('local:/stale-queued');
+
+    h.owner = { id: 'owner-after-switch' };
+    await act(async () => {
+      root.render(<ProjectIcon value={null} projectKey="local:/fresh-owner" projectName="Fresh" />);
+    });
+    await act(async () => {
+      busyResolvers.splice(0, busyResolvers.length).forEach((resolve) => resolve());
+    });
+    expect(requestedKeys).not.toContain('local:/stale-queued');
+    expect(requestedKeys).toContain('local:/fresh-owner');
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});

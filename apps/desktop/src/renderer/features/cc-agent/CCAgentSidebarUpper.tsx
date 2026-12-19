@@ -5,6 +5,7 @@ import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
+import { useSidebarHierarchy } from '@/hooks/useSidebarHierarchy';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
 import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
@@ -1634,11 +1635,11 @@ function ExpandedView({
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
   const { mode: taskListMode } = useTaskListMode();
+  const { enabled: strongerHierarchy, guideLine: hierarchyGuideLine } = useSidebarHierarchy();
   const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
   const includeEmptyLocalProjects = !hideEmptyProjectRows;
   const includeEmptyRemoteProjects =
     !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
-
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -3738,6 +3739,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
+          data-sidebar-stronger-hierarchy={strongerHierarchy || undefined}
+          data-sidebar-hierarchy-guides={strongerHierarchy ? hierarchyGuideLine : undefined}
           data-sidebar-locating={locating ? '' : undefined}
           className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}

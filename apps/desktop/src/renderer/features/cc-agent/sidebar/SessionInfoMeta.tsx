@@ -297,7 +297,12 @@ export function SessionInfoMeta({
         <WorktreePiece info={worktree} />
       )}
       {pieces.map((piece, index) => (
-        <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
+        <span
+          key={piece.key}
+          data-sidebar-task-time={piece.key === 'time' || undefined}
+          className="flex shrink-0 items-center gap-1"
+          title={piece.title}
+        >
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
             (worktree && !pieces.some((p) => p.key === 'worktree'))) && (
