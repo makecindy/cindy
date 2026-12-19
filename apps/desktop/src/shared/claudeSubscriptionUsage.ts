@@ -255,6 +255,8 @@ export function parseClaudeSdkRateLimitInfo(
   };
 }
 
+const normalizedWindowSource = new WeakMap<ClaudeUsageWindow, ClaudeUsageWindow>();
+
 function mergeHeaderWindow(
   previous: ClaudeUsageWindow | null | undefined,
   incoming: ClaudeUsageWindow | null | undefined,
@@ -263,23 +265,23 @@ function mergeHeaderWindow(
   previousUpdatedAt: number | null | undefined,
   overrideOnExhaustion = false,
 ): ClaudeUsageWindow | null | undefined {
-  const authority = previous?.utilizationSource ?? previousSource;
+  const source = previous?.utilizationSource ?? previousSource;
+  const authority = source === 'oauth-endpoint' || source === 'unified-headers' ? source : undefined;
   const previousObservedAt = authority === 'oauth-endpoint'
     ? (toPositiveTimestamp(previous?.updatedAt)
       ?? (previousSource === 'oauth-endpoint' ? toPositiveTimestamp(previousUpdatedAt) : null))
     : null;
-  const known: ClaudeUsageWindow | null | undefined = previous && authority === 'oauth-endpoint'
-    ? {
-        ...stripWindowUpdatedAt(previous),
-        utilizationSource: 'oauth-endpoint',
-        ...(previousObservedAt !== null ? { updatedAt: previousObservedAt } : {}),
-      }
-    : previous && authority === 'unified-headers'
-      ? { ...stripWindowUpdatedAt(previous), utilizationSource: 'unified-headers' }
-      : previous
-        ? stripWindowUpdatedAt(previous)
-        : previous;
-  if (!incoming) return known;
+  const carriedWindow = (window: ClaudeUsageWindow) => {
+    if (window.utilizationSource === authority && window.updatedAt === (previousObservedAt ?? undefined)) return window;
+    const carried: ClaudeUsageWindow = {
+      ...stripWindowUpdatedAt(window),
+      ...(authority ? { utilizationSource: authority } : {}),
+      ...(previousObservedAt !== null ? { updatedAt: previousObservedAt } : {}),
+    };
+    normalizedWindowSource.set(carried, window);
+    return carried;
+  };
+  if (!incoming) return previous ? carriedWindow(previous) : previous;
   const cleanIncoming = stripWindowUpdatedAt(incoming);
   const changedWindow = previous?.resetsAt != null && cleanIncoming.resetsAt != null
     && previous.resetsAt !== cleanIncoming.resetsAt;
@@ -296,8 +298,11 @@ function mergeHeaderWindow(
     };
   }
   if (authority === 'oauth-endpoint' && previous.resetsAt != null && updatedAt != null
-      && previous.resetsAt * 1000 > updatedAt)
-    return { ...known!, severity: cleanIncoming.severity ?? previous.severity };
+      && previous.resetsAt * 1000 > updatedAt) {
+    const known = carriedWindow(previous);
+    return cleanIncoming.severity == null || cleanIncoming.severity === previous.severity
+      ? known : { ...known, severity: cleanIncoming.severity };
+  }
   return {
     ...cleanIncoming,
     utilizationSource: 'unified-headers',
@@ -394,14 +399,17 @@ export function mergeClaudeSubscriptionUsageDuringRead(
   const oldWindow = (key: 'fiveHour' | 'sevenDay') => {
     const readReset = read[key]?.resetsAt;
     const eventReset = latest[key]?.resetsAt;
-    return readReset != null && eventReset != null && eventReset < readReset;
+    if (eventReset == null) return false;
+    return readReset == null ? eventReset * 1000 <= (read.updatedAt ?? 0) : eventReset < readReset;
   };
   const oldClaim = latest.representativeClaim === 'five_hour' ? oldWindow('fiveHour')
     : latest.representativeClaim === 'seven_day' ? oldWindow('sevenDay') : false;
   const deltaWindow = (key: 'fiveHour' | 'sevenDay') => {
     const window = latest[key];
-    if (!window || window === before?.[key] || oldWindow(key)) return undefined;
-    return { ...window, severity: window.severity !== before?.[key]?.severity ? window.severity : undefined };
+    const prior = before?.[key];
+    if (!window || window === prior || (prior && normalizedWindowSource.get(window) === prior)
+        || oldWindow(key)) return undefined;
+    return { ...window, severity: window.severity !== prior?.severity ? window.severity : undefined };
   };
   return mergeClaudeSubscriptionUsageSnapshot(read, {
     source: 'unified-headers',
