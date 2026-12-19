@@ -1722,6 +1722,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const sessionFileCtx = useChatSessionFile();
   const { t } = useTranslation();
   const remoteDeviceImageText = t('chat.imageMissing.remote');
+  const inlineAttachmentLoadingText = resolveInlineAttachment ? t('bots.groupChat.files.loading') : '';
+  const inlineAttachmentUnavailableText = resolveInlineAttachment ? t('bots.groupChat.files.unavailable') : '';
   const remoteMediaOrigin = useMemo(
     () =>
       remoteMediaOriginProp !== undefined
@@ -1947,7 +1949,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                 data-testid="markdown-inline-attachment"
                 data-attachment-id={inlineAttachmentId}
                 data-state="loading"
-                title={`${info.name} · ${t('bots.groupChat.files.loading')}`}
+                title={`${info.name} · ${inlineAttachmentLoadingText}`}
                 className="inline-flex items-baseline gap-1 text-[var(--text-tertiary)]"
               >
                 <Spinner size={12} aria-hidden className="inline-block shrink-0 align-[-0.125em]" />
@@ -1962,13 +1964,13 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               data-testid="markdown-inline-attachment"
               data-attachment-id={inlineAttachmentId}
               data-state={unavailable ? 'unavailable' : 'ready'}
-              title={unavailable ? `${info.name} · ${t('bots.groupChat.files.unavailable')}` : info.name}
+              title={unavailable ? `${info.name} · ${inlineAttachmentUnavailableText}` : info.name}
               onClick={(event) => {
                 event.stopPropagation();
                 onOpenInlineAttachment?.(inlineAttachmentId, event.currentTarget);
               }}
               className={cn(
-                'inline appearance-none rounded-sm border-0 bg-transparent p-0 text-left font-[inherit] text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                'inline appearance-none rounded-sm border-0 bg-transparent p-0 text-left text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 MARKDOWN_LINK_CLASS,
                 unavailable && 'decoration-dashed text-[var(--text-secondary)]',
               )}
@@ -2047,8 +2049,9 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       resolveImageSrc,
       resolveInlineAttachment,
       onOpenInlineAttachment,
+      inlineAttachmentLoadingText,
+      inlineAttachmentUnavailableText,
       readableBareLinks,
-      t,
       remoteMediaOrigin,
       remoteMediaOriginProp,
       resolveMediaInWorkspace,
