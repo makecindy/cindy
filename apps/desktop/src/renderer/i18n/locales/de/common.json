@@ -5778,7 +5778,9 @@
         "retry": "Erneut autorisieren",
         "connecting": "Bot wird verbunden…",
         "cardActionHint": "Zum Senden von Karten sind Kartenberechtigungen nötig. Für Kartenschaltflächen ist zusätzlich ein Karten-Callback erforderlich.",
-        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen"
+        "cardActionHintAction": "{{service}}-Entwicklerkonsole öffnen",
+        "switchToManual": "Bereits ein Bot vorhanden? App ID und App Secret manuell eingeben",
+        "switchToQr": "Stattdessen Feishu- / Lark-QR-Code verwenden"
       },
       "cardSetup": {
         "permission": "Berechtigungen verwalten",

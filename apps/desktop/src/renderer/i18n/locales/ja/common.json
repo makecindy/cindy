@@ -5716,7 +5716,9 @@
         "retry": "再度認証する",
         "connecting": "ボットに接続中…",
         "cardActionHint": "カードの送信にはカード権限が必要です。ボタンを使うにはカードのコールバックも設定してください。",
-        "cardActionHintAction": "{{service}} の開発者コンソールを開く"
+        "cardActionHintAction": "{{service}} の開発者コンソールを開く",
+        "switchToManual": "ボットをお持ちですか？App ID と App Secret を手動入力",
+        "switchToQr": "Feishu / Lark の QR スキャンに切り替え"
       },
       "cardSetup": {
         "permission": "権限を管理",

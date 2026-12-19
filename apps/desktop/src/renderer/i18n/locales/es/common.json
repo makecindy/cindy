@@ -5855,7 +5855,9 @@
         "retry": "Autorizar de nuevo",
         "connecting": "Conectando el bot…",
         "cardActionHint": "Para enviar tarjetas se requieren permisos. Los botones también requieren configurar la devolución de llamada de las tarjetas.",
-        "cardActionHintAction": "Abrir la consola de desarrollo de {{service}}"
+        "cardActionHintAction": "Abrir la consola de desarrollo de {{service}}",
+        "switchToManual": "¿Ya tienes un bot? Ingresar App ID y App Secret manualmente",
+        "switchToQr": "Usar código QR de Feishu / Lark"
       },
       "cardSetup": {
         "permission": "Gestionar permisos",

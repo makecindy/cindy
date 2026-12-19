@@ -5716,7 +5716,9 @@
         "retry": "重新授權",
         "connecting": "正連接機器人…",
         "cardActionHint": "發卡須有卡片權限，用鈕還須設卡片回呼。",
-        "cardActionHintAction": "啟 {{service}} 開發者後台"
+        "cardActionHintAction": "啟 {{service}} 開發者後台",
+        "switchToManual": "已有現成機樞？手錄 App ID 與 App Secret",
+        "switchToQr": "改以飛書 / Lark 掃碼授權"
       },
       "cardSetup": {
         "permission": "權限管理",

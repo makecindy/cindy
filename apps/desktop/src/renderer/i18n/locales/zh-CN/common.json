@@ -5716,7 +5716,9 @@
         "retry": "重新授权",
         "connecting": "正在连接机器人…",
         "cardActionHint": "发卡片需要卡片权限，用按钮还需配置卡片回调。",
-        "cardActionHintAction": "打开{{service}}开发者后台"
+        "cardActionHintAction": "打开{{service}}开发者后台",
+        "switchToManual": "已有机器人？手动填写 App ID 和 App Secret",
+        "switchToQr": "改用飞书 / Lark 扫码授权"
       },
       "cardSetup": {
         "permission": "权限管理",

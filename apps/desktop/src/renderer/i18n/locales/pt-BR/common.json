@@ -5855,7 +5855,9 @@
         "retry": "Autorizar novamente",
         "connecting": "Conectando o bot…",
         "cardActionHint": "O envio de cartões exige permissão. Para usar os botões, configure também o callback dos cartões.",
-        "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}"
+        "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}",
+        "switchToManual": "Já tem um bot? Inserir App ID e App Secret manualmente",
+        "switchToQr": "Usar código QR do Feishu / Lark"
       },
       "cardSetup": {
         "permission": "Gerenciar permissões",

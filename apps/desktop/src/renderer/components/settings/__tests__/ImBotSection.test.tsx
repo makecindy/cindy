@@ -21,6 +21,12 @@ const officialDingtalkVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
+const feishuSave = vi.hoisted(() => vi.fn(async () => true));
+const feishuLastState = vi.hoisted(() => ({
+  service: 'feishu' as 'feishu' | 'lark',
+  appId: '',
+  appSecret: '',
+}));
 const registrationBegin = vi.hoisted(() =>
   vi.fn(async () => ({
     ok: true as const,
@@ -90,10 +96,15 @@ vi.mock('@/hooks/useFeishuBot', async () => {
   return {
     useFeishuBot: () => {
       const [service, setService] = useState<'feishu' | 'lark'>('feishu');
+      const [appId, setAppId] = useState('');
+      const [appSecret, setAppSecret] = useState('');
+      feishuLastState.service = service;
+      feishuLastState.appId = appId;
+      feishuLastState.appSecret = appSecret;
       return {
-        service, setService, appId: '', setAppId: vi.fn(), appSecret: '', setAppSecret: vi.fn(), status: 'idle',
+        service, setService, appId, setAppId, appSecret, setAppSecret, status: 'idle',
         errorMessage: null, hasSavedCreds: false, hasLoadedState: true, ownerOpenId: null, validationError: null,
-        isSaving: false, isClearing: false, isReconnecting: false, save: vi.fn(), reconnect: vi.fn(), clear: vi.fn(),
+        isSaving: false, isClearing: false, isReconnecting: false, save: feishuSave, reconnect: vi.fn(), clear: vi.fn(),
       };
     },
   };
@@ -136,6 +147,10 @@ describe('ImBotSection', () => {
     telegramState.configured = true;
     wechatState.configured = false;
     registrationBegin.mockClear();
+    feishuSave.mockClear();
+    feishuLastState.service = 'feishu';
+    feishuLastState.appId = '';
+    feishuLastState.appSecret = '';
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   });
 
@@ -342,6 +357,59 @@ describe('ImBotSection', () => {
     expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.feishuBot.bind' })).toBeNull();
+  });
+
+  it('switches to manual Feishu credentials from the platform personal setup entry and saves via feishuBot', async () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="feishu"]')!);
+    fireEvent.click(screen.getByText('settings.imBot.ways.personalSetupTitle'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.switchToManual' }));
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appIdLabel'), {
+      target: { value: 'cli_0123456789abcdef' },
+    });
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appSecretLabel'), {
+      target: { value: 'sec_personal' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.bind' }));
+    });
+
+    expect(feishuSave).toHaveBeenCalledTimes(1);
+    expect(feishuLastState).toEqual({
+      service: 'feishu',
+      appId: 'cli_0123456789abcdef',
+      appSecret: 'sec_personal',
+    });
+    expect(registrationBegin).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.switchToQr' }));
+    expect(screen.getByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeTruthy();
+  });
+
+  it('switches to manual Lark credentials directly from the unbound settings search entry', async () => {
+    renderWithSearch('imBot.lark');
+    await act(async () => {});
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.qr.switchToManual' }));
+    expect(screen.getByRole('radio', { name: 'settings.feishuBot.services.lark' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appIdLabel'), {
+      target: { value: 'cli_abcdef0123456789' },
+    });
+    fireEvent.change(screen.getByLabelText('settings.feishuBot.appSecretLabel'), {
+      target: { value: 'sec_lark' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.bind' }));
+    });
+
+    expect(feishuSave).toHaveBeenCalledTimes(1);
+    expect(feishuLastState).toEqual({
+      service: 'lark',
+      appId: 'cli_abcdef0123456789',
+      appSecret: 'sec_lark',
+    });
+    expect(registrationBegin).not.toHaveBeenCalled();
   });
 
   it('starts the personal bot authorization from the settings entry', async () => {

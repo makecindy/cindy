@@ -5777,7 +5777,9 @@
         "retry": "Authorize again",
         "connecting": "Connecting your bot…",
         "cardActionHint": "Sending cards requires card permissions. Using card buttons also requires a card callback.",
-        "cardActionHintAction": "Open the {{service}} Developer Console"
+        "cardActionHintAction": "Open the {{service}} Developer Console",
+        "switchToManual": "Already have a bot? Enter App ID and App Secret manually",
+        "switchToQr": "Use Feishu / Lark QR code instead"
       },
       "cardSetup": {
         "permission": "Manage permissions",

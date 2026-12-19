@@ -5716,7 +5716,9 @@
         "retry": "다시 인증",
         "connecting": "봇에 연결 중…",
         "cardActionHint": "카드를 보내려면 카드 권한이 필요합니다. 버튼을 사용하려면 카드 콜백도 설정하세요.",
-        "cardActionHintAction": "{{service}} 개발자 콘솔 열기"
+        "cardActionHintAction": "{{service}} 개발자 콘솔 열기",
+        "switchToManual": "이미 봇이 있나요? App ID와 App Secret 직접 입력",
+        "switchToQr": "Feishu / Lark QR 스캔으로 전환"
       },
       "cardSetup": {
         "permission": "권한 관리",

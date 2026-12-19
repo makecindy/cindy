@@ -5855,7 +5855,9 @@
         "retry": "Autoriser à nouveau",
         "connecting": "Connexion du bot…",
         "cardActionHint": "L’envoi de cartes nécessite une autorisation. Les boutons nécessitent aussi un rappel de carte.",
-        "cardActionHintAction": "Ouvrir la console développeur {{service}}"
+        "cardActionHintAction": "Ouvrir la console développeur {{service}}",
+        "switchToManual": "Vous avez déjà un bot ? Saisir App ID et App Secret manuellement",
+        "switchToQr": "Utiliser plutôt le QR code Feishu / Lark"
       },
       "cardSetup": {
         "permission": "Gérer les autorisations",

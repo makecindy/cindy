@@ -5763,7 +5763,9 @@
         "retry": "Otorisasi lagi",
         "connecting": "Menghubungkan Bot-mu…",
         "cardActionHint": "Pengiriman kartu memerlukan izin kartu. Tombol kartu juga memerlukan pengaturan callback.",
-        "cardActionHintAction": "Buka Konsol Pengembang {{service}}"
+        "cardActionHintAction": "Buka Konsol Pengembang {{service}}",
+        "switchToManual": "Sudah punya bot? Masukkan App ID dan App Secret secara manual",
+        "switchToQr": "Gunakan kode QR Feishu / Lark saja"
       },
       "cardSetup": {
         "permission": "Kelola izin",
