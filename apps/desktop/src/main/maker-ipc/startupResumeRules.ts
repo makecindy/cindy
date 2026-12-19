@@ -37,6 +37,7 @@ export function startupContinueQueuedItem(row: SessionRowSnapshot, clientId: str
     text: CONTINUE_AFTER_APP_EXIT_PROMPT,
     persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
     originalSyntheticTrigger: 'continue',
+    autoReviewUserText: { kind: 'delegated-continuation', interrupted: true },
     model,
     effort,
     permissionMode,

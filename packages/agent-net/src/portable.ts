@@ -1,7 +1,7 @@
 export { AgentNetSocket } from './portableSocket.js';
 export type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 export type { DiscoveryOptions, SocketDiscovery } from './socketPorts.js';
-export type { PeerChannel, RosterEntry, Transport, TransportOptions, TransportDiagnostics, NatMappingKind, PortMapController, PortMappingEntry, PortMapProtocol } from './types.js';
+export type { NetworkChangedOptions, PeerChannel, RosterEntry, Transport, TransportOptions, TransportDiagnostics, NatMappingKind, PortMapController, PortMappingEntry, PortMapProtocol } from './types.js';
 export { AGENT_NET_SESSION_V2, ChannelEvents, classifyNatMapping, formatTransportDiagnosticsLog, isUsableIpv6Candidate } from './types.js';
 export {
   isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveHostsViaFetchDoh,

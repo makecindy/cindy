@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { EventEmitter } from 'node:events';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 
 const scanFork = vi.hoisted(() => vi.fn());
 const electronPaths = vi.hoisted(() => ({ userData: '' }));
@@ -204,21 +205,92 @@ describe('runQuitDisposers', () => {
     expect(observer.completed).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('keeps real bootstrap Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
+  let imRegistration: string | undefined;
+  function imQuitRegistration() {
+    if (imRegistration) return imRegistration;
+    const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+    const registration = source.statements.find(node => ts.isExpressionStatement(node)
+      && ts.isCallExpression(node.expression) && ts.isIdentifier(node.expression.expression)
+      && node.expression.expression.text === 'onQuit' && ts.isStringLiteral(node.expression.arguments[0]!)
+      && node.expression.arguments[0].text === 'im');
+    if (!registration) throw new Error('Missing IM quit handler');
+    imRegistration = ts.transpileModule(registration.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    return imRegistration;
+  }
+
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'success', 'retire', 'launch'])(
+    'settles IM once before post-async cleanup during handover (%s)', async mode => {
+      vi.useFakeTimers();
+      const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
+      const fault = vi.fn(), after = vi.fn(), launch = vi.fn();
+      observeQuitSteps({ fault, completed: vi.fn() });
+      const refused = new Error('Invalid managed Host release');
+      const disconnectError = new Error('IM disconnect failed');
+      const proceed = vi.fn(async () => {
+        if (mode === 'launch') throw refused;
+        launch();
+      });
+      const pendingManagedRetirement = vi.fn(() => {
+        if (mode === 'recheck' || mode === 'both') throw refused;
+        return mode === 'mismatch' || mode === 'legacy' ? undefined : proceed;
+      });
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      const stopImConnection = vi.fn(async (_reason: string) => {
+        await closed;
+        if (mode === 'both') throw disconnectError;
+      });
+      const retireDesktopTransports = vi.fn(async (_profile, _owner, _singleton, close: () => Promise<void>) => {
+        await close();
+        if (mode === 'retire') throw refused;
+      });
+      const deps = {
+        onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
+        hasManagedRetirement: () => mode !== 'legacy',
+        process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
+        app: { isPackaged: true, getPath: () => watchdogTmpDir },
+        getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
+      };
+      new Function(...Object.keys(deps), imQuitRegistration())(...Object.values(deps));
+      onQuit('after-im', after, 'post-async');
+      const quitting = runQuitDisposers();
+      await vi.advanceTimersByTimeAsync(0);
+      const ordinary = ['recheck', 'both', 'mismatch'].includes(mode);
+      expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
+      expect(after).not.toHaveBeenCalled();
+      expect(proceed).not.toHaveBeenCalled();
+      finish();
+      await quitting;
+      expect(after).toHaveBeenCalledOnce();
+      expect(stopImConnection).toHaveBeenCalledOnce();
+      expect(retireDesktopTransports).toHaveBeenCalledTimes(ordinary ? 0 : 1);
+      expect(proceed).toHaveBeenCalledTimes(mode === 'success' || mode === 'launch' ? 1 : 0);
+      expect(launch).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+      expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch'].includes(mode) ? 1 : 0);
+      if (mode === 'both') expect(mocks.logger.error.mock.calls[0]?.[1].errors).toEqual([refused, disconnectError]);
+      else if (mode === 'recheck') expect(mocks.logger.error.mock.calls[0]?.[1]).toBe(refused);
+    },
+  );
+
+  it.each([false, true])('keeps real bootstrap usage reporting, Codex and DB dependencies until Maker settles or times out (timeout=%s)', async (timesOut) => {
     vi.useFakeTimers();
     const { onQuit, runQuitDisposers } = await freshLifecycle();
     const source = ts.createSourceFile('bootstrap-electron.ts', readFileSync(join(__dirname, '../bootstrap-electron.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close']);
+    const names = new Set(['shutdown-maker', 'lsp-pool', 'pi-subagent-final-sweep', 'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close', 'company-reporting']);
     const registrations: Array<{ name: string; phase: 'sync' | 'async' | 'post-async' }> = [];
-    for (const node of source.statements) {
-      if (!ts.isExpressionStatement(node) || !ts.isCallExpression(node.expression)) continue;
-      const call = node.expression;
-      if (!ts.isIdentifier(call.expression) || call.expression.text !== 'onQuit') continue;
-      const [name, , phase] = call.arguments;
-      if (!name || !phase || !ts.isStringLiteral(name) || !ts.isStringLiteral(phase) || !names.has(name.text)) continue;
-      if (phase.text !== 'sync' && phase.text !== 'async' && phase.text !== 'post-async') throw new Error('invalid quit phase');
-      registrations.push({ name: name.text, phase: phase.text });
+    const startupRegistrations: typeof registrations = [];
+    function collect(node: ts.Node): void {
+      ts.forEachChild(node, collect);
+      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'onQuit') return;
+      const [name, , phase] = node.arguments;
+      if (!name || !ts.isStringLiteral(name) || !names.has(name.text)) return;
+      const value = phase ? (ts.isStringLiteral(phase) ? phase.text : null) : 'sync';
+      if (value !== 'sync' && value !== 'async' && value !== 'post-async') throw new Error('invalid quit phase');
+      const target = ts.isSourceFile(node.parent.parent) ? registrations : startupRegistrations;
+      target.push({ name: name.text, phase: value });
     }
+    collect(source);
+    registrations.push(...startupRegistrations);
     expect(registrations).toHaveLength(names.size);
     const events: string[] = [];
     let finish!: () => void;
@@ -234,7 +306,7 @@ describe('runQuitDisposers', () => {
     await quit;
     expect(events).toEqual([
       'lsp-pool', ...(timesOut ? [] : ['shutdown-maker']), 'pi-subagent-final-sweep',
-      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close',
+      'codex-env', 'codex-proxy', 'remote-ssh-pool', 'db-client', 'local-db-close', 'company-reporting',
     ]);
     finish();
   });
@@ -701,6 +773,24 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('tracked quota panel crash (e.g. OOM) does NOT shut the app down', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const lifecycle = await import('../lifecycle');
+      const contents = { id: 47, isDestroyed: () => false, getType: () => 'window' };
+      lifecycle.trackIsolatedRenderer(contents as unknown as Electron.WebContents, 'Windows quota panel');
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Windows quota panel render-process-gone (isolated, no shutdown)'),
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('main-owned popup crash does NOT shut the app down', async () => {
     nativePopupWebContentsIds.add(43);
     const { handler, app, restore } = await installAndGrabHandler();
@@ -795,6 +885,32 @@ describe('installQuitHandler render-process-gone', () => {
 describe('installQuitHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('keeps one quit listener and runs each cleanup once across repeated quit requests', async () => {
+    const snapshot = snapshotProcessListeners(['SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection']);
+    try {
+      const { installQuitHandler, onQuit } = await freshLifecycle();
+      const { app } = await import('electron');
+      const disposers = Array.from({ length: 12 }, () => vi.fn(() => {}));
+      for (const [index, dispose] of disposers.entries()) {
+        onQuit('service-' + index, dispose, index % 2 ? 'async' : 'sync');
+        installQuitHandler();
+      }
+      const listeners = vi.mocked(app.on).mock.calls as unknown as Array<[string, (event: { preventDefault(): void }) => void]>;
+      const before = listeners.filter(([name]) => name === 'before-quit');
+      expect(before).toHaveLength(1);
+      expect(listeners.some(([name]) => name === 'will-quit')).toBe(false);
+      const event = { preventDefault: vi.fn() };
+      before[0][1](event);
+      before[0][1](event);
+      expect(event.preventDefault).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledOnce());
+      expect(app.exit).toHaveBeenCalledWith(0);
+      for (const dispose of disposers) expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      snapshot.restore();
+    }
   });
 
   it('disables terminal mirroring before logging broken stdio errors once', async () => {

@@ -1,6 +1,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
@@ -107,7 +108,9 @@ function pluginEngineQuotaAccount(
   now: number,
 ): ProviderShareQuotaAccount {
   if (!usage) return empty('unavailable');
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage.windows);
   const windows = (usage.windows ?? [])
+    .filter(row => !hasResolvedModelScopes || row.models?.length !== 0)
     .filter(
       (row) =>
         typeof row.remainingPercent === 'number' &&

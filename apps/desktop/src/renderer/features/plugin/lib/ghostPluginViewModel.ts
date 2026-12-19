@@ -16,7 +16,6 @@ import { marketItemMatchesInstalledGhost, type PluginPresentationOrigin } from '
 
 export interface GhostPluginListItem {
   byokManagedBy?: string[];
-  engineWithoutModelTools?: true;
   id: string;
   ghostId: string;
   installationLabelKey?: 'localDevelopment' | 'publicInstall' | 'organizationInstall';
@@ -36,6 +35,8 @@ export interface GhostPluginListItem {
   mainViewTitle: string | null;
   retirement?: InstalledGhost['retirement'];
   oauthAuthorizationExpired?: boolean;
+  installedAt?: number;
+  updatedAt?: number;
   trust?: GhostTrustInfo;
   installationSource?: InstalledGhost['installationSource'];
   iconDataUrl?: string;
@@ -180,28 +181,60 @@ export function sortGhostPluginItemsByRecentUse<T extends Pick<GhostPluginListIt
     .map(({ item }) => item);
 }
 
-export function sortInstalledForDisplay<T extends Pick<GhostPluginListItem, 'id' | 'retirement'>>(
+const INSTALLED_ORIGIN_ORDER: Record<string, number> = {
+  local: 0,
+  organization: 1,
+  public: 2,
+};
+
+function validActivityTimestamp(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function latestActivityTimestamp(
+  item: Partial<Pick<GhostPluginListItem, 'installedAt' | 'updatedAt'>>,
+): number {
+  return Math.max(validActivityTimestamp(item.updatedAt), validActivityTimestamp(item.installedAt));
+}
+
+function createInstalledNameComparator(locale?: string): (a: string, b: string) => number {
+  try {
+    const collator = new Intl.Collator(locale, {
+      usage: 'sort',
+      sensitivity: 'base',
+      numeric: true,
+    });
+    return (a, b) => collator.compare(a, b);
+  } catch {
+    return (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+  }
+}
+
+export function sortInstalledForDisplay<
+  T extends Pick<GhostPluginListItem, 'id'> &
+    Partial<Pick<GhostPluginListItem, 'installedAt' | 'updatedAt' | 'name' | 'origin'>>,
+>(
   items: readonly T[],
-  {
-    recentIds,
-    unreadAtById,
-  }: { recentIds: readonly string[]; unreadAtById: ReadonlyMap<string, number> },
+  options?: { locale?: string },
 ): T[] {
-  const recentIndex = new Map(recentIds.map((id, index) => [id, index]));
+  const compareName = createInstalledNameComparator(options?.locale);
   return items
-    .map((item, stableIndex) => ({ item, stableIndex }))
+    .map((item, stableIndex) => ({
+      item,
+      stableIndex,
+      latestAt: latestActivityTimestamp(item),
+    }))
     .sort((a, b) => {
-      const aAt = a.item.retirement?.unread ? Number.MAX_SAFE_INTEGER : unreadAtById.get(a.item.id);
-      const bAt = b.item.retirement?.unread ? Number.MAX_SAFE_INTEGER : unreadAtById.get(b.item.id);
-      if ((aAt !== undefined) !== (bAt !== undefined)) return aAt !== undefined ? -1 : 1;
-      if (aAt !== undefined && bAt !== undefined && aAt !== bAt) return bAt - aAt;
-      const aRecent = recentIndex.get(a.item.id);
-      const bRecent = recentIndex.get(b.item.id);
-      if (aRecent !== undefined || bRecent !== undefined) {
-        if (aRecent === undefined) return 1;
-        if (bRecent === undefined) return -1;
-        if (aRecent !== bRecent) return aRecent - bRecent;
+      if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
+      const aName = (a.item.name ?? '').trim();
+      const bName = (b.item.name ?? '').trim();
+      if (aName !== '' || bName !== '') {
+        const nameDiff = compareName(aName || a.item.id, bName || b.item.id);
+        if (nameDiff !== 0) return nameDiff;
       }
+      const aOrigin = a.item.origin ? (INSTALLED_ORIGIN_ORDER[a.item.origin] ?? 3) : 3;
+      const bOrigin = b.item.origin ? (INSTALLED_ORIGIN_ORDER[b.item.origin] ?? 3) : 3;
+      if (aOrigin !== bOrigin) return aOrigin - bOrigin;
       return a.stableIndex - b.stableIndex;
     })
     .map(({ item }) => item);
@@ -229,7 +262,6 @@ export function toGhostPluginListItem(
   return {
     id: installedGhostStoragePart(ghost),
     ...(ghost.byokManagedBy ? { byokManagedBy: ghost.byokManagedBy } : {}),
-    ...(manifest.harnesses?.length && pluginDetailTools(manifest).length === 0 ? { engineWithoutModelTools: true as const } : {}),
     ghostId: manifest.id,
     ...(ghost.namespaceState === 'confirmed' ? {
       installationLabelKey: ghost.namespace === 'local' || ghost.publishingSource?.kind === 'local'
@@ -257,6 +289,8 @@ export function toGhostPluginListItem(
     mainViewTitle: manifest.mainView ? (manifest.mainView.title ?? manifest.name) : null,
     retirement: ghost.retirement,
     oauthAuthorizationExpired: ghost.oauthAuthorizationExpired !== undefined,
+    ...(ghost.installedAt !== undefined ? { installedAt: ghost.installedAt } : {}),
+    ...(ghost.updatedAt !== undefined ? { updatedAt: ghost.updatedAt } : {}),
     installationSource: ghost.installationSource,
     trust: ghost.trust ?? {
       level: 'unverified',

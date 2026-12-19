@@ -57,6 +57,18 @@ function aliasedMap(update: AgentTaskUpdate): Map<string, AgentTaskUpdate> {
 }
 
 describe('listSessionTasks 配对', () => {
+  it('does not invent a background task for an ordinary ACP call and respects an explicit provider', () => {
+    const call = baseMessage({
+      clientId: 'c1', role: 'tool_use', toolUseId: 't1', content: { toolName: 'Agent', acpKind: 'think' },
+    });
+    const messages = [call, toolResult('c2', 't1', '<tool_use_error>example</tool_use_error>')];
+    expect(listSessionTasks({ messages, taskUpdates: undefined, isSessionStreaming: true }))
+      .toEqual({ running: [], completed: [] });
+    const taskUpdates = aliasedMap(makeUpdate({ taskId: 'child', parentToolUseId: 't1', provider: 'acp' }));
+    expect(listSessionTasks({ messages, taskUpdates, isSessionStreaming: true }).completed)
+      .toMatchObject([{ provider: 'acp', status: 'completed' }]);
+  });
+
   it('Task toolCall 按 toolUseId 配上 update,一行,key = taskId', () => {
     const update = makeUpdate({
       taskId: 'task-1',

@@ -3,7 +3,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createLocalAgentServer } from './server.js';
 
 type ConnectionServer = Pick<Awaited<ReturnType<typeof createLocalAgentServer>>,
-  'connections' | 'revoke' | 'revokeAll' | 'setCreateVisibleSessions'>;
+  'captureGrantAuthority' | 'connections' | 'revoke' | 'revokeAll' | 'setCreateVisibleSessions'>;
 
 export interface LocalAgentSettingsPorts {
   current(): Promise<ConnectionServer> | undefined;
@@ -20,11 +20,14 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
     assertCaller = () => {},
   ): Promise<LocalAgentConnection[]> {
     return ports.operation(async () => {
+      const owner = ports.owner();
       const current = ports.current();
       const failure = ports.startupFailure();
       if (!current && failure) throw failure;
       const server = current ? await current : undefined;
       assertCaller();
+      if (owner !== ports.owner() || ports.boundaryPending() || (server && !server.captureGrantAuthority()()))
+        throwIpcError('PRECONDITION_FAILED', 'Original local agent required');
       return server?.connections() ?? [];
     });
   }
@@ -51,6 +54,8 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
           ? undefined
           : server.connections().find((connection) => connection.id === connectionId);
       if (connectionId !== undefined && !selected) return false;
+      const current = server.captureGrantAuthority(selected?.id);
+      if (!current() || ports.current() !== pendingServer) return false;
       const approved = await ports.confirm({
         title: ports.t('localAgent.title'),
         message: selected
@@ -62,7 +67,7 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
       });
       assertCaller();
       if (
-        !approved ||
+        !approved || !current() ||
         owner !== ports.owner() ||
         ports.boundaryPending() ||
         ports.current() !== pendingServer
@@ -98,7 +103,11 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
         ports.boundaryPending()
       )
         return false;
-      return server.setCreateVisibleSessions(connectionId, enabled);
+      return server.setCreateVisibleSessions(connectionId, enabled, () => {
+        assertCaller();
+        if (ports.current() !== pendingServer || owner !== ports.owner() || ports.boundaryPending())
+          throwIpcError('PRECONDITION_FAILED', 'Original local agent required');
+      });
     });
   }
 

@@ -14,6 +14,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceOffset?: number;
   sourcePaths?: string[];
   sourceUrl?: string;
+  inlineRefKeys?: string[];
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
   omitIfUnavailable?: boolean;
@@ -101,7 +102,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
@@ -125,7 +126,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         throw failed.reason;
       }
-      return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+      const blocks: ChatContentBlock[] = [];
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index]!;
+        if (result.status === 'fulfilled' && result.value) {
+          onUploaded?.(attachments[index]!, result.value);
+          blocks.push(result.value);
+        }
+      }
+      return blocks;
 
       async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';

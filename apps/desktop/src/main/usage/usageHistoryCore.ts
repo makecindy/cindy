@@ -109,6 +109,7 @@ export interface UsageHistoryPayload {
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
   devices?: UsageDeviceSummary[];
+  activeComputersByYear?: Record<string, number>;
   devicesSyncing?: boolean;
   peerVersion?: number;
   taskDaily?: UsageHistoryTaskDay[];
@@ -269,6 +270,7 @@ export function computeAnomaly(
 }
 
 export interface UsageHistoryDeps {
+  readonly activeComputersByYear?: Record<string, number>;
   getUsageCatalog?: () => Catalog;
   getAllSpendDays(): Promise<Array<{ day: string; monies: RegionalMoney[] }>>;
   getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]>;
@@ -701,6 +703,7 @@ export async function readUsageHistoryWith(
     days,
     modelDaily,
     models,
+    ...(modelWindowDays === 'all' && deps.activeComputersByYear ? { activeComputersByYear: deps.activeComputersByYear } : {}),
     ...(taskUsage
       ? {
           taskDaily: taskUsage.rows,
@@ -751,6 +754,7 @@ export function usageHistoryDepsForScope(
   snapshot: Pick<PeerUsageSnapshot, 'peerRows'>,
 ): UsageHistoryDeps {
   if (scope === 'local') return base;
+  const activeComputersByYear: Record<string, number> = {};
   let combined: Promise<UsageDeviceRows> | null = null;
   const rows = (): Promise<UsageDeviceRows> => {
     combined ??= (async () => {
@@ -766,15 +770,26 @@ export function usageHistoryDepsForScope(
         base.getAllSpendDays(),
         base.getModelUsageSince('0000-01-01'),
       ]);
-      return combineUsageDeviceRows([
+      const parts = [
         { spendDays, modelRows, sessionRows: [], tasks: [] },
         ...[...snapshot.peerRows.values()].map(peer),
-      ]);
+      ];
+      for (const part of parts) {
+        const years = new Set<string>();
+        for (const row of part.modelRows) {
+          if (row.day <= todayKey && row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens > 0) {
+            years.add(row.day.slice(0, 4));
+          }
+        }
+        for (const year of years) activeComputersByYear[year] = (activeComputersByYear[year] ?? 0) + 1;
+      }
+      return combineUsageDeviceRows(parts);
     })();
     return combined;
   };
   return {
     ...base,
+    ...(scope === 'all' ? { activeComputersByYear } : {}),
     getAllSpendDays: async () => (await rows()).spendDays,
     getModelUsageSince: async (sinceDayKey) =>
       (await rows()).modelRows.filter((row) => row.day >= sinceDayKey),
@@ -895,6 +910,7 @@ function validateUsageHistoryPayload(value: unknown): UsageHistoryPayload | null
     streak: payload.streak,
     totals: payload.totals,
     anomaly: payload.anomaly,
+    ...(payload.activeComputersByYear ? { activeComputersByYear: payload.activeComputersByYear } : {}),
     ...(Array.isArray(payload.devices) ? { devices: payload.devices } : {}),
     ...(Array.isArray(payload.taskDaily) && Array.isArray(payload.tasks)
       ? { taskDaily: payload.taskDaily, tasks: payload.tasks }

@@ -77,6 +77,31 @@ test('Host shards use measured weights and assign new files deterministically', 
     assert.deepEqual(plan(), files);
   }
 });
+test('Windows isolates both live termination suites and preserves failures from every batch', t => {
+  const cwd = fixture(t);
+  const windows = join(cwd, 'windows.mjs');
+  writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
+  mkdirSync(join(cwd, 'src/assembly'));
+  const suites = ['ordinary', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  for (const name of suites) {
+    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+      console.log('BATCH', '${name}', process.ppid);
+      if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
+    `);
+  }
+  for (const failure of ['', ...suites]) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+      runner, '--test-shard', '1/1', '--test-reporter=tap'], {
+      cwd, encoding: 'utf8', env: { ...env, FAIL_BATCH: failure },
+    });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    const batches = [...result.stdout.matchAll(/^# BATCH (\S+) (\d+)$/gm)];
+    assert.equal(batches[0]?.[1], 'ordinary');
+    assert.deepEqual(batches.map(match => match[1]).sort(), [...suites].sort());
+    assert.equal(new Set(batches.map(match => match[2])).size, suites.length);
+  }
+});
+
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
   skip: process.platform === 'win32', timeout: 10_000,
 }, async t => {

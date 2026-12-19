@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../shared/botLifecycle.js';
+import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botLifecycleEvents, botProfiles, botSessionLinks } from '../localDb/schema.js';
@@ -371,6 +372,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
               : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
           );
         } catch (error) {
+          if (isDbTransportOutcomeUnknown(error)) throw error;
           assertOwnerUnchanged();
           const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
             .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
@@ -400,12 +402,12 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await removeBotProfileFolder(
             ownerRootAtEntry,
             request.botId,
             deps.userDataDir(),
-            ...(assertCurrent ? [assertCurrent] as const : []),
+            assertOwnerUnchanged,
           );
         } catch (cause) {
           log.warn('remove bot profile folder failed', {
@@ -415,7 +417,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           if (retainedProjectDir) {
             const changedDirs = await registerRetainedBotProject({
               oldProjectDir: projectDir,
@@ -434,7 +436,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await deps.removeWallpaper(request.botId);
         } catch (cause) {
           log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
@@ -443,7 +445,9 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         const result = lifecycleResult(request.botId, 'delete', 'deleted', {
           sessions: sessionIds.length + unlinkedProjectSessionIds.length,
         }, [...preparationWarnings, ...closed.warnings]);
-        await notifyLifecycleChanged(request.botId, 'delete');
+        if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeAtEntry) {
+          await notifyLifecycleChanged(request.botId, 'delete');
+        }
         return result;
       };
       return deletion.keepLocalProject

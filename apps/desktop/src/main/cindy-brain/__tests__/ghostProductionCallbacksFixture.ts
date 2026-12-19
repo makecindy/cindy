@@ -1,18 +1,26 @@
+import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../../webContentsEventHubCore.js';
 import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
 import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
 import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
 import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { PluginTaskWriter } from '../../maker-ipc/pluginTaskWriterCore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import * as interactionCore from '../pluginInteractionCommandsCore.js';
+import {
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
+} from '../pluginPipeOwnershipCore.js';
 import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
-import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
+import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43/cardDelivery.js';
+import { assertGhostEngineInterruptionConsent, GhostInstallConsentRecheckError, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
+import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON, isApprovedForgeInstallReceiver } from '../ghostInstallAutoConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
@@ -25,6 +33,7 @@ import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
   isValidPluginInstallRelId,
+  pluginStoragePart,
   pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
@@ -45,6 +54,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents,
   ...interactionCore, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
   inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
   stopRuntimeForUpdate,
@@ -55,6 +65,8 @@ const productionIdentityDeps = {
   runGhostUninstallInApprovalLock,
   throwIpcError,
   isHostClientMode: () => false,
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
@@ -72,7 +84,16 @@ const productionIdentityDeps = {
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
   assertGhostEngineInterruptionConsent,
+  GhostInstallConsentRecheckError,
+  FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON,
+  isApprovedForgeInstallReceiver,
+  hasForgeInstallAutoConsent: () => false,
+  grantForgeInstallAutoConsent: async () => {},
+  revokeForgeInstallAutoConsent: async () => {},
+  revokeForgeInstallAutoConsentIfDifferentSourceDir: async () => {},
+  subscribeForgeInstallAutoConsentGrant: () => () => {},
   verifyGhostPackageApproval,
+  pluginStoragePart,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
   resolveLegacyForgeUpdateTarget,
@@ -139,6 +160,15 @@ function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unkno
 const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
 
+export function hostCardDelivery(signal: () => AbortSignal = () => new AbortController().signal) {
+  const unused = (port: string) => () => { throw new Error('Card delivery port ' + port + ' is not configured for this test'); };
+  return createCardDelivery({
+    signal, current: () => true, paused: () => false, held: () => false, isCurrent: () => true, publish: () => {},
+    cards: new Proxy({}, { get: (_target, key) => unused('cards.' + String(key)) }) as Parameters<typeof createCardDelivery>[0]['cards'],
+    getGhostReadOnly: unused('getGhostReadOnly'), admit: unused('admit'), spawn: unused('spawn'), accept: unused('accept'),
+  });
+}
+
 export function createGhostProductionCallbacks<Result>(options: {
   source?: URL;
   functions?: string[];
@@ -204,7 +234,7 @@ export function createGhostProductionCallbacks<Result>(options: {
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
       captureGhostMutationOwner: () => ({ dataOwnerId: 'fixture', generation: 1 }),
-      activeOwnerScopeKey: () => 'fixture', ...deps };
+      activeOwnerScopeKey: () => 'fixture', desktopTaskWriter: new PluginTaskWriter(), ...deps };
     const headlessSender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
     const result = new Function(
       'deps', 'const {' + Object.keys(merged).filter(name => !names.includes(name)).join(',') + '} = deps;' + compiled +

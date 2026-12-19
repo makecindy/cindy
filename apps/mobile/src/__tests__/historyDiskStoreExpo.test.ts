@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const sha256 = async (text: string) => createHash('sha256').update(text).digest('hex');
 
 const state = vi.hoisted(() => ({
   files: new Map<string, string>(),
@@ -88,14 +91,14 @@ describe('Expo history disk IO', () => {
     let allowBackupExclusion!: (excluded: boolean) => void;
     const exclusion = new Promise<boolean>(resolve => { allowBackupExclusion = resolve; });
     const io = createHistoryDiskIO('history-views-v1', { excludeFromBackup: () => exclusion });
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(await store.read('task', () => true)).toBe(body);
     expect(state.files.has(persistent + 'view-a.json')).toBe(false);
     allowBackupExclusion(true);
     expect(await store.write('task', body, () => true)).toBe(true);
     expect(state.files.get(persistent + 'view-a.json')).toBe(body);
     expect(state.files.has(cached + 'view-a.json')).toBe(false);
-    const reopened = new HistoryDiskStore(io);
+    const reopened = new HistoryDiskStore(io, sha256);
     expect(await reopened.read('task', () => true)).toBe(body);
   });
   it('removes files from both document and legacy cache directories', async () => {
@@ -202,7 +205,7 @@ describe('Expo history disk IO', () => {
     expect(await io.exists('view-legacy.json')).toBe(true);
     expect(await io.exists('view-missing.json')).toBe(false);
 
-    const store = new HistoryDiskStore(io);
+    const store = new HistoryDiskStore(io, sha256);
     expect(store.peek('docKey')).toBeNull();
     await store.warm();
     expect(store.peek('docKey')).toBe(true);

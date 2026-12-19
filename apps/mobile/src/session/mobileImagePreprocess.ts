@@ -139,16 +139,19 @@ async function runManipulateNative(
 ): Promise<{ uri: string }> {
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(uri);
-  if (plan.resize) context.resize(plan.resize);
-  const rendered = await context.renderAsync();
   try {
-    const saved = await rendered.saveAsync({
-      compress: plan.compress,
-      format: plan.format === 'png' ? SaveFormat.PNG : SaveFormat.JPEG,
-    });
-    return { uri: saved.uri };
+    if (plan.resize) context.resize(plan.resize);
+    const rendered = await context.renderAsync();
+    try {
+      const saved = await rendered.saveAsync({
+        compress: plan.compress,
+        format: plan.format === 'png' ? SaveFormat.PNG : SaveFormat.JPEG,
+      });
+      return { uri: saved.uri };
+    } finally {
+      rendered.release();
+    }
   } finally {
-    rendered.release();
     context.release();
   }
 }

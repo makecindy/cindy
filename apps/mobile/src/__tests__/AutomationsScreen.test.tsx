@@ -412,7 +412,7 @@ vi.mock('@/scheduler/automationsLocalizer', () => ({
 vi.mock('@/theme/monoFont', () => ({ monoFont: 'monospace' }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
-vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) => String(e) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Try again', formatRemoteError: (e: unknown) => String(e) }));
 vi.mock('@/auth/AuthContext', () => ({
   useAuth: () => ({ accountGeneration: h.accountGeneration, apiFetch: vi.fn() }),
 }));
@@ -490,6 +490,34 @@ describe('AutomationsScreen', () => {
     vi.useRealTimers();
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it('opens the exact failed schedule and rechecks a timed out start without repeating the run', async () => {
+    h.invoke.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'same', name: 'Daily', prompt: 'Check', kind: 'cron', cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+      }];
+      if (channel === 'maker:schedule:list-runs') return [{
+        id: 'last-run', scheduleId: 'same', firedAt: 1_700_000_000_000, status: 'running',
+      }];
+      if (channel === 'maker:schedule:run-now') throw new Error('[REQUEST_TIMEOUT] internal');
+    });
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" initialScheduleId="same" />));
+    await flush();
+    const start = () => (container.querySelector('[data-testid="automations.detail.runNow"]') as HTMLButtonElement).click();
+    h.invoke.mockClear();
+    await act(async () => { start(); start(); });
+    await flush();
+    expect(h.alert.mock.calls[0]?.[1]).toBe('session.recovery.runUnconfirmed');
+    expect(container.textContent).toContain('session.recovery.runUnconfirmed');
+    expect(container.textContent).toContain('automations.detail.runs ·');
+    expect(container.textContent).not.toContain('REQUEST_TIMEOUT');
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['same']);
+    expect(h.invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list-runs')).toBe(true);
+    await act(async () => start());
+    expect(h.alert.mock.calls[1]?.[1]).toBe('session.recovery.runAgain');
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:run-now')).toHaveLength(1);
   });
 
   it('loads healthy computer automations even when another computer fails, and supports pause confirmation, run now, and session navigation', async () => {

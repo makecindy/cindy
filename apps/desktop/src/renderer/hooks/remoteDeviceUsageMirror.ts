@@ -6,6 +6,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
+import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { extractIpcError } from '@/utils/ipcError';
 
 const UNSUPPORTED_RETRY_AFTER_MS = 15 * 60_000;
@@ -48,6 +49,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
 }): RemoteDeviceUsageMirror<T> {
   type Entry = {
     snapshot: T | null;
+    controlEpoch: number | null;
     revision: number;
     unsupportedUntil: number;
     pending: boolean;
@@ -77,9 +79,11 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     }
     const key = JSON.stringify([deviceId, providerId ?? cfg.defaultProviderId ?? null]);
     let entry = entries.get(key);
-    if (!entry) {
+    const controlEpoch = localDeviceControl().epoch(deviceId);
+    if (!entry || entry.controlEpoch !== controlEpoch) {
       entry = {
-        snapshot: null,
+        controlEpoch,
+        snapshot: entry?.snapshot ?? null,
         revision: 0,
         unsupportedUntil: 0,
         pending: false,
@@ -111,6 +115,9 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   }
   function request(deviceId: string, providerId?: string, queueIfPending = false, scheduling?: { background?: boolean }, retryUnsupported = false): void {
     if ((!cfg.invokeChannel && !cfg.read) || !mirrorTarget(deviceId)) return;
+    const control = localDeviceControl();
+    const epoch = control.epoch(deviceId);
+    if (epoch === null) return;
     const entry = entryFor(deviceId, providerId);
     if (entry.pending) {
       if (queueIfPending) {
@@ -138,6 +145,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     void reading
       .then((value) => {
         if (!isDataOwnerGenerationCurrent(entry.owner) || entry.revision !== revision) return;
+        if (control.epoch(deviceId) !== epoch) return;
         if (
           providerId &&
           providerId !== cfg.defaultProviderId &&
@@ -156,6 +164,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       })
       .catch((error: unknown) => {
         if (!isDataOwnerGenerationCurrent(entry.owner) || entry.revision !== revision) return;
+        if (control.denied(deviceId, epoch, error)) return;
         entry.failed = true;
         entry.failures++;
         if (cfg.failureBackoffMs) entry.retryAt = Date.now() + Math.min(5, 2 ** (entry.failures - 1)) * cfg.failureBackoffMs;
@@ -174,7 +183,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       });
   }
   function flushQueuedRefresh(entry: Entry, deviceId: string, providerId?: string): void {
-    if (entry.pending || (cfg.refreshIntervalMs && !isVisible())) return;
+    if (entry.pending || (cfg.refreshIntervalMs && !isVisible()) || localDeviceControl().epoch(deviceId) !== entry.controlEpoch) return;
     const liveQueued = entry.liveRefreshes.size > 0;
     entry.liveRefreshes.clear();
     if (entry.refreshQueued || liveQueued) {
@@ -187,8 +196,10 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
     }
   }
   function useMirror(requestedDeviceId: string | null, providerId?: string, options: { live?: boolean; refreshEpoch?: number; poll?: boolean } = {}): T | null {
-    const deviceId = mirrorTarget(requestedDeviceId);
-    const entry = deviceId ? entryFor(deviceId, providerId) : null;
+    const target = mirrorTarget(requestedDeviceId);
+    const epoch = useLocalControlEpoch(target);
+    const deviceId = epoch === null ? null : target;
+    const entry = target ? entryFor(target, providerId) : null;
     const live = options.live === true;
     const polling = options.poll !== false;
     const refreshEpoch = live ? options.refreshEpoch : undefined;
@@ -268,6 +279,7 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
       const off = cfg.pushChannel ? window.electronAPI.deviceLink.onRemotePush((push, ownerStamp) => {
         if (
           push.deviceId !== deviceId ||
+          localDeviceControl().epoch(deviceId) !== epoch ||
           !isDataOwnerGenerationCurrent(entry.owner) ||
           !isDeviceLinkRemotePushCurrent(push, ownerStamp)
         )
@@ -309,7 +321,8 @@ export function createRemoteDeviceUsageMirror<T extends object>(cfg: {
   return {
     useMirror,
     useReadState(requestedDeviceId, providerId) {
-      const deviceId = mirrorTarget(requestedDeviceId);
+      const target = mirrorTarget(requestedDeviceId);
+      const deviceId = useLocalControlEpoch(target) === null ? null : target;
       const entry = deviceId ? entryFor(deviceId, providerId) : null;
       const [, rerender] = useState(0);
       useEffect(() => {

@@ -16,7 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
-import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -516,62 +516,71 @@ describe('right-sidebar-window IPC', () => {
     ).rejects.toThrow(/request.userInitiated/);
   });
 
-  it('requires a provider-scoped Subagent focus and forwards the pair together', async () => {
+  it('forwards the relay marker to the detached renderer under the current account only', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const command = {
+      type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: { instanceId: 'preview', ownerStamp, remoteCard: 'relay' },
+    };
+    const send = (pluginPreview: typeof command.pluginPreview) =>
+      handler({ sender: mainWebContents }, { command: { ...command, pluginPreview }, allowOpen: true });
 
-    await handler(
-      { sender: mainWebContents },
-      {
-        command: {
-          type: 'open-subagents-tab',
-          sessionId: 's1',
-          focusRunId: 'shared-native-id',
-          focusProvider: 'codex',
-          focusTab: true,
-        },
-        allowOpen: true,
-      },
-    );
+    await expect(send(command.pluginPreview)).resolves.toBe('routed');
+    await expect(send({ ...command.pluginPreview, remoteCard: 'unknown' })).rejects.toThrow(/Invalid plugin preview context/);
+    await expect(send({ ...command.pluginPreview, ownerStamp: {
+      ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1,
+    } })).resolves.toBe('stale-context');
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
+  });
 
-    expect(controller.routeCommand).toHaveBeenCalledWith({
+  it('routes ACP child focus once and drops the same request while switching accounts', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = {
+      type: 'open-subagents-tab', sessionId: 'parent', focusRunId: 'child', focusProvider: 'acp', focusTab: true,
+    };
+    const click = () => handler({ sender: mainWebContents }, { command, allowOpen: true });
+    await expect(click()).resolves.toBe('routed');
+    const finish = beginAppSessionBoundary();
+    try {
+      await expect(click()).resolves.toBe('stale-context');
+    } finally {
+      finish();
+    }
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true });
+  });
+
+  it.each(['claude-code', 'codex', 'pi', 'acp'])('forwards the %s Subagent focus pair together', async (focusProvider) => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const request = {
       command: {
         type: 'open-subagents-tab',
         sessionId: 's1',
         focusRunId: 'shared-native-id',
-        focusProvider: 'codex',
+        focusProvider,
         focusTab: true,
       },
       allowOpen: true,
-    });
+    };
+    await expect(handler({ sender: mainWebContents }, request)).resolves.toBe('routed');
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith(request);
+  });
 
-    await expect(
-      handler(
-        { sender: mainWebContents },
-        {
-          command: {
-            type: 'open-subagents-tab',
-            sessionId: 's1',
-            focusRunId: 'shared-native-id',
-          },
-          allowOpen: true,
-        },
-      ),
-    ).rejects.toThrow(/focusRunId and command.focusProvider/);
-    await expect(
-      handler(
-        { sender: mainWebContents },
-        {
-          command: {
-            type: 'open-subagents-tab',
-            sessionId: 's1',
-            focusRunId: 'shared-native-id',
-            focusProvider: 'other-harness',
-          },
-          allowOpen: true,
-        },
-      ),
-    ).rejects.toThrow(/focusProvider/);
+  it('rejects incomplete or unknown Subagent focus pairs before routing', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const send = (focus: Record<string, unknown>) => handler({ sender: mainWebContents }, {
+      command: { type: 'open-subagents-tab', sessionId: 's1', ...focus },
+      allowOpen: true,
+    });
+    await expect(send({ focusRunId: 'shared-native-id' })).rejects.toThrow(/focusRunId and command.focusProvider/);
+    await expect(send({ focusProvider: 'acp' })).rejects.toThrow(/focusRunId and command.focusProvider/);
+    await expect(send({ focusProvider: 'acp', focusRunId: '' })).rejects.toThrow(/focusRunId and command.focusProvider/);
+    await expect(send({ focusProvider: 'other-harness', focusRunId: 'child' })).rejects.toThrow(/focusProvider/);
+    expect(controller.routeCommand).not.toHaveBeenCalled();
   });
 
   it('open payload:缺省/空 = 用户手势;显式 false 透传;野值拒绝', async () => {

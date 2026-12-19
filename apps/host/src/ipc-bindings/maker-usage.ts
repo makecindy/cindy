@@ -370,6 +370,7 @@ const USAGE_HISTORY_PAYLOAD_FIELDS = {
   totals: 'required',
   anomaly: 'required',
   devices: 'optional',
+  activeComputersByYear: 'optional',
   devicesSyncing: 'optional',
   peerVersion: 'optional',
   taskDaily: 'optional',

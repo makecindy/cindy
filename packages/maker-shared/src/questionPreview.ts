@@ -14,6 +14,7 @@ export function isOwnImSender(origin?: { sender?: { isOwner: boolean } }): boole
 
 export function parseOrcaCommunicationContent(content: string): OrcaCommunicationContent | null {
   try {
+    if (typeof content === 'string' && !content.trimStart().startsWith('{')) return null;
     const parsed = JSON.parse(content) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
@@ -128,7 +129,7 @@ export function answeredQuestionPreview(classification: AskUserCardClassificatio
     .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
     .join(' · ')
     .slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
-  const isOwn = classification.answeredBy?.kind !== 'shared_member';
+  const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
   return {
     preview,
     isOwn,

@@ -3,7 +3,7 @@ import { useMemo, useRef, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
-import { GestureDetector } from '@/platform/gestureHandler';
+import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sharedStatusRowTrailingReserve, sharedStatusRowDrawerTop } from '@/platform/windowGeometry';
 import { MessageHistoryOverlay } from './RecentMessageHistories';
@@ -40,14 +40,14 @@ export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat
   if (focused) retainedHeight.current = Math.max(1, height - (drawerTop ?? geometry.insets.top));
   return <View style={styles.root}>
     <WallpaperBackdrop />
-    <GestureDetector gesture={drawer.sessionListDrawerPullGesture}>
+    <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}>
       <View style={[styles.root, persistent && {
         marginLeft: detail.x, marginRight: Math.max(0, width - detail.x - detail.width),
       }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
         importantForAccessibility={drawer.sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}>
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>
-    </GestureDetector>
+    </ConversationTaskDrawerGesture>
     {!threadRootId ? <Stack.Screen options={{ gestureEnabled: !drawer.sessionListDrawerFloating && !drawer.sessionListDrawerOverlayMounted }} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}

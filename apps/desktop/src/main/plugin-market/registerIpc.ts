@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninstall.js';
 import { marketInstallSelection, marketSourceSelection } from './marketLifecycleCore.js';
 
@@ -358,10 +359,10 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     const caller = event.sender.id;
     if (!localShareWindows.has(caller)) {
       localShareWindows.add(caller);
-      event.sender.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+      onWebContentsEvent(event.sender, 'did-start-navigation', (details, _url, inPlace, mainFrame) => {
         if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) void releaseLocalPluginSharesForCaller(caller);
       });
-      event.sender.once('destroyed', () => {
+      onceWebContentsEvent(event.sender, 'destroyed', () => {
         localShareWindows.delete(caller);
         void releaseLocalPluginSharesForCaller(caller);
       });

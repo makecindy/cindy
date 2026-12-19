@@ -210,6 +210,7 @@ beforeEach(() => {
       feishu_open_id TEXT,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,
       updated_at INTEGER NOT NULL DEFAULT 1700000000000
     );

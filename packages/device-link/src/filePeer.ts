@@ -2,6 +2,7 @@ import { RPC_BODY_MAX_BYTES } from "./filePeerRuntime.js";
 
 export const FILE_PEER_CHANNEL = "device-link:file-peer";
 export const FILE_PEER_VERSION = 1;
+export const FILE_PEER_START_BYTES = 128 * 1024;
 export const FILE_PEER_RANGE_BYTES = 1024 * 1024;
 export interface FilePeerRange { start: number; end: number; version: string; }
 export function parseFilePeerRange(value: unknown): FilePeerRange {
@@ -64,14 +65,21 @@ export type FilePeerRequest =
   | { action: "stream-rpc"; connection: string; payload: string; body?: string; timeoutMs?: number }
   | { action: "stream-read"; connection: string; ticket: string; offset: number; maxBytes: number };
 
+export function isMediaPlaybackRead(payload: { channel?: unknown; args?: unknown }): boolean {
+  if (payload.channel !== "device-link:media:fetch" || !Array.isArray(payload.args)) return false;
+  const request = payload.args[0];
+  return request?.prepareOnly === true && request.metadataOnly === true && request.playbackRange != null
+    && !request.thumbnail && request.fileExport === undefined;
+}
+
 export function isFilePeerStreamRead(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
-  return payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read";
+  return isMediaPlaybackRead(payload) || (payload.channel === FILE_PEER_CHANNEL && request?.action === "stream-read");
 }
 
 export function isFilePeerStreamTransfer(payload: { channel?: unknown; args?: unknown }): boolean {
   const request = Array.isArray(payload.args) ? payload.args[0] as { action?: unknown } | undefined : undefined;
-  return payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc");
+  return isMediaPlaybackRead(payload) || (payload.channel === FILE_PEER_CHANNEL && (request?.action === "stream-read" || request?.action === "stream-rpc"));
 }
 
 export const FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS = 60 * 60_000;

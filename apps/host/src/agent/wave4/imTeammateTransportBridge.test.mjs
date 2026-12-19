@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,10 +20,9 @@ import { readWechatChannelSettings, writeWechatCompanionBinding } from '../../..
 import { captureDomesticImOwnership } from '../../../../desktop/src/main/im/domesticImOwnershipCore.ts';
 import { runInScope } from '../../../../../packages/lizi-im/src/feishu/moduleScope.ts';
 import { bindClient } from '../../../../../packages/lizi-im/src/feishu/outbound.ts';
+import { loadFeishuSdk } from '../../../../../packages/lizi-im/src/feishu/sdk.ts';
 
-const { defaultHttpInstance: larkDefaultHttp } = createRequire(
-  new URL('../../../../../packages/lizi-im/package.json', import.meta.url),
-)('@larksuiteoapi/node-sdk');
+const { defaultHttpInstance: larkDefaultHttp } = await loadFeishuSdk();
 
 async function fixture(t, legacy = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-transports-'));

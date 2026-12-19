@@ -1,7 +1,11 @@
 import { captureCodexAuthFile } from './sshLocalFileCore.js';
 import type { RemoteHost, CodexAuthState } from '@cindy/maker-remote-ssh';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+const log = createLogger('remote-ssh:codex-auth');
 
 type Connection = Pick<RemoteHost, 'exec' | 'id'>;
 type Check = () => void;
@@ -54,6 +58,9 @@ export function sshCodexAuthActions(host: Connection, current: Check, executor: 
       catch (error) {
         current();
         if (isIpcError(error)) throw error;
+        if (!(error instanceof Error && error.name === 'AbortError')) {
+          log.warn(`Codex login check failed stage=inspect code=${extractSafeTransportErrorCode(error)}`);
+        }
         throwIpcError('SSH_EXEC_FAILED', 'Could not check the remote Codex login');
       }
       current();
@@ -74,6 +81,7 @@ export function sshCodexAuthActions(host: Connection, current: Check, executor: 
       } catch (error) {
         if (!dispatched) { admit(); throw error; }
         try { current(); await executor.inspect(connection); } catch {}
+        log.warn(`Codex login sync failed stage=publish code=${extractSafeTransportErrorCode(error)}`);
         throwIpcError('RESULT_UNKNOWN', 'The original SSH connection did not confirm the update');
       }
       current();

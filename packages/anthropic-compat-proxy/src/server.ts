@@ -2,7 +2,7 @@ import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -2094,11 +2094,32 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const oversizedRequestCompactor: OversizedRequestCompactor | undefined = opts.oversizedRequestCompactor;
   const requestSizeController = opts.requestSizeController;
+  const MAX_LEARNED_REQUEST_SIZE_ROUTES = 512;
+  const routeKeySecret = randomBytes(32);
   const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
+  const getLearnedRequestSizeRoute = (key: string): RequestSizeBudget | undefined => {
+    const existing = learnedRequestSizeRoutes.get(key);
+    if (!existing) return undefined;
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, existing);
+    return existing;
+  };
+  const setLearnedRequestSizeRoute = (key: string, budget: RequestSizeBudget): void => {
+    learnedRequestSizeRoutes.delete(key);
+    learnedRequestSizeRoutes.set(key, budget);
+    while (learnedRequestSizeRoutes.size > MAX_LEARNED_REQUEST_SIZE_ROUTES) {
+      const oldest = learnedRequestSizeRoutes.keys().next().value;
+      if (oldest === undefined) break;
+      learnedRequestSizeRoutes.delete(oldest);
+    }
+  };
   const requestSizeRouteKey = (ctx: RequestTransformCtx, body: unknown, format: string, route: ImageRouteInfo): string => {
     const model = route.modelId ?? (isRecord(body) && typeof body.model === 'string' ? body.model : '');
-    const account = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
-    return JSON.stringify([account, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    const rawAccount = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
+    const routePayload = JSON.stringify([route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+    return rawAccount
+      ? `1:${createHmac('sha256', rawAccount).update(routeKeySecret).update('\0').update(routePayload).digest('hex')}`
+      : `0:${createHmac('sha256', routeKeySecret).update(routePayload).digest('hex')}`;
   };
   const configuredOversizedIngressBytes = opts.oversizedRequestIngressBytes;
   const oversizedIngressOverride =
@@ -2363,7 +2384,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           replayStore.setMemory(body);
         }
       }
-      const learned = sizeControlEnabled ? learnedRequestSizeRoutes.get(sizeIdentity.key) : undefined;
+      const learned = sizeControlEnabled ? getLearnedRequestSizeRoute(sizeIdentity.key) : undefined;
       return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
         route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
         ...learned, ...(learned ? { reason: 'learned' } : {}),
@@ -2992,8 +3013,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       ...originalLifecycle,
       onComplete: status => {
         if (pendingBudget && status >= 200 && status < 300 && sizeControlEnabled && requestSizeController?.enabled?.() !== false) {
-          learnedRequestSizeRoutes.set(pendingBudget.key,
-            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule));
+          setLearnedRequestSizeRoute(
+            pendingBudget.key,
+            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule),
+          );
         }
         pendingBudget = undefined;
         originalLifecycle?.onComplete?.(status);
@@ -3628,6 +3651,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         try { s.destroy(); } catch { }
       }
       outboundAgentPool.destroy();
+      learnedRequestSizeRoutes.clear();
+      provenWebSocketHandshakes.clear();
       await Promise.all(Array.from(activeReplayStores, store => store.release()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

@@ -236,7 +236,8 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
         const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
           .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(inArray(messages.id, storedIds), inArray(messages.clientId, clientIds)),
+            or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
+              clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
             session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
@@ -567,6 +568,54 @@ export function isAutoResumeUserMessage(agentMeta: string | null): boolean {
   return parseAgentMetaRecord(agentMeta)?.autoResume === true;
 }
 
+const PRIOR_USER_SCAN_BATCH = 32;
+
+interface MessagePosition {
+  createdAt: number;
+  rowid: number;
+}
+
+interface PriorUserBoundary extends MessagePosition {
+  meta: Record<string, unknown> | null;
+}
+
+async function readPriorUserRoundBoundary(
+  db: DbClient['drizzle'],
+  sessionId: string,
+  target: MessagePosition,
+  visibleAfterClear: SQL[],
+): Promise<{ boundary?: PriorUserBoundary; isFirstUserRound: boolean }> {
+  let boundary: PriorUserBoundary | undefined;
+  let requestCount = 0;
+  let cursor: MessagePosition = target;
+  for (;;) {
+    const page = await db
+      .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'user'),
+          isNull(messages.rewindAt),
+          sql`(${messages.createdAt}, ${messageRowid}) < (${cursor.createdAt}, ${cursor.rowid})`,
+          ...visibleAfterClear,
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
+      .limit(PRIOR_USER_SCAN_BATCH);
+    for (const row of page) {
+      const meta = parseAgentMetaRecord(row.agentMeta);
+      if (meta?.autoResume === true) continue;
+      boundary ??= { createdAt: row.createdAt, rowid: row.rowid, meta };
+      if (meta?.delivery !== 'steer' && ++requestCount > 1) {
+        return { boundary, isFirstUserRound: false };
+      }
+    }
+    if (page.length < PRIOR_USER_SCAN_BATCH) return { boundary, isFirstUserRound: requestCount === 1 };
+    cursor = page[page.length - 1];
+  }
+}
+
 export async function readPriorUserRoundCost(
   sessionId: string,
   assistantClientId: string,
@@ -599,26 +648,13 @@ export async function readPriorUserRoundCost(
     and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
   );
 
-  const userRows = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        beforeTarget,
-        ...visibleAfterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid));
-  const realUserRows = userRows
-    .map((row) => ({ ...row, meta: parseAgentMetaRecord(row.agentMeta) }))
-    .filter((row) => row.meta?.autoResume !== true);
-  const boundary = realUserRows[0];
+  const { boundary, isFirstUserRound } = await readPriorUserRoundBoundary(
+    db,
+    sessionId,
+    target,
+    visibleAfterClear,
+  );
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
-  const isFirstUserRound =
-    realUserRows.filter((row) => row.meta?.delivery !== 'steer').length === 1;
 
   const afterBoundary = or(
     gt(messages.createdAt, boundary.createdAt),

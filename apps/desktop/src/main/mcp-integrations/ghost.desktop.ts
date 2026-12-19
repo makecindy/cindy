@@ -26,6 +26,7 @@ import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPl
 import { createRemotePluginAgent } from './remotePluginAgent.js';
 import { readPluginRosterOptions } from '../plugin-usage/current.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
+export { appendPluginMarketDiscoveryPolicy, PLUGIN_MARKET_DISCOVERY_POLICY } from './ghost.js';
 
 const gateway = createGhostGateway({
   readRosterOptions: () => readPluginRosterOptions(),
@@ -75,4 +76,4 @@ const gateway = createGhostGateway({
   readGithubConnection: (...args) => readGithubConnection(...args),
   startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
 });
-export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;
+export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance } = gateway;

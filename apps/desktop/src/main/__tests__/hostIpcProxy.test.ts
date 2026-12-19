@@ -327,6 +327,15 @@ describe('host IPC proxy', () => {
     expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
   });
 
+  it('does not send a Pi pre-run hook to a Host that only offers the original contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:generate-pre-run-hook')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(proxy().invoke(legacy, [{ description: 'check the build', agentKind: 'pi' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
+  });
+
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
     const legacy = findHostIpcEntry('maker:schedule:update')!;
     const extended = findHostIpcEntry('maker:schedule:update:v2')!;

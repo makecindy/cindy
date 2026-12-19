@@ -85,9 +85,14 @@ CSP 域名不得超出 `network.hosts`。旧 Host 保留 v3 顶层未知 `mcpApp
 | 新 / 旧 | 未声明 capability 时不发送新操作，提示更新执行电脑 |
 | 旧 / 新 | 原插件管理继续可用，泛化安装确认不能新增页面批准 |
 
-本期不经 device-link 传输插件文件。初始卡片或后续工具结果含本机媒体/Library 引用时，
-远程 Host 返回 `MCP_APP_FILES_LOCAL_ONLY`，查看端保留文字并显示“文件内容请在执行电脑查看”，
-不将坏图交给页面。不引用这些文件的标准页面继续交互；未声明 downloadFile 的 Host 仍明确拒绝下载。
+同账号查看端打开插件对话卡片时可在 `open` 追加 `files: 1`。执行电脑据此为该远程 View 建立与本机相同的
+文件授权（设备 + 任务 + 插件实例 + View），在 `_meta["cindy/file"].url` 给出同格式只读地址，并在文档上标
+`files: 1`；查看端改走 `file-read` 分块读取，不能读取其他任务、其他插件或其他 View 的文件。远程 Desktop
+在本机 `cindy-mcp-app` 来源上代理这些地址并支持 Range；手机把单个不超过 16 MiB、单 View 合计不超过 40 MiB
+的文件换成 `data:` 地址交给页面，超限文件去掉地址，由页面显示自身占位。旧执行端、旧查看端、共享任务访客、
+页面会话（`open-session`）与 remote daemon 代理的连接沿用原行为：远程 Host 返回 `MCP_APP_FILES_LOCAL_ONLY`，
+查看端保留文字并显示“文件内容请在执行电脑查看”。远程 Host 不声明 downloadFile，手机只有 inline，
+页面应按 `getHostCapabilities().downloadFile` 与 `availableDisplayModes` 隐藏或降级下载、全屏按钮。
 
 ### 页面尺寸与操作确认
 

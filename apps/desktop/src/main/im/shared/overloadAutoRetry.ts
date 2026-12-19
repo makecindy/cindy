@@ -1,7 +1,12 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
-import { extractNonSecretErrorSignals, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import {
+  extractNonSecretErrorSignals,
+  matchesDeterministicUsageExhaustionText,
+  parseAgentErrorCode,
+} from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
@@ -56,7 +61,7 @@ export function isChannelOverloadError(
       ? (errorData as { reason: string }).reason
       : null;
   const reason = errorReason ?? dataReason;
-  if (reason === 'UPSTREAM_OVERLOADED') return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === 'UPSTREAM_OVERLOADED') return false;
   return (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -232,14 +237,26 @@ function readProviderGroupUsageLimit(
   return undefined;
 }
 
+interface ChannelTurnErrorSignals extends InterruptedTurnErrorSignals {
+  mediaRequestFailure?: true;
+}
+
+function channelErrorMessage(record: Record<string, unknown>): string | undefined {
+  if (record instanceof Error) return record.message || String(record);
+  return readStringField(record, 'message')
+    ?? readStringField(record, 'error')
+    ?? (typeof record.message === 'string' ? record.message : undefined);
+}
+
 export function extractChannelTurnErrorSignals(
   errorData: unknown,
   errorReason?: string | null,
-): InterruptedTurnErrorSignals {
-  if (errorData instanceof Error) {
-    const record = errorData as unknown as Record<string, unknown>;
-    const message = errorData.message || String(errorData);
-    const extracted = extractNonSecretErrorSignals(message);
+): ChannelTurnErrorSignals {
+  if (typeof errorData === 'string' || (errorData && typeof errorData === 'object')) {
+    const record = typeof errorData === 'string' ? {} : errorData as Record<string, unknown>;
+    const message = typeof errorData === 'string' ? errorData : channelErrorMessage(record);
+    const usageText = message?.replace(/\brequest inline media budget exceeded\b/gi, '');
+    const extracted = extractNonSecretErrorSignals(usageText ?? '');
     const reason = errorReason?.trim() || readStringField(record, 'reason');
     const sdkError = readStringField(record, 'sdkError')
       ?? readStringField(record, 'errorTag');
@@ -250,75 +267,35 @@ export function extractChannelTurnErrorSignals(
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
     const providerId = readStringField(record, 'providerId');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
+    const usageLimit = record.usageLimit === true || extracted.usageLimit || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
-    const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
-    return {
-      ...(reason ? { reason } : {}),
-      ...(sdkError ? { sdkError } : {}),
-      ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
-      ...(usageLimit ? { usageLimit: true } : {}),
-      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
-      ...(codexErrorInfo ? { codexErrorInfo } : {}),
-      ...(providerId ? { providerId } : {}),
-      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
-      message,
-    };
-  }
-  if (typeof errorData === 'string') {
-    const extracted = extractNonSecretErrorSignals(errorData);
-    const errorStatus = extracted.errorStatus ?? extractHttpStatusFromMessage(errorData);
-    const reason = errorReason?.trim() || undefined;
-    const providerGroupUsageLimit = readProviderGroupUsageLimit(undefined, errorData);
-    return {
-      ...(reason ? { reason } : {}),
-      ...(errorStatus !== undefined ? { errorStatus } : {}),
-      ...(extracted.usageLimit || isClaudeUsageLimitMessage(errorData) ? { usageLimit: true } : {}),
-      ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
-      message: errorData,
-    };
-  }
-  if (errorData && typeof errorData === 'object') {
-    const record = errorData as Record<string, unknown>;
-    const message = readStringField(record, 'message')
-      ?? readStringField(record, 'error')
-      ?? (typeof record.message === 'string' ? record.message : undefined);
-    const extracted = message ? extractNonSecretErrorSignals(message) : { usageLimit: false as const };
-    const reason = errorReason?.trim() || readStringField(record, 'reason');
-    const sdkError = readStringField(record, 'sdkError')
-      ?? readStringField(record, 'errorTag');
-    const errorStatus = readNumberField(record, 'errorStatus')
-      ?? readNumberField(record, 'status')
-      ?? readNumberField(record, 'upstreamStatus')
-      ?? extracted.errorStatus
-      ?? extractHttpStatusFromMessage(message);
-    const codexErrorInfo = readStringField(record, 'codexErrorInfo');
-    const providerId = readStringField(record, 'providerId');
-    const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
-    const usageResetAt = readNumberField(record, 'usageResetAt');
-    const pendingToolCount = readNumberField(record, 'pendingToolCount');
-    const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
+    const toolLoop = !(errorData instanceof Error) && record.toolLoop && typeof record.toolLoop === 'object'
       ? (record.toolLoop as AgentInputToolLoopDetails)
       : undefined;
-    const outputLimit = record.outputLimit && typeof record.outputLimit === 'object'
+    const outputLimit = !(errorData instanceof Error) && record.outputLimit && typeof record.outputLimit === 'object'
       ? (record.outputLimit as OutputLimitDetails)
       : undefined;
     const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
+    const mediaRequestFailure = usageText !== message && !usageLimit && !providerGroupUsageLimit
+      && !codexErrorInfo && errorStatus === undefined
+      && (!reason || reason === 'acp-request-failed' || reason === 'turn-failed')
+      && (!sdkError || sdkError === 'invalid_request' || sdkError === 'invalid_request_error')
+      && !matchesDeterministicUsageExhaustionText(usageText ?? '');
     return {
       ...(reason ? { reason } : {}),
-      ...(sdkError ? { sdkError } : {}),
+      ...(sdkError || mediaRequestFailure ? { sdkError: sdkError ?? 'invalid_request' } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
       ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
-      ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageLimit || mediaRequestFailure ? { usageLimit } : {}),
+      ...(mediaRequestFailure ? { mediaRequestFailure: true } : {}),
       ...(usageResetAt !== undefined ? { usageResetAt } : {}),
       ...(codexErrorInfo ? { codexErrorInfo } : {}),
       ...(providerId ? { providerId } : {}),
       ...(toolLoop ? { toolLoop } : {}),
       ...(outputLimit ? { outputLimit } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
-      ...(message ? { message } : {}),
+      ...(message || typeof errorData === 'string' ? { message } : {}),
     };
   }
   const reason = errorReason?.trim() || undefined;
@@ -342,6 +319,10 @@ function isNonFallbackControlError(err: unknown): boolean {
   );
 }
 
+function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
+  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
+}
+
 export function isChannelFallbackCandidateError(
   errorData: unknown,
   errorReason?: string | null,
@@ -349,7 +330,7 @@ export function isChannelFallbackCandidateError(
 ): boolean {
   if (isNonFallbackControlError(errorData)) return false;
   const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
-  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (excludesChannelFallback(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return acpTransientRebuildMaxAttempts(signals) !== undefined;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
@@ -391,7 +372,7 @@ export function isPreDispatchFallbackCandidateError(
 ): boolean {
   if (isNonFallbackControlError(errorData) || isLocalControlPreDispatchError(errorData)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
-  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (excludesChannelFallback(signals)) return false;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   if (signals.reason === 'provider-rejected-before-dispatch' && signals.errorStatus === 429) return true;
   const scope = modelGroupFailureScope(signals);
@@ -434,7 +415,7 @@ function signalsWithProviderFallback(
   errorData: unknown,
   errorReason?: string | null,
   fallbackProviderId?: string | null,
-): InterruptedTurnErrorSignals {
+): ChannelTurnErrorSignals {
   const extracted = extractChannelTurnErrorSignals(errorData, errorReason);
   if (extracted.providerId === undefined && fallbackProviderId !== undefined) {
     return { ...extracted, providerId: fallbackProviderId };
@@ -508,7 +489,7 @@ export function decideChannelFallbackRecovery(input: {
     return { action: 'stop' };
   }
   const signals = signalsWithProviderFallback(input.errorData, input.errorReason, input.providerId);
-  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
+  if (excludesChannelFallback(signals)) return { action: 'stop' };
   const resumeReason = autoResumeReasonForSignals(signals);
   const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =

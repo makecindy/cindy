@@ -29,6 +29,8 @@ export default {
     'chat-layout': { about: 'Find the chat layout, choose Wide, preview and keep a custom width', data: { tab: 'appearance', chatLayout: true } },
     'chat-layout-narrow': { about: 'Compact chat layout controls stay usable below Wallpaper in a narrow Settings window',
       viewport: { width: 800, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
+    'chat-layout-minimum': { about: 'Saved chat width leaves room for the slider at the minimum window width',
+      viewport: { width: 360, height: 820 }, data: { tab: 'appearance', chatLayout: true } },
     ...Object.fromEntries(['none', 'cindy-window'].flatMap(background => [0.5, 1].map(visibility => [
       `glass-${background}-${visibility * 100}`, { about: 'Background sources share readable translucent cards', data: { tab: 'appearance', glassBackground: background, visibility } },
     ]))),
@@ -44,12 +46,50 @@ export default {
     'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
     'voice-realtime-recommended': { about: 'Recommended realtime model and refresh controls fit in settings', data: { tab: 'voice-input', voiceMode: 'recommended' } },
     'voice-realtime-custom': { about: 'Custom realtime model and refresh controls fit in settings', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input', voiceMode: 'custom' } },
+    'sidebar-back-stays-put': {
+      about:
+        'Scrolled to the last settings category in a short window, the back arrow and title stay visible and clickable (#14830)',
+      data: { tab: 'about', sidebarScrolled: true },
+      viewport: { width: 760, height: 400 },
+    },
     ...Object.fromEntries([
     'general', 'appearance', 'personalization', 'voice-input', 'shortcuts',
     'remote-control', 'import', 'builtin-tools', 'storage', 'help', 'about', 'agent-island', 'usage', 'billing', 'shared-tasks', 'ghosts',
   ].map(tab => [tab === 'general' ? 'default' : tab, { about: `Real ${tab} settings and all rendered rows`, data: { tab } }])),
   },
   async check(page, ui) {
+    if (ui.data.sidebarScrolled) {
+      const aside = page.locator('aside[aria-label]').first();
+      const back = aside.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const lastTab = aside.locator('[role="tab"]').last();
+      await lastTab.scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('aside [role="tablist"]')?.lastElementChild;
+        const scroller = el?.closest('.overflow-y-auto');
+        if (!scroller) return false;
+        return scroller.scrollTop > 0 || scroller.scrollHeight <= scroller.clientHeight;
+      });
+      const box = await back.boundingBox();
+      if (!box) throw Error('back arrow is not rendered');
+      const asideBox = await aside.boundingBox();
+      assert.ok(box.height > 0, 'back arrow has no height');
+      assert.ok(
+        box.y >= asideBox.y - 1 && box.y + box.height <= asideBox.y + asideBox.height + 1,
+        `back arrow is outside the sidebar viewport (arrow ${box.y}..${box.y + box.height}, sidebar ${asideBox.y}..${asideBox.y + asideBox.height})`,
+      );
+      const hitBack = await page.evaluate((label) => {
+        const button = [...document.querySelectorAll('aside button')].find(
+          (el) => el.getAttribute('aria-label') === label,
+        );
+        if (!button) return false;
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return !!hit && (hit === button || button.contains(hit));
+      }, await ui.t('settings.back'));
+      assert.ok(hitBack, 'back arrow is not the hit target at its own centre');
+      await ui.capture('sidebar-scrolled');
+      return;
+    }
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
     if (ui.data.osRelease === '22.6.0') {
@@ -138,7 +178,8 @@ export default {
       const defaultPreviewWidth = (await previewColumn.boundingBox()).width;
       await ui.capture('wide-default');
 
-      const track = await slider.locator('xpath=ancestor::*[contains(@class,"cindy-slider")][1]').boundingBox();
+      const sliderRoot = widthRow.locator('.cindy-slider');
+      const track = await sliderRoot.boundingBox();
       const thumb = await slider.boundingBox();
       const widthBounds = await widthRow.boundingBox();
       assert.ok(track.width >= 100 && track.height >= 36 && track.x + track.width <= widthBounds.x + widthBounds.width,
@@ -156,6 +197,10 @@ export default {
       assert.ok((await previewColumn.boundingBox()).width > defaultPreviewWidth);
       await page.mouse.up();
       assert.equal(await savedWidth(), String(preview));
+      assert.ok(await restoreWidth.isVisible());
+      const savedTrack = await sliderRoot.boundingBox();
+      assert.ok(savedTrack.width >= 100, 'The preview and reset action must leave a usable slider after saving');
+      if (ui.viewport.width === 360) assert.equal(savedTrack.width, track.width);
       await slider.press('Home');
       assert.equal(await slider.getAttribute('aria-valuetext'), '50%');
       const minimumPreviewWidth = (await previewColumn.boundingBox()).width;
@@ -180,6 +225,9 @@ export default {
       assert.equal(await savedMode(), 'wide');
       assert.equal(await restoreWidth.count(), 0);
       const findWidth = async target => {
+        if (!await search.isVisible()) {
+          await page.getByRole('button', { name: await ui.t('settings.title'), exact: true }).click();
+        }
         await search.fill(await ui.t('settings.appearance.chatLayout.width'));
         await page.locator('[id="settings-search-result-appearance.chatWidth"]').click();
         await page.waitForFunction(id => document.getElementById(id)?.classList.contains('settings-search-target-highlight'), target);

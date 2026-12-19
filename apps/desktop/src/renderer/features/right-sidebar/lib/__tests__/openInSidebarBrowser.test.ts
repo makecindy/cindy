@@ -2,6 +2,19 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const messages = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn() }));
+vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: messages.error } }));
+vi.mock('@/lib/logger', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('@/lib/logger')>();
+  return {
+    ...logger,
+    createLogger: (scope: string) => scope === 'rightSidebar.pluginPreview'
+      ? { ...logger.createLogger(scope), warn: messages.warn }
+      : logger.createLogger(scope),
+  };
+});
+
 vi.mock('../../store', async (importOriginal) => {
   const store = await importOriginal<typeof import('../../store')>();
   return { ...store, addTab: vi.fn(store.addTab), ensureHydrated: vi.fn(store.ensureHydrated) };
@@ -18,6 +31,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
 import {
+  openPluginPreviewInSidebar,
   openUrlInSidebarBrowser,
   pathToFileUrl,
   fileUrlToAbsPath,
@@ -72,11 +86,13 @@ describe('fileUrlToAbsPath / isLocalHtmlFileUrl', () => {
 });
 
 describe('openUrlInSidebarBrowser', () => {
+  const closeRemotePreview = vi.fn(async (_url: string) => {});
   beforeEach(() => {
     _resetStore();
     setDataOwnerGeneration('owner-a', 1);
     vi.clearAllMocks();
     vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: { closeRemotePreview } } });
   });
 
   it('adds a fresh web-browser tab with the canonical initial state, then requests visibility', async () => {
@@ -154,10 +170,85 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs).toHaveLength(1);
   });
 
+  it('does not write a tab when the account changes while its sidebar is loading', async () => {
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+    await openUrlInSidebarBrowser('s1', 'https://example.com/', previewOptions());
+    expect(addTab).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('releases a task-canceled preview while hydrating its sidebar (forwarded=%s)', async (forwarded) => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => { current = false; });
+    const result = await openPluginPreviewInSidebar('s1', url, preview, {
+      ...(forwarded ? { forwarded: true } : {}), isCurrent: () => current,
+    });
+    expect(result).toBe('stale-context');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the newly created tab if the task leaves before delivery completes', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    const createTab = vi.mocked(addTab).getMockImplementation()!;
+    vi.mocked(addTab).mockImplementationOnce(async (...args) => {
+      const tab = await createTab(...args);
+      current = false;
+      return tab;
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('stale-context');
+    expect(getBucket('s1').tabs).toEqual([]);
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('lets the receiving window settle a forwarded preview even when the sender leaves', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(routeSidebarCommand).mockImplementationOnce(async () => {
+      current = false;
+      return 'routed';
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('routed');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
   it('does not request visibility when addTab rejects (caller surfaces the error)', async () => {
     vi.mocked(addTab).mockRejectedValueOnce(new Error('boom'));
     await expect(openUrlInSidebarBrowser('s1', 'https://example.com/')).rejects.toThrow('boom');
     expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('reports a full sidebar as a failed plugin preview and limits duplicate diagnostics', async () => {
+    await ensureHydrated('s1');
+    for (let index = 0; index < 20; index++) {
+      await addTab('s1', 'web-browser', { url: `https://example.com/${index}` });
+    }
+    const pluginPreview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/preview/';
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview, { forwarded: true })).resolves.toBe('failed');
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
+
+    expect(getBucket('s1').tabs).toHaveLength(20);
+    expect(closeRemotePreview.mock.calls).toEqual([[url], [url]]);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+    expect(messages.error.mock.calls).toEqual([
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+      ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],
+    ]);
+    expect(messages.warn.mock.calls).toEqual([
+      ['preview open failed', { stage: 'sidebar', code: 'RIGHT_SIDEBAR_TOO_MANY_TABS' }],
+    ]);
   });
 
   it('routes detached open to the sidebar window without touching the main renderer store', async () => {

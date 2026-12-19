@@ -100,6 +100,30 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
   });
 
+  it('drops the previous owner\'s usage and reads again when the data owner changes without remounting', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-switch-a');
+    const getPluginEngineUsage = vi.fn()
+      .mockResolvedValueOnce({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }] })
+      .mockResolvedValue({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 41 }] });
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+    const view = render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button').textContent).toContain('73%');
+
+    setDataOwnerGeneration('owner-switch-b');
+    view.rerender(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    expect(screen.queryByRole('button')?.textContent ?? '').not.toContain('73%');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button').textContent).toContain('41%');
+  });
+
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
     vi.useFakeTimers();
     const now = new Date('2026-11-27T00:00:00.000Z').getTime();
@@ -450,5 +474,41 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     );
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('0%');
+  });
+
+  it('still renders Gemini quota in the status chip when Antigravity returns unresolved empty models[] arrays', async () => {
+    const now = Date.UTC(2026, 11, 14, 7, 30, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('agy-unresolved-empty-models');
+    const unresolvedSnapshot = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini models · 5h', windowMinutes: 300, remainingPercent: 45, resetsAt: now + 4 * 3_600_000 + 20 * 60_000, models: [] },
+        { label: 'Gemini models · weekly', windowMinutes: 10080, remainingPercent: 82, resetsAt: now + 6 * 86_400_000, models: [] },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 86_400_000, models: [] },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => unresolvedSnapshot) } });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="_root__cindy-antigravity-acp:agy"
+          providerId="acp-plugin:_root__cindy-antigravity-acp:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('45%');
+    expect(trigger.textContent).toContain('82%');
+    expect(trigger.textContent).not.toContain('0%');
   });
 });

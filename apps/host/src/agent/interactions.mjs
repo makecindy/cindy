@@ -124,6 +124,11 @@ export function createInteractionBroker(deps) {
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
     },
+    getPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      return { sessionId: entry.binding.sessionId, request: entry.request };
+    },
     takeForChannel(sessionId) {
       const entries = [];
       for (const entry of pending.values()) {

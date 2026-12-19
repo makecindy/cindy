@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, BrowserWindow, contentTracing, type WebContents } from 'electron';
 import { Session } from 'node:inspector';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -180,7 +181,7 @@ export async function beginNativeTrace({
   const onDestroyed = () => {
     void onStop();
   };
-  sender.once('destroyed', onDestroyed);
+  const offDestroyed = onceWebContentsEvent(sender, 'destroyed', onDestroyed);
   const onMinimize = () =>
     onEvent([{ at: Date.now(), kind: 'visibility', label: 'minimized', durationMs: 0 }]);
   const onRestore = () =>
@@ -194,7 +195,7 @@ export async function beginNativeTrace({
       stopped = true;
       clearInterval(interval);
       loopDelay.disable();
-      sender.removeListener('destroyed', onDestroyed);
+      offDestroyed();
       window?.removeListener('minimize', onMinimize);
       window?.removeListener('restore', onRestore);
       const collect = async (

@@ -1,4 +1,9 @@
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
+import {
+  ANTIGRAVITY_HARNESS_NAME,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityEngine,
+} from '@cindy/maker-shared/branding';
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
@@ -198,6 +203,25 @@ function offersZhipuQuota(provider: ProviderView): boolean {
   return 'zhipuCodingPlanUsage' in provider && provider.zhipuCodingPlanUsage === true;
 }
 
+function isDefaultAntigravityName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === GOOGLE_GEMINI_PROVIDER_NAME.toLowerCase()
+    || lower === ANTIGRAVITY_HARNESS_NAME.toLowerCase();
+}
+
+function remotePluginEngineQuotaView(engine: PluginEngineView): {
+  engine: PluginEngineView;
+  baseBrand?: string;
+} {
+  if (engine.declaredName || !isAntigravityEngine(engine)) return { engine };
+  const trimmed = engine.name.trim();
+  if (!trimmed || isDefaultAntigravityName(trimmed)) return { engine };
+  return {
+    engine: { ...engine, declaredName: GOOGLE_GEMINI_PROVIDER_NAME },
+    baseBrand: GOOGLE_GEMINI_PROVIDER_NAME,
+  };
+}
+
 async function readDevice(
   deps: RemoteSubscriptionDeps,
   view: DeviceLinkDeviceView,
@@ -243,12 +267,13 @@ async function readDevice(
               throw new Error(response.error.message);
             }
             const pool = parseRemoteSubscriptionPool(response.result, engine.providerId, deps.nowMs);
+            const { engine: named, baseBrand } = remotePluginEngineQuotaView(engine);
             pools.push({
               deviceId: device.id,
               providerId: engine.providerId,
-              accounts: pluginEnginePoolRoutingAccounts(engine, pool, deps.nowMs, device.id),
+              accounts: pluginEnginePoolRoutingAccounts(named, pool, deps.nowMs, device.id),
             });
-            return pluginEnginePoolSources(engine, pool, deps.nowMs, device.id)
+            return pluginEnginePoolSources(named, pool, deps.nowMs, device.id, undefined, baseBrand)
               .map(source => ({ ...source, id: `remote:${device.id}:${source.id}`, device, consuming: false }));
           }
           const response = await deps.invoke(device.id, PLUGIN_ENGINES_INVOKE.USAGE, [engine.key]);

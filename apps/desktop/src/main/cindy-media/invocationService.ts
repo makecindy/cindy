@@ -59,7 +59,7 @@ import {
   type ProviderMediaRuntimeModel,
   type ProviderVideoConnection,
 } from './providerMediaRuntime.js';
-import { validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
+import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
 import { fetchVideoTaskContent, isVideoTaskContentRef, videoTaskContentUrl } from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
 import { generateSharedImage } from './sharedImageClient.js';
@@ -93,6 +93,7 @@ interface MediaConnection {
   baseUrl: string;
   apiKey: string;
   pathPrefix?: string;
+  videoRoute?: ReturnType<typeof happyWanTokenPlanRoute>;
   headers?: Record<string, string>;
   assertCurrent?(): void;
   beforeSubmit?(): void;
@@ -122,7 +123,14 @@ interface MediaAuthScope {
   generation: number;
   downloadContext?: MediaDownloadContext;
   assertSourceCurrent?(): void;
-  taskContent?: { connection: ProviderVideoConnection; taskId: string; contentPath?: string; resultHosts?: string[]; observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void> };
+  taskContent?: {
+    connection: ProviderVideoConnection;
+    taskId: string;
+    contentPath?: string;
+    resultHosts?: string[];
+    videoRoute?: MediaConnection['videoRoute'];
+    observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void>;
+  };
 }
 
 function currentAuthScope(downloadContext?: MediaDownloadContext): MediaAuthScope {
@@ -250,8 +258,10 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
     catch { throw new MediaInvocationError('CONNECTION_CHANGED', '视频连接或账号已改变，本次操作已停止'); }
   };
   assertCurrent();
+  const videoRoute = happyWanTokenPlanRoute(invocation.guide, connection.baseUrl);
+  const baseUrl = videoRoute?.baseUrl ?? connection.baseUrl;
   return {
-    ...connection, apiKey: '', pathPrefix: new URL(connection.baseUrl).pathname.replace(/\/+$/, ''),
+    ...connection, baseUrl, videoRoute, apiKey: '', pathPrefix: new URL(baseUrl).pathname.replace(/\/+$/, ''),
     assertCurrent,
     beforeSubmit: () => {
       const current = resolveProviderMediaModel(binding.providerId, invocation.modelId, invocation.capability);
@@ -272,6 +282,7 @@ function resolveConnection(providerId: string): MediaConnection {
 }
 
 function submitPath(guide: PreparedMediaInvocationGuide, connection: MediaConnection): string {
+  if (connection.videoRoute) return connection.videoRoute.submitPath;
   const { path } = guide.request;
   if (guide.binding.executor !== 'provider-http' || guide.binding.guideSource !== 'official' ||
       !connection.pathPrefix?.endsWith('/v1')) return path;
@@ -856,6 +867,7 @@ async function mediaBytes(
     const download = (url: string) => downloadMediaResult({
       raw: url,
       allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(taskContent?.resultHosts ?? [])],
+      allowedOrigin: taskContent?.videoRoute?.resultOrigin(extractor),
       context: scope.downloadContext,
       assertActive: () => assertAuthScope(scope),
     });
@@ -1965,6 +1977,7 @@ async function pollInvocation(
       assertAuthScope(scope, invocation.owner);
       scope.assertSourceCurrent = connection.assertCurrent;
       scope.taskContent = {
+        videoRoute: connection.videoRoute,
         connection: { baseUrl: connection.baseUrl, headers: connection.headers ?? {}, revision: invocation.guide.binding.connectionRevision, assertCurrent: () => assertAuthScope(scope, invocation.owner) },
         taskId: invocation.taskId,
         contentPath: guide.contentPath?.replaceAll('{model}', encodeURIComponent(connection.requestModelId ?? invocation.modelId)),
@@ -2029,7 +2042,7 @@ async function pollInvocation(
           capability: invocation.capability,
           connection,
           method: guide.method,
-          path: pollPath(guide.path, invocation.taskId),
+          path: pollPath(connection.videoRoute?.pollPath ?? guide.path, invocation.taskId),
           headers: guide.headers,
           body: pollBody(guide, invocation.taskId),
           timeoutMs: guide.timeoutMs,

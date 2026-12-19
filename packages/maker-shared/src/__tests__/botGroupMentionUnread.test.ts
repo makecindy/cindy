@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGroupMentionDismissals, groupMentionRevealDelta, hasReadableGroupMention } from '../botGroupMentions';
+import {
+  createGroupMentionDismissals,
+  formatBotGroupMentionPreview,
+  groupMentionRevealDelta,
+  hasReadableGroupMention,
+} from '../botGroupMentions';
 
 describe('personal group mentions', () => {
   it('requires sixty percent of the shorter of the original and visible timeline', () => {
@@ -58,5 +63,34 @@ describe('personal group mentions', () => {
     off();
     store.dismiss(other, ['second']);
     expect(listener).toHaveBeenCalledTimes(4);
+  });
+
+  it('strips markdown noise and bounds mention preview length while preserving plain text', () => {
+    expect(formatBotGroupMentionPreview('Please confirm')).toBe('Please confirm');
+    expect(formatBotGroupMentionPreview('check `group_mention_list` with _emphasis_')).toBe('check group_mention_list with emphasis');
+    const markdown = [
+      '已完成「跨设备管理伙伴」补全，未修改 `cindy-server`：',
+      '',
+      '- **PR**: https://github.com/makecindy/cindy/pull/19355',
+      '- **Commit**: `b34fc55af6`',
+      '---',
+      '### 4 项实现摘要',
+      '1. **支持建群** - [BotSessionContentHeader.tsx](file:///workspace/apps/desktop/src/renderer/features/bots/BotSessionContentHeader.tsx)',
+    ].join('\n');
+    const preview = formatBotGroupMentionPreview(markdown);
+    expect(preview).toContain('已完成「跨设备管理伙伴」补全，未修改 cindy-server：');
+    expect(preview).toContain('PR: https://github.com/makecindy/cindy/pull/19355');
+    expect(preview).toContain('4 项实现摘要');
+    expect(preview).toContain('BotSessionContentHeader.tsx');
+    expect(preview).not.toContain('**');
+    expect(preview).not.toContain('###');
+    expect(preview).not.toContain('file:///');
+    expect(preview).not.toContain('---');
+
+    const long = '一'.repeat(300);
+    const clipped = formatBotGroupMentionPreview(long);
+    expect(Array.from(clipped).length).toBe(240);
+    expect(clipped.endsWith('…')).toBe(true);
+    expect(formatBotGroupMentionPreview('---')).toBe('---');
   });
 });

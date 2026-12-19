@@ -1,9 +1,14 @@
+import { createSessionRecordWriteExecutor, type SessionRecordWriteServices } from '../../agent/wave4/sessionRecordWriteCore.js';
+import type { SessionRecordFinalizationServices } from '../../agent/wave4/sessionRecordFinalizationCore.js';
+import { wireSessionRecordFinalization } from '../session-record-finalization.js';
 import { sessionRecordsBindings } from '../session-records-mount.js';
-import type { SharedWiringServices } from './services.js';
 
-export type SessionRecordsServices = Pick<SharedWiringServices,
-  'admission' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'profileDir' | 'inputQueue'>;
+export type SessionRecordsServices = SessionRecordWriteServices & SessionRecordFinalizationServices;
 
 export function wireSessionRecords(ports: SessionRecordsServices) {
-  return { sessionRecordOperations: sessionRecordsBindings(ports) };
+  return {
+    sessionRecordOperations: sessionRecordsBindings(ports),
+    sessionRecordWrites: createSessionRecordWriteExecutor(ports),
+    ...wireSessionRecordFinalization(ports),
+  };
 }

@@ -1,0 +1,381 @@
+import { randomBytes, verify } from 'node:crypto';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { EventEmitter } from 'node:events';
+import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
+import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
+import { findHostIpcEntry, createHostIpcDocumentPolicy, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../../shared/appearanceSettings.js';
+import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
+import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy.js';
+import { startHostEventBridge } from '../host-delegation.js';
+import { createHostWindowRoles, nativeWindowPublicKey } from '../hostWindowRoleCore.js';
+import { contributionHandoffMessage } from '../plugin-contributions/contributionHandoffProofCore.js';
+import { isTrustedAppRendererWindowForLocation } from '../security/trustedAppRenderer.js';
+import { markAppContentWindow } from '../windowFocusClassifier.js';
+
+vi.mock('electron', () => ({ BrowserWindow: {} }));
+
+const image = 'appearance-settings:ensure-wallpaper-image';
+const video = 'appearance-settings:ensure-wallpaper-video';
+const other = 'plugin-market:list-sources';
+const entries = [image, video, other].map((channel): HostIpcEntry => ({
+  channel, contractVersion: 1, access: 'write', documentScope: 'connection', nativeOnly: true,
+  audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'boolean' },
+}));
+const quota = 'maker:provider:qianfan-quota-connection';
+const quotaChannels = [quota, 'maker:provider:account-usage', 'maker:provider:bailian-quota-connection'];
+entries.push(...quotaChannels.map(channel => findHostIpcEntry(channel)!));
+const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
+
+async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url')) {
+  const owner = { dataOwnerId: 'account', ownerGeneration: 7 };
+  const original = { ...owner };
+  const packagedRendererFile = path.resolve('fixture/index.html');
+  const app = pathToFileURL(packagedRendererFile).href;
+  const windows = new Map<WebContents, BrowserWindow>();
+  const secondary = new Set<BrowserWindow>();
+  let main: BrowserWindow | null = null;
+  const roles = createHostWindowRoles({
+    main: () => main, secondary: win => secondary.has(win), shell: isMainShellWindowUrl,
+    fromSender: sender => windows.get(sender) ?? null,
+    trusted: win => isTrustedAppRendererWindowForLocation(win, { devServerUrl: null, packagedRendererFile }),
+  });
+  let stream: ModelPageConnection | undefined;
+  const ready = Promise.withResolvers<ModelPageConnection>();
+  let output!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { output = controller; } });
+  vi.stubGlobal('fetch', async (url: string) => new Response(body, { headers: {
+    'x-cindy-window-challenge': challenge, 'x-cindy-event-protocol': '2', ...hostWallpaperProgressHeaders(new URL(url).searchParams, negotiate),
+  } }));
+  const send = (...frames: object[]) => output.enqueue(new TextEncoder().encode(frames.map(f => 'data: ' + JSON.stringify(f) + '\n\n').join('')));
+  const broadcast = vi.fn(), onPluginPush = vi.fn();
+  const stop = startHostEventBridge({
+    baseUrl: 'http://127.0.0.1', instanceId: 'host', token: 'fixture', owner: () => owner, broadcast, onPluginPush,
+    onModelConnection(value) { stream = value; if (value) ready.resolve(value); },
+    onWallpaperProgressReady: roles.ready, onError: ready.reject,
+  });
+  const control = { type: 'host_stream', runtime: 'host', seq: 0, reason: 'initial' };
+  send({ ...control, phase: 'start' }, { ...control, phase: 'ready' });
+  onTestFinished(() => { stop(); vi.unstubAllGlobals(); });
+  const { id: streamId } = await ready.promise;
+  let sequence = 0;
+  async function deliver(...frames: object[]) {
+    const end = Promise.withResolvers<void>();
+    broadcast.mockImplementationOnce(() => end.resolve());
+    send(...frames, { type: 'sentinel', seq: ++sequence });
+    await end.promise;
+    expect(broadcast.mock.calls).toEqual([[{ type: 'sentinel', seq: sequence }]]);
+    expect(onPluginPush).not.toHaveBeenCalled();
+    broadcast.mockClear();
+  }
+  type Call = { documentId: string; downloadId?: string; args?: unknown[]; operation?: string; windowRole?: unknown;
+    born?: number; windowBinding?: { proof: string; windowRole: string; streamId: string; documentId: string } };
+  const calls: Call[] = [];
+  const pending: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  const started = new EventEmitter();
+  const open = vi.spyOn(roles, 'open');
+  const beforeWrite = vi.fn<() => void>();
+  const opening = vi.fn<() => Promise<void> | void>();
+  const proxy = createHostIpcProxy({
+    instanceId: 'host', token: 'fixture', baseUrl: 'http://127.0.0.1', modelConnection: () => stream,
+    windows: roles, documentPolicy: createHostIpcDocumentPolicy(entries), readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState: vi.fn(),
+    async fetch(url, init) {
+      if (String(url).endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: entries.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })) });
+      const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
+      const call: Call = { ...JSON.parse(String(init?.body)), documentId };
+      calls.push(call);
+      if (call.operation === 'open') await opening();
+      if (call.args) beforeWrite();
+      if (decodeURIComponent(String(url)).endsWith(quota)) {
+        const target = call.args?.[1] as { receipt?: string };
+        return Response.json({ ok: true, result: target.receipt ? { kind: 'accepted' } :
+          { kind: 'native', ticket: 'one', binding: 'current', generation: 0, plan: 'qianfan' } });
+      }
+      if (call.args && decodeURIComponent(String(url)).includes('ensure-wallpaper')) {
+        const gate = Promise.withResolvers<void>();
+        pending.push(gate);
+        started.emit('request', call);
+        await gate.promise;
+      }
+      return Response.json({ ok: true, result: call.operation ? 'ticket' : true });
+    },
+  });
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  registerHostIpcProxies({ entries, proxy, ipcMain: { removeHandler: vi.fn(), handle: (name, fn) => handlers.set(name, fn) },
+    admit: { 'trusted-app-renderer': vi.fn(), 'trusted-main-shell-renderer': vi.fn(), 'trusted-main-window-main-frame': vi.fn() } });
+  function page(role: 'main' | 'secondary' | 'unknown' = 'main', url = role === 'secondary' ? app + '?secondaryWindow=1' : app) {
+    let destroyed = false;
+    const frame = { url, parent: null, detached: false, send: vi.fn(), isDestroyed: () => destroyed };
+    const sender = Object.assign(new EventEmitter(), { id: windows.size + 1, mainFrame: frame, isDestroyed: () => destroyed });
+    const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as BrowserWindow;
+    markAppContentWindow(win);
+    windows.set(win.webContents, win);
+    if (role === 'main') { roles.replaceMain(); main = win; }
+    if (role === 'secondary') secondary.add(win);
+    const destroy = () => { destroyed = true; sender.emit('destroyed'); };
+    onTestFinished(destroy);
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const invoke = async (value: unknown = {}) => handlers.get(other)!(event, value);
+    async function download(channel = image) {
+      const request = Promise.withResolvers<Call>();
+      started.once('request', request.resolve);
+      const result = Promise.resolve(handlers.get(channel)!(event, progress.wallpaperId));
+      result.catch(request.reject);
+      const call = await request.promise;
+      const gate = pending.at(-1)!;
+      const packet = { type: 'host_wallpaper_progress', streamId, ownerStamp: original,
+        documentId: call.documentId, downloadId: call.downloadId, progress: { ...progress, kind: channel === image ? 'image' : 'video' } };
+      return { packet, finish() { gate.resolve(); return result; } };
+    }
+    const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
+    const quotaCall = (channel: string) => handlers.get(channel)!(event, channel.endsWith('usage')
+      ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
+    return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
+  }
+  return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+}
+
+it('attests each original main and secondary document once, only at open, without forwarding renderer roles', async () => {
+  const f = await fixture();
+  for (const role of ['main', 'secondary'] as const) {
+    const target = f.page(role);
+    await target.invoke({ keep: 1, windowRole: 'main', windowBinding: { windowRole: 'secondary' } });
+    await target.invoke();
+    const [open, first, second] = f.calls.slice(-3);
+    expect(open).toMatchObject({ operation: 'open', windowBinding: {
+      windowRole: role, version: 1, documentId: open!.documentId, ownerStamp: f.original,
+      streamId: f.streamId, connectionGeneration: 1,
+    } });
+    const proof = Buffer.from(open!.windowBinding!.proof, 'base64url');
+    const message = (windowRole: string) => Buffer.from(JSON.stringify(['cindy-window-open', 1, 2, 'host', f.streamId,
+      f.challenge, 1, open!.documentId, open!.born, f.original.dataOwnerId, f.original.ownerGeneration, windowRole]));
+    expect(verify(null, message(role), nativeWindowPublicKey, proof)).toBe(true);
+    expect(verify(null, message(role === 'main' ? 'secondary' : 'main'), nativeWindowPublicKey, proof)).toBe(false);
+    expect(first?.args).toEqual([{ keep: 1 }]);
+    for (const call of [first, second]) {
+      expect(call?.documentId).toBe(open?.documentId);
+      expect(call).not.toHaveProperty('windowRole');
+      expect(call).not.toHaveProperty('windowBinding');
+    }
+  }
+});
+
+it.each(['unknown', 'unregistered-secondary', 'tool', 'plugin', 'iframe', 'sibling', 'detached', 'wrong-file', 'fake-secondary'] as const)('does not attest a %s sender', async kind => {
+  const f = await fixture();
+  const target = f.page(kind === 'unknown' || kind === 'unregistered-secondary' ? 'unknown' : 'main');
+  if (kind === 'wrong-file') target.frame.url = pathToFileURL(path.resolve('other/index.html')).href;
+  if (kind === 'fake-secondary' || kind === 'unregistered-secondary') target.frame.url += '?secondaryWindow=1';
+  if (kind === 'tool') target.frame.url += '?view=tools';
+  if (kind === 'plugin') target.frame.url = 'cindy-plugin://demo/index.html';
+  if (kind === 'iframe') Object.assign(target.frame, { parent: {} });
+  if (kind === 'sibling') Object.assign(target.event, { senderFrame: { ...target.frame } });
+  if (kind === 'detached') target.frame.detached = true;
+  await target.invoke({ windowRole: 'main' });
+  expect(f.calls[0]?.operation).toBe('open');
+  expect(f.calls[0]).not.toHaveProperty('windowBinding');
+});
+
+it('rejects a different frame trying to reuse an already endorsed sender', async () => {
+  const f = await fixture();
+  const page = f.page();
+  await page.invoke();
+  Object.assign(page.event, { senderFrame: { ...page.frame } });
+  await expect(page.invoke()).rejects.toThrow();
+  expect(f.calls).toHaveLength(2);
+});
+
+it.each(['', 'malformed', 'x'.repeat(43)])('never signs without a canonical stream challenge (%s)', async challenge => {
+  const f = await fixture(true, challenge);
+  await f.page().invoke();
+  expect(f.calls[0]).not.toHaveProperty('windowBinding');
+});
+
+it('lets only the original document sign a contribution handoff bound to its Host stream and account generation', async () => {
+  const f = await fixture();
+  const page = f.page();
+  await page.invoke();
+  const opened = f.open.mock.results[0]!;
+  const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
+  const binding = handoff.binding();
+  expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
+  const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
+    journalDigest: 'none', sealedAt: 1 };
+  const proof = handoff.signContributionHandoff(unsigned);
+  expect(verify(null, Buffer.from(contributionHandoffMessage(unsigned)), nativeWindowPublicKey, Buffer.from(proof, 'base64url'))).toBe(true);
+  for (const forged of [{ documentId: 'other' }, { streamId: 'other' }, { instance: 'other' }, { ownerGeneration: 8 },
+    { windowRole: 'secondary' as const }, { connectionGeneration: binding.connectionGeneration + 1 }]) {
+    expect(() => handoff.signContributionHandoff({ ...unsigned, ...forged })).toThrow('Original Host window retired');
+  }
+  page.destroy();
+  expect(() => handoff.signContributionHandoff(unsigned)).toThrow();
+});
+
+it('keeps the legacy document body when the stream has not negotiated progress', async () => {
+  const f = await fixture(false);
+  const page = f.page();
+  const download = await page.download();
+  expect(f.calls[0]).not.toHaveProperty('windowBinding');
+  expect(f.calls[1]).not.toHaveProperty('downloadId');
+  await f.deliver({ ...download.packet, downloadId: 'unregistered' });
+  expect(page.frame.send).not.toHaveBeenCalled();
+  await expect(download.finish()).resolves.toBe(true);
+});
+
+it.each([true, false])('recovers on the same document and stream after a failed write, negotiated=%s', async negotiated => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const f = await fixture(negotiated);
+  const page = f.page();
+  const first = await page.download();
+  const opened = f.open.mock.results[0]!;
+  const original = opened.type === 'return' ? opened.value : undefined;
+  const stopped = original && vi.spyOn(original, 'stop');
+  f.beforeWrite.mockImplementationOnce(() => { throw new TypeError('offline', { cause: { code: 'ECONNREFUSED' } }); });
+  await expect(page.invoke()).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const next = await page.download();
+  expect(next.packet.documentId).toBe(first.packet.documentId);
+  expect(f.calls.map(call => call.operation)).toEqual(['open', undefined, undefined, undefined]);
+  if (negotiated) {
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(() => original!.check()).toThrow();
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(next.packet.downloadId).toBeTruthy();
+    expect(next.packet.downloadId).not.toBe(first.packet.downloadId);
+    await f.deliver({ ...first.packet, progress: { ...progress, loaded: 12 } }, next.packet);
+    expect(page.frame.send.mock.calls).toEqual([[WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress]]);
+  } else {
+    expect(f.open).toHaveBeenCalledOnce();
+    expect(next.packet.downloadId).toBeUndefined();
+  }
+  await expect(next.finish()).resolves.toBe(true);
+  await expect(first.finish()).resolves.toBe(true);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(f.calls.at(-1)).toMatchObject({ operation: 'renew', documentId: first.packet.documentId, ticket: 'ticket' });
+  page.destroy();
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(f.calls.filter(call => call.operation).map(call => call.operation)).toEqual(['open', 'renew', 'retire']);
+});
+
+it('rejects the old caller while a replacement binding waits for the same Host ticket', async () => {
+  const f = await fixture();
+  const page = f.page();
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.opening.mockImplementationOnce(() => { entered.resolve(); return resume.promise; });
+  const pending = page.invoke();
+  await entered.promise;
+  f.proxy.invalidate();
+  const next = page.invoke();
+  resume.resolve();
+  await expect(pending).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(next).resolves.toBe(true);
+  expect(f.calls.map(call => call.operation)).toEqual(['open', undefined]);
+  expect(f.open).toHaveBeenCalledTimes(2);
+});
+
+it('dispatches concurrent downloads only to the subscribed top frame and stops on completion', async () => {
+  const f = await fixture();
+  const a = f.page(), b = f.page('secondary');
+  const left = await a.download(), right = await b.download(video);
+  expect(left.packet.downloadId).toBeTruthy();
+  expect(left.packet.downloadId).not.toBe(right.packet.downloadId);
+  await f.deliver({ ...left.packet, progress: { ...progress, loaded: -1 } },
+    { ...left.packet, documentId: right.packet.documentId }, { ...left.packet, progress: right.packet.progress },
+    { ...left.packet, progress: { ...progress, wallpaperId: 'other' } }, left.packet);
+  expect(a.frame.send.mock.calls).toEqual([[WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress]]);
+  expect(b.frame.send).not.toHaveBeenCalled();
+  await left.finish();
+  await f.deliver(left.packet, right.packet);
+  expect(a.frame.send).toHaveBeenCalledOnce();
+  expect(b.frame.send.mock.calls).toEqual([[WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, right.packet.progress]]);
+  await right.finish();
+});
+
+it.each(['navigate', 'destroy', 'replace', 'owner', 'frame', 'invalidate', 'close'] as const)('drops late frames after %s', async change => {
+  const f = await fixture();
+  const a = f.page(), b = f.page('secondary');
+  const left = await a.download(), right = await b.download();
+  if (change === 'navigate') {
+    a.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    a.sender.emit('did-navigate');
+    await a.invoke();
+    expect(f.calls.at(-1)?.documentId).not.toBe(left.packet.documentId);
+  }
+  if (change === 'destroy') a.destroy();
+  if (change === 'replace') f.page();
+  if (change === 'replace' || change === 'destroy' || change === 'navigate') {
+    expect(f.calls.filter(call => call.operation === 'retire').map(call => call.documentId)).toEqual([left.packet.documentId]);
+  }
+  if (change === 'owner') f.owner.ownerGeneration++;
+  if (change === 'frame') a.frame.detached = true;
+  if (change === 'invalidate') f.proxy.invalidate();
+  if (change === 'close') f.stop();
+  else await f.deliver(left.packet, right.packet);
+  expect(a.frame.send).not.toHaveBeenCalled();
+  if (!['close', 'owner', 'invalidate'].includes(change)) expect(b.frame.send).toHaveBeenCalledOnce();
+  await Promise.allSettled([left.finish(), right.finish()]);
+});
+
+it('injects the quota target from the attested original window, never the renderer', async () => {
+  const f = await fixture();
+  const a = f.page(), b = f.page('secondary');
+  const cleared = vi.fn(async () => true), changed = vi.fn();
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const input = { providerId: 'q', action: 'connect' };
+  installQuotaProxy({
+    open: () => ({
+      async connect() {
+        started.resolve();
+        await release.promise;
+        return { status: 'unavailable', error: 'no-credentials' };
+      },
+      async read() { throw new Error('Unexpected read'); },
+      clear: cleared,
+    }),
+    changed,
+  });
+  await expect(a.connect(input, { sender: b.sender.id })).rejects.toThrow();
+  const pending = Promise.resolve(a.connect(input));
+  await Promise.race([started.promise, pending]);
+  expect(f.calls[0]?.windowBinding?.windowRole).toBe('main');
+  expect(f.calls[1]?.args).toEqual([input, { sender: a.sender.id }]);
+  a.destroy();
+  release.resolve();
+  await expect(pending).rejects.toThrow();
+  expect(cleared).toHaveBeenCalledTimes(1);
+  expect(changed).not.toHaveBeenCalled();
+  await expect(b.connect(input)).resolves.toMatchObject({ error: 'no-credentials' });
+  expect(f.calls.at(-1)?.args).toEqual([input, { sender: b.sender.id, receipt: 'one' }]);
+  expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it.each(quotaChannels)('refuses absent, expired and revoked authority before dispatch for %s', async channel => {
+  const f = await fixture();
+  const entry = findHostIpcEntry(channel)!;
+  const open = vi.fn(() => { throw new Error('Unexpected native operation'); });
+  const changed = vi.fn();
+  installQuotaProxy({ open, changed });
+  const denied = { code: 'PERMISSION_DENIED' };
+  await expect(f.proxy.invoke(entry, [])).rejects.toMatchObject(denied);
+  await expect(f.page('unknown').quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toEqual([]);
+  const a = f.page();
+  await a.invoke();
+  const count = f.calls.length;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+  try {
+    await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  } finally { now.mockRestore(); }
+  expect(f.calls).toHaveLength(count);
+  f.owner.ownerGeneration++;
+  await expect(a.quotaCall(channel)).rejects.toMatchObject(denied);
+  expect(f.calls).toHaveLength(count);
+  expect(open).not.toHaveBeenCalled();
+  expect(changed).not.toHaveBeenCalled();
+});

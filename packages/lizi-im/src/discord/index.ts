@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { DISCORD_CREATE_MESSAGE_MAX_BYTES } from '../outboundLimits.js';
 import { BaseIM } from '../BaseIM.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 import { processingReaction } from '../processingReactions.js';
@@ -56,8 +57,6 @@ const TOKEN_SECRET_KEY = 'discord-bot-token';
 const OWNER_USER_ID_SECRET_KEY = 'discord-owner-user-id';
 const RUNTIME_ACTIVE_SECRET_KEY = 'discord-bot-runtime-active';
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = 'discord-bot-lifecycle-announcement';
-const MAX_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
-const DISCORD_CREATE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
 const DISCORD_UPLOAD_BATCH_BYTES = DISCORD_CREATE_MESSAGE_MAX_BYTES - 1024 * 1024;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const DISCORD_ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -718,7 +717,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       return { ok: false, reason: 'NOT_FOUND' };
     }
     if (stat.size === 0) return { ok: false, reason: 'EMPTY' };
-    if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { ok: false, reason: 'TOO_LARGE' };
+    if (stat.size >= DISCORD_CREATE_MESSAGE_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
 
     try {
       const channel = await this.requireTargetChannel(userId);
@@ -1269,7 +1268,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
-      this.emitInbound(event);
+      this.emitInbound({ ...event, verifiedOwnerRespondentId: acceptedContext.ownerUserId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord inbound message failed: ${msg}`);
@@ -1361,6 +1360,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
 
     event.actorId = i.user.id;
+    event.actorIsOwner = i.user.id === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);
@@ -1670,7 +1670,7 @@ function batchDiscordUploadFiles(files: DiscordFilePayload[]): DiscordFilePayloa
 
   for (const file of files) {
     const fileBytes = getUploadFileSize(file);
-    if (fileBytes > DISCORD_UPLOAD_BATCH_BYTES) {
+    if (fileBytes >= DISCORD_CREATE_MESSAGE_MAX_BYTES) {
       throw new Error(`discord upload file too large for a single request: ${file.name}`);
     }
 
@@ -1704,7 +1704,7 @@ function isPayloadTooLarge(error: unknown): boolean {
   if (typeof error === 'object' && error !== null) {
     const status = (error as { status?: unknown; code?: unknown }).status;
     const code = (error as { status?: unknown; code?: unknown }).code;
-    if (status === 413 || code === 413 || code === 'RequestEntityTooLarge') return true;
+    if (status === 413 || code === 413 || code === 40005 || code === 'RequestEntityTooLarge') return true;
   }
   return error instanceof Error && /413|payload too large/i.test(error.message);
 }

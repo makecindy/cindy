@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   options: vi.fn(),
+  retentionV2Enabled: false,
   manage: vi.fn(),
   windowStateKeeper: vi.fn(),
   installWindowHiddenBroadcast: vi.fn(),
@@ -10,10 +11,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', async () => {
   const stub = await import('../../../test/vitest/electron-stub');
   return { ...stub, BrowserWindow: class extends stub.BrowserWindow {
-    constructor(options: unknown) { super(); mocks.options(options); }
+    constructor(options?: unknown) {
+      super();
+      if (options !== undefined) mocks.options(options);
+    }
   } };
 });
 vi.mock('electron-window-state', () => ({ default: mocks.windowStateKeeper }));
+vi.mock('../../mcp-apps/retentionV2Flag.js', () => ({
+  get mcpAppRetentionV2Enabled() { return mocks.retentionV2Enabled; },
+}));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
@@ -29,9 +36,11 @@ vi.mock('../../windowHiddenBroadcast.js', () => ({
   installWindowHiddenBroadcast: mocks.installWindowHiddenBroadcast,
 }));
 
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../../shared/mcpAppRetentionFlag';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../shared/windowSlashCommands';
 import { setHostClientMode } from '../../host-client-mode';
 import { createRightSidebarWindow } from '../window';
+import { createSidebarTabWindow } from '../../sidebar-tab-window/window';
 
 describe('createRightSidebarWindow window state', () => {
   beforeEach(() => {
@@ -48,6 +57,7 @@ describe('createRightSidebarWindow window state', () => {
 
   afterEach(() => {
     setHostClientMode(false);
+    mocks.retentionV2Enabled = false;
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
@@ -57,6 +67,21 @@ describe('createRightSidebarWindow window state', () => {
     createRightSidebarWindow();
     expect(mocks.options.mock.lastCall?.[0].webPreferences.additionalArguments)
       .toEqual(client ? [HOST_CLIENT_MODE_ARGUMENT] : []);
+  });
+
+  it.each([false, true])('passes retention v2 to the sidebar and detached tab preloads (%s)', enabled => {
+    mocks.retentionV2Enabled = enabled;
+    createRightSidebarWindow();
+    createSidebarTabWindow(1);
+    expect(mocks.windowStateKeeper.mock.calls.map(([state]) => state.file))
+      .toEqual(['right-sidebar-window-state.json', 'sidebar-tab-window-state.json']);
+    expect(mocks.options).toHaveBeenCalledTimes(2);
+    for (const [options] of mocks.options.mock.calls) {
+      expect(options.webPreferences).toMatchObject({
+        preload: expect.stringMatching(/(?:^|[/\\])sidebarWindowPreload\.js$/),
+        additionalArguments: enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : [],
+      });
+    }
   });
 
   it('restores geometry without restoring modes that can reveal the hidden prewarm window', () => {

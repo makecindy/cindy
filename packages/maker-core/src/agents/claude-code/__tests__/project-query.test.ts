@@ -66,6 +66,110 @@ describe('project queries', () => {
     }
     expect(permitsProjectQuery('mcp__cindy__ghost_call', lookup, new Set())).toBe(false);
   });
+
+  it('blocks group history when ungranted and supports GitHub raw/reviews, GitLab, manuals and Feishu doc reads', () => {
+    expect(permitsProjectQuery('mcp__cindy_group_history__search', { query: 'deploy' }, providers, {
+      allowGroupHistory: false,
+    })).toBe(false);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'cindy-github', namespace: null, tool: 'call_tool',
+      args: { name: 'get_pull_request', args: { owner: 'makecindy', repo: 'cindy', pr_number: 17675 }, raw: true },
+    }, providers)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'cindy-github', namespace: null, tool: 'call_tool',
+      args: {
+        name: 'create_pull_request_review',
+        args: {
+          owner: 'makecindy', repo: 'cindy', pr_number: 17675, event: 'COMMENT', body: 'looks good',
+          comments: [{ path: 'src/a.ts', line: 12, body: 'nit', side: 'RIGHT' }],
+        },
+      },
+    }, providers)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'cindy-github', namespace: null, tool: 'pr_card',
+      args: { owner: 'makecindy', repo: 'cindy', pr_number: 17675, published: true },
+    }, providers)).toBe(true);
+    expect(resolveProjectQueryToolInput('mcp__cindy__ghost_manual', {
+      ghost_id: 'cindy-github', query: 'pull request',
+    }, providers)).toEqual({
+      updatedInput: { ghost_id: 'cindy-github', namespace: null, query: 'pull request' },
+    });
+    expect(resolveProjectQueryToolInput('mcp__cindy__ghost_info', {
+      ghost_id: 'cindy-gitlab',
+    }, providers)).toEqual({
+      updatedInput: { ghost_id: 'cindy-gitlab', namespace: null },
+    });
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'cindy-gitlab', namespace: null, tool: 'call_tool',
+      args: { name: 'get_merge_request', args: { project_id: 'group/app', mr_iid: 9 }, raw: true },
+    }, providers)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'cindy-gitlab', namespace: null, tool: 'mr_card',
+      args: { project_id: 'group/app', mr_iid: 9 },
+    }, providers)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'feishu', namespace: null, tool: 'call_tool',
+      args: { name: 'docx_read', args: { url_or_document_id: 'doxcn123' } },
+    }, providers)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'xd-feishu', namespace: 'xd', tool: 'call_tool',
+      args: { name: 'bitable_list_records', args: { app_token: 'app1', table_id: 'tbl1' } },
+    }, providers)).toBe(true);
+    for (const denied of [
+      { ghost_id: 'cindy-github', namespace: null, tool: 'call_tool', args: { name: 'create_pull_request_review', args: { comments: [{ path: 'a.ts', out_file: '/tmp/x' }] } } },
+      { ghost_id: 'cindy-github', namespace: null, tool: 'pr_card', args: { save_dir: '/tmp' } },
+      { ghost_id: 'cindy-gitlab', namespace: null, tool: 'call_tool', args: { name: 'merge_merge_request', args: { mr_iid: 9 } } },
+      { ghost_id: 'cindy-gitlab', namespace: 'local', tool: 'call_tool', args: { name: 'get_merge_request' } },
+      { ghost_id: 'feishu', namespace: null, tool: 'call_tool', args: { name: 'im_send_message', args: { container_id: 'oc_1' } } },
+    ]) {
+      expect(permitsProjectQuery('mcp__cindy__ghost_call', denied, providers)).toBe(false);
+    }
+    expect(permitsProjectQuery('mcp__cindy__ghost_manual', {
+      ghost_id: 'cindy-github', namespace: null, path: '../secret.md',
+    }, providers)).toBe(false);
+  });
+
+  it('decouples IM lazy-worktree turns for web fetch and non-local remote plugins while keeping local isolation', () => {
+    const lazy = { allowGroupHistory: false, imLazyWorktree: true };
+    expect(permitsProjectQuery('WebFetch', { url: 'https://example.com' }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('WebSearch', { query: 'cindy' }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('Agent', { subagent_type: 'web-fetch', prompt: 'fetch docs' }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('Agent', { subagent_type: 'web-fetch', run_in_background: true }, providers, lazy)).toBe(false);
+    expect(permitsProjectQuery('Agent', { subagent_type: 'Explore' }, providers, lazy)).toBe(false);
+    expect(permitsProjectQuery('mcp__cindy__ghost_info', { ghost_id: 'xd-xds', namespace: 'xd' }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_manual', { ghost_id: 'xd-xds', namespace: 'xd', toc: true }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: { metric: 'dau', filters: { region: 'cn' } },
+    }, providers, lazy)).toBe(true);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'google-gmail', namespace: null, tool: 'gmail_accounts', args: {},
+    }, providers, lazy)).toBe(true);
+    for (const denied of [
+      { ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {} },
+      { ghost_id: 'google-gmail', namespace: null, tool: 'gmail_run', args: { out_file: '/tmp/a.eml' } },
+      { ghost_id: 'google-gmail', namespace: null, tool: 'gmail_run', args: { nested: { save_dir: '/tmp' } } },
+      { ghost_id: 'google-gmail', namespace: null, tool: 'gmail_run', args: {}, dir: '/repo' },
+      { ghost_id: 'google-gmail', namespace: null, tool: 'gmail_run', args: {}, attachments: ['/repo/a'] },
+      { ghost_id: 'cindy-github', namespace: null, tool: 'call_tool', args: { name: 'merge_pull_request' } },
+      { ghost_id: 'cindy-contacts', namespace: null, tool: 'delete', args: { id: 'c1' } },
+      { ghost_id: 'xd-feishu', namespace: null, tool: 'call_tool', args: { name: 'im_read_messages' } },
+    ]) {
+      expect(permitsProjectQuery('mcp__cindy__ghost_call', denied, providers, lazy)).toBe(false);
+    }
+    const omitted = { ghost_id: 'helper', tool: 'run', args: {} };
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', omitted, providers, lazy)).toBe(false);
+    expect(permitsProjectQuery('mcp__cindy__ghost_info', { ghost_id: 'helper' }, providers, lazy)).toBe(false);
+    expect(resolveProjectQueryToolInput('mcp__cindy__ghost_call', omitted, providers, lazy))
+      .toEqual({ updatedInput: { ...omitted, namespace: null } });
+    expect(resolveProjectQueryToolInput('mcp__cindy__ghost_call', { ...omitted, namespace: 'local' }, providers, lazy)).toBeNull();
+    expect(resolveProjectQueryToolInput('mcp__cindy__ghost_call', omitted, providers)).toBeNull();
+    expect(permitsProjectQuery('WebFetch', { url: 'https://example.com' }, providers)).toBe(false);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', {
+      ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: {},
+    }, providers)).toBe(false);
+    expect(permitsProjectQuery('Write', { file_path: '/repo/a.ts' }, providers, lazy)).toBe(false);
+    expect(permitsProjectQuery('Bash', { command: 'gh pr view' }, providers, lazy)).toBe(false);
+  });
 });
 
 describe('project query approval and local providers', () => {
@@ -136,6 +240,11 @@ describe('project query approval and local providers', () => {
     } })).resolves.toBeUndefined();
     provider.name = 'cindy_memory';
     await expect(runProjectQuery({ operation: 'memory_search', arguments_json: '{"query":"test"}' }, options)).resolves.toBeUndefined();
+    provider.name = 'cindy_group_history';
+    await expect(runProjectQuery({ operation: 'group_history', arguments_json: '{"query":"test"}' }, {
+      ...options,
+      query: { ...options.query, allowGroupHistory: false },
+    })).resolves.toBeUndefined();
     expect(provider.toClaudeSdkConfig).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
   });

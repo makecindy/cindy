@@ -2,9 +2,11 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
+import { __resetForTest as resetRecent, recordRecentModel } from '../state/recentModels';
+import { __resetForTest as resetFavorites, addModelFavorite } from '../state/modelFavorites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -19,7 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.pricing.free': '限时免费',
         'newChat.modelSelector.source.disconnected': '已断开',
       };
-      return translations[key] ?? options?.defaultValue ?? key;
+      return translations[key] ?? options?.defaultValue ?? (options?.model && key.includes('upstreamApplication.description') ? key + ' ' + options.model : key);
     },
   }),
 }));
@@ -312,9 +314,17 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
   }
 });
 
-it.each(['https://apply.example.test/22', undefined])(
-  'shows a supplier-application lock and opens its apply link (%s)',
-  async (applyUrl) => {
+it.each([
+  ['directory', 'https://apply.example.test/22'],
+  ['provider', undefined],
+  ['recent', 'https://apply.example.test/22'],
+  ['favorites', 'https://apply.example.test/22'],
+  ['recommended', 'https://apply.example.test/22'],
+  ['mixed', 'https://apply.example.test/22'],
+  ['legacy', 'https://apply.example.test/22'],
+] as const)(
+  'shows the application guide in %s (%s)',
+  async (view, applyUrl) => {
     const originalHref = window.location.href;
     const openExternal = vi.fn(async () => ({ success: true }));
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
@@ -339,22 +349,48 @@ it.each(['https://apply.example.test/22', undefined])(
           upstreamAccess: {
             state: 'requires_application', reason: 'not_listed', ...(applyUrl ? { applyUrl } : {}),
           },
-        }],
+        }, ...(view === 'mixed' ? [{
+          id: 'codex/gpt-5.6', name: 'Available model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high',
+        }] : [])],
       },
     }];
+    const saved = { providerId: 'byok-pool', modelId: 'codex/gpt-pool', agent: 'codex' as const };
     try {
-      renderSelector({ onModelChange }, true);
+      if (view === 'recent') recordRecentModel(saved);
+      if (view === 'favorites') addModelFavorite(saved);
+      renderSelector({
+        onModelChange,
+        ...(view === 'legacy' ? { unifiedPanel: false } : {}),
+        ...(view === 'recommended' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
+      }, true);
       await openDropdown();
+      if (view === 'provider') fireEvent.click(document.querySelector('[data-rail-item="provider:byok-pool"]')!);
+      if (view === 'recent' || view === 'favorites') fireEvent.click(document.querySelector('[data-picker-sub-tab=":' + view + '"]')!);
+      if (view === 'recommended') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
       const option = screen.getByRole('option', { name: /Pool model/ });
-      expect(option.getAttribute('aria-label')).toContain('newChat.modelSelector.upstreamApplication.unlock');
-      expect(within(option).getByText('newChat.modelSelector.upstreamApplication.badge')
-        .closest('[data-payment-required-badge]')).not.toBeNull();
-      expect(within(option).queryByText('newChat.modelSelector.paymentRequired.badge')).toBeNull();
+      const grouped = view === 'directory' || view === 'provider' || view === 'legacy';
+      if (view === 'recommended') expect(within(screen.getByRole('group', { name: 'newChat.modelSelector.unified.recommended' })).getByRole('option', { name: /Pool model/ })).toBe(option);
+      if (view === 'mixed') expect(screen.getByRole('option', { name: /Available model/ })).toBeTruthy();
+      const guide = document.querySelector('[data-upstream-application-guide="' + (grouped ? 'group' : 'row') + '"]') as HTMLElement;
+      expect(guide).toBeTruthy();
+      expect(option.querySelector('[data-upstream-application-guide]') !== null).toBe(!grouped);
+      expect(option.querySelector('[data-payment-required-badge]')).toBeNull();
+      const action = within(guide).queryByRole('button', { name: 'newChat.modelSelector.upstreamApplication.action' });
+      if (applyUrl) {
+        expect(action).toBeTruthy();
+        fireEvent.click(action!);
+        expect(openExternal).toHaveBeenCalledExactlyOnceWith(applyUrl);
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        openExternal.mockClear();
+      } else {
+        expect(action).toBeNull();
+      }
       await act(async () => {
-        fireEvent.click(option);
+        fireEvent.keyDown(option, { key: 'Enter' });
       });
       const dialog = screen.getByRole('alertdialog');
       expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.title')).toBeTruthy();
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.' + (applyUrl ? 'description' : 'descriptionNoLink') + ' Pool model')).toBeTruthy();
       const buttons = within(dialog).getAllByRole('button').map((button) => button.textContent);
       expect(buttons).toEqual(applyUrl
         ? ['newChat.modelSelector.upstreamApplication.dismiss', 'newChat.modelSelector.upstreamApplication.action']
@@ -371,6 +407,8 @@ it.each(['https://apply.example.test/22', undefined])(
       expect(onModelChange).not.toHaveBeenCalled();
     } finally {
       cleanup();
+      resetRecent();
+      resetFavorites();
       window.history.replaceState(window.history.state, '', originalHref);
     }
   },

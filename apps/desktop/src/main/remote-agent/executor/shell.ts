@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import { createLogger } from '../../logger.js';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
@@ -16,6 +17,9 @@ export const CC_BASH_MAX_OUTPUT_CHARS = 30_000;
 const RUN_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const KILL_GRACE_MS = 2_000;
 const MAX_BACKGROUND_JOBS = 32;
+const OUTPUT_OPEN_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOSPC', 'EMFILE', 'ENFILE', 'EEXIST', 'ENOENT', 'EISDIR', 'EROFS', 'EIO',
+]);
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -439,7 +443,17 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
+    } catch (error) {
+      await file.cleanup();
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      createLogger('remote-agent-executor').warn('Background command start failed', {
+        stage: 'open-output', code: code && OUTPUT_OPEN_CODES.has(code) ? code : 'UNKNOWN',
+      });
+      return { text: 'Failed to open background command output.', isError: true };
+    }
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {

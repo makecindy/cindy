@@ -90,6 +90,10 @@ vi.mock('../server.js', () => ({
     if (mock.startupError) throw mock.startupError;
     return {
       rpc: { protocol: 1, port: 12345, instance: 'n'.repeat(42) + (++mock.nonce % 10) },
+      captureGrantAuthority: () => {
+        const generation = mock.generation;
+        return () => generation === mock.generation;
+      },
       connections: () => [
         { id: 'grant-a', name: 'Notes', clientId: 'notes' },
         { id: 'grant-b', name: 'Board', clientId: 'board' },
@@ -152,7 +156,7 @@ afterEach(async () => {
 describe('generic local app Cindy authorization', () => {
   it('changes only the requested connection and rejects malformed or stale-owner settings writes', async () => {
     expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(true);
-    expect(mock.setVisible).toHaveBeenCalledWith('grant-a', true);
+    expect(mock.setVisible).toHaveBeenCalledExactlyOnceWith('grant-a', true, expect.any(Function));
     await expect(setLocalAgentCreateVisibleSessions('grant-a', 'true')).rejects.toThrow('[INVALID_PARAMS]');
     mock.setVisible.mockClear();
     const pending = setLocalAgentCreateVisibleSessions('grant-a', false);
@@ -452,4 +456,18 @@ describe('generic local app Cindy authorization', () => {
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'stopped' });
     expect(mock.close).toHaveBeenCalled();
   });
+});
+
+it('refuses a replacement frame with the same webContents id and consumes only the original decision', async () => {
+  mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const pending = revokeLocalAgentConnections('grant-b');
+  await Promise.resolve();
+  const id = mock.confirm.mock.calls[0][0].requestId;
+  const contents = mock.window.webContents;
+  const frame = contents.mainFrame;
+  contents.mainFrame = { ...frame };
+  expect(answer(id, true)).toBe(false);
+  cancelLocalAgentConfirmations();
+  expect(await pending).toBe(false);
+  expect(mock.revoke).not.toHaveBeenCalled();
 });

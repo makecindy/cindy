@@ -1,5 +1,7 @@
+import Database from 'better-sqlite3';
+import { retiredWriterPath, retirementFileKey, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, watch } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { AdmissionError, withUnadoptedProfile } from '@cindy/maker-core/handover-gate';
 import { linuxCutoverPaths, ownedDirectory, publishLinuxRecord, readLinuxCutover, readLinuxRecord, type LinuxPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
@@ -32,7 +34,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
     const bound = readLinuxCutover(paths);
     if (bound.source !== receipt.source || bound.target !== receipt.target || bound.id !== receipt.id ||
         bound.registry !== receipt.registry || bound.boot !== receipt.boot || bound.owner !== receipt.owner ||
-        bound.generation !== receipt.generation) return refuse();
+        bound.generation !== receipt.generation || bound.shared !== receipt.shared) return refuse();
   };
   assertReceipt();
   const { boot, startNs } = await clock();
@@ -43,6 +45,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
   const pin = openSync(registry, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   const controller = new AbortController();
   let closed = false;
+  let sourceWriter: Database.Database | undefined;
   let sealedAt: string | undefined;
   const observers: ReturnType<typeof watch>[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -51,7 +54,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
       closed = true;
       clearInterval(timer);
       for (const observer of observers) observer.close();
-      closeSync(pin);
+      try { sourceWriter?.close(); } finally { closeSync(pin); }
     }
   };
   try {
@@ -102,6 +105,40 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
     }
     timer = setInterval(monitor, 250).unref();
     assertCurrent();
+    let admitted = false;
+    let manifest: string | undefined;
+    let targetLock: string | undefined;
+    const verifyImport = () => {
+      assertCurrent();
+      if (!admitted || !sealedAt || (sourceWriter && !sourceWriter.inTransaction)) return refuse();
+      const lock = retiredWriterPath(paths.target, receipt.owner);
+      const file = join(paths.target, '.host-profile-import');
+      const stat = lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stat.size > 1048576n) return refuse();
+      const stamp = [retirementFileKey(file), stat.ctimeNs, stat.size].join('/');
+      if (!manifest) {
+        const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const current = fstatSync(fd, { bigint: true });
+          if (current.ino !== stat.ino || current.dev !== stat.dev || current.ctimeNs !== stat.ctimeNs) return refuse();
+          const imported = JSON.parse(readFileSync(fd, 'utf8'));
+          if (imported?.version !== 2 || imported.source !== receipt.source || imported.target !== receipt.target ||
+              imported.pendingFence || !Array.isArray(imported.entries)) return refuse();
+          const name = basename(lock);
+          const locks = imported.entries.filter((entry: { name: string }) => entry.name === name);
+          targetLock = retirementFileKey(lock);
+          if (locks.length !== 1 || locks[0].key !== targetLock ||
+              locks[0].key === retirementFileKey(join(paths.source, name))) return refuse();
+          manifest = stamp;
+        } finally { closeSync(fd); }
+      }
+      if (manifest !== stamp || targetLock !== retirementFileKey(lock)) return refuse();
+    };
+    const bindSharedTaskRetirement = sharedRetirementBinder(paths.source, paths.target, receipt, verifyImport, owner => {
+      const db = new Database(retiredWriterPath(paths.source, owner), { timeout: 0, fileMustExist: true });
+      try { db.exec('BEGIN EXCLUSIVE'); sourceWriter = db; }
+      catch (error) { db.close(); throw error; }
+    });
     const cutover: ProfileCutover = {
       target: paths.target, importSource: paths.source, assertCurrent,
       async verifyRetirement(profile) {
@@ -126,8 +163,9 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
           publishLinuxRecord(closedRecord, { receipt: receipt.id, ctime: sealedAt });
         }
         assertCurrent();
+        admitted = true;
       },
     };
-    return { cutover, signal: controller.signal, clientBarrier: { signal: controller.signal, assertCurrent, async release() {} }, release };
+    return { bindSharedTaskRetirement, cutover, signal: controller.signal, clientBarrier: { signal: controller.signal, assertCurrent, async release() {} }, release };
   } catch (error) { release(); throw error; }
 }

@@ -77,6 +77,7 @@ export interface UnifiedRowConfig {
   agent: AgentKind;
   efforts: readonly Effort[];
   effort: Effort | null;
+  rememberedEffort?: Effort;
   fast: boolean | 'ultrafast';
   fastCapable: boolean;
   customized: boolean;
@@ -124,7 +125,8 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
   const engine = forced ?? (overrideUsable ? engineOverride : baseline);
   const agent = agentKindOfEngine(engine);
   const capability = entry.capabilities[agent] ?? null;
-  const effort = pickEffort(capability, memoryEffort?.(agent));
+  const rememberedEffort = memoryEffort?.(agent);
+  const effort = pickEffort(capability, rememberedEffort);
   const fastCapable =
     capability?.supportsFastMode === true && (agentFastModeCapable?.(agent) ?? true);
   const requestedFast = memoryFast?.(agent) ?? false;
@@ -138,6 +140,7 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
     agent,
     efforts: capability?.efforts ?? [],
     effort,
+    ...(rememberedEffort && effort === rememberedEffort ? { rememberedEffort } : {}),
     fast,
     fastCapable,
     customized,
@@ -230,6 +233,7 @@ export interface PluginEngineRailTab {
   iconDataUrl?: string;
   key?: string;
   reportsUsage?: boolean;
+  accountPool?: boolean;
 }
 
 export function railItemDeviceId(item: UnifiedRailItem): string | null {

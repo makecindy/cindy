@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
-import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
+import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
   botGroupDeletedThreadRootIds,
@@ -106,6 +106,7 @@ function ThreadRow({
             {rootTitle}
           </Text>
           {thread.following ? <BellRing size={iconSize.xs} color={colors.textTertiary} /> : null}
+          {thread.locked ? <Lock size={iconSize.xs} color={colors.textTertiary} testID={`botGroup.threadIndex.locked.${thread.rootId}`} /> : null}
           {actionable ? (
             <View style={styles.unreadWrap}>
               {thread.unread.mentioned ? <Text style={styles.unreadText}>{t(key('mentioned'))}</Text> : null}

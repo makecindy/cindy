@@ -4,6 +4,7 @@ import {
   MODEL_GROUPS_DEFAULTS,
   SOURCE_ROUTE_METADATA_FIELDS,
   findModelGroupRoute,
+  modelGroupsConfigForRemote,
   modelGroupSourceKey,
   replaceModelGroupSources,
   type ModelGroupSourceRowEdit,
@@ -217,6 +218,12 @@ export function inspectModelGroupsRevision(): string | null {
   store.invalidateIfChanged();
   const snapshot = store.inspect();
   return snapshot.status === 'ready' ? snapshot.revision : null;
+}
+
+export function inspectRemoteModelGroupName(id: string): string | undefined {
+  const snapshot = store.inspect();
+  if (snapshot.status !== 'ready') return undefined;
+  return modelGroupsConfigForRemote(snapshot.value).routes.find(route => route.id === id)?.name;
 }
 
 export async function commitModelGroupsConfig(

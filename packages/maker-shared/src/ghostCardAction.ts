@@ -40,6 +40,17 @@ function plainText(raw: unknown, max: number): string | undefined {
   return [...text].length > max ? [...text].slice(0, max).join('') : text;
 }
 
+export interface GhostCardTaskShortcut {
+  icon: 'gamepad' | 'globe' | 'panel';
+  title?: string;
+}
+
+export function normalizeGhostCardTaskShortcut(icon: unknown, rawTitle?: unknown): GhostCardTaskShortcut | undefined {
+  if (icon !== 'gamepad' && icon !== 'globe' && icon !== 'panel') return undefined;
+  const title = plainText(rawTitle, 80);
+  return title ? { icon, title } : { icon };
+}
+
 export function normalizeGhostCardPendingLabel(raw: unknown): string | undefined {
   return plainText(raw, GHOST_CARD_PENDING_LABEL_MAX_LEN);
 }

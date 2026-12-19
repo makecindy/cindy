@@ -347,6 +347,53 @@ describe('downloadChatEntry', () => {
     expect(await fsp.readdir(downloads)).toEqual([]);
   });
 
+  it.each(['directory', 'file'] as const)(
+    'keeps a directory name reserved during a concurrent %s download',
+    async (kind) => {
+      const archive = await buildTar();
+      const cache = path.join(tmp, 'cache.bin');
+      await fsp.writeFile(cache, 'second');
+      const deps = makeDeps({
+        sshStat: async () => ({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: async () => {
+          const stream = new PassThrough();
+          stream.end(archive);
+          return { stream, done: Promise.resolve(0), stderr: () => '', kill: vi.fn() };
+        },
+      });
+      const secondName = process.platform === 'win32' ? '数据 a' : '数据 A';
+      const secondPath = path.join(downloads, `${secondName} (1)`);
+      const rename = fsp.rename;
+      let second: Awaited<ReturnType<typeof downloadChatEntry>> | undefined;
+      const publish = vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => {
+        second = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: `/work/${secondName}` },
+          () => undefined,
+          {
+            ...deps,
+            sshStat: async () => ({ type: kind, size: 6, mtimeMs: 1 }),
+            fetchFile: async () => ({ ok: true, cachePath: cache, stale: false, size: 6 }),
+          },
+        );
+        await rename(from, to);
+      });
+      try {
+        const first = await downloadChatEntry(
+          { origin: ssh, workdir: '/work', absPath: '/work/数据 A' }, () => undefined, deps,
+        );
+        const firstPath = path.join(downloads, '数据 A');
+        expect(first).toMatchObject({ ok: true, path: firstPath });
+        expect(second).toMatchObject({ ok: true, path: secondPath });
+        expect(await fsp.readFile(path.join(firstPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        if (kind === 'file') expect(await fsp.readFile(secondPath, 'utf8')).toBe('second');
+        else expect(await fsp.readFile(path.join(secondPath, 'Contents', 'a.txt'), 'utf8')).toBe('hello');
+        expect(await fsp.readdir(downloads)).toHaveLength(2);
+      } finally {
+        publish.mockRestore();
+      }
+    },
+  );
+
   it('文件夹(ssh):远端 tar 流直接解包', async () => {
     const archive = await buildTar();
     const sshTar = vi.fn(async () => {

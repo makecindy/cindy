@@ -215,6 +215,7 @@ it.each([true, false])('discards the previous login receipt and backup only when
     fs: files, path, SAFE_STORAGE_DIR: () => dir, ACCOUNT_DELETION_RECEIPT_KEY: 'receipt',
     isPassiveSharedUserDataInstance: () => false, assertNotClientModeLocalAuthWrite: vi.fn(),
     assertLifecycleWriteCurrent, atomicWriteFileSync, AuthApiError, logSafeStorageIssueOnce: vi.fn(),
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
   });
   try {
     for (const primary of [false, true]) {
@@ -261,6 +262,7 @@ it.each(['busy', 'persist-failed', 'legacy', 'other-identity', 'unreadable-vault
     AUTH_SESSION_KEY: 'session', LEGACY_RESOURCE_REFRESH_TOKEN_KEY: 'resource', LEGACY_ACCOUNT_REFRESH_TOKEN_KEY: 'account',
     LEGACY_REFRESH_TOKEN_KEY: 'refresh', revokeLoggedOutAccountBestEffort: revoke, withAccountFreeOwnerCommit: vi.fn(),
     readPersistedAccountDeletionReceipt: readReceipt, currentAccountDeletionAuthIdentity: () => 'A',
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     captureLifecycleSession: () => () => true, assertLifecycleSession: assertLifecycleWriteCurrent,
     withCrossProcessLock: (_p: string, _o: unknown, op: (lock: { held: boolean }) => unknown) => op({ held: true }),
   };

@@ -1,3 +1,4 @@
+import { installSetupWindow } from './setupWindowCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
 import { projectSkillList } from '../skillhub/customizationScanHost';
@@ -756,7 +757,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       pluginSetupMissing,
     },
-    readState: () => stateFile.read(),
+    readState: () => {
+      stateFile.invalidateIfChanged();
+      return stateFile.read();
+    },
     updateState: (edit, check) => stateFile.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable: check }),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
     checklistItemDone: (item) => createChecklistDoneChecker()(item),
@@ -927,6 +931,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
 
   const actions = createSetupMigrationActions(service);
   const capture = createFileCallerCapture(ownerKey, invalidate => onAppSessionInvalidated(invalidate));
+  if (options.hostClient) installSetupWindow({ capture, owner: ownerKey, service });
   ipcMain.handle(SETUP_MIGRATION_IPC.SOURCES, (event) => {
     assertTrustedAppRendererEvent(event);
     return actions.sources(capture(event.sender));

@@ -132,6 +132,21 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
+  const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
+  const proxyEnd = bootstrap.indexOf('claimProxiedChannels(ipcMain,', proxyStart);
+  assert.ok(proxyStart > 0 && proxyEnd > proxyStart);
+  const proxyBlock = bootstrap.slice(proxyStart, proxyEnd);
+  expect(proxyBlock).toContain("if (entry.channel === 'cindy-media:chat-attachments-clear')");
+  expect(proxyBlock).toContain('runHostChatAttachmentsClear(args, {');
+  expect(proxyBlock).toContain('projectWindowOwnerStamp()');
+  expect(proxyBlock).toContain('ipcProxy.invoke(entry, [], document)');
+  expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
+  const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
+  expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -205,6 +220,7 @@ describe('Host main.ts wiring', () => {
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
+    assert.equal(imports[2], "import './boot-cli.js';");
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {
@@ -230,7 +246,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
     assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
@@ -697,7 +713,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('const sendResult = await session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);
@@ -720,7 +736,7 @@ describe('shared turn files moved out of register.ts', () => {
     expect(end).toBeGreaterThan(start);
     const resumeBlock = silentStopTurnEndSource.slice(start, end);
     expect(resumeBlock).toContain('bindSilentStopContinuationGeneration(session.id');
-    expect(resumeBlock).toContain('...binding.sendOpts,');
+    expect(resumeBlock).toContain('binding.sendOpts.onTurnReserved(reserved);');
     expect(resumeBlock.match(/binding\.rollbackBinding\(\);/g)).toHaveLength(2);
   });
 });
@@ -774,7 +790,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     'codex/usage_receipt': {
       host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
     },
-    compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
+    compact_boundary: { host: 'turn-executor.mjs wireNotes.compact' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
       gaps: ['A9 turn-end seal', 'A10 last activity', 'A13 list preview and pinned summary', 'checkpoint 4 and 5 (auto-resume)'],

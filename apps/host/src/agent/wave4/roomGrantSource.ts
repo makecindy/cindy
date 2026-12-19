@@ -23,6 +23,7 @@ type Scope = RequestDocumentScope & { assertBeforeCommit(): void };
 
 const declarations = {
   'maker:bot-group:create': 'create',
+  'maker:bot-group:get': 'read',
   'maker:bot-group:update': 'manage',
   'maker:bot-group:set-members': 'manage',
   'maker:bot-group:delete': 'leave',
@@ -40,11 +41,78 @@ const declarations = {
   'maker:chat-server:previewInvite': 'preview',
   'maker:chat-server:readers': 'read',
   'maker:chat-server:reactors': 'read',
+  'maker:chat-server:reactors-page': 'read',
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
+const localChannels = new Set<Channel>(['maker:bot-group:create', 'maker:bot-group:update', 'maker:bot-group:set-members',
+  'maker:bot-group:delete', 'maker:bot-group:continue', 'maker:bot-group:stop']);
 const registrations = new WeakMap<DocumentRegistration, string>();
 function deny(): never { throwIpcError('PERMISSION_DENIED', 'Original room authorization required'); }
+function registrationId(registration: DocumentRegistration) {
+  const id = registrations.get(registration) ?? randomUUID();
+  registrations.set(registration, id);
+  return id;
+}
+function roomOf(action: typeof declarations[Channel], input: unknown) {
+  return action === 'create' || action === 'preview' ? undefined : chatId.parse(
+    typeof input === 'string' ? input : input && typeof input === 'object' && 'groupId' in input ? input.groupId : undefined);
+}
+
+function prefetchLocal(ports: Ports, original: DocumentRegistration, ctx: HostIpcHandlerContext, scope: Scope, channel: Channel,
+  input: unknown) {
+  const { registration } = scope;
+  const { document, owner: { dataOwnerId: owner, ownerGeneration } } = registration;
+  const { assertCallerAuthorized, registerReplyCheck, onReplyFinished } = ctx;
+  const lease = ports.admission(), realm = ports.realm();
+  const db = getCurrentDbClientSnapshot();
+  if (registration !== original || !localChannels.has(channel) || !lease || !realm || !owner || db?.userId !== owner ||
+    ctx.caller !== 'local' || !document || !assertCallerAuthorized || !registerReplyCheck || !onReplyFinished) deny();
+  const action = declarations[channel];
+  const room = roomOf(action, input);
+  const admitted = captureDomainAdmission(ports.profile, lease);
+  const signal = AbortSignal.any([scope.signal, ctx.signal, registration.signal]);
+  let retired = false, running = false, used = false;
+  const delivery = () => {
+    signal.throwIfAborted();
+    const session = getActiveAppSession();
+    if (retired || session.mode !== 'local' || session.dataOwnerId !== owner || session.generation !== ownerGeneration ||
+      scope.registration !== registration || ctx.callerDocument !== document || ctx.owner.dataOwnerId !== owner ||
+      ctx.owner.ownerGeneration !== ownerGeneration || ports.admission() !== lease || ports.realm() !== realm ||
+      db !== getCurrentDbClientSnapshot()) deny();
+    assertCallerAuthorized();
+    scope.assertCurrent();
+    if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+    else admitted();
+  };
+  const before = () => { delivery(); scope.assertBeforeCommit(); admitted(); };
+  before();
+  const release = () => { retired = true; };
+  signal.addEventListener('abort', release, { once: true });
+  onReplyFinished(() => { release(); signal.removeEventListener('abort', release); });
+  const principal = JSON.stringify([lease.profile, realm, owner, ownerGeneration, 'local', registrationId(registration)]);
+  const requestId = randomUUID();
+  const revision = 'local:' + action;
+  const assertReadable = (id?: string) => { if (id !== room) deny(); delivery(); };
+  const assertWritable = (id?: string) => { if (!running) deny(); assertReadable(id); before(); };
+  const authority = Object.freeze({ principal, requestId, receiptLifetime: signal, assertReadable, assertWritable });
+  const capture: Capture = (request, id) => {
+    if (request !== ctx) deny();
+    assertReadable(id);
+    return { authority, revision, assertGrantCurrent: delivery };
+  };
+  registerReplyCheck(() => { try { delivery(); return true; } catch { return false; } });
+  return {
+    capture,
+    snapshot: undefined,
+    run<T>(execute: () => T) {
+      delivery();
+      if (used) deny();
+      used = running = true;
+      return execute();
+    },
+  };
+}
 
 function revisionOf(snapshot: Snapshot, room: string, self: string, action: typeof declarations[Channel]) {
   const { room: group, members } = snapshot;
@@ -67,6 +135,8 @@ function revisionOf(snapshot: Snapshot, room: string, self: string, action: type
 
 export function createRoomGrantSource(ports: Ports, original: DocumentRegistration) {
   return async function prefetch(ctx: HostIpcHandlerContext, scope: Scope, channel: Channel, input: unknown) {
+    if (scope.registration !== original || !ports.admission() || !ports.realm()) deny();
+    if (getActiveAppSession().mode === 'local') return prefetchLocal(ports, original, ctx, scope, channel, input);
     const { registration } = scope;
     const { document, owner: { dataOwnerId: owner, ownerGeneration } } = registration;
     const { assertCallerAuthorized, registerReplyCheck, onReplyFinished } = ctx;
@@ -75,8 +145,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     if (registration !== original || !Object.hasOwn(declarations, channel) || !entry || !lease || !realm || !owner || db?.userId !== owner ||
       ctx.caller !== 'local' || !document || !assertCallerAuthorized || !registerReplyCheck || !onReplyFinished) deny();
     const action = declarations[channel];
-    const room = action === 'create' || action === 'preview' ? undefined : chatId.parse(
-      typeof input === 'string' ? input : input && typeof input === 'object' && 'groupId' in input ? input.groupId : undefined);
+    const room = roomOf(action, input);
     const writable = action !== 'preview' && action !== 'read' && (action !== 'thread' ||
       !!input && typeof input === 'object' && 'markRead' in input && input.markRead === true && !('before' in input && input.before));
     const admitted = captureDomainAdmission(ports.profile, lease);
@@ -107,7 +176,9 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         && (effect.target !== pin.self || data?.state === 'left')) effect.observed = true;
       else retired = true;
     };
-    const pin = entry.retainRoomGrant(room, invalidate);
+    const options = channel === 'maker:bot-group:get' && input && typeof input === 'object' && 'options' in input ? input.options : undefined;
+    const direct = !!options && typeof options === 'object' && 'conversationKind' in options && options.conversationKind === 'direct';
+    const pin = entry.retainRoomGrant(room, invalidate, channel === 'maker:bot-group:get' ? direct ? 'direct' : 'group' : undefined);
     const lifetime = AbortSignal.any([signal, pin.connection.signal]);
     const release = () => {
       retired = true;
@@ -120,9 +191,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       const snapshot = await pin.prefetch(lifetime, before);
       before();
       const revision = room ? revisionOf(snapshot ?? deny(), room, pin.self, action) : action;
-      const registrationId = registrations.get(registration) ?? randomUUID();
-      registrations.set(registration, registrationId);
-      const principal = JSON.stringify([lease.profile, realm, owner, ownerGeneration, pin.self, registrationId]);
+      const principal = JSON.stringify([lease.profile, realm, owner, ownerGeneration, pin.self, registrationId(registration)]);
       const assertGrantCurrent = () => {
         delivery();
         pin.check();
@@ -149,6 +218,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       let used = false;
       return {
         capture,
+        snapshot,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();

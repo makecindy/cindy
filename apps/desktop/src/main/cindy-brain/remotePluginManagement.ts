@@ -218,6 +218,9 @@ export class RemotePluginManagement {
   private listForRead() {
     return this.deps.listForRead?.() ?? this.deps.list();
   }
+  activeCount(): number {
+    return this.inFlight.size;
+  }
   async drain(): Promise<void> {
     await Promise.allSettled(this.inFlight);
   }
@@ -427,6 +430,7 @@ export class RemotePluginManagement {
       if (!current()) return unavailable();
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
+        ...(this.deps.ui ? { composerPetConsent: true } : {}),
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
@@ -488,7 +492,7 @@ export class RemotePluginManagement {
       return result({
         version: 1,
         ghosts: projectedGhosts,
-        ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
+        ...(this.deps.ui ? { uiCapabilityApproval: true, composerPetConsent: true } : {}),
         market,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
@@ -661,7 +665,8 @@ export class RemotePluginManagement {
     if (installSource !== undefined && (
       kind !== 'install' || !market?.installSource || !isPluginMarketInstallEntry(installSource)
     )) return invalid();
-    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
+    const petConsent = input.uiConsentVersion === 2 && !!this.deps.ui && ['install', 'install-file', 'install-share'].includes(kind);
+    if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1 && !petConsent) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
     const projectRevision =
@@ -746,7 +751,8 @@ export class RemotePluginManagement {
         };
       });
     };
-    prompt.uiCapabilityApproval = input.uiConsentVersion === 1;
+    prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
+    prompt.composerPetApproval = petConsent;
     const work = (async () => {
       try {
         assertCurrent();

@@ -1,3 +1,5 @@
+import { mcpAppSandboxCommand, mcpAppSandboxPetNotice, mcpAppSandboxNotice } from '../../shared/mcpAppSandboxNotifications.js';
+
 export const MCP_APP_RETENTION_INTERACTION_SCRIPT = `<script data-cindy-retention-interaction>
 (()=>{
  const report=event=>{
@@ -27,18 +29,18 @@ let closingRetained=false,teardownId,finalSaveId;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
- window.parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/sandbox-initial-tool-active',params:{active}},'*');
+ window.parent.postMessage({jsonrpc:'2.0',method:'${mcpAppSandboxNotice.initialToolActive}',params:{active}},'*');
 };
 const state=(message,fromHost=false)=>{
  // App notifications cannot assert Host-owned context such as display mode.
- if(['ui/notifications/initialized','ui/notifications/size-changed','ui/notifications/sandbox-escape'].includes(message.method)||(fromHost&&message.method==='ui/notifications/host-context-changed'))
+ if(['${mcpAppSandboxNotice.initialized}','${mcpAppSandboxNotice.sizeChanged}','${mcpAppSandboxNotice.escape}'].includes(message.method)||(fromHost&&message.method==='${mcpAppSandboxNotice.hostContextChanged}'))
   window.parent.postMessage(message,'*');
 };
 const fail=error=>{
  if(stopped)return;
  stopped=true;clearTimeout(initializationTimer);
- const notice={jsonrpc:'2.0',method:'ui/notifications/sandbox-failed'};
- if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED')notice.params={code:error.message};
+ const notice={jsonrpc:'2.0',method:'${mcpAppSandboxNotice.failed}'};
+ if(error?.message==='MCP_PLUGIN_UNAVAILABLE'||error?.message==='MCP_APP_SERVER_CHANGED'||error?.message==='MCP_APP_RESOURCE_NAVIGATION_FAILED')notice.params={code:error.message};
  window.parent.postMessage(notice,'*');
 };
 async function invoke(input){
@@ -50,30 +52,44 @@ async function invoke(input){
 window.addEventListener('message',event=>{
  const message=event.data;
  if(event.source===window.parent){
-  if(message?.type==='cindy:sandbox-color-scheme' && Object.keys(message).length===2 &&
+  if(message?.type==='${mcpAppSandboxCommand.composerPet}'&&!stopped&&!windowPaused&&!closingRetained&&initialized){
+   frame.contentWindow.postMessage(message,resourceOrigin);
+   return;
+  }
+  if(message?.type==='${mcpAppSandboxCommand.colorScheme}' && Object.keys(message).length===2 &&
      (message.scheme==='light'||message.scheme==='dark'))document.documentElement.style.colorScheme=message.scheme;
-  if(windowPaused&&message?.type==='cindy:sandbox-close-retained'&&Object.keys(message).length===1){
+  if(windowPaused&&message?.type==='${mcpAppSandboxCommand.closeRetained}'&&Object.keys(message).length===1){
    closingRetained=true;resumePolling?.();
   }
-  if(!closingRetained&&message?.type==='cindy:sandbox-window-paused' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
+  if(!closingRetained&&message?.type==='${mcpAppSandboxCommand.windowPaused}' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
    if(!windowPaused){hiddenContextDelivered=false;resumePolling?.();}
   }
   return;
  }
- if(stopped||event.source!==frame.contentWindow)return;
+ if(stopped||event.source!==frame.contentWindow||event.origin!==resourceOrigin)return;
+ if(message?.type==='${mcpAppSandboxPetNotice.position}'||message?.type==='${mcpAppSandboxPetNotice.visibility}'){
+  if(windowPaused||closingRetained||!initialized)return;
+  const {type,left,lift,settled,visible}=message;
+  if(type==='${mcpAppSandboxPetNotice.visibility}'){
+   if(typeof visible==='boolean')window.parent.postMessage({type,visible},'*');
+  }else if(Number.isFinite(left)&&Number.isFinite(lift)){
+   window.parent.postMessage({type,left,lift,...(settled===true?{settled:true}:{})},'*');
+  }
+  return;
+ }
  if(message?.type==='cindy:resource-presented'){
-  if(event.origin===resourceOrigin)localNotice('ui/notifications/sandbox-resource-loaded');
+  localNotice('${mcpAppSandboxNotice.resourceLoaded}');
   return;
  }
  if(message?.type==='cindy:resource-interaction'){
-  if(!windowPaused&&event.origin===resourceOrigin&&navigator.userActivation.isActive)
-   localNotice('ui/notifications/sandbox-interaction');
+  if(!windowPaused&&navigator.userActivation.isActive)
+   localNotice('${mcpAppSandboxNotice.interaction}');
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
  if(closingRetained){
-  if(teardownId===undefined||!('id' in message)||event.origin!==resourceOrigin)return;
+  if(teardownId===undefined||!('id' in message))return;
   if(typeof message.method==='string'){
    if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
    finalSaveId=message.id;
@@ -86,24 +102,22 @@ window.addEventListener('message',event=>{
  }
  if(windowPaused){
   if(typeof message.method==='string'&&'id' in message){
-   if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('ui/notifications/sandbox-hidden-activity');}
-   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},'*');
+   if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('${mcpAppSandboxNotice.hiddenActivity}');}
+   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},resourceOrigin);
   }
   return;
  }
- if(message.method==='ui/open-link'&&typeof message.params?.url==='string'&&
-    message.params.url.startsWith('cindy://')&&event.origin!==resourceOrigin)return;
  if(message.method==='ui/initialize'&&initialized){
   generation++;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
   clearTimeout(initializationTimer);
   initializationTimer=setTimeout(()=>{if(generation===current&&!initialized)fail();},45000);
  }
- if(message.method==='ui/initialize')localNotice('ui/notifications/sandbox-handshake-started');
- if(message.method==='ui/notifications/initialized'){initialized=true;clearTimeout(initializationTimer);}
+ if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
+ if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}
  state(message);
  const current=generation;
- const handshake=message.method==='ui/initialize'||message.method==='ui/notifications/initialized';
+ const handshake=message.method==='ui/initialize'||message.method==='${mcpAppSandboxNotice.initialized}';
  const send=async()=>{
   if(stopped||windowPaused||!handshake&&generation!==current)return;
   if(initialized&&message.method==='tools/call'&&initialToolId===undefined&&
@@ -124,7 +138,7 @@ window.addEventListener('message',event=>{
 });
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
-  state({jsonrpc:'2.0',method:'ui/notifications/sandbox-escape',params:{}});
+  state({jsonrpc:'2.0',method:'${mcpAppSandboxNotice.escape}',params:{}});
 });
 async function poll(){
  try{while(!stopped){
@@ -148,17 +162,17 @@ async function poll(){
   }else{
    const reply=event.message;
    if(['ui/notifications/tool-result','ui/notifications/tool-cancelled'].includes(reply?.method)){
-    localNotice('ui/notifications/sandbox-result-delivered');
+    localNotice('${mcpAppSandboxNotice.resultDelivered}');
     if(event.generation===generation&&firstToolStartUntil===undefined){
      firstToolStartUntil=performance.now()+500;
      if(initialToolId!==undefined)toolActivity(true);
     }
    }
-   if(reply?.method==='ui/notifications/host-context-changed'&&typeof reply.params?.cindy?.window?.visible==='boolean'){
+   if(reply?.method==='${mcpAppSandboxNotice.hostContextChanged}'&&typeof reply.params?.cindy?.window?.visible==='boolean'){
     hiddenContextDelivered=reply.params.cindy.window.visible===false;
     if(!hiddenContextDelivered)windowPaused=false;
    }
-   state(reply,true);frame.contentWindow.postMessage(reply,'*');
+   state(reply,true);frame.contentWindow.postMessage(reply,resourceOrigin);
    if(initialToolId!==undefined&&event.generation===generation&&reply?.method===undefined&&
       reply?.id===initialToolId&&('result' in reply||'error' in reply)){
     initialToolId=undefined;

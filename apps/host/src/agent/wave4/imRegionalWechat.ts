@@ -10,6 +10,7 @@ import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botP
 import { captureDomesticImOwnership } from '../../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { assertRegionalDelivery, type createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { domesticImChannels } from '../../../../desktop/src/main/im/domesticImOperationsCore.js';
 import { buildWechatAdapter } from '../../../../desktop/src/main/im/wechat/adapter.js';
 import { readWechatChannelSettings, resolveWechatWorkingDir } from '../../../../desktop/src/main/im/wechat/channelSettings.js';
 import { WECHAT_AUTH_BASE_URL, type WechatIM } from '../../../../desktop/src/main/im/wechat/WechatIMCore.js';
@@ -28,6 +29,7 @@ type Notification = ReturnType<typeof createImRegionalNotification>;
 type Request = NonNullable<Parameters<Source['invoke']>[3]>;
 type Ports = ImRegionalReadPorts & Pick<HostDomesticSources, 'providers' | 'fetch'> & {
   partition: ImRegionalReadPorts['partition'] & { credentials: Parameters<typeof createImRegionalNotification>[0]['credentials'] };
+  bindWechat?(write: () => void, delivery: () => void, signal: AbortSignal): RegionalWechatBinding;
   desktopProfile: string;
   version: string;
   host: Omit<HostDomesticSources['wechat']['host'], 'secrets'>;
@@ -38,11 +40,17 @@ type Ports = ImRegionalReadPorts & Pick<HostDomesticSources, 'providers' | 'fetc
   publishExpiry: Turn['publishExpiry'];
 };
 
+export type RegionalWechatBinding = Pick<Ports, 'host' | 'settings' | 'isCompatibilityDisabled' | 'publishExpiry' | 'config' | 'fetch' | 'version'> & {
+  bind(runtime: WechatIM, track: <T>(operation: Promise<T>) => Promise<T>): void;
+  dispatch(channel: string, args: readonly unknown[]): unknown;
+};
+
 function closed(): never { throw Error('Regional WeChat runtime unavailable'); }
 
 export function createImRegionalWechat(ports: Ports) {
   const reader = createImRegionalReadRuntime(ports);
   const partition = ports.partition;
+  let binding: RegionalWechatBinding | undefined;
   const { profile, credentials, realm } = partition;
   const stamp = { ...partition.owner };
   const owner = stamp.dataOwnerId || closed();
@@ -114,12 +122,19 @@ export function createImRegionalWechat(ports: Ports) {
       if (unconfirmed.size) closed();
     };
     writable();
+    binding = ports.bindWechat?.(writable, delivery, lifetime);
+    const bound = binding ?? ports;
     const authority: HostDomesticSources['authority'] = {
       owner: () => owner, profileHoldGeneration: () => ports.holdGeneration(),
       captureLease: (instance, holder) => ({ ...instance, holder, signal: lifetime,
         assertCurrent: writable, assertDelivery: delivery }),
     };
     const instanceScope = captureDomesticImOwnership(authority, 'host', 'wechat', 'personal');
+    companion = () => {
+      if (phase !== 'ready' || !source) closed();
+      writable();
+      return { scope: instanceScope, im: { updateCompanionBinding: source.runtime.updateCompanionBinding.bind(source.runtime) } };
+    };
     const account = { owner, ownerRoot: root, signal: lease.signal, assertRetained: delivery,
       assertWritable: writable, holdGeneration: () => ports.holdGeneration() };
     notification = createImRegionalNotification({
@@ -140,11 +155,11 @@ export function createImRegionalWechat(ports: Ports) {
       decrypt(value) { writable(); return credentials.decrypt(value); } });
     const service = createHostDomesticSources({
       account, authority, providers: ports.providers, fetch: ports.fetch, notification, track,
-      botFor: () => 'personal', settings: { ...ports.settings, withLocks: withBotProfileLocks },
+      botFor: () => 'personal', settings: { ...bound.settings, withLocks: withBotProfileLocks },
       wechat: {
-        host: { ...ports.host, secrets: store.secrets }, instanceScope,
+        host: { ...bound.host, secrets: store.secrets }, instanceScope,
         getDbClient() { identity(); return client; },
-        isCompatibilityDisabled: () => ports.isCompatibilityDisabled(),
+        isCompatibilityDisabled: () => bound.isCompatibilityDisabled(),
         captureAccountGeneration: () => lease.epoch,
         isAccountGenerationCurrent(token) {
           try { delivery(); return token === lease.epoch; } catch { return false; }
@@ -186,7 +201,7 @@ export function createImRegionalWechat(ports: Ports) {
                   } else closed();
                 } else {
                   writable();
-                  if (ports.isCompatibilityDisabled()) closed();
+                  if (bound.isCompatibilityDisabled()) closed();
                   claim?.assertCurrent();
                 }
                 if (binding && !client.withMemberDatabase?.(db => db.prepare(
@@ -202,6 +217,14 @@ export function createImRegionalWechat(ports: Ports) {
       },
     });
     source = service;
+    if (binding) {
+      binding.bind(service.runtime, track);
+      for (const channel of Object.keys(domesticImChannels) as Parameters<Source['invoke']>[0][]) {
+        if (channel.startsWith('wechatBot:') && channel !== 'wechatBot:authorize' && channel !== 'wechatBot:cancel-authorization') {
+          binding.host.ipc.handle(channel, args => service.invoke(channel, args as readonly unknown[], undefined, requests.getStore() ?? closed()));
+        }
+      }
+    }
     const adapter = buildWechatAdapter(service.runtime, ports.config);
     adapter.sessions.ensureWorkingDir = bot => { writable(); return resolveWechatWorkingDir(bot, root); };
     turns = createImOrchestrator(adapter, {
@@ -209,7 +232,7 @@ export function createImRegionalWechat(ports: Ports) {
     });
     service.runtime.attachTurnRuntime({
       runner: turns.turnRunner, repo: turns.repo, config: ports.config,
-      publishExpiry(rows) { writable(); ports.publishExpiry(rows); },
+      publishExpiry(rows) { writable(); bound.publishExpiry(rows); },
       resetSessionToDefaults(id, config, prepared) {
         writable();
         return resetImSessionToChannelDefaults(id, config, prepared, 'wechat');
@@ -280,9 +303,12 @@ export function createImRegionalWechat(ports: Ports) {
     const request = { operationId, signal: AbortSignal.any([lifetime, signal, grant.signal]),
       assertCurrent() { check(); writable(); }, assertDeliveryCurrent: check };
     const current = source;
-    return track(requests.run(request, () => current.invoke(channel, args, undefined, request)));
+    return track(requests.run(request, async () => binding && channel.startsWith('wechatBot:')
+      ? binding.dispatch(channel, args) : current.invoke(channel, args, undefined, request)));
   }
+  let companion: import('./imTeammateTransportBridge.js').ImTeammateTransportPorts['wechat'] = closed;
   return {
+    wechat: () => companion(),
     start(lease: Grant, checkStartup: () => void) {
       if (phase !== 'cold') closed();
       phase = 'starting';

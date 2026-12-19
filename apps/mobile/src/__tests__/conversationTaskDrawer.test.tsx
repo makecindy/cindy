@@ -10,9 +10,11 @@ import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from
 import {
   NATIVE_SHEET_DISMISS_FALLBACK_MS,
   hasActiveNativeModal,
+  presentNativeActionMenu,
   useNativeSheetPresentation,
   type NativeSheetPresentationHandle,
 } from '@/session/nativeModalPresentation';
+import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
 const state = vi.hoisted(() => ({ focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
 vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) } }));
@@ -20,10 +22,49 @@ vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: (props: any) 
   useSessionListDrawerOpenGesture: (props: any) => { state.gesture = props; return props; } }));
 let root: ReturnType<typeof createRoot>, node: HTMLDivElement, drawer: ReturnType<typeof useConversationTaskDrawer>;
 function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent?: boolean; enabled?: boolean; onSwipeBack?: () => void }) {
-  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack }); return null;
+  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack });
+  return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
 }
 beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
+it('updates the gesture without rendering the conversation on menu changes or pull release', () => {
+  const renderConversation = vi.fn();
+  function Conversation() {
+    renderConversation();
+    drawer = useConversationTaskDrawer({ enabled: true, persistent: false, width: 400 });
+    return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
+  }
+  act(() => root.render(<Conversation />));
+  renderConversation.mockClear();
+  let dismiss!: () => void;
+  try {
+    act(() => presentNativeActionMenu(close => { dismiss = close; }));
+    expect(state.gesture.enabled).toBe(false);
+  } finally {
+    act(() => dismiss());
+  }
+  expect(state.gesture.enabled).toBe(true);
+  expect(renderConversation).not.toHaveBeenCalled();
+  act(() => state.gesture.onOpen());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  renderConversation.mockClear();
+  act(() => state.gesture.onSettle(true));
+  expect(state.gesture.enabled).toBe(false);
+  expect(renderConversation).not.toHaveBeenCalled();
+});
+it('clears an interrupted pull before the next button opening', () => {
+  act(() => root.render(<Probe />));
+  act(() => state.gesture.onOpen());
+  state.focused = false;
+  act(() => root.render(<Probe />));
+  state.focused = true;
+  act(() => root.render(<Probe />));
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(false);
+});
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
   expect(drawer.stackGestureEnabled).toBe(true);
@@ -70,6 +111,25 @@ it('cancels a pull before its opening render without leaving an input blocker', 
   act(() => { state.gesture.onOpen(); state.gesture.onCancel(); state.gesture.onSettle(); });
   expect(drawer.sessionListDrawerOpen).toBe(false); expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
   act(() => drawer.openSessionListDrawer()); expect(drawer.sessionListDrawerOpen).toBe(true);
+});
+it('commits pull-open synchronously in layout phase so a post-commit cancel runs normal close settlement', () => {
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => { state.gesture.onOpen(); });
+    expect(drawer.sessionListDrawerOpen).toBe(true);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    act(() => { state.gesture.onCancel(); state.gesture.onSettle(false); });
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel')).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel-early')).toBe(false);
+    act(() => drawer.handleSessionListDrawerClosed());
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
 });
 it('rejects navigation during a close-only exit and accepts it after reopening', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());

@@ -84,6 +84,18 @@ export interface LegacyOffer {
   usedBytes: number;
 }
 
+export class LegacyLibraryMetadataError extends Error {
+  constructor(cause: unknown) {
+    super('Legacy library metadata cannot be verified', { cause });
+  }
+}
+
+function isLegacyLibraryMetadataError(error: unknown): boolean {
+  return error instanceof SyntaxError || (error instanceof Error && [
+    'library meta is invalid', 'library meta is unavailable', 'library meta belongs to a different plugin',
+  ].includes(error.message));
+}
+
 async function countFiles(dir: string) {
   const stack = [dir];
   let fileCount = 0, usedBytes = 0;
@@ -115,7 +127,12 @@ export async function legacyOffer(store: LibraryBindingStore, target: OriginalLi
     const counts = await countFiles(root);
     return counts.fileCount ? { ...common, ...counts, provenance: 'unknown' } : null;
   }
-  await assertLibraryMetaOwner(root, fromId);
+  try {
+    await assertLibraryMetaOwner(root, fromId);
+  } catch (error) {
+    if (isLegacyLibraryMetadataError(error)) throw new LegacyLibraryMetadataError(error);
+    throw error;
+  }
   const usage = await readLibraryUsageSnapshot(root);
   return { ...common, fileCount: usage?.files ?? 0, usedBytes: usage?.bytes ?? 0, provenance: 'uninstalled' };
 }

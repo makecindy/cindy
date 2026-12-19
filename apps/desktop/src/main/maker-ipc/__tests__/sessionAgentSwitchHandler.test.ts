@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice';
 import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -172,6 +173,38 @@ describe('persistent local manual model choices', () => {
 
     await expect(clearFailed?.()).resolves.toBe(false);
     expect((await store.read('s1'))?.choice).toMatchObject({ kind: 'manual', intent: { model: 'gpt-5.4' } });
+  });
+
+  it('preserves a landed Codex handoff through restoration until the model choice is canceled or replaced', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    for (const sessionId of ['cancel', 'replace']) {
+      await pending.set(sessionId, { ...local, reselectBuiltinCodexSource: true });
+      const saved = (await store.read(sessionId))!;
+      const codexSourceReselection = {
+        dataOwnerId: 'owner', model: local.model, accountId: 'account-a',
+        accountProvider: 'openai-sub-12345678', nativeSessionId: 'thread-a',
+      };
+      store.land(sessionId, { expected: saved.raw, binding: null, codexSourceReselection });
+      const applyBinding = vi.fn();
+      await finalizeAppliedSessionModelChoice(store, sessionId, applyBinding);
+      expect(applyBinding).toHaveBeenCalledWith(null);
+      expect(await store.read(sessionId)).toMatchObject({
+        revision: saved.revision, choice: { kind: 'applied', binding: null, codexSourceReselection },
+      });
+      const restarted = createPendingAgentSwitchRegistry(store);
+      await restarted.restore!(sessionId);
+      expect(restarted.get(sessionId)).toBeUndefined();
+      if (sessionId === 'cancel') {
+        await restarted.clear(sessionId);
+        expect(await store.read(sessionId)).toBeNull();
+      } else {
+        await restarted.set(sessionId, { ...local, providerId: 'openai-sub-12345678' });
+        const replacement = await store.read(sessionId);
+        expect(replacement?.revision).not.toBe(saved.revision);
+        expect(replacement?.choice).toMatchObject({ kind: 'manual', intent: { providerId: 'openai-sub-12345678' } });
+      }
+    }
   });
 
   it('restores only the latest choice for its owner, then clears it on send', async () => {
@@ -406,6 +439,78 @@ it.each([
   expect(boundary).not.toHaveProperty('toAgentDeviceId');
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
+
+it.each(['applied', 'guarded', 'pending', 'write-failed', 'newer-selection'] as const)(
+  'uses the committed Claude source on the next send after a deferred local account switch (%s)',
+  async outcome => {
+    const {
+      acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearSessionRuntimeControlState,
+      getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation,
+    } = await import('../sessionRuntimeControl.js');
+    const sessionId = `claude-switch-${outcome}`;
+    const model = 'claude-opus-5-5';
+    const agentKind = 'claude-code' as const;
+    const providerId = 'anthropic-sub-12345678';
+    const profile = { agentKind, model, providerId: 'anthropic', effort: null, fastMode: false };
+    const newer = { ...profile, providerId: 'anthropic-sub-87654321' };
+    let row = makeRow({ id: sessionId, agentKind: 'cc', model, providerId: profile.providerId, agentDeviceId: null });
+    const { deps } = makeDeps({
+      getSessionRow: async () => ({ ...row }),
+      applyAgentSwitchToDb: async (_id, patch) => {
+        if (outcome === 'write-failed') throw new Error('route write failed');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null };
+        if (outcome === 'newer-selection') {
+          acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile: newer, deferred: false });
+        }
+      },
+    });
+    try {
+      acceptSessionRuntimeMutation({ sessionId, source: 'fallback', profile, deferred: false });
+      recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
+      expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
+      if (outcome === 'pending') {
+        acceptSessionRuntimeMutation({ sessionId, source: 'agent', profile: newer, deferred: true });
+      }
+      const { generation } = getSessionRuntimeControlSnapshot(sessionId);
+      const commit = vi.fn(async () => {});
+      const switching = performSessionAgentSwitch(deps, {
+        sessionId, targetAgentKind: agentKind, model, providerId, applyNow: true, skipBootstrap: true,
+        configStaged: outcome !== 'guarded', preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit },
+        supersedePendingSelection: outcome === 'guarded' ? true : undefined,
+        assertSelectionCurrent: outcome === 'guarded' ? () => {
+          if (getSessionRuntimeControlSnapshot(sessionId).generation !== generation) throw new Error('runtime generation changed');
+        } : undefined,
+        routeChangeAttribution: { by: 'user', reason: 'explicit' },
+        modelChoiceCommit: {
+          expected: 'saved-choice',
+          binding: { selection: { type: 'route', id: 'opus' }, pickedKey: ['cc', providerId, model, ''].join('\\0') },
+        },
+      });
+      if (outcome === 'write-failed') {
+        await expect(switching).rejects.toThrow('route write failed');
+        expect(commit).not.toHaveBeenCalled();
+        expect(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride).toEqual(profile);
+        return;
+      }
+      await expect(switching).resolves.toMatchObject({ switched: true });
+      expect(commit).toHaveBeenCalledTimes(1);
+      if (outcome === 'pending') {
+        expect(getSessionRuntimeControlSnapshot(sessionId)).toMatchObject({
+          generation, pending: { profile: newer }, effectiveOverride: profile,
+        });
+      }
+      if (outcome === 'guarded') expect(getSessionRuntimeControlSnapshot(sessionId).generation).toBe(generation);
+      expect(row.providerId).toBe(providerId);
+      const target = { id: sessionId, agentKind, model, providerId: row.providerId, agentDeviceId: null };
+      applySessionRuntimeOverrideForStart(target, false);
+      const expectedProvider = outcome === 'pending' ? profile.providerId : providerId;
+      expect(target.providerId).toBe(outcome === 'newer-selection' ? newer.providerId : expectedProvider);
+      expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ by: 'user', to: { providerId } });
+    } finally {
+      clearSessionRuntimeControlState(sessionId);
+    }
+  },
+);
 
 it('rebuilds a same-engine route when Smart Routing moves the task to another local account', async () => {
   let row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: null });
@@ -753,7 +858,8 @@ describe('same-harness native relocation', () => {
     }
     await expect(switching).resolves.toMatchObject({ switched: true, engineReady: true });
     expect(row.sdkSessionId).toBeNull();
-    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好') });
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ fromSdkSessionId: 'source-native', toSdkSessionId: 'transferred' }));
+    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好') });
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), 0);
     expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(2);
   });
@@ -804,12 +910,63 @@ describe('same-harness native relocation', () => {
     expect(result.nativeId).toBe('restored-native');
     expect(deps.relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({ fromDevice: 'source', toDevice: 'target' }));
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'restored-native' }));
-    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true, toSdkSessionId: 'restored-native' }));
     await result.fallback!();
     expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith('s1', 'boundary-client-1', expect.objectContaining({
-      resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好'),
+      resumed: false, nativeHistory: 'fallback', toSdkSessionId: undefined, handoff: expect.stringContaining('你好'),
     }));
     expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), undefined);
+  });
+
+  it('forwards providerId to relocateNativeHistory and falls back cleanly when relocation returns null', async () => {
+    const relocateNativeHistory = vi.fn(async () => null);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', providerId: 'anthropic' })),
+      relocateNativeHistory,
+    });
+    await performSessionAgentSwitch(deps, {
+      ...validParams,
+      targetAgentKind: 'claude-code',
+      providerId: 'anthropic',
+      agentDeviceId: 'mini',
+      applyNow: true,
+    });
+    expect(relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({
+      fromDevice: null,
+      toDevice: 'mini',
+      providerId: 'anthropic',
+    }));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false,
+      nativeHistory: 'fallback',
+      handoff: expect.stringContaining('你好'),
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+
+    const startupRelocate = vi.fn(async () => null);
+    const { deps: startupDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', agentDeviceId: 'target', providerId: 'anthropic' })),
+      relocateNativeHistory: startupRelocate,
+    });
+    const result = await relocateForFreshStart(startupDeps, {
+      sessionId: 's1',
+      agentDeviceId: 'target',
+      providerId: 'anthropic',
+      from: { agentDeviceId: 'source', providerId: 'anthropic' },
+    });
+    expect(startupRelocate).toHaveBeenCalledWith(expect.objectContaining({
+      fromDevice: 'source',
+      toDevice: 'target',
+      providerId: 'anthropic',
+    }));
+    expect(result.nativeId).toBeNull();
+    expect(startupDeps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+    expect(startupDeps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      resumed: false,
+      nativeHistory: 'fallback',
+      handoff: expect.stringContaining('你好'),
+    }));
   });
 
   it('replays user attachment references through the real session-agent-switch handoff', async () => {

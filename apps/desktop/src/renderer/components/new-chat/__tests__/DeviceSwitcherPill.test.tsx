@@ -4,30 +4,52 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
+const directory = vi.hoisted(() => ({ devices: [] as Partial<DeviceLinkDeviceView>[] }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => directory.devices,
+}));
+
 import { DeviceSwitcherPill } from '../DeviceSwitcherPill';
 import type { SelectableDevice } from '@/hooks/useControllableDevices';
 
 afterEach(() => {
   cleanup();
+  directory.devices = [];
 });
 
 const PEERS: SelectableDevice[] = [
-  { deviceId: 'dev-1', name: 'cindy-dash-us-desktop-99be44', platform: 'linux', online: false },
-  { deviceId: 'dev-2', name: 'dashflow', platform: 'darwin', online: false },
-  { deviceId: 'dev-3', name: 'Dash Macbook Pro', platform: 'darwin', online: false },
-  { deviceId: 'dev-4', name: 'Mac mini', platform: 'darwin', online: true },
-  { deviceId: 'dev-5', name: 'Studio', platform: 'darwin', online: true },
+  { deviceId: 'peer-1', name: 'cindy-dash-us-desktop-99be44', platform: 'linux', online: false },
+  { deviceId: 'peer-2', name: 'dashflow', platform: 'darwin', online: false },
+  { deviceId: 'peer-3', name: 'Dash Macbook Pro', platform: 'darwin', online: false },
+  { deviceId: 'peer-4', name: 'Mac mini', platform: 'darwin', online: true },
+  { deviceId: 'peer-5', name: 'Studio', platform: 'darwin', online: true },
 ];
 
 describe('DeviceSwitcherPill', () => {
+  it('shows the selected development instance and sends its original ID and name', () => {
+    const release = { ...PEERS[3], deviceId: 'release-fixture', name: 'Workstation' };
+    const development = { ...release, deviceId: 'dev-fixture' };
+    directory.devices = [
+      { ...release, appVersion: '0.1.190' },
+      { ...development, appVersion: '0.0.0' },
+    ];
+    const onChange = vi.fn();
+    render(<DeviceSwitcherPill devices={[release, development]} value={development.deviceId}
+      onChange={onChange} open onOpenChange={vi.fn()} />);
+
+    expect(screen.getByTestId('create-agent-device-pill').getAttribute('aria-label')).toContain('v0.0.0 · DEV');
+    fireEvent.click(screen.getByRole('button', { name: /Workstation.*v0\.0\.0.*DEV.*onlineHint/ }));
+    expect(onChange).toHaveBeenCalledWith(development.deviceId, development.name);
+  });
+
   it('renders local machine first, then online peers by recency/name, then offline peers disabled', () => {
     render(
       <DeviceSwitcherPill
         devices={PEERS}
         lastUsedAtByDeviceId={{
-          'dev-3': 9000,
-          'dev-5': 5000,
-          'dev-4': 2000,
+          'peer-3': 9000,
+          'peer-5': 5000,
+          'peer-4': 2000,
         }}
         value={null}
         onChange={vi.fn()}
@@ -81,7 +103,7 @@ describe('DeviceSwitcherPill', () => {
     render(
       <DeviceSwitcherPill
         devices={PEERS}
-        lastUsedAtByDeviceId={{ 'dev-4': 5000 }}
+        lastUsedAtByDeviceId={{ 'peer-4': 5000 }}
         value={null}
         onChange={onChange}
         open
@@ -91,7 +113,7 @@ describe('DeviceSwitcherPill', () => {
 
     const options = screen.getAllByTestId('create-agent-device-option');
     fireEvent.click(options[1]);
-    expect(onChange).toHaveBeenCalledWith('dev-4', 'Mac mini');
+    expect(onChange).toHaveBeenCalledWith('peer-4', 'Mac mini');
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 

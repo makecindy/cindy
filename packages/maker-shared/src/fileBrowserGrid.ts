@@ -85,11 +85,13 @@ export function buildFileBrowserGridItems(
       mtimeMs: entry.mtimeMs,
     };
   });
+  let collator: Intl.Collator | undefined;
   return items.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
     if (sort === 'mtime' && a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
     if (sort === 'size' && a.kind === 'file' && a.sizeBytes !== b.sizeBytes) return b.sizeBytes - a.sizeBytes;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+    collator ??= new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+    return collator.compare(a.name, b.name);
   });
 }
 

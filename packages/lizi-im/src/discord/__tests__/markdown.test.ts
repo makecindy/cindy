@@ -38,6 +38,20 @@ describe('markdownToDiscord', () => {
     });
   });
 
+  it('preserves angle brackets inside inline code while stripping surrounding HTML', () => {
+    const md = '<b>Run</b> `git switch <branch>` or use `Promise<Result>` <i>here</i>';
+    expect(markdownToDiscord(md).text).toBe('Run `git switch <branch>` or use `Promise<Result>` here');
+  });
+
+  it('keeps a double-backtick code span inside a table without breaking table wrapping', () => {
+    const md = '| A | B |\n| --- | --- |\n| ``a`b<T>`` | <b>ok</b> |';
+    expect(markdownToDiscord(md).text).toBe('```\n| A | B |\n| --- | --- |\n| ``a`b<T>`` | ok |\n```');
+  });
+
+  it('still strips HTML after unmatched and escaped backticks', () => {
+    expect(markdownToDiscord('\\`a <b>ok</b> ` <i>tail</i>').text).toBe('\\`a ok ` tail');
+  });
+
   it('keeps Discord autolinks while stripping HTML tags', () => {
     expect(markdownToDiscord('See <https://example.com>')).toEqual({
       text: 'See <https://example.com>',

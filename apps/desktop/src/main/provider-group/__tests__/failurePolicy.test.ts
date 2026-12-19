@@ -64,7 +64,26 @@ it.each([
 });
 
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    'Check settings',
+    'Check quota or usage limit settings',
+    'authentication failed',
+    'HTTP 529 overloaded_error',
+    '[SUBSCRIPTION_ACCOUNT_LIMITED] Link this workspace',
+    '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Link this workspace',
+    '[REMOTE_AGENT_DEVICE_UNREACHABLE] Link this workspace',
+  ])('keeps an action-required failure on the same account regardless of wording: %s', (message) => {
+    const signals = { reason: 'acp-action-required', message };
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('action-required'));
+    expect(mixedPoolRecoveryDisposition(signals, false)).toBeNull();
+    expect(describeProviderGroupFailure(signals, decideProviderGroupFailure(signals, 'run'))).not.toHaveProperty('code');
+  });
+
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
+    ['ACP quota', { reason: 'acp-usage-limit' }, switchTo('usage-limit')],
+    ['ACP login', { reason: 'acp-auth-required' }, switchTo('auth')],
+    ['ACP overload', { reason: 'acp-overloaded' }, switchTo('overload')],
+    ['legacy quota text', { message: 'quota exhausted' }, switchTo('usage-limit')],
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
@@ -74,6 +93,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
     ['signed out (401)', { errorStatus: 401 }, switchTo('auth')],
+    ['disabled ACP model source', { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, switchTo('auth')],
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
     ['Claude account on hold', {
       sdkError: 'account_on_hold',

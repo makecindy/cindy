@@ -32,21 +32,49 @@ pub fn compute_scaled_even_dimensions(width: i32, height: i32, max_edge: i32) ->
     (w, h)
 }
 
-pub fn bgra_to_rgb24_and_hash(bgra: &[u8]) -> (Vec<u8>, u64) {
-    let pixels = bgra.len() / 4;
-    let mut rgb = Vec::with_capacity(pixels * 3);
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for chunk in bgra.chunks_exact(4) {
-        let b = chunk[0];
-        let g = chunk[1];
-        let r = chunk[2];
-        rgb.push(r);
-        rgb.push(g);
-        rgb.push(b);
-        hash ^= u64::from(r) | (u64::from(g) << 8) | (u64::from(b) << 16);
-        hash = hash.wrapping_mul(0x100000001b3);
+pub fn nv12_to_i420(
+    data: &[u8],
+    pitch: usize,
+    width: usize,
+    height: usize,
+) -> Result<openh264::formats::YUVBuffer> {
+    if !(2..=4096).contains(&width)
+        || !(2..=4096).contains(&height)
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+        || pitch < width
+        || data.len() / pitch < height + height / 2
+    {
+        return Err(anyhow!("DESKTOP_CAPTURE_PITCH_INVALID"));
     }
-    (rgb, hash)
+    let size = width * height;
+    let mut pixels = vec![0; size + size / 2];
+    let (y, uv) = pixels.split_at_mut(size);
+    let (u, v) = uv.split_at_mut(size / 4);
+    let (luma, chroma) = data.split_at(pitch * height);
+    for (source, target) in luma.chunks_exact(pitch).zip(y.chunks_exact_mut(width)) {
+        target.copy_from_slice(&source[..width]);
+    }
+    for ((source, u), v) in chroma
+        .chunks_exact(pitch)
+        .zip(u.chunks_exact_mut(width / 2))
+        .zip(v.chunks_exact_mut(width / 2))
+    {
+        for ((pixel, cb), cr) in source[..width].as_chunks::<2>().0.iter().zip(u).zip(v) {
+            *cb = pixel[0];
+            *cr = pixel[1];
+        }
+    }
+    Ok(openh264::formats::YUVBuffer::from_vec(
+        pixels, width, height,
+    ))
+}
+
+fn bgra_hash(bgra: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    hash.write(bgra);
+    hash.finish()
 }
 
 pub fn composite_cursor_bgra_to_rgba(black: &[u8], white: &[u8], width: usize) -> Vec<u8> {
@@ -177,6 +205,10 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
 }
 
 #[cfg(target_os = "windows")]
+#[path = "../../../desktop/native/remote-desktop/windows-cursor.rs"]
+mod cursor_icon;
+
+#[cfg(target_os = "windows")]
 mod platform {
     use super::*;
     use base64::Engine;
@@ -284,20 +316,6 @@ mod platform {
             );
         }
         state.displays
-    }
-
-    struct IconGuard(ICONINFO);
-    impl Drop for IconGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.0.hbmMask.is_null() {
-                    DeleteObject(self.0.hbmMask.cast());
-                }
-                if !self.0.hbmColor.is_null() {
-                    DeleteObject(self.0.hbmColor.cast());
-                }
-            }
-        }
     }
 
     struct CursorSurface {
@@ -447,11 +465,24 @@ mod platform {
         pub cursor: Option<Value>,
     }
 
+    pub enum VideoImage {
+        Encoded(Vec<u8>),
+        Pixels(openh264::formats::YUVBuffer),
+    }
+
+    pub struct VideoFrame {
+        pub cursor: Option<Value>,
+        pub image: Option<(u64, VideoImage)>,
+    }
+
     pub struct WindowsScreenCapturer {
+        gpu: Option<crate::windows_gpu::DesktopGpu>,
+        try_gpu: bool,
         rect: [i32; 4],
         scale_factor: f64,
         max_edge: i32,
         cursor_overlay: bool,
+        cursor_visible: bool,
         cursor_cache: HashMap<usize, CachedCursorImage>,
     }
 
@@ -475,10 +506,15 @@ mod platform {
                 1.0
             };
             Ok(Self {
+                gpu: None,
+                try_gpu: cursor_overlay
+                    && std::env::var("XDT_REMOTE_DESKTOP_GPU_CAPTURE").as_deref() != Ok("0")
+                    && std::env::var("XDT_DISABLE_HARDWARE_ACCELERATION").as_deref() != Ok("1"),
                 rect: [x, y, width, height],
                 scale_factor: safe_scale,
                 max_edge: max_edge.clamp(64, 4096),
                 cursor_overlay,
+                cursor_visible: false,
                 cursor_cache: HashMap::new(),
             })
         }
@@ -487,43 +523,23 @@ mod platform {
             unsafe {
                 let mut cursor: CURSORINFO = mem::zeroed();
                 cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-                if GetCursorInfo(&mut cursor) == 0 || cursor.hCursor.is_null() {
-                    return None;
-                }
+                self.cursor_update((GetCursorInfo(&mut cursor) != 0).then_some(cursor))
+            }
+        }
+
+        fn cursor_update(&mut self, cursor: Option<CURSORINFO>) -> Option<Value> {
+            let cursor = cursor?;
+            if cursor.hCursor.is_null() {
+                return mem::take(&mut self.cursor_visible).then_some(Value::Null);
+            }
+            unsafe {
                 let handle_key = cursor.hCursor as usize;
                 let cached = if let Some(hit) = self.cursor_cache.get(&handle_key) {
                     hit.clone()
                 } else {
-                    let mut icon = IconGuard(mem::zeroed());
-                    if GetIconInfo(cursor.hCursor, &mut icon.0) == 0 {
-                        return None;
-                    }
-                    let monochrome = icon.0.hbmColor.is_null();
-                    let bitmap = if monochrome {
-                        icon.0.hbmMask
-                    } else {
-                        icon.0.hbmColor
-                    };
-                    let mut info: BITMAP = mem::zeroed();
-                    if GetObjectW(
-                        bitmap.cast(),
-                        mem::size_of::<BITMAP>() as i32,
-                        (&mut info as *mut BITMAP).cast(),
-                    ) == 0
-                    {
-                        return None;
-                    }
-                    let cw = info.bmWidth;
-                    let ch = if monochrome {
-                        info.bmHeight / 2
-                    } else {
-                        info.bmHeight
-                    };
-                    if !(1..=256).contains(&cw)
-                        || !(1..=256).contains(&ch)
-                        || icon.0.xHotspot >= cw as u32
-                        || icon.0.yHotspot >= ch as u32
-                    {
+                    let cursor_icon::Geometry { width: cw, height: ch, hot_x, hot_y } =
+                        cursor_icon::geometry(cursor.hCursor)?;
+                    if cw > 256 || ch > 256 {
                         return None;
                     }
                     let surface = CursorSurface::new(cw, ch)?;
@@ -537,8 +553,8 @@ mod platform {
                     let entry = CachedCursorImage {
                         width: cw,
                         height: ch,
-                        hot_x: icon.0.xHotspot,
-                        hot_y: icon.0.yHotspot,
+                        hot_x,
+                        hot_y,
                         png_base64: base64::engine::general_purpose::STANDARD.encode(png),
                         shape: standard_cursor_shape(cursor.hCursor),
                     };
@@ -554,6 +570,7 @@ mod platform {
                 let cy = (f64::from(cursor.ptScreenPos.y) - f64::from(ry)) / f64::from(rh);
                 let visible =
                     cursor.flags == CURSOR_SHOWING && (0.0..1.0).contains(&cx) && (0.0..1.0).contains(&cy);
+                self.cursor_visible = visible;
                 Some(json!({
                     "visible": visible,
                     "x": cx.clamp(0.0, 1.0),
@@ -568,7 +585,7 @@ mod platform {
             }
         }
 
-        pub fn capture(&mut self) -> Result<CapturedWindowsFrame> {
+        fn verify_monitor(&self) -> Result<()> {
             let [x, y, width, height] = self.rect;
             unsafe {
                 let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
@@ -584,8 +601,74 @@ mod platform {
                     return Err(anyhow!("DESKTOP_DISPLAY_CHANGED"));
                 }
 
+                Ok(())
+            }
+        }
+
+        pub fn reduce_unsupported_4k(&mut self) -> bool {
+            if self.max_edge <= 2560 || self.rect[2].max(self.rect[3]) <= 2560 {
+                return false;
+            }
+            self.max_edge = 2560;
+            self.try_gpu = self.gpu.take().is_some();
+            true
+        }
+
+        pub fn video_frame(
+            &mut self,
+            last_sent: Option<u64>,
+            encode_texture: impl FnOnce(crate::windows_gpu::Surface<'_>) -> Option<Vec<u8>>,
+        ) -> Result<VideoFrame> {
+            use openh264::formats::{BgraSliceU8, YUVBuffer};
+            self.verify_monitor()?;
+            if self.try_gpu {
+                self.try_gpu = false;
+                self.gpu = crate::windows_gpu::DesktopGpu::open(self.rect, self.max_edge).ok();
+            }
+            if let Some(gpu) = &mut self.gpu {
+                let result = gpu.acquire().and_then(|serial| {
+                    let id = serial << 1;
+                    if last_sent == Some(id) {
+                        Ok(None)
+                    } else {
+                        let image = match encode_texture(gpu.convert()?) {
+                            Some(bytes) => VideoImage::Encoded(bytes),
+                            None => VideoImage::Pixels(gpu.read()?),
+                        };
+                        Ok(Some((id, image)))
+                    }
+                });
+                if let Ok(image) = result {
+                    return Ok(VideoFrame {
+                        cursor: self.read_cursor(),
+                        image,
+                    });
+                }
+                self.gpu = None;
+                self.verify_monitor()?;
+            }
+            let frame = self.capture_gdi(COLORONCOLOR)?;
+            let id = bgra_hash(&frame.bgra) | 1;
+            let image = (last_sent != Some(id)).then(|| {
+                let bgra =
+                    BgraSliceU8::new(&frame.bgra, (frame.width as usize, frame.height as usize));
+                (id, VideoImage::Pixels(YUVBuffer::from_bgra8_source(bgra)))
+            });
+            Ok(VideoFrame {
+                cursor: frame.cursor,
+                image,
+            })
+        }
+
+        pub fn capture(&mut self) -> Result<CapturedWindowsFrame> {
+            self.verify_monitor()?;
+            self.capture_gdi(HALFTONE)
+        }
+
+        fn capture_gdi(&mut self, stretch_mode: STRETCH_BLT_MODE) -> Result<CapturedWindowsFrame> {
+            let [x, y, width, height] = self.rect;
+            unsafe {
                 let (w, h) = compute_scaled_even_dimensions(width, height, self.max_edge);
-                let scale = f64::from(w) / f64::from(width);
                 let source = GetDC(ptr::null_mut());
                 if source.is_null() {
                     return Err(anyhow!("DESKTOP_CAPTURE_DC_FAILED"));
@@ -624,68 +707,49 @@ mod platform {
                 }
 
                 let old = SelectObject(target, dib.cast());
-                SetStretchBltMode(target, HALFTONE);
-                let ok = StretchBlt(
-                    target,
-                    0,
-                    0,
-                    w,
-                    h,
-                    source,
-                    x,
-                    y,
-                    width,
-                    height,
-                    SRCCOPY | CAPTUREBLT,
-                );
+                let ok = if old.is_null() || old as isize == -1 {
+                    0
+                } else if (w, h) == (width, height) {
+                    BitBlt(target, 0, 0, w, h, source, x, y, SRCCOPY | CAPTUREBLT)
+                } else {
+                    SetStretchBltMode(target, stretch_mode);
+                    StretchBlt(
+                        target,
+                        0,
+                        0,
+                        w,
+                        h,
+                        source,
+                        x,
+                        y,
+                        width,
+                        height,
+                        SRCCOPY | CAPTUREBLT,
+                    )
+                };
 
                 if !self.cursor_overlay && ok != 0 {
                     let mut cursor: CURSORINFO = mem::zeroed();
                     cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
-                    if GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING {
-                        let mut icon = IconGuard(mem::zeroed());
-                        if GetIconInfo(cursor.hCursor, &mut icon.0) != 0 {
-                            let _ = DrawIconEx(
-                                target,
-                                ((cursor.ptScreenPos.x - x - icon.0.xHotspot as i32) as f64 * scale)
-                                    as i32,
-                                ((cursor.ptScreenPos.y - y - icon.0.yHotspot as i32) as f64 * scale)
-                                    as i32,
-                                cursor.hCursor,
-                                (f64::from(GetSystemMetrics(SM_CXCURSOR)) * scale) as i32,
-                                (f64::from(GetSystemMetrics(SM_CYCURSOR)) * scale) as i32,
-                                0,
-                                ptr::null_mut(),
-                                DI_NORMAL,
-                            );
-                        }
+                    if GetCursorInfo(&mut cursor) != 0 {
+                        cursor_icon::draw(target, &cursor, self.rect, (w, h));
                     }
                 }
 
-                GdiFlush();
-                let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
-                let copied = if ok != 0 {
-                    GetDIBits(
-                        target,
-                        dib,
-                        0,
-                        h as u32,
-                        bgra.as_mut_ptr().cast(),
-                        &mut bitmap,
-                        DIB_RGB_COLORS,
-                    ) != 0
-                } else {
-                    false
-                };
-
-                SelectObject(target, old);
+                let bgra = (ok != 0 && GdiFlush() != 0).then(|| {
+                    std::slice::from_raw_parts(
+                        pixels_ptr.cast::<u8>(),
+                        (w as usize) * (h as usize) * 4,
+                    )
+                    .to_vec()
+                });
+                if !old.is_null() && old as isize != -1 {
+                    SelectObject(target, old);
+                }
                 DeleteObject(dib.cast());
                 DeleteDC(target);
                 ReleaseDC(ptr::null_mut(), source);
-
-                if !copied {
-                    return Err(anyhow!("DESKTOP_CAPTURE_BLT_FAILED"));
-                }
+                let bgra = bgra.ok_or_else(|| anyhow!("DESKTOP_CAPTURE_BLT_FAILED"))?;
                 let cursor = if self.cursor_overlay {
                     self.read_cursor()
                 } else {
@@ -697,6 +761,75 @@ mod platform {
                     height: h,
                     cursor,
                 })
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn capturer() -> WindowsScreenCapturer {
+            WindowsScreenCapturer {
+                gpu: None,
+                try_gpu: false,
+                rect: [-640, 0, 640, 180],
+                scale_factor: 1.5,
+                max_edge: 1280,
+                cursor_overlay: true,
+                cursor_visible: false,
+                cursor_cache: HashMap::new(),
+            }
+        }
+
+        #[test]
+        fn falls_back_once_only_when_native_capture_exceeds_1440p() {
+            let mut capture = capturer();
+            capture.max_edge = 3840;
+            assert!(!capture.reduce_unsupported_4k());
+            capture.rect = [0, 0, 2160, 3840];
+            assert!(capture.reduce_unsupported_4k());
+            assert_eq!(capture.max_edge, 2560);
+            assert!(!capture.reduce_unsupported_4k());
+            assert!(!capture.try_gpu);
+        }
+
+        fn crosshair() -> CURSORINFO {
+            let mut cursor: CURSORINFO = unsafe { mem::zeroed() };
+            cursor.hCursor = unsafe { LoadCursorW(ptr::null_mut(), IDC_CROSS) };
+            assert!(!cursor.hCursor.is_null());
+            cursor.flags = CURSOR_SHOWING;
+            cursor.ptScreenPos = POINT { x: -320, y: 90 };
+            cursor
+        }
+
+        #[test]
+        fn missing_handle_clears_once_and_query_failure_preserves_visibility() {
+            let mut capture = capturer();
+            let missing = Some(unsafe { mem::zeroed::<CURSORINFO>() });
+            let visible = Some(crosshair());
+            assert_eq!(capture.cursor_update(missing), None);
+            let first = capture.cursor_update(visible).unwrap();
+            assert_eq!(first["visible"], true);
+            assert_eq!(capture.cursor_update(None), None);
+            assert_eq!(capturer().cursor_update(missing), None);
+            assert_eq!(capture.cursor_update(missing), Some(Value::Null));
+            assert_eq!(capture.cursor_update(missing), None);
+            assert_eq!(capture.cursor_update(visible), Some(first));
+            assert_eq!(capture.cursor_update(missing), Some(Value::Null));
+        }
+
+        #[test]
+        fn hidden_suppressed_and_offscreen_cursors_need_no_extra_clear() {
+            let mut capture = capturer();
+            for (flags, x) in [(0, -320), (CURSOR_SUPPRESSED, -320), (CURSOR_SHOWING, 0)] {
+                let mut cursor = crosshair();
+                assert_eq!(capture.cursor_update(Some(cursor)).unwrap()["visible"], true);
+                cursor.flags = flags;
+                cursor.ptScreenPos.x = x;
+                let hidden = capture.cursor_update(Some(cursor)).unwrap();
+                assert_eq!(hidden["visible"], false);
+                assert_eq!(capture.cursor_update(Some(unsafe { mem::zeroed() })), None);
             }
         }
     }
@@ -753,7 +886,8 @@ mod platform {
 #[cfg(target_os = "windows")]
 #[allow(unused_imports)]
 pub use platform::{
-    list_windows_displays, snapshot_windows_display, CapturedWindowsFrame, WindowsScreenCapturer,
+    list_windows_displays, snapshot_windows_display, CapturedWindowsFrame, VideoImage,
+    WindowsScreenCapturer,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -789,26 +923,53 @@ mod tests {
 
     #[test]
     fn scales_to_even_dimensions_within_max_edge() {
-        assert_eq!(compute_scaled_even_dimensions(3840, 2160, 2560), (2560, 1440));
+        assert_eq!(
+            compute_scaled_even_dimensions(3840, 2160, 2560),
+            (2560, 1440)
+        );
+        assert_eq!(
+            compute_scaled_even_dimensions(3840, 2160, 3840),
+            (3840, 2160)
+        );
+        assert_eq!(
+            compute_scaled_even_dimensions(2160, 3840, 3840),
+            (2160, 3840)
+        );
+        assert_eq!(
+            compute_scaled_even_dimensions(7680, 4320, 3840),
+            (3840, 2160)
+        );
+        assert_eq!(
+            compute_scaled_even_dimensions(1920, 1080, 3840),
+            (1920, 1080)
+        );
         assert_eq!(compute_scaled_even_dimensions(1366, 768, 2560), (1366, 768));
         assert_eq!(compute_scaled_even_dimensions(1365, 767, 2560), (1364, 766));
     }
 
     #[test]
-    fn converts_bgra_to_rgb24_and_detects_stationary_vs_changed_frames() {
-        let frame_a = vec![10, 20, 30, 255, 40, 50, 60, 255];
-        let frame_b = frame_a.clone();
-        let mut frame_c = frame_a.clone();
-        frame_c[2] = 31;
+    fn detects_stationary_and_changed_bgra_frames() {
+        let first = [10, 20, 30, 255, 40, 50, 60, 255];
+        let mut changed = first.to_vec();
+        assert_eq!(bgra_hash(&first), bgra_hash(&changed));
+        changed[2] += 1;
+        assert_ne!(bgra_hash(&first), bgra_hash(&changed));
+    }
 
-        let (rgb_a, hash_a) = bgra_to_rgb24_and_hash(&frame_a);
-        let (rgb_b, hash_b) = bgra_to_rgb24_and_hash(&frame_b);
-        let (_, hash_c) = bgra_to_rgb24_and_hash(&frame_c);
-
-        assert_eq!(rgb_a, vec![30, 20, 10, 60, 50, 40]);
-        assert_eq!(rgb_a, rgb_b);
-        assert_eq!(hash_a, hash_b);
-        assert_ne!(hash_a, hash_c);
+    #[test]
+    fn splits_nv12_chroma_and_strips_pitch_padding_before_encoding() {
+        use openh264::formats::YUVSource;
+        let data = [
+            1, 2, 3, 4, 99, 99, 5, 6, 7, 8, 99, 99, 9, 10, 11, 12, 99, 99, 13, 14, 15, 16, 99, 99,
+            17, 21, 18, 22, 99, 99, 19, 23, 20, 24, 99, 99,
+        ];
+        let frame = nv12_to_i420(&data, 6, 4, 4).unwrap();
+        assert_eq!(frame.y(), &(1..=16).collect::<Vec<_>>());
+        assert_eq!(frame.u(), &[17, 18, 19, 20]);
+        assert_eq!(frame.v(), &[21, 22, 23, 24]);
+        for (pitch, width, height) in [(3, 4, 4), (0, 4, 4), (6, 3, 4), (6, 4, 3), (6, 4, 6)] {
+            assert!(nv12_to_i420(&data, pitch, width, height).is_err());
+        }
     }
 
     #[test]

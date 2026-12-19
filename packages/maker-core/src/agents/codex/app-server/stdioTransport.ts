@@ -1,6 +1,5 @@
 import { promisify } from 'node:util';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface, type Interface } from 'node:readline';
 import type {
   CloseHandler,
   LineHandler,
@@ -66,19 +65,34 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   }
 
   child.stdout.setEncoding('utf8');
-  child.stdout.on('data', () => { sawStdout = true; });
-  const rl: Interface = createInterface({
-    input: child.stdout,
-    crlfDelay: Infinity,
-  });
-  rl.on('line', (line) => {
+  let stdoutBuffer = '';
+  const emitStdoutLine = (line: string): void => {
     if (closed) return;
     if (!lineHandlerArmed) {
       lineBuffer.push(line);
       return;
     }
     for (const cb of lineHandlers) cb(line);
-  });
+  };
+  const onStdoutData = (chunk: string): void => {
+    sawStdout = true;
+    if (closed) return;
+    let start = 0;
+    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+      const line = stdoutBuffer + chunk.slice(start, end);
+      stdoutBuffer = '';
+      emitStdoutLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      if (closed) return;
+      start = end + 1;
+    }
+    stdoutBuffer += chunk.slice(start);
+  };
+  const onStdoutEnd = (): void => {
+    if (stdoutBuffer) emitStdoutLine(stdoutBuffer);
+    stdoutBuffer = '';
+  };
+  child.stdout.on('data', onStdoutData);
+  child.stdout.once('end', onStdoutEnd);
 
   child.stderr.setEncoding('utf8');
   let stderrBuffer = '';
@@ -103,6 +117,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     if (closed) return;
     closed = true;
     lineBuffer.length = 0;
+    stdoutBuffer = '';
     for (const cb of closeHandlers) {
       try { cb({ reason }); } catch { }
     }
@@ -116,7 +131,8 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     stderrBuffer = '';
     nativeSqliteInitializationFailed = drained && exited && exitCode === 1 && exitSignal === null
       && !closed && !sawStdout && sqliteInitializationError;
-    try { rl.close(); } catch { }
+    child.stdout.off('data', onStdoutData);
+    child.stdout.off('end', onStdoutEnd);
     fireClose(reason);
   };
 

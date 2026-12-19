@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   platform: 'darwin' as NodeJS.Platform,
   taskListMode: 'tasks' as 'tasks' | 'inbox',
   remoteSessions: [] as unknown[],
-  switcherDevices: [] as { deviceId: string; name: string; status: string }[],
+  switcherDevices: [] as { deviceId: string; name: string; status: string; online: boolean }[],
   requestRemoteSessionStatus: vi.fn(),
   sessions: [
     {
@@ -218,6 +218,43 @@ function optionIconClass(label: string): string {
 
 function statusTab(name: RegExp): HTMLElement {
   return screen.getByRole('tab', { name });
+}
+
+const DEVICE_LIST_LABEL = 'newChat.deviceSwitcher.label';
+const ALL_DEVICES_LABEL = 'menubar.ui.scopeAll';
+const LOCAL_DEVICE_LABEL = 'ccAgent.sidebar.machineSwitcher.localMachine';
+
+function seedDeviceFilter() {
+  mocks.switcherDevices = [
+    { deviceId: 'dev-remote-1', name: 'Remote Mac', status: 'connected', online: true },
+    { deviceId: 'dev-offline', name: 'Stored PC', status: 'connecting', online: false },
+    { deviceId: 'dev-rejected', name: 'Revoked PC', status: 'rejected', online: false },
+  ];
+  mocks.remoteSessions = [
+    REMOTE_ACTIVE_SESSION,
+    REMOTE_ARCHIVED_SESSION,
+    {
+      ...REMOTE_ACTIVE_SESSION,
+      id: 'sess-stored',
+      title: 'Cached task',
+      workingDir: '/remote/stored',
+      deviceLinkDeviceId: 'dev-offline',
+      deviceLinkDeviceName: 'Stored PC',
+    },
+  ];
+}
+
+function renderPalette(onClose = vi.fn()) {
+  return render(
+    <MemoryRouter>
+      <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={onClose} />
+    </MemoryRouter>,
+  );
+}
+
+function highlightedDevice(input: HTMLElement): HTMLElement | null {
+  const optionId = input.getAttribute('aria-activedescendant');
+  return optionId ? document.getElementById(optionId) : null;
 }
 
 function setPlatform(platform: NodeJS.Platform) {
@@ -431,7 +468,7 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(screen.queryByText('Login cleanup notes')).toBeNull();
   });
 
-  it('switches status tabs with meta+arrows clamped at both ends, by mouse, and resets selection', () => {
+  it('wraps through status tabs without paired devices, supports mouse, and resets selection', () => {
     mocks.remoteSessions = [REMOTE_ACTIVE_SESSION, REMOTE_ARCHIVED_SESSION];
     const onClose = vi.fn();
     render(
@@ -444,6 +481,7 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     const metaLeft = () => fireEvent.keyDown(input, { key: 'ArrowLeft', metaKey: true });
 
     expect(mocks.requestRemoteSessionStatus).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: ALL_DEVICES_LABEL })).toBeNull();
 
     act(() => {
       input.dispatchEvent(
@@ -468,8 +506,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
 
     metaRight();
     expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
-    metaRight();
-    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
 
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
@@ -477,8 +513,9 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true');
 
     metaLeft();
-    metaLeft();
     expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+    metaLeft();
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
 
     fireEvent.click(statusTab(/filterStatus\.all/));
     expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
@@ -486,16 +523,13 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     const allTab = statusTab(/filterStatus\.all/);
     allTab.focus();
     fireEvent.keyDown(allTab, { key: 'ArrowRight', metaKey: true });
-    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
   });
 
   it.each(['win32', 'linux'] as const)('uses Ctrl+arrows for status tabs on %s', (platform) => {
     setPlatform(platform);
-    render(
-      <MemoryRouter>
-        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
-      </MemoryRouter>,
-    );
+    seedDeviceFilter();
+    renderPalette();
     const input = screen.getByRole('textbox');
     const ctrlArrow = (key: 'ArrowLeft' | 'ArrowRight') =>
       fireEvent.keyDown(input, { key, ctrlKey: true });
@@ -514,16 +548,174 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
 
     ctrlArrow('ArrowLeft');
     expectSelectedTab('active');
+    expect(highlightedDevice(input)?.textContent).toBe(ALL_DEVICES_LABEL);
+    fireEvent.keyDown(input, { key: 'ArrowDown', ctrlKey: true });
+    expect(highlightedDevice(input)?.textContent).toBe(LOCAL_DEVICE_LABEL);
+    fireEvent.keyDown(input, { key: 'ArrowUp', ctrlKey: true });
+    expect(highlightedDevice(input)?.textContent).toBe(ALL_DEVICES_LABEL);
+    ctrlArrow('ArrowRight');
+    expectSelectedTab('active');
     ctrlArrow('ArrowRight');
     expectSelectedTab('archived');
     ctrlArrow('ArrowRight');
     expectSelectedTab('all');
     ctrlArrow('ArrowRight');
+    expectSelectedTab('all');
+    expect(screen.getByRole('listbox', { name: DEVICE_LIST_LABEL })).toBeTruthy();
+    ctrlArrow('ArrowLeft');
     expectSelectedTab('all');
     ctrlArrow('ArrowLeft');
     expectSelectedTab('archived');
     ctrlArrow('ArrowLeft');
     expectSelectedTab('active');
+  });
+
+  it('wraps through the device stop, previews devices, and commits only on Enter', async () => {
+    seedDeviceFilter();
+    const user = userEvent.setup();
+    renderPalette();
+    const input = screen.getByRole('textbox');
+    const deviceMenu = () => screen.queryByRole('listbox', { name: DEVICE_LIST_LABEL });
+
+    await user.keyboard('{Meta>}{ArrowLeft}{/Meta}');
+    expect(screen.getByRole('combobox')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(highlightedDevice(input)?.textContent).toBe(ALL_DEVICES_LABEL);
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+
+    await user.keyboard('{ArrowUp}{ArrowDown}{Meta>}{ArrowDown}{/Meta}');
+    expect(highlightedDevice(input)?.textContent).toBe('Remote Mac');
+    expect(screen.getByText('Fix login redirect')).toBeTruthy();
+    expect(within(deviceMenu()!).getByRole('option', { selected: true }).textContent).toBe(
+      ALL_DEVICES_LABEL,
+    );
+
+    await user.keyboard('{ArrowDown}{ArrowDown}');
+    expect(highlightedDevice(input)?.textContent).toContain('Stored PC');
+    await user.keyboard('{Meta>}{ArrowUp}{/Meta}{Enter}');
+    expect(deviceMenu()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remote Mac' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('Login remote active')).toBeTruthy();
+    expect(screen.queryByText('Fix login redirect')).toBeNull();
+
+    await user.keyboard('{Meta>}{ArrowRight}{ArrowRight}{ArrowRight}{/Meta}');
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+    expect(highlightedDevice(input)?.textContent).toBe('Remote Mac');
+    await user.keyboard('{ArrowDown}{Meta>}{ArrowRight}{/Meta}');
+    expect(deviceMenu()).toBeNull();
+    expect(statusTab(/filterStatus\.active/).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Remote Mac' })).toBeTruthy();
+    expect(screen.queryByText('Cached task')).toBeNull();
+  });
+
+  it('dismisses the device menu on outside press or first Escape without applying its highlight', async () => {
+    seedDeviceFilter();
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderPalette(onClose);
+    const input = screen.getByRole('textbox');
+    const trigger = screen.getByRole('button', { name: ALL_DEVICES_LABEL });
+    await user.click(trigger);
+    expect(document.activeElement).toBe(input);
+    await user.click(trigger);
+    expect(highlightedDevice(input)).toBeNull();
+    await user.click(trigger);
+    fireEvent.pointerDown(screen.getByText('Fix login redirect'));
+    expect(highlightedDevice(input)).toBeNull();
+
+    await user.keyboard('{Meta>}{ArrowLeft}{/Meta}{ArrowDown}');
+    expect(highlightedDevice(input)?.textContent).toBe(LOCAL_DEVICE_LABEL);
+    for (const key of ['ArrowDown', 'ArrowRight', 'Enter', 'Escape']) {
+      fireEvent.keyDown(input, { key, metaKey: key === 'ArrowRight', isComposing: true });
+      expect(highlightedDevice(input)?.textContent).toBe(LOCAL_DEVICE_LABEL);
+    }
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(highlightedDevice(input)).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('updates device counts while typing and filters tasks and status counts by the chosen device', async () => {
+    seedDeviceFilter();
+    const user = userEvent.setup();
+    renderPalette();
+    const dialog = screen.getByRole('dialog');
+    const input = screen.getByRole('textbox');
+    const remoteResult = () => screen.getByRole('option', { name: /Login remote active/ });
+    expect(remoteResult().textContent).toMatch(/proj-x · Remote Mac · /);
+    expect(screen.getByRole('option', { name: /Fix login redirect/ }).textContent)
+      .not.toContain('Remote Mac');
+
+    await user.click(screen.getByRole('button', { name: ALL_DEVICES_LABEL }));
+    const menu = within(screen.getByRole('listbox', { name: DEVICE_LIST_LABEL }));
+    const menuLabels = () => menu.getAllByRole('option').map((option) => option.textContent);
+    expect(menuLabels()).toEqual([
+      ALL_DEVICES_LABEL, LOCAL_DEVICE_LABEL, 'Remote Mac', 'Stored PC ccAgent.sidebar.deviceGroup.offline',
+    ]);
+
+    await user.keyboard('login');
+    expect(document.activeElement).toBe(input);
+    expect(menuLabels()).toEqual([
+      `${ALL_DEVICES_LABEL} 2`, `${LOCAL_DEVICE_LABEL} 1`, 'Remote Mac 1',
+      'Stored PC ccAgent.sidebar.deviceGroup.offline 0',
+    ]);
+    await user.click(menu.getByRole('option', { name: /Remote Mac/ }));
+    expect(remoteResult().textContent).not.toContain('Remote Mac');
+    expect(screen.queryByText('Fix login redirect')).toBeNull();
+    expect(within(dialog).getAllByRole('tab').map((tab) => tab.querySelector('.tabular-nums')?.textContent))
+      .toEqual(['1', '1', '2']);
+
+    await user.click(statusTab(/filterStatus\.archived/));
+    await user.click(screen.getByRole('button', { name: 'Remote Mac' }));
+    const archivedDevices = within(screen.getByRole('listbox', { name: DEVICE_LIST_LABEL }));
+    expect(archivedDevices.getByRole('option', { name: `${ALL_DEVICES_LABEL} 2` })).toBeTruthy();
+    expect(optionLabels()).toContain('Login remote archived');
+    await user.click(archivedDevices.getByRole('option', { name: /Stored PC/ }));
+    expect(screen.queryByRole('option', { name: /Login remote archived/ })).toBeNull();
+    await user.click(statusTab(/filterStatus\.active/));
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByText('Cached task')).toBeTruthy();
+  });
+
+  it('filters project results in @ mode and hides the device stop in project scope or > mode', async () => {
+    seedDeviceFilter();
+    const user = userEvent.setup();
+    renderPalette();
+    const input = screen.getByRole('textbox');
+
+    await user.type(input, '@proj');
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(optionLabels()).toContain('project-alpha');
+    expect(optionLabels()).toContain('proj-x');
+
+    await user.keyboard('{Meta>}{ArrowRight}{ArrowRight}{/Meta}');
+    expect(highlightedDevice(input)).toBeNull();
+    await user.keyboard('{Meta>}{ArrowLeft}{/Meta}');
+    const menu = within(screen.getByRole('listbox', { name: DEVICE_LIST_LABEL }));
+    expect(menu.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      `${ALL_DEVICES_LABEL} 5`, `${LOCAL_DEVICE_LABEL} 3`, 'Remote Mac 1',
+      'Stored PC ccAgent.sidebar.deviceGroup.offline 1',
+    ]);
+    await user.click(menu.getByRole('option', { name: /^Remote Mac/ }));
+    expect(optionLabels()).toEqual(['proj-x']);
+    expect(screen.getByRole('option', { name: /proj-x/ }).textContent).toContain('Remote Mac');
+    await user.keyboard('{Tab}');
+    expect(screen.queryByRole('button', { name: 'Remote Mac' })).toBeNull();
+    expect(optionLabels()).toEqual(['Login remote active']);
+    await user.keyboard('{Meta>}{ArrowLeft}{/Meta}');
+    expect(statusTab(/filterStatus\.all/).getAttribute('aria-selected')).toBe('true');
+    await user.keyboard('{Backspace}');
+    expect(screen.getByRole('button', { name: 'Remote Mac' })).toBeTruthy();
+    expect(optionLabels()).toEqual(['proj-x']);
+
+    fireEvent.change(input, { target: { value: '>' } });
+    expect(screen.queryByRole('button', { name: 'Remote Mac' })).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(fireEvent.keyDown(input, { key: 'ArrowLeft', metaKey: true })).toBe(true);
+    expect(optionLabels()).toContain('settings.shortcuts.items.new-maker.label');
   });
 
   it('shows per-tab matching counts only while a query is typed', () => {
@@ -838,8 +1030,8 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
 
   it('asks every connected device for archived tasks, including ones with no active task listed', () => {
     mocks.switcherDevices = [
-      { deviceId: 'dev-idle', name: 'Idle Mac', status: 'connected' },
-      { deviceId: 'dev-offline', name: 'Offline Mac', status: 'offline' },
+      { deviceId: 'dev-idle', name: 'Idle Mac', status: 'connected', online: true },
+      { deviceId: 'dev-offline', name: 'Offline Mac', status: 'offline', online: false },
     ];
     render(
       <MemoryRouter>

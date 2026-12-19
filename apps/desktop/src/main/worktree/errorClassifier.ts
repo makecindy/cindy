@@ -3,6 +3,7 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
+  gitArgs?: readonly string[];
   stderr?: string;
   exitCode?: number | null;
   cause?: unknown;
@@ -29,6 +30,16 @@ function summarize(stderr: string, max = 200): string {
 export function classifyError(input: ClassifyInput): WorktreeError {
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
+
+  const hookAt = input.gitArgs?.indexOf('hook') ?? -1;
+  if (hookAt >= 0 && input.gitArgs?.slice(hookAt, hookAt + 4).join(' ') === 'hook run --ignore-missing post-checkout'
+    && typeof input.exitCode === 'number' && input.exitCode > 0) {
+    return {
+      kind: 'unknown',
+      message: `Git post-checkout 钩子执行失败（退出码 ${input.exitCode}）`,
+      hint: '请检查执行电脑上的仓库钩子后重试',
+    };
+  }
 
   if (typeof errno?.path === 'string' && (
     (errno.code === 'EEXIST' && errno.syscall === 'mkdir' && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME)

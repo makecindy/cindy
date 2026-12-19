@@ -1,4 +1,5 @@
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
+import type { HiddenChatGroup } from '@cindy/maker-shared/chatConversationList';
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
@@ -7,10 +8,12 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { BotGroupMemberView, ChatInvitePreview } from '../../../shared/botGroupChat';
+import { isChatInviteLink } from '../../../shared/chatInvitation';
 import { BotAvatar } from './BotAvatar';
 import { refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
@@ -36,6 +39,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const [revokeUnsupported, setRevokeUnsupported] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [preview, setPreview] = useState<ChatInvitePreview | null>(null);
+  const [hidden, setHidden] = useState<(HiddenChatGroup & { owner: DataOwnerGeneration }) | null>(null);
   const [error, setError] = useState(() => malformedLink ? t(key('malformedInvite')) : '');
   const [unusable, setUnusable] = useState(malformedLink);
   const [busy, setBusy] = useState(!!groupId || (fromLink && !malformedLink));
@@ -47,6 +51,13 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const contentRef = useRef<HTMLDivElement>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (!hidden) return;
+    return subscribeDataOwnerGeneration(() => {
+      setHidden(null);
+      setError(t(key('loginRequired')));
+    });
+  }, [hidden, t]);
   useEffect(() => {
     if (groupId && link && document.activeElement === contentRef.current) copyButtonRef.current?.focus();
   }, [groupId, link]);
@@ -76,7 +87,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
     busyRef.current = true; setBusy(true); setError('');
     const owner = getDataOwnerGeneration();
     const current = () => mounted.current && isDataOwnerGenerationCurrent(owner);
-    const reading = action === 'main' && !groupId && !preview;
+    const reading = action === 'main' && !groupId && !preview && !hidden;
     try {
       if (action === 'copy') {
         setCopied(false);
@@ -103,14 +114,38 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         setLink(result.link); setPublicAddress(result.publicAddress === true);
         setExpiresAt(result.expiresAt); setReusable(result.reusable); setNow(Date.now());
         setRevoked(false); setRevokeUnsupported(false); revokeOperation.current = crypto.randomUUID();
+      } else if (hidden) {
+        if (!isDataOwnerGenerationCurrent(hidden.owner)) return;
+        const result = await api().hiddenGroups?.({ type: 'restore', id: hidden.id, revision: hidden.revision });
+        if (!current()) return;
+        if (!result?.ok) throw new Error(result?.errorCode ?? 'LIFECYCLE_UNAVAILABLE');
+        refreshBotGroups();
+        onJoined?.(hidden.id); onClose();
       } else if (!preview) {
-        const result = await api().previewInvite({ link });
+        const result = isChatInviteLink(link)
+          ? await api().previewInvite({ link })
+          : { ok: false as const, errorCode: 'INVALID_INPUT' };
         if (!current()) return;
         if (!result.ok) {
           setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));
           setError(t(chatErrorKey(result.errorCode))); return;
         }
-        if (result.joined) { onJoined?.(result.groupId); onClose(); return; }
+        if (result.joined) {
+          const list = await api().hiddenGroups?.({ type: 'list' }).catch(failure => {
+            if (extractIpcError(failure)?.code !== 'UNSUPPORTED_CAPABILITY') throw failure;
+          });
+          if (!current()) return;
+          if (list && !list.ok && list.errorCode !== 'LIFECYCLE_UNAVAILABLE') {
+            setError(t(chatErrorKey(list.errorCode))); return;
+          }
+          const group = list?.ok && list.groups.find(item => item.id === result.groupId);
+          if (group) {
+            setHidden({ ...group, owner });
+          } else {
+            onJoined?.(result.groupId); onClose();
+          }
+          return;
+        }
         const status = BOT_GROUP_PERSONAL_REPLIES_ENABLED ? await api().status().catch(() => undefined) : undefined;
         if (!current()) return;
         setMaskSupported(status?.personalMask === true);
@@ -127,8 +162,16 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         if (configureMask && maskSupported) onJoined?.(result.groupId, true); else onJoined?.(result.groupId);
         onClose();
       }
-    } catch {
-      if (current()) { setRevokeConfirm(false); setError(t(key(action === 'copy' ? 'copyFailed' : 'requestFailed'))); }
+    } catch (failure) {
+      if (!current()) return;
+      if (hidden) {
+        setHidden(null);
+        const code = extractIpcError(failure)?.code ?? (failure instanceof Error ? failure.message : 'REQUEST_FAILED');
+        setError(t(code === 'RESULT_UNKNOWN' || code === 'REVISION_CONFLICT'
+          ? 'bots.groupChat.lifecycle.restoreUnverified' : chatErrorKey(code)));
+      } else {
+        setRevokeConfirm(false); setError(t(key(action === 'copy' ? 'copyFailed' : 'requestFailed')));
+      }
     }
     finally {
       busyRef.current = false;
@@ -139,6 +182,10 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
       }
     }
   }
+  if (hidden) return <ConfirmDialog open title={t('bots.groupChat.lifecycle.hiddenGroups')} description={hidden.name}
+    confirmText={t('bots.groupChat.lifecycle.unhide')} cancelText={t('bots.close')} loading={busy}
+    onOpenChange={open => { if (!open && !busyRef.current) onClose(); }}
+    onConfirm={() => void run()} />;
   const title = t(key(groupId ? created ? 'groupCreated' : 'invite' : 'join'));
   const creator = members.find(member => member.isSelf);
   const locked = () => busyRef.current && (revokeConfirm || (!groupId && !(fromLink && !preview)));

@@ -359,6 +359,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     let initialize!: () => Promise<unknown>;
     const deps = {
       hostClientMode: false,
+      hasManagedRetirement: () => false,
       authRefreshOverride: null,
       syncHostMirrorOwner: null,
       ipcMain: {

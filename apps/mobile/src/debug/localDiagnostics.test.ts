@@ -26,6 +26,7 @@ vi.mock("expo-file-system", () => ({
     uri = "file:///cache/cindy-diagnostics.json";
     exists = true;
     write = files.write;
+    writeSync = files.write;
     delete = files.remove;
   },
   Paths: { cache: "file:///cache" },
@@ -478,5 +479,169 @@ describe("local journal persistence", () => {
     await expect(log.flushDiagnostics()).rejects.toThrow("disk full");
     await log.flushDiagnostics();
     expect(storage.setItem).toHaveBeenCalledTimes(2);
+  });
+  it("throttles periodic AsyncStorage snapshot writes while continuing 2s debug file appends", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      for (let i = 0; i < 10; i += 1) {
+        mobileDebugLog("error", "device-link", "relay connection error");
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(files.append.mock.calls.length).toBeGreaterThanOrEqual(10);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect((await log.diagnosticSnapshot()).filter((event) => event.event === "relay connection error")).toHaveLength(10);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      const saved = JSON.parse(storage.setItem.mock.calls[0]![1]);
+      expect(saved.events.filter((event: { event: string }) => event.event === "relay connection error")).toHaveLength(10);
+    } finally {
+      stop();
+    }
+  });
+  it("flushes throttled AsyncStorage snapshots immediately on backgrounding, preference change, or explicit flush", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.flushDiagnostics();
+      storage.setItem.mockClear();
+      files.append.mockClear();
+
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(files.append).toHaveBeenCalledTimes(1);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      const change = lifecycle.listen.mock.calls[0]![1];
+      change("background");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).events.some((event: { event: string }) => event.event === "relay connection error")).toBe(true);
+
+      storage.setItem.mockClear();
+      mobileDebugLog("error", "device-link", "relay connection error");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(storage.setItem).not.toHaveBeenCalled();
+
+      await log.setDiagnosticsEnabled(false);
+      expect(storage.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.setItem.mock.calls[0]![1]).enabled).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it("includes stored native crashes in upload snapshot and export even when debug recording is off, and clears them on clearDiagnostics", async () => {
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", "");
+    const native = await import("./nativeCrashDiagnostics");
+    const clearNative = vi.fn(async () => true);
+    const crashAt = Date.now() - 5_000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:1:700",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 700,
+              reason: "native_crash",
+              status: 11,
+              foreground: true,
+              pssBucket: "256m-512m",
+              detailTrace: "native-tombstone: SIGSEGV, libhermes.so",
+              autoReported: false,
+            },
+          ]),
+        clearStoredCrashes: clearNative,
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(log.diagnosticsEnabled()).toBe(false);
+      expect(snapshot).toEqual([
+        {
+          at: crashAt,
+          event: "native crash",
+          fields: {
+            source: "exit_info",
+            reason: "native_crash",
+            status: 11,
+            foreground: "true",
+            sizeBucket: "256m-512m",
+            trace: "native-tombstone: SIGSEGV, libhermes.so",
+          },
+        },
+      ]);
+
+      await log.exportDiagnostics();
+      expect(files.write).toHaveBeenCalledTimes(1);
+      expect(String(files.write.mock.calls[0]![0])).toContain("native-tombstone: SIGSEGV, libhermes.so");
+
+      await log.clearDiagnostics();
+      expect(clearNative).toHaveBeenCalledTimes(1);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
+
+  it("retains older stored crashes in diagnosticSnapshot even when 500 newer routine events exist", async () => {
+    const now = Date.now();
+    const crashAt = now - 60_000;
+    storage.getItem.mockResolvedValue(
+      JSON.stringify({
+        enabled: true,
+        events: Array.from({ length: 500 }, (_, index) => ({
+          at: now - 10_000 + index,
+          event: "app active",
+          fields: {},
+        })),
+      }),
+    );
+    const native = await import("./nativeCrashDiagnostics");
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:old:701",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 701,
+              reason: "anr",
+              status: 0,
+              foreground: true,
+              autoReported: false,
+            },
+          ]),
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(snapshot).toHaveLength(500);
+      expect(snapshot[0]).toMatchObject({
+        at: crashAt,
+        event: "native crash",
+        fields: { reason: "anr" },
+      });
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
   });
 });

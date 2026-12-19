@@ -165,6 +165,26 @@ async function makeSrcDir(files: Record<string, string | Buffer>): Promise<strin
 }
 
 describe('packGhostDir', () => {
+  it('keeps the bytes of a pending Forge install stable when another task packs unchanged source later', async () => {
+    const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(GOOD_MANIFEST), 'main.js': '' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
+      const first = await packGhostDir(dir);
+      if (!first.ok) throw new Error(first.message);
+      vi.setSystemTime(new Date('2026-01-01T12:01:00Z'));
+      const second = await packGhostDir(dir);
+      if (!second.ok) throw new Error(second.message);
+      expect(await fs.promises.readFile(first.cindyPath)).toEqual(first.buf);
+      await fs.promises.writeFile(path.join(dir, 'main.js'), 'export const value = 1;');
+      const changed = await packGhostDir(dir);
+      if (!changed.ok) throw new Error(changed.message);
+      expect(changed.buf).not.toEqual(first.buf);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('checks readme files and the package images they reference', async () => {
     const manifest = { ...GOOD_MANIFEST, readme: { en: 'README.md' } };
     const dir = await makeSrcDir({
@@ -1540,6 +1560,34 @@ describe('scaffoldGhostDir', () => {
     expect(typeof captured?.expectedParent.ino).toBe('bigint');
   });
 
+  it('未填文案时按模板介绍实际功能并给出可发现的使用场景', async () => {
+    const dir = path.join(workDir, 'card');
+    const result = await scaffoldGhostDir(
+      { dir, template: 'agent-action', id: 'card', name: '演示卡片', whenToUse: '  ' },
+      { sessionWorkdir: workDir },
+    );
+    expect(result.ok).toBe(true);
+    expect(await packGhostDir(dir)).toMatchObject({
+      ok: true,
+      manifest: {
+        description: expect.stringContaining('卡片'),
+        whenToUse: expect.stringContaining('新建任务'),
+      },
+    });
+  });
+
+  it('打包保留分别填写的用户简介和召回场景', async () => {
+    const dir = path.join(workDir, 'agenda');
+    const description = '整理今天的会议，找出可以约人的空档。';
+    const whenToUse = '用户想查日程、找空闲时段或安排会面时';
+    const result = await scaffoldGhostDir(
+      { dir, template: 'plain', id: 'agenda', name: '日程助手', description, whenToUse: ` ${whenToUse} ` },
+      { sessionWorkdir: workDir },
+    );
+    expect(result.ok).toBe(true);
+    expect(await packGhostDir(dir)).toMatchObject({ ok: true, manifest: { description, whenToUse } });
+  });
+
   it.each((['plain', 'agent-action', 'node-json-rpc', 'node-mcp'] as ForgeScaffoldTemplate[])
     .flatMap(template => [
       { template, withUi: false, minCindyVersion: '1.2.3', expectedMin: '1.2.3' },
@@ -1582,6 +1630,9 @@ describe('scaffoldGhostDir', () => {
         await fs.promises.readFile(path.join(dir, 'ghost.json'), 'utf8'),
       ) as Record<string, unknown>;
       expect(manifestJson).not.toHaveProperty('icon');
+      expect(manifestJson.description).toBe(`${template} 起步插件`);
+      expect(manifestJson.whenToUse).toContain(`演示 ${template}`);
+      expect(manifestJson.whenToUse).not.toBe(manifestJson.description);
       expect(manifestJson.schemaVersion).toBe(3);
       expect(manifestJson.minCindyVersion).toBe(expectedMin);
       expect(manifestJson).not.toHaveProperty('slots');
@@ -1884,6 +1935,13 @@ describe('FORGE_GUIDE', () => {
     const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
 
+    const listing = await read('2.0');
+    expect(listing).toMatch(/^### 2\.0 插件简介/);
+    expect(await read('插件简介')).toBe(listing);
+    for (const field of ['description', 'readme', 'whenToUse']) {
+      expect(listing).toContain(`\`${field}\``);
+    }
+    expect(await read('7.2')).toContain('§2.0');
     expect(await read('7.1')).toMatch(/^### 7\.1 图标来源/);
     expect(await read('图标来源')).toBe(await read('7.1'));
     expect(await read('7.2')).toMatch(/^### 7\.2 打包、安装与验证/);

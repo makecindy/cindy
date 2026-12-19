@@ -31,7 +31,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronRight, Sparkles, Terminal } from 'lucide-react';
+import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
 import { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY, UPDATED_VERB_I18N_KEY, FILE_CHANGE_FILES_I18N_KEY } from '../../../shared/agentActionVerbKeys';
 import { formatCollabRowLabel } from '@/lib/agent-actions/verbAggregator';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -489,19 +489,19 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   const heading = <>
     <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
-      {isStreaming || (expandable && loadingDetails) ? <Spinner size={12} /> : null}
+      {isStreaming || (expandable && loadingDetails) ? <Spinner size={12} /> : <Layers size={12} />}
     </span>
     <span className="min-w-0 break-words">{title}</span>
   </>;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-2 py-1 text-left text-12 text-[var(--text-tertiary)]">
+    <div className="flex min-h-7 w-fit max-w-full items-center gap-2 py-1 text-left text-12 text-[var(--text-tertiary)]">
       {heading}
     </div>
   </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
+      className="-ml-2 flex min-h-7 w-fit max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
       {heading}
       <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
@@ -1117,7 +1117,7 @@ function ActivityWorkGroupBlock({
     <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
+          <div data-work-rhythm-header="" className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
             {header}
             <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
           </div>

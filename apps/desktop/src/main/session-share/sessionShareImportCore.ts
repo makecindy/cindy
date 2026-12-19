@@ -75,7 +75,7 @@ const log = createLogger('session-share-import');
 
 const DRAFT_TTL_MS = 10 * 60 * 1000;
 
-const SHARE_FILE_READ_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
+export const SHARE_FILE_READ_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 
 interface ShareDraft {
   filePath: string;
@@ -496,6 +496,7 @@ function appendAcpHandoffMarker(
     agentMeta: m.agentMeta,
   }));
   const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
+    fromAgentKind: 'acp',
     fromLabel: 'plugin',
     toLabel: 'plugin',
     sessionId: opts.sessionId,

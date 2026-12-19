@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, LOCAL_DATA_OWNER_ID } from '../../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -29,8 +30,13 @@ const update = 'maker:bot-group:update', remove = 'maker:bot-group:delete';
 const input = { groupId, name: 'Edited' };
 type Action = Parameters<ReturnType<typeof createRoomGrantSource>>[2];
 
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
+
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'group-rooms-'));
+  const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'group-rooms-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = dir;
   t.after(async () => {
@@ -51,7 +57,7 @@ async function fixture(t: TestContext) {
       telegram: 'closed', discord: 'unused', feishu: 'closed' }),
   }, () => state.held);
   const lease = occupancy.admission!;
-  const ownerId = 'original';
+  const ownerId = 'original', issuer = 'https://auth.test';
   configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
   configureAppDataDir(dir);
   const owner = getActiveDataOwnerPushStamp();
@@ -73,7 +79,7 @@ async function fixture(t: TestContext) {
     occupancy.release();
     await rm(dir, { recursive: true, force: true });
   });
-  const person = { id: self, externalId: ownerId, kind: 'human', name: 'Human' };
+  const person = { id: self, externalId: `${issuer}#${ownerId}`, kind: 'human', name: 'Human' };
   const member = { ...person, ownerActorId: self, state: 'joined', role: 'owner', guestAccess: 'none', accessRevision: 1 };
   const bot = { ...member, kind: 'bot', id: randomUUID(), role: 'member' };
   const room = { id: groupId, kind: 'group', revision: 1, archived: false, state: 'joined' };
@@ -111,7 +117,7 @@ async function fixture(t: TestContext) {
     if (type === 'subscribe') subscribed.resolve();
   }));
   entry = createHostGroupEntry({
-    endpoint: () => 'http://127.0.0.1:' + address.port, token: () => 'fixture', openSocket: async url => client = new WebSocket(url),
+    endpoint: () => 'http://127.0.0.1:' + address.port, token: () => tokenFor(issuer, ownerId), openSocket: async url => client = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: unexpected,
     async request<T>(route: string, signal: AbortSignal, method = 'GET', body?: unknown, _actor?: string,
@@ -168,7 +174,7 @@ async function fixture(t: TestContext) {
     }
     return { request, life };
   };
-  return { entry, window, state, room, person, member, bot, raw, writes, changes, requests, hold, release: occupancy.release,
+  return { entry, window, state, room, person, member, bot, raw, writes, changes, requests, hold, release: occupancy.release, issuer, ownerId,
     async disconnect() {
       const closed = once(client, 'close');
       peer.terminate();
@@ -361,4 +367,186 @@ test('correlated archive delivers, external revision and subsequent owner replac
   await last.prepare();
   f.switchOwner();
   assert.equal(last.valid(), false);
+});
+
+const localKeys = ['maker:bot-group:create', 'maker:bot-group:update', 'maker:bot-group:set-members', 'maker:bot-group:delete',
+  'maker:bot-group:continue', 'maker:bot-group:stop'] as const;
+const cloudKeys = ['maker:bot-group:plan-start', 'maker:bot-group:plan-edit', 'maker:bot-group:plan-retry',
+  'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:chat-server:followThread', 'maker:chat-server:reply',
+  'maker:chat-server:shareToMain', 'maker:chat-server:listThreads', 'maker:chat-server:previewInvite',
+  'maker:chat-server:readers', 'maker:chat-server:reactors', 'maker:chat-server:thread'] as const;
+
+async function localFixture(t: TestContext) {
+  const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'local-rooms-')));
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = dir;
+  const profile = join(dir, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  await mkdir(profile, { recursive: true });
+  await mkdir(join(dir, 'source'));
+  const state = { held: false, realm: 'global', writable: true };
+  const layout = hostRuntimeLayout();
+  const occupancy = await admitHostProfile(profile, layout.drizzleDir, {
+    target: profile, importSource: join(dir, 'source'), assertCurrent() {},
+    verifyRetirement: async root => ({ profile: root, inventory: 'complete', writerPids: [],
+      telegram: 'closed', discord: 'unused', feishu: 'closed' }),
+  }, () => state.held);
+  const lease = occupancy.admission!;
+  configureHostOwner({ userDataDir: profile, ownerId: LOCAL_DATA_OWNER_ID, mode: 'local' });
+  configureAppDataDir(dir);
+  const owner = getActiveDataOwnerPushStamp();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: LOCAL_DATA_OWNER_ID, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath });
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(async () => {
+    clearCurrentDbClient(db);
+    await db.dispose();
+    opened.db.close();
+    occupancy.release();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const registry = createRequestDocumentRegistry();
+  const life = new AbortController();
+  const registration = { connection: Symbol(), document: randomUUID(), owner, signal: life.signal };
+  const prefetch = createRoomGrantSource({ profile, admission: () => lease, groupEntry: () => null, realm: () => state.realm },
+    registration);
+  function request() {
+    const abort = new AbortController(), replies: Array<() => boolean> = [], finish: Array<() => void> = [];
+    const ctx: HostIpcHandlerContext = { caller: 'local', callerDocument: registration.document, owner,
+      signal: abort.signal, registerReplyCheck: fn => replies.push(fn), onReplyFinished: fn => finish.push(fn),
+      assertCallerAuthorized() { if (!state.writable) throw Error('REVOKED'); } };
+    registry.bindAuthenticatedRequest(ctx, registration);
+    const original = registry.capture(ctx, getActiveDataOwnerPushStamp, { assertCurrent: lease.assertDeliveryCurrent })!;
+    const scope = { ...original, assertBeforeCommit: lease.assertCurrent };
+    const prepare = (channel: Action = update, payload: unknown = input) => prefetch(ctx, scope, channel, payload);
+    return { ctx, abort, scope, prepare, valid: () => replies.every(fn => fn()), finish: () => finish.forEach(fn => fn()) };
+  }
+  return { state, life, registration, request, prefetch, release: occupancy.release, profile,
+    rebind: () => setCurrentDbClient(db, LOCAL_DATA_OWNER_ID),
+    switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'successor', mode: 'cloud' }) };
+}
+
+test('a local account receives a single-use local grant for exactly the six local group keys', async t => {
+  const f = await localFixture(t);
+  const principals = new Set<string>();
+  for (const key of localKeys) {
+    const r = f.request();
+    const payload = key === 'maker:bot-group:create' ? { name: 'Room', botIds: [] } : key === 'maker:bot-group:delete' ? groupId : input;
+    const room = key === 'maker:bot-group:create' ? undefined : groupId;
+    const grant = await r.prepare(key, payload);
+    assert.equal(grant.snapshot, undefined);
+    const { authority, revision, assertGrantCurrent } = grant.capture(r.ctx, room);
+    principals.add(authority.principal);
+    assert.match(authority.principal, /"local"/);
+    assert.match(revision, /^local:/);
+    assert.equal(authority.receiptLifetime.aborted, false);
+    assert.throws(() => authority.assertWritable(room), /Original room authorization/);
+    assert.throws(() => authority.assertReadable(randomUUID()));
+    assert.throws(() => grant.capture(f.request().ctx, room));
+    assert.equal(grant.run(() => { authority.assertWritable(room); return 'ran'; }), 'ran');
+    assert.throws(() => grant.run(unexpected), /Original room authorization/);
+    assertGrantCurrent();
+    assert.ok(r.valid());
+    r.finish();
+    assert.equal(r.valid(), false);
+    assert.throws(() => authority.assertReadable(room));
+  }
+  assert.equal(principals.size, 1);
+  for (const key of cloudKeys) await assert.rejects(f.request().prepare(key, { groupId }), { code: 'PERMISSION_DENIED' }, key);
+  await assert.rejects(f.prefetch(f.request().ctx, { ...f.request().scope, registration: { ...f.registration } }, update, input),
+    { code: 'PERMISSION_DENIED' });
+});
+
+test('a hold refuses local writes before commit while the same account still receives its committed result', async t => {
+  const f = await localFixture(t);
+  f.state.held = true;
+  await assert.rejects(f.request().prepare());
+  f.state.held = false;
+  const r = f.request();
+  const grant = await r.prepare();
+  const { authority, assertGrantCurrent } = grant.capture(r.ctx, groupId);
+  grant.run(() => {
+    authority.assertWritable(groupId);
+    f.state.held = true;
+    assert.throws(() => authority.assertWritable(groupId));
+  });
+  assertGrantCurrent();
+  assert.ok(r.valid());
+});
+
+for (const [name, change, lasting] of [
+  ['another account', (f: Awaited<ReturnType<typeof localFixture>>) => f.switchOwner(), true],
+  ['a new owner generation', (f: Awaited<ReturnType<typeof localFixture>>) =>
+    configureHostOwner({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID, mode: 'local' }), true],
+  ['a replaced database', (f: Awaited<ReturnType<typeof localFixture>>) => f.rebind(), false],
+  ['a closed window', (f: Awaited<ReturnType<typeof localFixture>>) => f.life.abort(), true],
+  ['a lost lease', (f: Awaited<ReturnType<typeof localFixture>>) => f.release(), true],
+  ['a revoked caller', (f: Awaited<ReturnType<typeof localFixture>>) => { f.state.writable = false; }, true],
+  ['a new realm', (f: Awaited<ReturnType<typeof localFixture>>) => { f.state.realm = 'next'; }, false],
+] as const) {
+  test(`${name} invalidates a local grant for writes and delivery`, async t => {
+    const f = await localFixture(t);
+    const r = f.request();
+    const grant = await r.prepare();
+    const { authority, assertGrantCurrent } = grant.capture(r.ctx, groupId);
+    change(f);
+    assert.throws(assertGrantCurrent);
+    assert.equal(r.valid(), false);
+    assert.throws(() => grant.run(unexpected));
+    assert.throws(() => authority.assertReadable(groupId));
+    if (lasting) await assert.rejects(f.request().prepare());
+    else await f.request().prepare();
+  });
+}
+
+test('an aborted request ends its local grant at once', async t => {
+  const f = await localFixture(t);
+  const r = f.request();
+  const grant = await r.prepare();
+  const { authority } = grant.capture(r.ctx, groupId);
+  r.abort.abort();
+  assert.equal(authority.receiptLifetime.aborted, true);
+  assert.equal(r.valid(), false);
+  assert.throws(() => grant.run(unexpected));
+});
+
+test('human actor externalId matches the trusted session issuer and account subject', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  await request().prepare();
+  f.person.externalId = `${f.issuer}#${f.ownerId}`;
+  await request().prepare();
+  f.person.externalId = `https://other.test#${f.ownerId}`;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\] Chat identity does not match the active account/);
+  f.person.externalId = `${f.issuer}#other`;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
+  f.person.externalId = f.ownerId;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
+});
+
+test('detail prefetch rechecks the original write admission when the room snapshot returns', async t => {
+  const f = await fixture(t);
+  const w = f.window();
+  const r = w.request();
+  let current = true;
+  const scope = { ...r.scope, assertBeforeCommit() {
+    r.scope.assertBeforeCommit();
+    if (!current) throw Error('WRITE_ADMISSION_ENDED');
+  } };
+  f.state.snapshot = () => { current = false; };
+  await assert.rejects(r.prefetch(r.ctx, scope, 'maker:bot-group:get', { groupId }), /WRITE_ADMISSION_ENDED/);
+  assert.equal(current, false);
+  r.finish();
+  f.state.snapshot = () => {};
+  const fresh = w.request();
+  const prepared = await fresh.prepare('maker:bot-group:get', { groupId });
+  const { authority } = prepared.capture(fresh.ctx, groupId);
+  prepared.run(() => {
+    authority.assertReadable(groupId);
+    assert.throws(() => authority.assertWritable(groupId));
+  });
+  fresh.finish();
 });

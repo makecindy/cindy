@@ -1294,6 +1294,7 @@ describe('multi-device scope', () => {
     });
     expect(all.totals.today).toEqual(actual(5));
     expect(all.totals.todayTokens).toBe(140);
+    expect(all.activeComputersByYear?.[TODAY.slice(0, 4)]).toBe(2);
     expect(all.modelDaily.filter((row) => row.day === TODAY)).toHaveLength(1);
     expect(all.streak.current).toBe(2);
 

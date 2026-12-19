@@ -98,6 +98,7 @@ import {
 } from '@/auth/oauthCallback';
 import { createPkcePair, createState } from '@/auth/pkce';
 import { mergeMembershipWithExisting } from '@/auth/profileMerge';
+import { markMobileOnboardingEligible } from '@/onboarding/mobileOnboardingStore';
 import {
   deleteSecureItem,
   getSecureItem,
@@ -140,8 +141,15 @@ import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
 import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { clearPersistedDeviceDirectoryCache } from '@/device-link/deviceDirectoryCache';
+import { clearCloudComputerEntryCache } from '@/device-link/cloudComputerEntry';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
+import { clearPersistedAutomationsCache } from '@/scheduler/automationsCacheStore';
+import { clearFileBrowserCache } from '@/session/fileBrowserCache';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
+import { clearMobileModelQuotaCache } from '@/session/mobileModelQuotaCache';
+import { clearPersistedRegisteredProjectsCache } from '@/session/registeredProjectsCache';
+import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
@@ -418,6 +426,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingAccountTokenRef = useRef<string | null>(null);
   const pendingAccountRefreshTokenRef = useRef<string | null>(null);
   const pendingAccountMembershipsRef = useRef<AuthMembership[]>([]);
+  const pendingNewAccountOnboardingRef = useRef(false);
   const additionalLoginRef = useRef(false);
   const addAccountCancellationEpochRef = useRef<number | null>(null);
   const [accountGeneration, setAccountGeneration] = useState(0);
@@ -888,14 +897,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearHistoryDisk(),
       clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
+      clearPersistedDeviceDirectoryCache().catch(() => undefined),
+      clearPersistedAutomationsCache().catch(() => undefined),
+      clearFileBrowserCache().catch(() => undefined),
+      clearMobileModelQuotaCache().catch(() => undefined),
+      clearPersistedRegisteredProjectsCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearProjectIconDiskCache().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
       clearPluginResultCardCache().catch(() => undefined),
+      clearCloudComputerEntryCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearWorktreeRepoCache();
     clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
   }, []);
@@ -993,7 +1009,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       outcome: LoginOutcome,
       did: string,
       expectedLoginFlowEpoch = loginFlowEpochRef.current,
-      options: { skipOrganizationDiscovery?: boolean } = {},
+      options: { skipOrganizationDiscovery?: boolean; newAccount?: boolean } = {},
     ): Promise<void> => {
       assertLoginFlowCurrent(expectedLoginFlowEpoch);
       await persistPendingOAuth(null).catch(() => undefined);
@@ -1013,6 +1029,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       if (outcome.status === 'select_account') {
+        if (options.newAccount) pendingNewAccountOnboardingRef.current = true;
         pendingAccountDeletionRestoredRef.current =
           pendingAccountDeletionRestoredRef.current ||
           outcome.accountDeletionRestored === true;
@@ -1214,6 +1231,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       });
       if (!persisted) throw authCodeError('AUTH_FLOW_SUPERSEDED');
+      if (options.newAccount || pendingNewAccountOnboardingRef.current) {
+        await markMobileOnboardingEligible(outcome.membership.id);
+        pendingNewAccountOnboardingRef.current = false;
+      }
       mobileDebugLog('info', 'auth', 'login committed', {
         realm: committedRealm,
         replacesActiveSession,
@@ -2248,6 +2269,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             return discovery;
           };
           if (action.type === 'reset') {
+            pendingNewAccountOnboardingRef.current = false;
             pendingAccountTokenRef.current = null;
             pendingAccountRefreshTokenRef.current = null;
             pendingAccountMembershipsRef.current = [];
@@ -2497,7 +2519,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const outcome = await authClientFor(did, BUILD_AUTH_REGION).signup(signupTicket);
             assertLoginFlowCurrent(expectedLoginFlowEpoch);
             pendingSignupTicketRef.current = null;
-            await acceptOutcome(outcome, did, expectedLoginFlowEpoch);
+            await acceptOutcome(outcome, did, expectedLoginFlowEpoch, { newAccount: true });
             return true;
           }
           if (action.type === 'qr-claim') {
@@ -3149,6 +3171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingAccountDeletionRestoredRef.current = false;
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearWorktreeRepoCache();
     clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
     mobileDebugLog('info', 'auth', 'session cleared', {
@@ -3181,11 +3204,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearHistoryDisk(),
         clearPersistedMessageReadingPositions().catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
+        clearPersistedDeviceDirectoryCache().catch(() => undefined),
+        clearPersistedAutomationsCache().catch(() => undefined),
+        clearFileBrowserCache().catch(() => undefined),
+        clearMobileModelQuotaCache().catch(() => undefined),
+        clearPersistedRegisteredProjectsCache().catch(() => undefined),
         clearCachedHomeListSnapshot().catch(() => undefined),
         clearProjectIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
+        clearCloudComputerEntryCache().catch(() => undefined),
         clearCanaryChannel().catch(() => undefined),
         analyticsCleanup,
       ]);

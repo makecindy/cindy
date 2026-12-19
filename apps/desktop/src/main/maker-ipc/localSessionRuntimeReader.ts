@@ -1,7 +1,7 @@
 import type { EngineKind, Session, SessionMeta } from '@cindy/maker-core';
 import type { SessionRuntimeSnapshot } from '@cindy/mcps';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import { isPluginEngineProviderIdShape } from '../../shared/subscriptionAccounts.js';
+import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { SessionRuntimeResult } from './sessionControlService.js';
 
@@ -15,7 +15,7 @@ export function projectAcpRuntimeProfiles(
 ) {
   const baseline = {
     agentKind: 'acp' as const, model: row.model,
-    providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
+    providerId: parsePluginEngineProviderId(row.providerId)?.providerId ?? null,
     agentDeviceId: row.agentDeviceId?.trim() || null,
     effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
   };
@@ -30,7 +30,7 @@ export function createLocalSessionRuntimeReader(deps: {
   readControl(
     id: string,
     agentDeviceId: string | null,
-  ): Promise<Pick<SessionRuntimeSnapshot,
+  ): Promise<Pick<SessionRuntimeSnapshot<EngineKind>,
     'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource' | 'contextTokens'>>;
   ownerGuard(): () => boolean;
   readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;

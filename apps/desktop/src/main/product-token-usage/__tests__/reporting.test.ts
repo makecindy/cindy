@@ -3,7 +3,6 @@ import Database from 'better-sqlite3';
 import { writeModelUsage } from '../../localDb/worker/opHandlers/modelUsageTx.js';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import type { ApiFetchOptions } from '../../serverApiClient.js';
 
 const require = createRequire(import.meta.url);
 const migrateHarness = require('../../../../drizzle/scripts/0167_token_usage_harness.ts') as {
@@ -18,9 +17,19 @@ const state = vi.hoisted(() => ({
   calls: [] as unknown[],
   fail: false,
 }));
-vi.mock('electron', () => ({ app: { getPath: () => '/fixture' } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => '/fixture' },
+  net: { fetch: async (url: string, init: RequestInit) => {
+    expect(url).toBe('https://region.invalid/api/model-access/product-token-usage');
+    expect(init.method).toBe('POST');
+    state.calls.push(JSON.parse(String(init.body)));
+    if (state.fail) throw new Error('Offline');
+    return Response.json({ accepted: true });
+  } },
+}));
+vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
 vi.mock('../../authManager.js', () => ({
-  getActiveAuthRealm: () => 'cn',
+  getAccessToken: () => null, getActiveAuthRealm: () => 'cn',
   getCurrentUserId: () => state.user,
   isLocalMode: () => false,
 }));
@@ -35,14 +44,6 @@ vi.mock('../../utils/atomicWriteFile.js', () => ({
   readAtomicFileSync: () => state.text,
   atomicWriteFileSync: (_p: string, s: string) => {
     state.text = s;
-  },
-}));
-vi.mock('../../serverApiClient.desktop.js', () => ({
-  serverApiFetch: async (_p: string, opts: ApiFetchOptions) => {
-    opts.beforeHop?.('https://region.invalid');
-    state.calls.push(opts.body);
-    if (state.fail) throw new Error('Offline');
-    return { accepted: true };
   },
 }));
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -263,6 +264,15 @@ it.each([
   ['deepseek-v4p1-flash-1017', 'aliyun-model-studio-global/deepseek-v4.1-flash-1017'],
   ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
   ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek-ai/DeepSeek-V4.1-Flash'],
+  ['deepseek/deepseek-flash:discount', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-flash:discount[1m]', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo-60', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4-flash-promo', 'deepseek/deepseek-v4-flash'],
+  ['byok-org1/deepseek-flash:discount', 'byok'],
+  ['byok-org1/deepseek-v4.1-flash-promo', 'byok'],
+  ['private-custom-model:discount', 'other'],
+  ['private-custom-model-promo', 'other'],
 ])('normalizes the public model variant %s', (raw, expected) => {
   expect(publicModel(raw)).toBe(expected);
 });

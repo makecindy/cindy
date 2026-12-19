@@ -297,9 +297,25 @@ export class SessionPeer {
           }
           return;
         }
+        const onRequest = this.options.onRequest;
+        if (!onRequest) return;
         this.inboundLane.set(message.id, arrivedOn);
         const extra = message.x && typeof message.x === 'object' && !Array.isArray(message.x) ? message.x : undefined;
-        return this.options.onRequest?.({ id: message.id, channel: message.channel, args: message.args, lane: arrivedOn, ...(extra ? { extra } : {}) });
+        try {
+          const pending = onRequest({ id: message.id, channel: message.channel, args: message.args, lane: arrivedOn, ...(extra ? { extra } : {}) });
+          if (pending && typeof (pending as PromiseLike<void>).then === 'function') {
+            return Promise.resolve(pending).catch((error) => {
+              this.inboundLane.delete(message.id);
+              this.cancelledInFlight.delete(message.id);
+              throw error;
+            });
+          }
+          return pending;
+        } catch (error) {
+          this.inboundLane.delete(message.id);
+          this.cancelledInFlight.delete(message.id);
+          throw error;
+        }
       }
       case 'result': {
         const entry = this.pending.get(message.id);

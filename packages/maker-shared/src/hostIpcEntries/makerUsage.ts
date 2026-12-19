@@ -435,6 +435,7 @@ const USAGE_HISTORY_PAYLOAD: HostIpcSchema = {
       },
     },
     devices: { type: 'array', items: USAGE_DEVICE_SUMMARY, optional: true },
+    activeComputersByYear: { type: 'record', values: { type: 'number' }, optional: true },
     devicesSyncing: { type: 'boolean', optional: true },
     peerVersion: { type: 'number', optional: true },
     taskDaily: { type: 'array', items: USAGE_HISTORY_TASK_DAY, optional: true },

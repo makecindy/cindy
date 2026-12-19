@@ -1,4 +1,9 @@
-import { mergeTeammateTaskStatus, resolveTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import {
+  mergeTeammateTaskStatus,
+  resolveTeammateStatus,
+  type TeammateStatus,
+} from '@cindy/maker-shared/teammate-status';
+import { useMobilePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { readWorkingPhase } from '@cindy/maker-shared';
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -109,6 +114,7 @@ export function useTeammateRowRenderer({
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const { user } = useAuth();
+  const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(user?.id ?? '');
   const activeSelection = useHomeActiveSelection();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
@@ -155,7 +161,9 @@ export function useTeammateRowRenderer({
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
     const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
-    const status = mergeTeammateTaskStatus(baseStatus, summary);
+    const ackKey = tmKey ?? JSON.stringify([row.host.deviceId, row.item.ref.id]);
+    const taskDoneAck = { partnerKey: ackKey, acknowledgements: taskDoneAckByKey };
+    const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAck });
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
     const timestamp = display.timestamp;
     const nestedCount = hasNestedTasks && summary ? summary.sidebarTasks.length : 0;

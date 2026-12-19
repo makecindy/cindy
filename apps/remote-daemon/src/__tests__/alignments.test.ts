@@ -35,16 +35,20 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
   let wss: WebSocketServer | null = null;
 
   it('rejects a production video offer without a real capture source instead of opening an empty stream', async () => {
-    const adapter = createDefaultPlatformAdapter();
+    const adapter = createDefaultPlatformAdapter({
+      env: {},
+      mediaBinaryPath: path.join(tmpRoot, 'missing-media'),
+      inputBinaryPath: path.join(tmpRoot, 'missing-input'),
+      macCaptureBinaryPath: path.join(tmpRoot, 'missing-capture'),
+    });
     await expect(adapter.resolveVideoSource!({
       lease: 'no-capture',
       display: { id: 'unavailable-display', name: 'Unavailable', width: 800, height: 600 },
       controlling: false,
     })).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
-    if (process.platform !== 'darwin') {
-      await expect(adapter.listDisplays()).resolves.toEqual([]);
-      await expect(adapter.canControl()).resolves.toBe(false);
-    }
+    await expect(adapter.listDisplays()).resolves.toEqual([]);
+    await expect(adapter.canControl()).resolves.toBe(false);
+    await expect(adapter.canCapture!()).resolves.toBe(false);
   });
 
   beforeEach(async () => {
@@ -363,6 +367,17 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     expect(daemon.getStatus().deviceLinkTransport).toBe('relay-ws');
   });
 
+  it('keeps automatic and saver capture limits while allowing native 4K on macOS', () => {
+    for (const fps of [30, 60] as const) {
+      const args = (quality: 'saver' | 'auto' | 'hd') =>
+        buildMacOsH264CaptureArgs('12', { fps, quality, audio: false });
+      expect(args('hd')).toEqual(['12', String(fps), '8000000', '3840']);
+      expect(args('auto')).toEqual(['12', String(fps), '4000000', '2560']);
+      expect(args('saver')).toEqual(['12', String(fps), '1800000', '1600']);
+    }
+    expect(buildMacOsH264CaptureArgs('12')).toEqual(['12', '30', '4000000', '2560']);
+  });
+
   it('builds PR #15027 macOS H.264 capture args and reuses PR #15068 static frames and cursors', () => {
     expect(
       buildMacOsH264CaptureArgs(
@@ -374,7 +389,7 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       '69733248',
       '60',
       '8000000',
-      '2560',
+      '3840',
       '--cursor-overlay',
       '--post-unlock-delay-ms',
       '750',

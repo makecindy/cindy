@@ -1,4 +1,5 @@
 import type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
+import { ghostInstallApprovalToken } from '../../shared/ghost.js';
 import * as bots from './host';
 import { createBotImTransport, removeWechatCompanionBinding, DINGTALK_CONFIG, WECOM_CONFIG } from './shared/botImTransportFactoryCore.js';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
@@ -16,6 +17,10 @@ import {
   sessionRuntimeControlOwnerEpochMatches,
 } from '../maker-ipc/sessionRuntimeControl.js';
 import { sessions } from '../localDb/schema';
+import { getGhostManager, isGhostAvailableForActiveSession } from '../cindy-brain/index.js';
+import { hasPluginTargetApproval } from '../cindy-brain/taskCapability.js';
+import { sendToCurrentGhostLogic } from '../cindy-brain/runtime/electronSandboxAdapter.js';
+import { clearPluginImPairingCandidates } from './shared/pluginImPairingCandidates.js';
 import { regionalClientGate, quiesceRegionalSessions, type RegionalClientPorts } from './regionalClientHandoff.js';
 import {
   im,
@@ -49,6 +54,7 @@ import { resetTelegramGroupContextCursors } from './telegram/groupWindow';
 import { resetChannelGroupContextCursors } from './shared/channelGroupWindow';
 import { getImOrchestrator, listImOrchestrators } from './shared/orchestrator';
 import {
+  broadcastBotImConnectionsChanged,
   configureBotImConnectionRuntime,
   readBotProfileStatus,
   registerBotImConnectionIpc as registerBotImConnectionRuntimeIpc,
@@ -56,6 +62,17 @@ import {
   startBotImConnections,
   stopBotImConnections,
 } from './shared/botImConnectionRuntime';
+import {
+  bindPluginImConnection,
+  configurePluginImLanes,
+  isActivePluginImConnection,
+  listPluginImSettingsLanes,
+  managePluginImSettingsLane,
+  pluginImConnectionViews,
+  pluginImPairingCandidateViews,
+  unbindPluginImConnection,
+  unbindPluginImConnectionsForBot,
+} from './shared/pluginImLaneRuntime.js';
 import {
   configureBotImPersonalAdoption,
   registerBotImPersonalAdoptionIpc,
@@ -202,7 +219,34 @@ export function startImOrchestrators(): void {
     authorize: signal => regionalClientGate.run('wechat', () => connectionLifecycle.runWhileStarted(() => wechatIm.authorize(signal))),
     unbind: () => regionalClientGate.run('wechat', () => connectionLifecycle.runWhileStarted(() => wechatIm.unbind())),
   });
+  configurePluginImLanes({
+    readPlugin: (id) => {
+      const installed = getGhostManager().findInstalledInstance(id);
+      if (!installed) return undefined;
+      return {
+        name: installed.manifest.imEntranceMetadata?.name ?? installed.manifest.name,
+        approval: ghostInstallApprovalToken(installed.approval),
+        enabled: installed.manifest.imEntrance === true && hasPluginTargetApproval(installed)
+          && isGhostAvailableForActiveSession(id),
+      };
+    },
+    changed: broadcastBotImConnectionsChanged,
+    send: (id, message) => {
+      const installed = getGhostManager().findInstalledInstance(id);
+      if (installed && hasPluginTargetApproval(installed)) sendToCurrentGhostLogic(installed, message);
+    },
+  });
   configureBotImConnectionRuntime({
+    pluginConnections: {
+      list: pluginImConnectionViews,
+      pairingCandidates: pluginImPairingCandidateViews,
+      bind: bindPluginImConnection,
+      has: isActivePluginImConnection,
+      unbind: unbindPluginImConnection,
+      unbindForBot: unbindPluginImConnectionsForBot,
+      lanes: listPluginImSettingsLanes,
+      manageLane: managePluginImSettingsLane,
+    },
     removeWechatCompanionBinding: (update, isCurrent) => {
       const generation = captureImAccountGeneration();
       if (generation === null) return Promise.reject(new Error('ACCOUNT_CHANGED'));
@@ -784,6 +828,7 @@ export async function stopImConnection(reason: string): Promise<void> {
   desktopWechatLifetime.abort();
   if (reason === 'profile-handover') retiringProfile = true;
   const drain = retiringProfile ? beginBotImRetirement() : undefined;
+  clearPluginImPairingCandidates();
   log.info(`stopImConnection: reason=${reason}`);
   const closingGeneration = captureImAccountGeneration();
   deactivateImAccountBoundary();

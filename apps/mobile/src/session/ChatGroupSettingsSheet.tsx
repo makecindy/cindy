@@ -4,7 +4,8 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
-import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_NAME_MAX_CHARS, normalizeBotGroupSlowmodeSeconds, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { buildMobileBotGroupSlowmodeChoices } from './botGroupSlowmode';
 import { chatGroupHumanDisplayName, chatGroupMembership, isActiveBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { botGroupMentionDisplayName } from './botGroupMentions';
@@ -461,8 +462,9 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
         ];
         const paused = !isActiveBotGroupMember(member);
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
+        const botOwner = bot && member.assistant !== true ? member.ownerName?.trim() : '';
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
-          ? `${k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
+          ? `${botOwner ? k('companionOf', { name: botOwner }) : k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
         const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
@@ -505,6 +507,20 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
       {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
         disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
     </BotGroupMenu>;
+  const slowmodeChoice = (label: string, currentSeconds: number | undefined, field: 'slowmodeSeconds' | 'topicPostSlowmodeSeconds', testID: string) => {
+    const normalized = normalizeBotGroupSlowmodeSeconds(currentSeconds);
+    const value = String(normalized);
+    const options = buildMobileBotGroupSlowmodeChoices(normalized, t);
+    return <BotGroupMenu title={label} accessibilityLabel={label} disabled={!writable || busy} testID={testID}
+      sections={[{ id: field, options: options.map(option => ({ ...option, selected: option.id === value })) }]}
+      onSelect={id => {
+        const next = normalizeBotGroupSlowmodeSeconds(Number(id));
+        if (next !== normalized) void settings('update', { [field]: next });
+      }}>
+      {open => <ActionInfoRow label={label} value={options.find(option => option.id === value)?.title ?? ''} accessibilityLabel={label}
+        disabled={!writable || busy} onPress={open} testID={`${testID}.row`} />}
+    </BotGroupMenu>;
+  };
   if (group.archived) return <>
     <Notice>{k('archived')}</Notice>
     {online && direct ? <SettingsGroup footer={k('unarchiveRowHint')}>
@@ -543,6 +559,15 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
         { id: 'all', title: t('groupChat.settings.topicPostPermissionAll') },
         { id: 'managers', title: t('groupChat.settings.topicPostPermissionManagers') },
       ], 'topicPostPermission', 'botGroup.settings.topicPostPermission') : null}
+    </SettingsGroup> : null}
+    {group.supportsSlowmode ? <SettingsGroup
+      title={t('groupChat.settings.slowmodeSection')}
+      footer={t(topicMode ? 'groupChat.settings.topicPostSlowmodeHint' : 'groupChat.settings.messageSlowmodeHint')}
+    >
+      {topicMode ? <>
+        {slowmodeChoice(t('groupChat.settings.topicPostSlowmode'), group.topicPostSlowmodeSeconds, 'topicPostSlowmodeSeconds', 'botGroup.settings.topicPostSlowmode')}
+        {slowmodeChoice(t('groupChat.settings.topicReplySlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.topicReplySlowmode')}
+      </> : slowmodeChoice(t('groupChat.settings.messageSlowmode'), group.slowmodeSeconds, 'slowmodeSeconds', 'botGroup.settings.messageSlowmode')}
     </SettingsGroup> : null}
     {group.supportsMemberInvites ? <SettingsGroup title={k('memberPermissions')} footer={t('groupChat.settings.allowMemberInvitesHint')}>
       <SettingsSwitchRow label={t('groupChat.settings.allowMemberInvites')} value={group.allowMemberInvites === true}

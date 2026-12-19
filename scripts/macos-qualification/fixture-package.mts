@@ -57,7 +57,13 @@ export async function prepareCopy(original: string, bundle: string, state: strin
   assert(![state, bundle].some(s => s === original || s.startsWith(original + '/')));
   const bin = path.join(bundle, 'bin/node'), main = path.join(bundle, 'bin/host.mjs');
   fs.mkdirSync(bundle, { mode: fs.statSync(original).mode & 0o777 });
-  fs.cpSync(original, bundle, { recursive: true, dereference: true });
+  fs.cpSync(original, bundle, { recursive: true, verbatimSymlinks: true, filter(source) {
+    if (fs.lstatSync(source).isSymbolicLink()) {
+      const relative = path.relative(original, source);
+      assert(/^resources\/(chromium|credential-runtime)\//.test(relative), 'Unexpected link in qualification payload');
+    }
+    return true;
+  } });
   assert.equal((await inventory(bundle)).digest, digest, 'Copied payload differs');
   const code = instrumentHost(fs.readFileSync(main, 'utf8'));
   const machineId = fs.realpathSync(createRequire(main).resolve('node-machine-id'));

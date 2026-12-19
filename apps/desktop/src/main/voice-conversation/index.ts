@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { loadGatewayRealtimeGuide, peekGatewayRealtimeGuide } from '../model-access/index.js';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -458,11 +459,11 @@ export function registerVoiceConversationIpc(deps: {
       void remoteClient.end(sender);
       voiceCallCoordinator.windowGone(sender);
     };
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       observed.delete(sender);
       released();
     });
-    event.sender.on('did-navigate', released);
+    onWebContentsEvent(event.sender, 'did-navigate', released);
   };
   const handle = (
     name: string,

@@ -42,3 +42,15 @@ it('isolates diagnostic metadata and clock failures', () => {
   expect(sendDiagnosticTime()).toBeUndefined();
   expect(() => recordSendDiagnostic('invoke timeout', 'clock-fault', () => ({}))).not.toThrow();
 });
+
+it('rate limits recovery diagnostics independently for each wait', () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(20_000);
+  const fields = vi.fn(() => ({}));
+  for (const waitRef of ['first', 'second', 'first', 'second']) {
+    recordSendDiagnostic('network recovery check', 'wait-rate-test', fields, waitRef);
+  }
+  expect(fields).toHaveBeenCalledTimes(2);
+  now.mockReturnValue(21_000);
+  recordSendDiagnostic('network recovery check', 'wait-rate-test', fields, 'first');
+  expect(fields).toHaveBeenCalledTimes(3);
+});

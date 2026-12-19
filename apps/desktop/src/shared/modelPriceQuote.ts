@@ -592,21 +592,33 @@ export function catalogReferenceModelKey(modelId: string, registry: ModelRegistr
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options: { at: Date; aggregateInputTokens: number },
+  options: { at: Date; aggregateInputTokens: number; requireNoInteractiveVariants?: boolean },
 ): ModelReferencePrice | undefined {
   const normalized = normalizeCatalogReferenceModelId(modelId);
   if (!normalized || normalized === 'unknown') return undefined;
-  const { at, aggregateInputTokens } = options;
+  const { at, aggregateInputTokens, requireNoInteractiveVariants } = options;
   if (!Number.isFinite(at.getTime())) return undefined;
   const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
-  const price = (
+  const match =
     resolveBaseModelReferencePrice(registry, resolvedModelId, { at, priceGroup: 'global' }) ??
     resolveBaseModelReferencePrice(registry, resolvedModelId, { at, currency: 'USD' }) ??
-    resolveBaseModelReferencePrice(registry, resolvedModelId, { at })
-  )?.price;
-  return price && (price.maxInputTokens === undefined || aggregateInputTokens < price.maxInputTokens)
-    ? price
-    : undefined;
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at });
+  const price = match?.price;
+  if (!price || (price.maxInputTokens !== undefined && aggregateInputTokens >= price.maxInputTokens)) {
+    return undefined;
+  }
+  if (requireNoInteractiveVariants) {
+    const day = referencePriceCalendarDate(at);
+    const hasInteractiveVariant = match.model.referencePriceGroups?.some((group) =>
+      group.prices.some((candidate) =>
+        (candidate.variant === 'fast' || candidate.variant === 'priority') &&
+        day >= candidate.effectiveFrom &&
+        (candidate.effectiveUntil === undefined || day < candidate.effectiveUntil),
+      ),
+    );
+    if (hasInteractiveVariant) return undefined;
+  }
+  return price;
 }
 
 export function computeReferencePriceTokensMoney(

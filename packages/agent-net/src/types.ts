@@ -199,12 +199,15 @@ export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): strin
   parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
   return parts.join(' ');
 }
+export interface NetworkChangedOptions {
+  resetWebRtcBackoff?: boolean;
+}
 export interface Transport {
   readonly id: string;
   readonly dial: unknown;
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
-  networkChanged?(): void;
+  networkChanged?(options?: NetworkChangedOptions): void;
   refreshLocalCandidates?(): void;
   setStunServers?(servers: readonly string[]): void;
   relayStalled?(peerId?: string): void;

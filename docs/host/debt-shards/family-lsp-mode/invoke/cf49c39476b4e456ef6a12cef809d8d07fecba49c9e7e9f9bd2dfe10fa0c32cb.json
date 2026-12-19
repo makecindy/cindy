@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:lsp-mode:set",
+  "row": "| `maker:lsp-mode:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

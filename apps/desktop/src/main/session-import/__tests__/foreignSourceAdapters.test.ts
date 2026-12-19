@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 
 import { utilityProcess } from 'electron';
@@ -29,7 +30,7 @@ import { factoryAdapter } from '../sources/factory';
 import { geminiAdapter } from '../sources/gemini';
 import { gooseAdapter } from '../sources/goose';
 import { kimiAdapter } from '../sources/kimi';
-import { opencodeAdapter } from '../sources/opencode';
+import { opencodeAdapter, parseOpenCodeMessage } from '../sources/opencode';
 import { orcaAdapter } from '../sources/orca';
 import { paseoAdapter } from '../sources/paseo';
 import { piAdapter } from '../sources/pi';
@@ -260,6 +261,50 @@ describe('foreign source adapters', () => {
       'tool_use:{"toolUseId":"t1","toolName":"write","input":{"path":"a"}}',
       'tool_result:ok',
       'assistant:done',
+    ]);
+  });
+
+  it('OpenCode decodes local file URLs with spaces and escapes on Windows and POSIX while rejecting non-local, plain, and malformed URLs', () => {
+    const winPath = 'D:\\work space\\repo\\image #1.png';
+    const winMsgs = parseOpenCodeMessage({
+      id: 'm-win',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(winPath, { windows: true }).href },
+        { type: 'file', mime: 'image/png', url: 'file://localhost/D:/work%20space/repo/image%20%231%2520copy.png' },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/nul%00.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/image.png?v=1' },
+        { type: 'file', mime: 'image/png', url: winPath },
+      ],
+    }, { windows: true });
+    expect(winMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: winPath },
+      { mimeType: 'image/png', filePath: 'D:\\work space\\repo\\image #1%20copy.png' },
+    ]);
+
+    const posixPath = '/tmp/work space/repo/image #1.png';
+    const posixMsgs = parseOpenCodeMessage({
+      id: 'm-posix',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(posixPath, { windows: false }).href },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///tmp/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: posixPath },
+      ],
+    }, { windows: false });
+    expect(posixMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: posixPath },
     ]);
   });
 
