@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
@@ -34,17 +34,17 @@ export async function promoteProjectQuery(
 ): Promise<string | undefined> {
   const live = ports.maker.getSession(id);
   if (live?.workDir && getManagedWorktreeBasePath(live.workDir.replaceAll('\\', '/'))) return;
-  const owner = getCurrentDbClientSnapshot();
-  const retry = owner && pendingLegacyQuery(owner, id);
-  const requestedDir = ports.requestedDir || live?.workDir || retry?.workingDir;
   const scratch = (dir: string | undefined) => !!dir && path.basename(dir) === id
     && /^\d{4}-\d{2}-\d{2}$/.test(path.basename(path.dirname(dir)));
-  if (!retry && !live?.imProjectQuery && requestedDir && !scratch(requestedDir) && !scratch(live?.workDir)) return;
+  const owner = getCurrentDbClientSnapshot();
   if (!owner && !live?.imProjectQuery) return;
   const checkOwner = () => {
     ports.assertCurrent?.();
     if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
   };
+  const retry = owner && pendingLegacyQuery(owner, id);
+  const requestedDir = ports.requestedDir || live?.workDir || retry?.workingDir;
+  if (!retry && !live?.imProjectQuery && requestedDir && !scratch(requestedDir) && !scratch(live?.workDir)) return;
   const check = () => {
     signal?.throwIfAborted();
     checkOwner();
@@ -52,7 +52,7 @@ export async function promoteProjectQuery(
   check();
   const read = async () => owner!.client.drizzle.select({
     id: sessions.id, ...routeColumns,
-    workingDir: sessions.workingDir, projectDir: sessions.projectDir, status: sessions.status,
+    workingDir: sessions.workingDir, status: sessions.status,
     worktreePath: sessions.worktreePath, remoteHostId: sessions.remoteHostId,
   }).from(sessions).where(eq(sessions.id, id)).get();
   const original = await read();
@@ -154,10 +154,7 @@ export async function promoteProjectQuery(
         assertAuthorized();
         if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
       };
-      const sameRoute = and(
-        ...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`),
-        legacyLocation ? isNull(sessions.projectDir) : undefined,
-      );
+      const sameRoute = and(...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`));
       await bindHookWorktree(id, row.workingDir, root, destination, assertReady, sameRoute);
     } catch (error) {
       const canRemove = async () => {

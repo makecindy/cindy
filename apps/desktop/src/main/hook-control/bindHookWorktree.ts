@@ -6,7 +6,7 @@ import { imRouteColumns } from './inboxBinding.js';
 
 export const projectQueryRouteColumns = {
   ...imRouteColumns(sessions), source: sessions.source, workspaceKind: sessions.workspaceKind,
-  orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
+  projectDir: sessions.projectDir, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead,
 };
 type LegacyQuery = Pick<typeof sessions.$inferSelect, keyof typeof projectQueryRouteColumns> & { workingDir: string };
 const pendingLegacyQueries = new WeakMap<CurrentDbClientSnapshot, Map<string, LegacyQuery>>();

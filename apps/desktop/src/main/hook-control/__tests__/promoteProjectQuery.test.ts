@@ -2,8 +2,8 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
-import { bindHookWorktree } from '../bindHookWorktree.js';
 import { promoteProjectQuery } from '../promoteProjectQuery.js';
+import { bindHookWorktree } from '../bindHookWorktree.js';
 import { registerPersistedInboxBinding } from '../inboxBinding.js';
 
 let sqlite: Database.Database;
@@ -185,6 +185,25 @@ describe('regular task input after an IM project query', () => {
     );
     expect(retry.pending.set).toHaveBeenCalledWith('a', 'previous', 1);
     expect(read()).toMatchObject({ working_dir: to, worktree_path: to, sdk_session_id: null });
+  });
+
+  it.each(['project', 'grant'])('rechecks the %s at the write when retrying after Pi warm-up', async change => {
+    sqlite.exec("UPDATE sessions SET working_dir = '/project', project_dir = NULL");
+    prepare.mockResolvedValueOnce({ ok: false, message: 'Failed' });
+    await expect(fixture(true, '/project').run()).rejects.toThrow('Failed');
+    const retry = fixture('pi', '/project');
+    beforeWrite = () => {
+      if (change === 'grant') allowed = false;
+      else sqlite.exec("UPDATE sessions SET project_dir = '/project'");
+    };
+    await expect(retry.run()).rejects.toThrow(change === 'grant' ? 'authorization changed' : 'workspace changed');
+    expect(retry.close).toHaveBeenCalledOnce();
+    expect(retry.activated).not.toHaveBeenCalled();
+    expect(retry.pending.set).not.toHaveBeenCalled();
+    expect(retry.removed).toHaveBeenCalledWith(to);
+    expect(read()).toMatchObject({
+      working_dir: '/project', project_dir: change === 'grant' ? null : '/project', worktree_path: null, sdk_session_id: 'old',
+    });
   });
 
   it('requires the original route and a current binding when retrying a failed legacy checkout', async () => {
