@@ -27,6 +27,7 @@ import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_GIT_WATCH_STREAM_HEADER, HOST_WINDOW_KEY_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_DOCUMENT_POLICY, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
+import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -612,8 +613,8 @@ export function createHostServer(input) {
           () => request.aborted || response.destroyed,
         ) : undefined;
         const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
-        const body = await readJson(request, avatarEdit ? PROFILE_UPDATE_BODY_LIMIT
-          : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
+        const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;

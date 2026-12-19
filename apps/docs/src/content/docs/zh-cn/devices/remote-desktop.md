@@ -9,6 +9,8 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -34,8 +36,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-18
-verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
+verified: 2026-12-19
+verifiedRevision: fcc3c72c13aeadc951c68d22e85938949c676e82
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -43,11 +45,16 @@ verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
 ## 从手机或电脑打开远程桌面
 
 1. 用手机时，先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)。用另一台电脑时，在两台电脑上登录同一个账号，在被控电脑的 **设置 → 远程连接** 里开启 **允许同账号设备控制本机**。确认能打开目标电脑上的任务。
-2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导在系统设置中授予屏幕录制与辅助功能权限。
+2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导授予屏幕录制和键鼠控制权限。
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
-在 Mac 上，**Cindy 远程桌面** 需要单独授权。点击缺少权限的那一项旁的 **去授权**。在系统设置中找到 **Cindy 远程桌面** 并打开开关。如果列表中没有它，将引导浮窗里的应用拖入对应列表，也可以点击 **在访达中显示 Cindy 远程桌面** 后从访达拖入。录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。授权后 Cindy 会自动检测。如果 macOS 提示重新打开，请按系统提示操作。
+在 Mac 上，**Cindy 远程桌面** 是独立 App，与 Cindy 不共用权限。点缺少权限的那一项旁的 **打开系统设置**，按引导中显示的 App 名称找到对应条目。
+
+- **列表中已有这个 App**，打开它旁边的开关。
+- **列表中没有这个 App**，按住浮窗里高亮的应用卡片，拖入权限列表，按系统提示确认并打开开关。也可以点 **在访达中显示 Cindy 远程桌面**，从访达拖入。
+
+录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。如果系统要求选择键鼠控制范围，请先核对权限。远程键鼠需要控制整台 Mac，只允许部分 App 时无法操作。Cindy 会自动检测授权状态。如果 macOS 提示重新打开 App，请按提示操作。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 

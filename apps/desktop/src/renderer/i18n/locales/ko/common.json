@@ -1459,7 +1459,7 @@
       "checkFailed": "컴퓨터 상태를 확인하지 못했습니다. 해당 컴퓨터의 네트워크 연결을 확인하세요.",
       "checkInterrupted": "지금은 컴퓨터 상태를 확인하지 못했습니다. 다음에 표시할 때 자동으로 다시 확인합니다.",
       "unresponsive": "이 컴퓨터가 현재 응답하지 않습니다. 복구되면 자동으로 다시 확인합니다.",
-      "screenRecordingRequired": "원격 Mac의 시스템 설정 → 개인정보 보호 및 보안에서 Cindy의 화면 기록을 허용하세요. 요청이 표시되면 Cindy를 다시 여세요.",
+      "screenRecordingRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 화면 기록을 허용하세요. 메시지가 나타나면 해당 앱을 다시 여세요.",
       "noDisplay": "이 컴퓨터에 사용 가능한 디스플레이가 없습니다."
     },
     "viewer": {
@@ -1569,7 +1569,7 @@
     "credentialSigningRequired": "Mac 개발 버전에 서명 설정이 없습니다. Mac에서 서명을 설정하고 Cindy를 다시 시작한 후 다시 시도해 주세요.",
     "credentialPasswordRejected": "Mac 로그인 암호를 확인하지 못했습니다. 다시 입력해 주세요.",
     "credentialIdentityChanged": "컴퓨터의 신원을 확인할 수 없습니다. 확인되지 않은 기기로 암호를 보내지 않습니다.",
-    "credentialAccessibilityRequired": "Mac에서 실행 중인 Cindy의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
+    "credentialAccessibilityRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
     "credentialUnlockUnavailable": "이 Mac의 잠금을 안전하게 해제하지 못했습니다. 잠금 화면에서 본인 계정을 선택한 후 다시 연결하세요. 계속 실패하면 Mac에서 직접 잠금을 해제하세요.",
     "disconnecting": "연결 끊는 중…",
     "loadingDisplayModes": "해상도 불러오는 중…",
@@ -1602,7 +1602,13 @@
     },
     "lockOnExitHintPrivacy": "종료하면 프라이버시 화면을 표시하여 AI가 계속 작업할 수 있습니다. 컴퓨터를 건드리면 잠깁니다.",
     "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
-    "standbyDragHint": "{{app}} 앱이 없으면 안내 창이나 Finder에서 시스템 설정의 권한 목록으로 드래그한 다음 스위치를 켜세요.",
+    "standbyIntro": "원격 데스크탑은 Cindy와 권한을 공유하지 않는 별도의 앱입니다. 이 Mac에서 따로 권한을 허용해 주세요.",
+    "standbyScreenPurpose": "이 Mac의 화면을 원격으로 봅니다.",
+    "standbyControlPurpose": "손쉬운 사용에서 원격 키보드 및 마우스 조작을 허용하세요.",
+    "standbyFullControl": "Mac 전체를 제어할 권한이 필요합니다. 일부 앱만 허용하면 원격 입력이 차단됩니다.",
+    "standbyDragHint": "시스템 설정에서 {{app}} 앱을 허용하세요. 목록에 없으면 안내 창에서 테두리가 있는 앱을 목록으로 드래그한 다음 허용하세요.",
+    "standbyAutoCheck": "권한 상태를 자동으로 확인합니다.",
+    "standbySteps": "자세한 단계 보기",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
     "listedAs": "시스템 설정에서 찾을 항목",
     "revealInFinder": "Finder에서 보기",
@@ -25324,6 +25330,7 @@
       "doneOrca": "협업 Worker {{count}}개도 함께 가져왔습니다",
       "conflictTitle": "이 작업이 이미 존재합니다",
       "conflictBody": "동일한 식별자의 작업이 이 기기에 이미 존재합니다(이전에 가져왔거나, 원본 작업이 이 기기에 있습니다). 다시 가져오면 기존 작업이 이 공유 파일의 내용으로 덮어쓰기됩니다.",
+      "conflictBodyReplaceUnavailable": "동일한 식별자의 작업이 이 기기에 이미 존재합니다. 이 기기에서는 아직 기존 작업 덮어쓰기를 지원하지 않으므로 기존 작업은 그대로 유지됩니다.",
       "conflictOverwrite": "덮어쓰고 가져오기",
       "conflictCancel": "취소",
       "failed": "가져오기 실패"
@@ -27539,6 +27546,37 @@
       },
       "start": "시작",
       "next": "다음 단계"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "Hello, I’m Cindy",
+          "description": "I work directly on your computer,\nwriting code, changing files, and finishing the work."
+        },
+        "team": {
+          "title": "One is not enough. I bring a team",
+          "description": "Research, art, development and QA can run in parallel.\nI keep the work moving together."
+        },
+        "remote": {
+          "title": "Step away. The work keeps moving",
+          "description": "Check progress and make decisions from your phone,\nand take control of your computer when needed."
+        },
+        "game": {
+          "title": "Start with a game",
+          "description": "Try saying:\n“Make a black-cat parkour game and send me a playable build.”"
+        }
+      },
+      "themeToLight": "Switch to light mode",
+      "themeToDark": "Switch to dark mode",
+      "skip": "Skip",
+      "pagesLabel": "Change page",
+      "navigationLabel": "Swipe left or right to change page",
+      "pageLabel": "Page {{page}}: {{title}}",
+      "next": "Continue",
+      "start": "Get started",
+      "demo": "Play demo",
+      "stopDemo": "Stop demo",
+      "back": "Previous"
     },
     "migration": {
       "title": "다른 컴퓨터의 Cindy를 이 컴퓨터로",

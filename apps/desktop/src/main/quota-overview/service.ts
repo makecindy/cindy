@@ -1,3 +1,4 @@
+import { installNativeQuotas } from '../host-window-adapters/providerQuota.desktop.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import { PLUGIN_USAGE_READ_INTERVAL_MS, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type {
@@ -1151,3 +1152,5 @@ function shouldFallbackToLegacyBalance(error: unknown): boolean {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+installNativeQuotas(() => getQuotaOverviewService().rebuildLocalQuotaView());

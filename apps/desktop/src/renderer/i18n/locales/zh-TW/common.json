@@ -1459,7 +1459,7 @@
       "checkFailed": "無法確認電腦狀態，請檢查這台電腦的網路連線。",
       "checkInterrupted": "暫時無法確認電腦狀態，再次查看時會自動重新檢查。",
       "unresponsive": "這台電腦暫時沒有回應，恢復後會自動重新檢查。",
-      "screenRecordingRequired": "請在遠端 Mac 的系統設定 → 隱私權與安全性中，為 Cindy 啟用螢幕錄製權限。如果系統要求，請重新開啟 Cindy。",
+      "screenRecordingRequired": "在受控的 Mac 上，為遠端桌面指引中顯示的 App 開啟螢幕錄製。若系統提示，請重新打開該 App。",
       "noDisplay": "這台電腦沒有可用的顯示器。"
     },
     "viewer": {
@@ -1569,7 +1569,7 @@
     "credentialSigningRequired": "Mac 上的開發版缺少簽名設定。請在 Mac 上設定簽名並重新啟動 Cindy，然後重試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證失敗，請重新輸入。",
     "credentialIdentityChanged": "無法確認電腦身分，不會向未經驗證的裝置傳送密碼。",
-    "credentialAccessibilityRequired": "請在被控 Mac 上檢查執行中的這份 Cindy 是否有控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "在受控的 Mac 上，確認遠端桌面指引中顯示的 App 有鍵盤與滑鼠控制權限，再重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "暫時無法安全解鎖這台 Mac。請在鎖定畫面選取你的帳號後重新連線；若仍失敗，請在電腦上手動解鎖。",
     "disconnecting": "正在中斷連線…",
     "loadingDisplayModes": "正在讀取解析度…",
@@ -1602,7 +1602,13 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
-    "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
+    "standbyIntro": "遠端桌面是獨立 App，與 Cindy 不共用權限。請在這台 Mac 上授權。",
+    "standbyScreenPurpose": "用來遠端檢視這台 Mac 的螢幕。",
+    "standbyControlPurpose": "在「輔助使用」中允許遠端操作鍵盤和滑鼠。",
+    "standbyFullControl": "需要控制整台 Mac。如果只允許部分 App，遠端鍵盤和滑鼠將無法使用。",
+    "standbyDragHint": "在系統設定中找到「{{app}}」並授權。如果列表中沒有，按住浮動視窗中有框線的 App，拖入列表再授權。",
+    "standbyAutoCheck": "授權後會自動檢查。",
+    "standbySteps": "查看詳細步驟",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
     "listedAs": "在系統設定中找",
     "revealInFinder": "在 Finder 中顯示",
@@ -25324,6 +25330,7 @@
       "doneOrca": "已一併匯入 {{count}} 個協同 Worker",
       "conflictTitle": "該任務已存在",
       "conflictBody": "本機已存在相同標識的任務（此前匯入過，或原任務就在本機）。重新匯入將覆蓋已有任務，替換為此分享包中的內容。",
+      "conflictBodyReplaceUnavailable": "本機已存在相同標識的任務。目前裝置暫不支援覆蓋已有任務，已有任務保持不變。",
       "conflictOverwrite": "覆蓋匯入",
       "conflictCancel": "取消",
       "failed": "匯入失敗"
@@ -27539,6 +27546,37 @@
       },
       "start": "開始",
       "next": "接下來"
+    },
+    "cindy3d": {
+      "pages": {
+        "welcome": {
+          "title": "你好，我是 Cindy",
+          "description": "我在你的电脑上动手，\n写代码、改文件，把事做完。"
+        },
+        "team": {
+          "title": "一个不够，我来带队",
+          "description": "调研、美术、开发、验收，\n几位搭档同时开工，我来把关。"
+        },
+        "remote": {
+          "title": "人走开，活不停",
+          "description": "手机上看进度、拍板，\n需要时还能直接遥控电脑。"
+        },
+        "game": {
+          "title": "从一款游戏开始",
+          "description": "试着对我说：\n「做个黑猫跑酷小游戏，发我试玩。」"
+        }
+      },
+      "themeToLight": "切换为浅色",
+      "themeToDark": "切换为深色",
+      "skip": "跳过",
+      "pagesLabel": "切换页面",
+      "navigationLabel": "左右滑动翻页",
+      "pageLabel": "第 {{page}} 页：{{title}}",
+      "next": "继续",
+      "start": "开始使用",
+      "demo": "看自动演示",
+      "stopDemo": "停止演示",
+      "back": "上一步"
     },
     "migration": {
       "title": "把另一台電腦上的 Cindy 搬過來",
