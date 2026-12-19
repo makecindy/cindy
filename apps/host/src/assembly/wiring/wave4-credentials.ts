@@ -5,11 +5,14 @@ import type { SharedWiringServices } from './services.js';
 
 export type Wave4CredentialsServices = Pick<SharedWiringServices,
   'captureWave4' | 'profileDir' | 'admission' | 'sessionControlAdmission' | 'taskWriteAdmission' | 'hostLog'> & {
-  llamaCppOwner: import('../family-ports.js').HostFamilySources['llamaCppOwner'];
+  llamaCppOwner: import('../family-ports.js').HostFamilySources['llamaCppOwner'] & {
+    ollama?: import('../family-ports.js').HostFamilySources['ollamaOwner'];
+  };
 };
 
 export function wireWave4Credentials(ports: Wave4CredentialsServices) {
   return {
+    ollamaOwner: () => ports.llamaCppOwner.ollama?.() ?? null,
     llamaCppOwner: () => ports.llamaCppOwner(),
     captureCredentialsRequest: (req: HostIpcHandlerContext) => ports.captureWave4(req),
     setLspMode(req: HostIpcHandlerContext, enabled: unknown) {

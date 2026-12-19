@@ -1,3 +1,4 @@
+import { registerModelProgress } from './ipc/modelProgressCore.ts';
 import { randomBytes, verify, createPublicKey } from 'node:crypto';
 import { createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
@@ -905,7 +906,7 @@ export function createHostServer(input) {
               : webOwnerAtSubscribe?.dataOwnerId !== owner?.dataOwnerId
                 || webOwnerAtSubscribe?.ownerGeneration !== owner?.ownerGeneration)));
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = event.type === 'host_wallpaper_progress'
+          const visible = event.type === 'host_model_progress' || event.type === 'host_wallpaper_progress'
             || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
             || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
@@ -1055,6 +1056,7 @@ export function createHostServer(input) {
                   deliver.bindWindow = (registration, active) => {
                     life.assertCurrent();
                     if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
+                    registerModelProgress(response, stream, registration, life, active);
                     return Object.freeze({ ...life.windowBinding,
                       ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
                   };
