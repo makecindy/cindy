@@ -305,7 +305,7 @@ async function preflight(
   const sourceIdentity = await directoryIdentity(physicalSource);
   const destination = await validateTarget(ownerRoot, source, target, previousTarget);
   if (destination !== source && (await entry(destination))) throw new Error('TARGET_EXISTS');
-  const summary = await inspectTree(physicalSource, source, false, signal);
+  const summary = await inspectTree(physicalSource, source, { hashContents: false, signal });
   const disk = await fs.statfs(path.dirname(destination), { bigint: true });
   if (disk.bavail * disk.bsize < BigInt(summary.bytes)) throw new Error('INSUFFICIENT_SPACE');
   return {
@@ -653,7 +653,7 @@ async function cleanupBackup(
       const digestsMatch =
         backupMatchesIdentity &&
         ((!receipt.previousTarget && verifiedInCurrentRun) ||
-          ((await inspectTree(oldDirectory, source)).digest === receipt.digest &&
+          ((await inspectTree(oldDirectory, source, { sourceRenamed: true })).digest === receipt.digest &&
             (await inspectTree(receipt.target, source)).digest === receipt.digest));
       if (!digestsMatch) {
         receipt.backupRemaining = true;
@@ -783,7 +783,7 @@ async function execute(
     await syncDirectory(path.dirname(source));
     if (
       !(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)) ||
-      (await inspectTree(receipt.previousTarget ?? backup, source)).digest !== receipt.digest
+      (await inspectTree(receipt.previousTarget ?? backup, source, { sourceRenamed: true })).digest !== receipt.digest
     )
       throw new Error('WORKSPACE_CHANGED');
     if (receipt.target === source) {

@@ -569,6 +569,45 @@ describe('offline workspace relocation', () => {
     await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
   });
 
+  it.each(['pending', 'switching', 'linked'] as const)(
+    'verifies the original workspace through a relocated profile during %s recovery', async phase => {
+      const profile = path.join(temporary, 'profile');
+      const relocatedProfile = path.join(temporary, 'relocated-profile');
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const skill = path.join('.agents', 'skills', 'hand-off');
+      const link = path.join('.claude', 'skills', 'hand-off');
+      await fs.mkdir(path.join(source, skill), { recursive: true });
+      await fs.mkdir(path.dirname(path.join(source, link)), { recursive: true });
+      await fs.writeFile(path.join(source, skill, 'SKILL.md'), 'existing-skill');
+      await fs.symlink(path.join(source, skill), path.join(source, link), linkType);
+      await requestWorkspaceMove(owner, bot, target, current);
+      await previousProcess();
+
+      await fs.rename(profile, relocatedProfile);
+      await fs.symlink(relocatedProfile, profile, linkType);
+      owner = path.join(await fs.realpath(relocatedProfile), path.relative(profile, owner));
+      source = path.join(owner, 'bots', bot, 'workspace');
+      const status = await workspaceMoveStatus(owner, bot);
+      if (phase !== 'pending') {
+        const { digest } = await inspectTree(source);
+        await copyTree(source, target);
+        const targetIdentity = await directoryIdentity(target);
+        await fs.rename(source, status.backup!);
+        await fs.symlink(target, source, linkType);
+        await previousProcess({ phase, digest, targetIdentity });
+      }
+
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      const done = await workspaceMoveStatus(owner, bot);
+      expect(done).toMatchObject({ phase: 'completed', backupRemaining: false });
+      expect(done.error).toBeUndefined();
+      await expect(fs.lstat(status.backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.realpath(source)).toBe(await fs.realpath(target));
+      expect(await fs.readFile(path.join(source, link, 'SKILL.md'), 'utf8')).toBe('existing-skill');
+      expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    },
+  );
+
   it('never overwrites a target created after the request and keeps the original usable', async () => {
     await requestWorkspaceMove(owner, bot, target, current);
     await previousProcess();
