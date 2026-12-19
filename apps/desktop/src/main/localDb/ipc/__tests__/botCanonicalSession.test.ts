@@ -411,7 +411,13 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE agent_input_queue_snapshots (
       session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
       payload TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      source TEXT,
+      message_id TEXT,
+      authority TEXT,
+      phase TEXT,
+      target_session_id TEXT,
+      target_client_id TEXT
     );
     CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
     CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);

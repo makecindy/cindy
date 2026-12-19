@@ -233,6 +233,10 @@ try {
     });
   }
   if (process.platform === 'win32') {
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/windows-process-job/build.mjs'), process.arch,
+      path.join(resources, 'windows-process-job', 'cindy-windows-process-job.node'),
+    ], { stdio: 'inherit', windowsHide: true });
     const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
     buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
@@ -245,6 +249,12 @@ try {
       cacheDir,
       arch: process.arch,
     });
+  }
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/posix-scope-launcher/build.mjs'), process.platform, process.arch,
+      path.join(resources, 'posix-scope-launcher', platformKey, 'cindy-posix-scope-launcher'),
+    ], { stdio: 'inherit' });
   }
   const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
   const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };

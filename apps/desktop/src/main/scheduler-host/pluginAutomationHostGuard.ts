@@ -32,7 +32,9 @@ export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, s
 }
 
 export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (key: string) => Account): ScheduleRunner {
-  return { async fire(schedule, ctx) {
+  const ensure = runner.ensureResidentExecutor;
+  const release = runner.releaseResidentExecutor;
+  const guarded: ScheduleRunner = { async fire(schedule, ctx) {
     if (!schedule.primaryHostKey) return runner.fire(schedule, ctx);
     const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
     if (!accountFor || modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession)) {
@@ -40,6 +42,20 @@ export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (k
     }
     return runOnPrimary(runner, schedule, ctx, accountFor(schedule.primaryHostKey));
   } };
+  if (ensure) {
+    guarded.ensureResidentExecutor = async input => {
+      const { schedule } = input;
+      const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
+      if (schedule.primaryHostKey && (!accountFor || modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
+        await release?.({ schedule, signal: input.signal });
+        return;
+      }
+      return ensure(input);
+    };
+  }
+  if (runner.releaseResidentExecutor) guarded.releaseResidentExecutor = input => runner.releaseResidentExecutor!(input);
+  if (runner.refreshResidentSchedule) guarded.refreshResidentSchedule = schedule => runner.refreshResidentSchedule!(schedule);
+  return guarded;
 }
 
 async function runOnPrimary(runner: ScheduleRunner, schedule: Schedule, ctx: FireContext, account: Account) {

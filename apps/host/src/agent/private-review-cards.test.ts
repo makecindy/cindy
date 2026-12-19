@@ -144,6 +144,7 @@ describe('private review cards', { concurrency: 2 }, () => {
   test('document cancellation ends at prompt acceptance and a replaced reviewer or stale material cannot publish a success', async t => {
     const { dir, actor, openDb } = await source(t);
     const db = openDb();
+    let deletedReviewer = false;
     for (const [point, expected, sent] of [
       ['busy-replace-alive','failed',1], ['busy-replace-closed','failed',1], ['hold-terminal-archived','failed',1], ['hold-terminal-missing','failed',1], ['hold-terminal-deleted','failed',1],
       ['hold-terminal-closing','failed',1],
@@ -178,7 +179,11 @@ describe('private review cards', { concurrency: 2 }, () => {
         assert.equal(JSON.parse(card.agent_meta).reviewRun.failureCode, 'artifact-changed');
       }
       assert.equal(invocations(dir).filter(line => line === point + ' prompt').length, sent);
-      assert.deepEqual(rows(db, 'SELECT payload FROM agent_input_queue_snapshots'), []);
+      if (point === 'hold-terminal-missing') deletedReviewer = true;
+      assert.deepEqual(rows(db, 'SELECT payload FROM agent_input_queue_snapshots WHERE session_id IS NOT NULL'), []);
+      assert.deepEqual(db.prepare('SELECT source, message_id, authority, phase, payload FROM agent_input_queue_snapshots WHERE session_id IS NULL').all(), deletedReviewer ? [{
+        source: 'task-inbox:deleted', message_id: 'child-hold-terminal-missing', authority: 'child-hold-terminal-missing', phase: 'settled', payload: '[]',
+      }] : []);
       assert.equal(db.prepare("SELECT count(*) FROM messages WHERE client_id='review:source-lease:v1'").pluck().get(), 0);
     }
   });

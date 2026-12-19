@@ -355,7 +355,7 @@ import {
   setCodexAppliedCustomProviderRoutes,
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
-import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
+import { createDesktopMcpProviders, resetBackgroundCommandService } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
 import { appendPluginMarketDiscoveryPolicy, getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
 
@@ -2855,6 +2855,7 @@ export async function preflightBotRuntimeResources(
 }
 
 export function resetMaker(): void {
+  resetBackgroundCommandService();
   releaseSessionBindingsForOwnerBoundary();
   remoteWorkerBridge = null;
   workerBridgeProvider = null;

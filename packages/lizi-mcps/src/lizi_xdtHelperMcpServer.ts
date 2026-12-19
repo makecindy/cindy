@@ -26,6 +26,7 @@ import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/gith
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { registerBackgroundCommandTool, type BackgroundCommandToolDeps } from './xdt-helper/backgroundCommand.js';
 import { GROUP_MESSAGE_GUIDE } from './xdt-helper/group-message-guidance.js';
 import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 
@@ -574,6 +575,7 @@ export interface XdtHelperMcpDeps {
   createTaskWorktree?: CreateTaskWorktreeCallback;
   hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
+  backgroundCommands?: BackgroundCommandToolDeps['start'];
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
   botDmThreads?: BotDmThreadCallbacks;
@@ -627,6 +629,7 @@ export interface XdtHelperMcpSessionCtx {
 }
 
 const OWNER_INTERACTION_TOOL_NAMES: ReadonlySet<string> = new Set([INPUT_HANDOFF_TOOL_NAME, 'request_phone_diagnostic_logs']);
+const LOCAL_ONLY_DISCOVERY_TOOL_NAMES: ReadonlySet<string> = new Set([...OWNER_INTERACTION_TOOL_NAMES, 'run_command_background']);
 
 function createXdtHelperCore(
   deps: XdtHelperMcpDeps,
@@ -681,7 +684,7 @@ function createXdtHelperCore(
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
-      ? { ...allowed, excludedTools: new Set([...OWNER_INTERACTION_TOOL_NAMES, ...allowed.excludedTools ?? []]) }
+      ? { ...allowed, excludedTools: new Set([...LOCAL_ONLY_DISCOVERY_TOOL_NAMES, ...allowed.excludedTools ?? []]) }
       : allowed;
   };
 
@@ -751,6 +754,12 @@ function createXdtHelperCore(
     getSessionProject: deps.getSessionProject,
   });
 
+  if (deps.backgroundCommands) {
+    registerBackgroundCommandTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      start: deps.backgroundCommands,
+    });
+  }
   if (deps.sessionTags)
     registerSessionTagTools(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
@@ -1106,6 +1115,7 @@ interface SharedXdtHelperBundle {
   core: ReturnType<typeof createXdtHelperCore>;
   sendToSession: XdtHelperToolDef | undefined;
   ownerInteractionDefinitions: XdtHelperToolDef[];
+  backgroundCommandDefinition: XdtHelperToolDef | undefined;
   questions: XdtHelperToolRegistry;
   questionDefinitions: XdtHelperToolDef[];
   machineTools: XdtHelperToolRegistry;
@@ -1161,6 +1171,7 @@ function getSharedXdtHelperBundle(
 
   const ownerInteractionDefinitions = [...OWNER_INTERACTION_TOOL_NAMES]
     .map(name => registry.get(name)).filter((definition): definition is XdtHelperToolDef => definition !== undefined);
+  const backgroundCommandDefinition = registry.get('run_command_background');
 
   const questions = new XdtHelperToolRegistry();
   const questionDefinitions: XdtHelperToolDef[] = [];
@@ -1205,6 +1216,7 @@ function getSharedXdtHelperBundle(
     core,
     sendToSession: registry.get('send_to_session'),
     ownerInteractionDefinitions,
+    backgroundCommandDefinition,
     questions,
     questionDefinitions,
     machineTools,
@@ -1276,6 +1288,39 @@ export function createXdtHelperMcpServer(
       if (await ownerInteractionAvailable(definition))
         tools.push(directListing(`owner:${definition.name}`, definition.name, definition.description, definition.inputShape));
     return tools;
+  };
+
+  if (shared.backgroundCommandDefinition) {
+    const definition = shared.backgroundCommandDefinition;
+    server.registerTool(definition.name, {
+      description: definition.description,
+      inputSchema: shared.strictSchemaFor(`bg:${definition.name}`, definition.inputShape),
+    }, async (args, extra) => runWithXdtHelperSessionContext(sessionCtx, async () => {
+      const ctx = resolveLiziMcpSessionContext(sessionCtx);
+      if (!toolAllowed(await allowedSurface(), definition)) {
+        return errorPayload('CAPABILITY_NOT_AVAILABLE', '这个工具不属于当前任务的能力面。');
+      }
+      const result = await withToolCallAuthority(deps.authorizeCall, {
+        sessionId: ctx.sessionId,
+        server: 'cindy_helper',
+        tool: definition.name,
+        args,
+        ...(ctx.hostCaller ? { caller: ctx.hostCaller } : {}),
+      }, () => registry.call(definition.name, args, extra?.signal));
+      logToolResultErrorCode({
+        logger: deps.logger,
+        server: 'cindy_helper',
+        tool: definition.name,
+        result,
+        sessionId: ctx.sessionId,
+      });
+      return result;
+    }));
+  }
+  const backgroundCommandListing = async (): Promise<Tool[]> => {
+    const definition = shared.backgroundCommandDefinition;
+    if (!definition || !toolAllowed(await discoverySurface(), definition)) return [];
+    return [directListing(`bg:${definition.name}`, definition.name, definition.description, definition.inputShape)];
   };
 
   for (const definition of shared.questionDefinitions) {
@@ -1364,6 +1409,7 @@ export function createXdtHelperMcpServer(
         ...entries,
         ...(await asyncQuestionListing()),
         ...(await ownerInteractionListing()),
+        ...(await backgroundCommandListing()),
         ...(await machineListing()),
         ...(allowed.categories?.has('bots')
           ? withCindyGatedBotToolDescriptions(shared.botTools, cindyAvailableForSession(sessionCtx)) : []),
@@ -1377,6 +1423,7 @@ export function createXdtHelperMcpServer(
     server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => ({ tools: [
       ...piEntries,
       ...(await ownerInteractionListing()),
+      ...(await backgroundCommandListing()),
       ...(await asyncQuestionListing()),
       ...(await machineListing()),
     ] })));

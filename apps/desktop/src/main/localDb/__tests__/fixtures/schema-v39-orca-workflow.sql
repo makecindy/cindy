@@ -71,6 +71,7 @@ CREATE TABLE sessions (
   permission_mode text NOT NULL,
   fast_mode integer DEFAULT false NOT NULL,
   status text DEFAULT 'active' NOT NULL,
+  cleared_at integer,
   agent_kind text DEFAULT 'cc' NOT NULL,
   source text DEFAULT 'desktop' NOT NULL,
   feishu_open_id text,

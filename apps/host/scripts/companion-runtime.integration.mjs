@@ -537,7 +537,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
         commitVolatileAppSession('signed-out', null, true);
         await db.dispose();
         const closedWatchers = await disposeBotSkillRuntimeCache();
-        await rm(home, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         if (process.platform === 'win32' && sent.length > 0) {
           assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
         }
