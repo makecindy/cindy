@@ -15,6 +15,7 @@ const bridge: QuotaTrayBridge = {
   updateSettings: patch => ipcRenderer.send(TRAY_EVENT, 'settings', patch),
   openProviderSettings: () => ipcRenderer.send(TRAY_EVENT, 'open-provider-settings'),
   openDeviceManagement: () => ipcRenderer.send(TRAY_EVENT, 'open-device-management'),
+  activatePrivacyScreen: () => ipcRenderer.send(TRAY_EVENT, 'activate-privacy-screen'),
   resize: height => ipcRenderer.send(TRAY_EVENT, 'resize', height),
   onWindowHiddenChange(listener) {
     const receive = (_: unknown, hidden: boolean) => listener(hidden);

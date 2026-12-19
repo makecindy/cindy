@@ -150,6 +150,31 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     }
   });
 
+  it('shows the privacy screen entry only on macOS 14+ and triggers activation', async () => {
+    const activateAwayGuard = vi.fn(async () => ({ ok: true as const }));
+    vi.stubGlobal('electronAPI', {
+      platform: 'darwin',
+      osRelease: '22.6.0',
+      windowBehavior: { activateAwayGuard },
+    });
+    const user = userEvent.setup();
+    const { unmount } = render(<MenuButton />);
+    await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+    expect(screen.queryByRole('menuitem', { name: 'awayGuard.quickAction.label' })).toBeNull();
+    unmount();
+
+    vi.stubGlobal('electronAPI', {
+      platform: 'darwin',
+      osRelease: '24.0.0',
+      windowBehavior: { activateAwayGuard },
+    });
+    render(<MenuButton />);
+    await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+    const item = screen.getByRole('menuitem', { name: 'awayGuard.quickAction.label' });
+    await user.click(item);
+    expect(activateAwayGuard).toHaveBeenCalledTimes(1);
+  });
+
   it('marks the opened menu surface as no-drag so settings stays clickable over window drag regions', async () => {
     const user = userEvent.setup();
     render(<MenuButton />);

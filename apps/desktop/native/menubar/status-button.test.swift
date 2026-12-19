@@ -219,6 +219,18 @@ enum StatusButtonTests {
     store.go(.main)
     check(store.page == .main, "go(.main) leaves detail page")
     print("PASS: expiring refresh and quota alert stay in the selected route layer")
+
+    let defaultPrivacyView = try view()
+    check(defaultPrivacyView.privacyScreenAvailable == nil, "privacyScreenAvailable defaults to nil when omitted")
+    let enabledPrivacyView = try view(extra: ["privacyScreenAvailable": true])
+    check(enabledPrivacyView.privacyScreenAvailable == true, "privacyScreenAvailable decodes true")
+    let privacyButton = RecordingButton(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+    privacyButton.appearance = NSAppearance(named: .aqua)
+    StatusButtonPresentation.update(privacyButton, view: defaultPrivacyView)
+    privacyButton.writes = ButtonWrites()
+    StatusButtonPresentation.update(privacyButton, view: enabledPrivacyView)
+    check(privacyButton.writes == ButtonWrites(), "privacyScreenAvailable change must not rewrite status button")
+    print("PASS: privacyScreenAvailable decodes without touching status button")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

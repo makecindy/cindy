@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowLeft, ArrowUpRight, ChevronRight, MonitorSmartphone, RefreshCw, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronRight, EyeOff, MonitorSmartphone, RefreshCw, Settings } from 'lucide-react';
 import wordmarkLight from '../../native/menubar/wordmark-light.png';
 import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarRouteNode, MenubarRouting, MenubarRoutingScopeId, MenubarView } from '../shared/menubarQuota';
@@ -259,6 +259,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
         <svg viewBox="0 0 1 1" aria-hidden="true"><polygon points="0,0 1,.4354 1,.5636 0,1 0,.6551 .352,.4995 0,.3442"/></svg>
         {s.openApp}<kbd>Ctrl O</kbd>
       </button>
+      {view.privacyScreenAvailable && <button className="icon-button" aria-label={s.privacyScreen} title={s.privacyScreen} onClick={window.quotaTray.activatePrivacyScreen}><EyeOff size={17}/></button>}
       {!view.gate && <button className="icon-button" aria-label={s.settings} onClick={() => go('manage')}><Settings size={17}/></button>}
     </footer>
   </div>;

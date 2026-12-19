@@ -5,6 +5,7 @@ import {
   Activity,
   Building2,
   Check,
+  EyeOff,
   Flame,
   Settings,
   Shield,
@@ -32,7 +33,9 @@ import { toast } from '@/lib/toast';
 import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 import { shouldLabelRegion } from '../../../shared/regionCode';
+import { activatePrivacyScreenFromUi } from '@/lib/activatePrivacyScreen';
 import { MobileDownloadDialog } from './MobileDownloadDialog';
 import {
   DeviceConnectionIndicator,
@@ -87,6 +90,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const [accountsSyncing, setAccountsSyncing] = useState(false);
   const [switchingAccountKey, setSwitchingAccountKey] = useState<string | null>(null);
   const [addingAccount, setAddingAccount] = useState(false);
+  const [activatingPrivacyScreen, setActivatingPrivacyScreen] = useState(false);
   const mobileDownloadButtonRef = useRef<HTMLButtonElement>(null);
   const accountsLoadGenerationRef = useRef(0);
   const { t } = useTranslation();
@@ -394,10 +398,44 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     </Tip>
   );
 
+  const showPrivacyScreenAction = isAwayGuardSupportedPlatform(
+    window.electronAPI?.platform,
+    window.electronAPI?.osRelease,
+  );
+
+  const privacyScreenEntry = showPrivacyScreenAction ? (
+    <Tip text={t('awayGuard.quickAction.label')} side="right">
+      <button
+        type="button"
+        disabled={activatingPrivacyScreen}
+        onClick={(e) => {
+          e.stopPropagation();
+          void activatePrivacyScreenFromUi({
+            t,
+            onStartingChange: setActivatingPrivacyScreen,
+            onOpenSettings: openSettings,
+          });
+        }}
+        aria-label={t('awayGuard.quickAction.label')}
+        className={cn(
+          'privacy-screen-btn',
+          'flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full',
+          !isCollapsed && 'mr-1',
+          'border border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)]',
+          'text-[var(--sidebar-user-card-text)] transition-colors hover:bg-sidebar-item-hover',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+          'disabled:opacity-50',
+        )}
+      >
+        <EyeOff className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </Tip>
+  ) : null;
+
   if (isCollapsed) {
     return (
       <>
-        <div className="mt-auto flex h-[66px] flex-col items-center justify-center gap-1 px-3">
+        <div className="mt-auto flex min-h-[66px] flex-col items-center justify-center gap-1 px-2">
           <Tip text={moreLabel} side="right">
             {renderMoreMenu(
               <button
@@ -442,11 +480,14 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               </button>,
             )}
           </Tip>
-          {remoteAvailable ? (
-            <DeviceConnectionIndicator variant="rail" />
-          ) : (
-            mobileDownloadEntry
-          )}
+          <div className="flex items-center justify-center gap-1">
+            {privacyScreenEntry}
+            {remoteAvailable ? (
+              <DeviceConnectionIndicator variant="rail" />
+            ) : (
+              mobileDownloadEntry
+            )}
+          </div>
         </div>
         <MobileDownloadDialog
           open={mobileDownloadOpen}
@@ -468,6 +509,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           'transition-colors hover:bg-[var(--sidebar-user-card-bg-hover)]',
           'has-[.flame-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
           'has-[.mobile-download-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
+          'has-[.privacy-screen-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
           'has-[.device-status-pill:hover]:bg-[var(--sidebar-user-card-bg)]',
         )}
       >
@@ -542,6 +584,8 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
             </div>
           </button>,
         )}
+
+        {privacyScreenEntry}
 
         {remoteAvailable ? (
           <DeviceConnectionIndicator variant="sidebar" />

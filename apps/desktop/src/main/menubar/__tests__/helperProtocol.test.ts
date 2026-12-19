@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 import { DEFAULT_MENUBAR_SETTINGS, isMenubarSupportedPlatform } from '../../../shared/menubarQuota';
 import { parseHelperMessage } from '../MacMenubarNativeHost';
 import { normalizeMenubarSettings, sanitizeMenubarSettingsPatch } from '../settingsStore';
@@ -10,6 +11,7 @@ describe('parseHelperMessage', () => {
     expect(parseHelperMessage({ type: 'open-session', sessionId: 's1' })).toEqual({ type: 'open-session', sessionId: 's1' });
     expect(parseHelperMessage({ type: 'refresh', extra: 1 })).toEqual({ type: 'refresh' });
     expect(parseHelperMessage({ type: 'open-device-management' })).toEqual({ type: 'open-device-management' });
+    expect(parseHelperMessage({ type: 'activate-privacy-screen' })).toEqual({ type: 'activate-privacy-screen' });
   });
 
   it('accepts the routing tree\'s scope message and keeps only a known scope', () => {
@@ -59,5 +61,16 @@ describe('isMenubarSupportedPlatform', () => {
     expect(isMenubarSupportedPlatform('darwin', '23.0.0')).toBe(true);
     expect(isMenubarSupportedPlatform('darwin', '22.6.0')).toBe(false);
     expect(isMenubarSupportedPlatform('win32', '10.0.22631')).toBe(false);
+  });
+});
+
+describe('isAwayGuardSupportedPlatform', () => {
+  it('requires macOS 14 (Darwin 23) or later', () => {
+    expect(isAwayGuardSupportedPlatform('darwin', '23.0.0')).toBe(true);
+    expect(isAwayGuardSupportedPlatform('darwin', '24.3.0')).toBe(true);
+    expect(isAwayGuardSupportedPlatform('darwin', '22.6.0')).toBe(false);
+    expect(isAwayGuardSupportedPlatform('win32', '10.0.26100')).toBe(false);
+    expect(isAwayGuardSupportedPlatform('linux', '6.8.0')).toBe(false);
+    expect(isAwayGuardSupportedPlatform(undefined, undefined)).toBe(false);
   });
 });

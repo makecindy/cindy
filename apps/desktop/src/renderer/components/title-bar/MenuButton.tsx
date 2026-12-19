@@ -6,8 +6,10 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
+import { activatePrivacyScreenFromUi } from '@/lib/activatePrivacyScreen';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { createLogger } from '@/lib/logger';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 
 const log = createLogger('MenuButton');
 import {
@@ -32,6 +34,10 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
   const settingsShortcut = useAppShortcutDisplay('open-settings');
   const commandPaletteShortcut = useAppShortcutDisplay('command-palette');
   const cheatSheetShortcut = useAppShortcutDisplay('shortcut-cheatsheet');
+  const showPrivacyScreenAction = isAwayGuardSupportedPlatform(
+    window.electronAPI?.platform,
+    window.electronAPI?.osRelease,
+  );
   useSharedTaskTasks();
 
   return (
@@ -94,6 +100,22 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
             <DropdownMenuShortcut aria-hidden>{cheatSheetShortcut}</DropdownMenuShortcut>
           ) : null}
         </DropdownMenuItem>
+        {showPrivacyScreenAction && (
+          <DropdownMenuItem
+            onSelect={() => {
+              void activatePrivacyScreenFromUi({
+                t,
+                onOpenSettings: () => {
+                  if (`${location.pathname}${location.search}` !== '/settings') {
+                    navigate('/settings');
+                  }
+                },
+              });
+            }}
+          >
+            {t('awayGuard.quickAction.label')}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
