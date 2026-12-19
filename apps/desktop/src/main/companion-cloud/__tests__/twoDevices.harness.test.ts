@@ -110,10 +110,10 @@ async function createDevice(name: string, peers: () => DeviceLinkDeviceView[], o
       removeSkill: async (botId, slug) => { skills.get(botId)?.delete(slug); },
       ensureCanonicalSession: async (botId) => ensureSession(botId),
       sessionClearedAt: async id => boundaries.get(id) ?? null,
-      advanceHistoryBoundary: async (_botId, id, at) => {
-        const boundary = Math.max(boundaries.get(id) ?? 0, at);
-        boundaries.set(id, boundary);
-        return boundary;
+      applySessionClearedAt: async (id, at) => {
+        if (at <= (boundaries.get(id) ?? 0)) return false;
+        boundaries.set(id, at);
+        return true;
       },
       localMessageTimes: async (sessionId, fromMs) => visible(sessionId).filter(row => row.createdAt >= fromMs)
         .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId })),

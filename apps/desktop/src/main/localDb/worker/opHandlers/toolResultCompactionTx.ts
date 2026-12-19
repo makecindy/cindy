@@ -49,6 +49,17 @@ export function compactStoredToolResult(
       return projected;
     }
     if (mediaUrls.length > 0) return null;
+    if (content.includes('\\u')) {
+      const hasPresentationKey = (value: unknown): boolean =>
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).some(key => richMarker.test(key));
+      try {
+        const first = JSON.parse(content);
+        const payload = typeof first === 'string' ? JSON.parse(first) : first;
+        if (hasPresentationKey(payload) || (payload?.ok === true && hasPresentationKey(payload.result))) return null;
+      } catch {
+      }
+    }
   }
   return JSON.stringify({ type: 'tool_result_compacted', version: 1, originalBytes, compactedAt,
     ...(diagnostics ? { diagnostics } : {}) });

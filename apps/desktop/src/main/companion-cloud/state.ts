@@ -34,6 +34,7 @@ const pref = z.object({
   revision: z.number().int().nonnegative(),
   prefRevision: z.number().int().nonnegative().optional(),
   local: z.boolean().optional(),
+  clearedAtMs: z.number().int().positive().optional(),
 });
 const bot = z.object({
   actorId: z.string(),
@@ -51,7 +52,6 @@ const bot = z.object({
   automationRestoreIssues: z.record(z.string(), z.string()).optional(),
   demoted: z.boolean().optional(),
   pendingRebuild: z.boolean().optional(),
-  publishedHistoryClear: z.number().int().positive().optional(),
   backedUp: z.boolean().optional(),
   profileCorrection: z.object({
     homeDeviceId: z.string(), version: z.string(),

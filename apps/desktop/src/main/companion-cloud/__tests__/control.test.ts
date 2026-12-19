@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { valueHash } from '../uploader.js';
+import { COMPANION_SESSION_CLEAR_KEY, valueHash } from '../uploader.js';
 import { materializeCompanion } from '../materialize.js';
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
 import { tryBeginSessionWrite } from '../../maker-ipc/clearSessionBoundary.js';
@@ -190,7 +190,7 @@ describe('private report recovery', () => {
       throw new Error('Unexpected report route');
     } });
     t.local.rows.push(latest);
-    await t.local.host.advanceHistoryBoundary('bot_mia', 'session-1', 100, { assertCurrent: () => undefined });
+    await t.local.host.applySessionClearedAt('session-1', 100, { assertCurrent: () => undefined });
     expect(await t.runtime.receivePrivateReport('bot_mia')).toBe(true);
     expect(t.local.rows.map(row => row.clientId)).toEqual(['old', 'cloud-history:101']);
   });
@@ -1124,18 +1124,18 @@ describe('transfer', () => {
     t.state.update('bot_mia', 'actor-1', entry => { entry.prefsSeeded = true; });
     const moving = t.runtime.transfer('bot_mia', 'laptop');
     await reading.promise;
-    await t.local.host.advanceHistoryBoundary('bot_mia', 'session-1', 300, { assertCurrent: () => undefined });
-    values.push({ key: 'companion.history-clear.v1', value: { clearedAt: 300 } });
+    await t.local.host.applySessionClearedAt('session-1', 300, { assertCurrent: () => undefined });
+    values.push({ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 300 } });
     resume.resolve();
     expect(await moving).toEqual({ ok: false, code: 'BUSY' });
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
     expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
-    expect(t.state.bot('bot_mia')?.publishedHistoryClear).toBe(300);
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBe(300);
   });
 
-  it('keeps the original home if another clear wins the preference revision race', async () => {
-    const key = 'companion.history-clear.v1';
-    const t = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value: { clearedAt: 300 } }],
+  it('keeps the original home if the clear revision still conflicts after rereading', async () => {
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const t = setup({ home: 'desk', devices: [device('laptop')], values: [{ key, value: { clearedAtMs: 300 } }],
       handler: (route, method) => {
         if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
         if (route === '/preferences' && method === 'POST') throw rejection(409, 'REVISION_CONFLICT', { revision: 2 });
@@ -1143,14 +1143,17 @@ describe('transfer', () => {
         throw new Error('Unexpected request');
       } });
     expect(await t.runtime.transfer('bot_mia', 'laptop')).toMatchObject({ ok: false });
-    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST')).toHaveLength(1);
+    expect(t.calls.filter(call => call.route === '/preferences' && call.method === 'POST').map(call => call.data)).toEqual([
+      expect.objectContaining({ key, expectedRevision: 0 }),
+      expect.objectContaining({ key, expectedRevision: 2 }),
+    ]);
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
-    expect(t.state.bot('bot_mia')?.publishedHistoryClear).toBeUndefined();
+    expect(t.state.bot('bot_mia')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBeUndefined();
   });
 
   it('hands off a confirmed clear to the same actor before changing homes, even with an empty room', async () => {
-    const key = 'companion.history-clear.v1';
-    const value = { clearedAt: 1234 };
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const value = { clearedAtMs: 1234 };
     const prefs = new Map<string, unknown>([['companion.profile.v1', MIA]]);
     const handler: ApiHandler = (route, method, data, actorId) => {
       if (route === '/preferences') {
@@ -1177,7 +1180,7 @@ describe('transfer', () => {
     to.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
     await to.runtime.reconcile([]);
     await vi.waitFor(() => expect(to.state.isDemoted('bot_mia')).toBe(false));
-    expect(await to.local.host.sessionClearedAt('session-1')).toBe(value.clearedAt);
+    expect(await to.local.host.sessionClearedAt('session-1')).toBe(value.clearedAtMs);
     expect(to.local.host.insertHistory).not.toHaveBeenCalled();
     expect(to.local.host.rebuildContext).toHaveBeenCalledOnce();
   });

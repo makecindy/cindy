@@ -28,7 +28,6 @@ import { assertWorkspaceMoveReady } from '../workspace-migration/service.js';
 import { companionHomes, inactiveCompanionCopyIds } from './homes.js';
 import { createMcpServerNamesReader } from './mcpServerNames.js';
 import { companionHasLocalData } from './localData.js';
-import { advanceHistoryBoundary, confirmedHistoryClear } from './historyBoundaryCore.js';
 import { companionCapabilitiesPatch, portableCompanionCapabilities, type CompanionArrivalNotice } from './capabilities.js';
 import { MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { replyArtifactAttachments, replyTextWithFiles } from './replyArtifacts.js';
@@ -41,11 +40,11 @@ import type { CompanionWriteFence } from './materialize.js';
 import {
   COMPANION_AUTOMATION_PREFIX,
   COMPANION_CAPABILITIES_KEY,
-  COMPANION_HISTORY_CLEAR_KEY,
   COMPANION_MEMORY_PREFIX,
   COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY,
   COMPANION_PROFILE_KEY,
+  COMPANION_SESSION_CLEAR_KEY,
   COMPANION_SKILL_PREFIX,
   COMPANION_SKILL_FILES_PREFIX,
   COMPANION_WORKBENCH_KEY,
@@ -100,6 +99,7 @@ export interface CompanionCloudHostPorts {
   parseBlobUrl(url: string): { hash: string } | null;
   deliverToCanonical: CompanionCloudHost['deliverToCanonical'];
   ensureCanonicalSession: CompanionMaterializeHost['ensureCanonicalSession'];
+  applySessionClearedAt?: CompanionMaterializeHost['applySessionClearedAt'];
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
   isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
@@ -117,10 +117,8 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
   const readMcpServerNames = createMcpServerNamesReader(ports.listMcpServers, activeOwnerScopeKey);
   return async function readCompanionValues(botId: string, selfDeviceId: string | null = null): Promise<CompanionPreferenceValue[]> {
     const userDataDir = ownerScopedUserDataPath();
-    const db = getDbClient().drizzle;
-    const [row] = await db
-      .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson,
-        clearedAt: confirmedHistoryClear(db) })
+    const [row] = await getDbClient().drizzle
+      .select({ displayName: botProfiles.displayName, description: botProfiles.description, capabilities: botProfileVersions.capabilitiesJson })
       .from(botProfiles)
       .leftJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)))
       .where(eq(botProfiles.id, botId)).limit(1);
@@ -133,13 +131,11 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       systemPrompt: folder.systemPromptOverride, user: folder.userContextSource, ...(templateId ? { templateId } : {}),
     } }];
     let projectMode: boolean | null = null;
+    let sync: CompanionCloudSyncSetting | undefined;
     try {
       const config = JSON.parse(row.capabilities ?? '{}') as unknown;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CAPABILITIES_UNREADABLE');
-      const sync = readCompanionCloudSync(config as Record<string, unknown>);
-      if (!sync.off && row.clearedAt !== null && row.clearedAt >= (sync.since ?? 0)) {
-        values.push({ key: COMPANION_HISTORY_CLEAR_KEY, value: { clearedAt: row.clearedAt } });
-      }
+      sync = readCompanionCloudSync(config as Record<string, unknown>);
       projectMode = readBotProjectMode(config as Record<string, unknown>);
       const mcpNames = await readMcpServerNames();
       values.push({ key: COMPANION_CAPABILITIES_KEY, value: portableCompanionCapabilities(
@@ -162,6 +158,21 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
+    await part(COMPANION_SESSION_CLEAR_KEY, async () => {
+      if (!sync || sync.off) return [];
+      const resolved = await resolveBotCanonicalSession(botId);
+      if (resolved.status === 'conflict') throw new Error('COMPANION_TASK_CONFLICT');
+      if (resolved.status !== 'resolved') return [];
+      const [sessionRow] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, resolved.sessionId))
+        .limit(1);
+      const clearedAt = sessionRow?.clearedAt;
+      return typeof clearedAt === 'number' && Number.isSafeInteger(clearedAt) && clearedAt > 0 && clearedAt >= (sync.since ?? 0)
+        ? [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: clearedAt } }]
+        : [];
+    });
     await assertWorkspaceMoveReady(userDataDir, botId);
     return values;
   }
@@ -322,11 +333,6 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
     applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),
     ensureCanonicalSession: input.ensureCanonicalSession,
-    advanceHistoryBoundary: async (botId, sessionId, clearedAt, fence) => {
-      if (input.hasClaimedInput?.(botId) || await input.isTurnActive?.(sessionId)) throw new Error('CONTEXT_REBUILD_PENDING');
-      fence.assertCurrent();
-      return advanceHistoryBoundary(getDbClient().drizzle, botId, sessionId, clearedAt);
-    },
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle
       .select({ role: messages.role, createdAt: messages.createdAt, clientId: messages.clientId, rewindAt: messages.rewindAt }).from(messages)
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))
@@ -340,6 +346,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         .limit(1);
       return typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
     },
+    ...(input.applySessionClearedAt ? { applySessionClearedAt: input.applySessionClearedAt } : {}),
     latestContextRebuildAt: async (sessionId) => {
       const [row] = await getDbClient().drizzle
         .select({ createdAt: messages.createdAt })

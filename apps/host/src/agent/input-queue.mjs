@@ -1,6 +1,6 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
-import { captureSessionClearCommit } from './session-clear-boundary.js';
+import { applyMonotonicSessionClearBoundary, captureSessionClearCommit } from './session-clear-boundary.js';
 import { resolveClearSessionBoundary, tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
 import { QueueInteractionHolders } from './queue-interaction-holders.js';
 import { compactInputOptions } from '../../../desktop/src/main/maker-ipc/sessionControlCore.js';
@@ -1284,6 +1284,36 @@ export function createInputQueue(deps) {
         await rollover.prepareNativeSessionRecovery(id, null, check, signal);
         return 'rebuilt';
       }),
+      applyCompanionClearBoundary: (id, clearedAtMs, assertHome) => commandWithRouteLock(id, async (state) => {
+        const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
+        check();
+        const { applied, boundary, goalCleared } = applyMonotonicSessionClearBoundary(id, clearedAtMs, check);
+        coordinator.observeClearBoundary(id, boundary);
+        if (!applied) return false;
+        forgetDocumentLocks(id);
+        state.admission++;
+        coordinator.clearSession(id, boundary);
+        if (goalCleared) {
+          deps.hub?.publish({
+            type: 'plugin_push',
+            channel: MAKER_PUSH.GOAL_STATUS_CHANGED,
+            payload: { sessionId: id, goal: null },
+            ...(deps.readOwnerStamp?.() !== undefined ? { ownerStamp: deps.readOwnerStamp() } : {}),
+          });
+        }
+        deps.hub?.publish({
+          type: 'session_changed',
+          action: 'update',
+          sessionId: id,
+          patch: {
+            sdkSessionId: null,
+            clearedAt: new Date(boundary).toISOString(),
+            updatedAt: new Date(boundary).toISOString(),
+            preview: null,
+          },
+        });
+        return true;
+      }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
       recordStartupError: (id, message, requestId, category) => executor.recordStartupError(id, message, requestId, category),
@@ -2542,6 +2572,7 @@ export function createInputQueue(deps) {
             forgetDocumentLocks(id);
             state.admission++;
             coordinator.clearSession(id, boundary);
+            deps.onSessionCleared?.(id, boundary);
             if (goalCleared) {
               deps.hub?.publish({
                 type: 'plugin_push',

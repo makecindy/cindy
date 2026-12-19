@@ -53,10 +53,10 @@ export function fakeLocal(overrides: Partial<CompanionMaterializeHost> = {}) {
     removeSkill: vi.fn(async (_bot: string, slug: string) => { skills.delete(slug); }),
     ensureCanonicalSession: vi.fn(async () => 'session-1'),
     sessionClearedAt: vi.fn(async (sessionId: string) => boundaries.get(sessionId) ?? null),
-    advanceHistoryBoundary: vi.fn(async (_botId: string, sessionId: string, at: number) => {
-      const boundary = Math.max(boundaries.get(sessionId) ?? 0, at);
-      boundaries.set(sessionId, boundary);
-      return boundary;
+    applySessionClearedAt: vi.fn(async (sessionId: string, at: number) => {
+      if (at <= (boundaries.get(sessionId) ?? 0)) return false;
+      boundaries.set(sessionId, at);
+      return true;
     }),
     localMessageTimes: vi.fn(async (_sid: string, from: number) =>
       rows.filter(row => row.createdAt >= from).map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId }))),

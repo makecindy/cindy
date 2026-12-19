@@ -52,7 +52,7 @@ import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
 import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readCompanionRowsWithVersions, readPreference, type CompanionCloudKeyVersion, type CompanionRow, type CompanionStoreTransfer } from './store.js';
-import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
+import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, parseCompanionSessionClear, type CompanionPreferenceValue } from './uploader.js';
 
 export interface CompanionCloudHost {
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
@@ -395,6 +395,7 @@ export function startCompanionCloud(input: {
   };
   const mirrorDeps = { state, humanActorId: () => input.humanActorId, syncSince: (botId: string) => syncOf(botId).since,
     canonicalSession: input.host.canonicalSession, rowsAfter: input.host.rowsAfter, latestRows: input.host.latestRows,
+    ...(input.host.materializer?.sessionClearedAt ? { sessionClearedAt: input.host.materializer.sessionClearedAt } : {}),
     ...(input.media ? { uploadMedia: input.media.upload } : {}),
     ...(input.host.replyAttachments ? { replyAttachments: input.host.replyAttachments } : {}), ...(input.log ? { log: input.log } : {}) };
   const mirror = createCompanionMirror({ ...mirrorDeps, api: input.api });
@@ -576,16 +577,62 @@ export function startCompanionCloud(input: {
     before: string | undefined;
     result: Promise<CompanionRoomHistoryResult | null>;
   }>();
+  const remoteClearCache = new Map<string, { at: number; clearedAt: number | null }>();
+  const remoteClearInFlight = new Map<string, Promise<number | null>>();
   let roomHistoryGeneration = 0;
   const invalidateRoomHistory = (actorId?: string) => {
     roomHistoryGeneration += 1;
     if (!actorId) {
       roomHistoryCache.clear();
       roomHistoryInFlight.clear();
+      remoteClearCache.clear();
+      remoteClearInFlight.clear();
       return;
     }
     roomHistoryCache.delete(actorId);
     roomHistoryInFlight.delete(actorId);
+    remoteClearCache.delete(actorId);
+    remoteClearInFlight.delete(actorId);
+  };
+  const readRemoteClearedAt = async (
+    actorId: string,
+    forceRefresh: boolean,
+    assertWritable?: () => void,
+  ): Promise<number | null> => {
+    const cached = remoteClearCache.get(actorId);
+    if (!forceRefresh && cached && Date.now() - cached.at < ROOM_HISTORY_CACHE_MS) {
+      return cached.clearedAt;
+    }
+    const pending = !forceRefresh ? remoteClearInFlight.get(actorId) : undefined;
+    if (pending) {
+      const result = await pending;
+      assertWritable?.();
+      return result;
+    }
+    const generation = roomHistoryGeneration;
+    const api: CompanionApi = assertWritable
+      ? <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+        withCompanionRequestGuard(assertWritable, () => input.api<T>(route, method, data, targetActorId))
+      : input.api;
+    const run = readPreference(api, actorId, COMPANION_SESSION_CLEAR_KEY)
+      .then(row => {
+        const clearedAt = row ? parseCompanionSessionClear(row.value) : null;
+        if (generation === roomHistoryGeneration) {
+          remoteClearCache.set(actorId, { at: Date.now(), clearedAt });
+        }
+        return clearedAt;
+      })
+      .catch(error => {
+        if (errorCode(error) === 'OWNER_CHANGED') throw error;
+        return cached?.clearedAt ?? null;
+      })
+      .finally(() => {
+        if (remoteClearInFlight.get(actorId) === run) remoteClearInFlight.delete(actorId);
+      });
+    remoteClearInFlight.set(actorId, run);
+    const result = await run;
+    assertWritable?.();
+    return result;
   };
 
   const materializing = new Map<string, Promise<CompanionMaterializeResult>>();
@@ -1169,7 +1216,7 @@ export function startCompanionCloud(input: {
     try {
       sessionId = await input.host.canonicalSession(actor.externalId);
       if (sessionId) {
-        if (!host) return { ok: false, code: 'NOT_ENABLED' };
+        if (!host?.sessionClearedAt) return { ok: false, code: 'NOT_ENABLED' };
         clearedAt = await host.sessionClearedAt(sessionId);
       }
       await flush(actor.externalId, {
@@ -1191,7 +1238,7 @@ export function startCompanionCloud(input: {
     if (sessionId && !release) return { ok: false, code: 'BUSY' };
     try {
       if (await input.host.canonicalSession(actor.externalId) !== sessionId ||
-        (sessionId && (!host || await host.sessionClearedAt(sessionId) !== clearedAt))) return { ok: false, code: 'BUSY' };
+        (sessionId && (!host?.sessionClearedAt || await host.sessionClearedAt(sessionId) !== clearedAt))) return { ok: false, code: 'BUSY' };
       fence.assertCurrent();
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
@@ -2067,35 +2114,44 @@ export function startCompanionCloud(input: {
           : input.api;
         page = await readTranscriptPage(api, roomId, actor.id, before);
       }
-      if (
-        page.messages.length === 0
-        || actor.homeDeviceId !== input.selfDeviceId
-        || !input.host.materializer?.localMessageTimes
-      ) {
-        return page;
-      }
-      const sessionId = await input.host.canonicalSession(botId);
-      assertWritable?.();
-      if (!sessionId) return page;
+      if (page.messages.length === 0) return page;
       const oldestCreatedAt = page.messages.reduce(
         (min, msg) => Math.min(min, msg.createdAt),
         page.messages[0]!.createdAt,
       );
-      const [localRows, clearedAt] = await Promise.all([
-        input.host.materializer.localMessageTimes(sessionId, oldestCreatedAt),
-        input.host.materializer.sessionClearedAt(sessionId),
-      ]);
-      assertWritable?.();
-      const incompleteTimes = new Set<number>();
-      if (page.nextBefore) incompleteTimes.add(oldestCreatedAt);
-      if (before) {
-        incompleteTimes.add(page.messages.reduce((latest, msg) => Math.max(latest, msg.createdAt), oldestCreatedAt));
+      if (actor.homeDeviceId === input.selfDeviceId && input.host.materializer?.localMessageTimes) {
+        const sessionId = await input.host.canonicalSession(botId);
+        assertWritable?.();
+        if (sessionId) {
+          const [localRows, clearedAt] = await Promise.all([
+            input.host.materializer.localMessageTimes(sessionId, oldestCreatedAt),
+            input.host.materializer.sessionClearedAt
+              ? input.host.materializer.sessionClearedAt(sessionId)
+              : Promise.resolve(null),
+          ]);
+          assertWritable?.();
+          const incompleteTimes = new Set<number>();
+          if (page.nextBefore) incompleteTimes.add(oldestCreatedAt);
+          if (before) {
+            incompleteTimes.add(page.messages.reduce((latest, msg) => Math.max(latest, msg.createdAt), oldestCreatedAt));
+          }
+          const removedIds = removedCloudHistoryIds(localRows, page.messages, incompleteTimes);
+          const filtered = page.messages.filter(msg =>
+            (clearedAt === null || msg.createdAt > clearedAt) && !removedIds.has(msg.id),
+          );
+          const nextBefore = clearedAt !== null && oldestCreatedAt <= clearedAt ? undefined : page.nextBefore;
+          if (filtered.length === page.messages.length && nextBefore === page.nextBefore) return page;
+          const { nextBefore: _dropped, ...rest } = page;
+          return { ...rest, messages: filtered, ...(nextBefore !== undefined ? { nextBefore } : {}) };
+        }
       }
-      const removedIds = removedCloudHistoryIds(localRows, page.messages, incompleteTimes);
-      const filtered = page.messages.filter(msg =>
-        (clearedAt === null || msg.createdAt > clearedAt) && !removedIds.has(msg.id),
-      );
-      return filtered.length === page.messages.length ? page : { ...page, messages: filtered };
+      const remoteClearedAt = await readRemoteClearedAt(actor.id, !before, assertWritable);
+      if (remoteClearedAt === null) return page;
+      const filtered = page.messages.filter(msg => msg.createdAt > remoteClearedAt);
+      const nextBefore = oldestCreatedAt <= remoteClearedAt ? undefined : page.nextBefore;
+      if (filtered.length === page.messages.length && nextBefore === page.nextBefore) return page;
+      const { nextBefore: _dropped, ...rest } = page;
+      return { ...rest, messages: filtered, ...(nextBefore !== undefined ? { nextBefore } : {}) };
     },
 
     async profileConfigSnapshot(botId) {

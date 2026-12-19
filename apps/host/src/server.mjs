@@ -894,6 +894,7 @@ export function createHostServer(input) {
           response.flush?.();
           return written || response.writableLength === 0;
         };
+        const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
           ? deps.connectController?.(confirmationCaller, sendPrompt) : undefined;
         if (connected && disconnectController?.registerDocument && requestedOwner && Number.isSafeInteger(requestedGeneration)) {
@@ -943,6 +944,17 @@ export function createHostServer(input) {
                   if (registration.document !== document || !stream.current(registration.owner)) throw new Error('Window changed');
                   return Object.freeze({ ...life.windowBinding,
                     ...(progress && { sendWallpaperProgress: progress(registration, life, active) }) });
+                };
+              }
+              if (pluginUiFrames) {
+                deliver.pluginUi = frame => {
+                  if (!stream.current(owner) || !isWebAuthorized(request, deps) || response.writableEnded || response.destroyed
+                    || response.writableLength > HOST_PROMPT_BUFFER_BYTES) return false;
+                  try { life?.assertCurrent(); } catch { return false; }
+                  response.write(`data: ${JSON.stringify({ type: 'host_plugin_ui', document, streamId, ownerStamp: owner,
+                    epoch: frame.epoch, updates: frame.updates })}\n\n`);
+                  response.flush?.();
+                  return true;
                 };
               }
               if (deps.regionalHandover) {

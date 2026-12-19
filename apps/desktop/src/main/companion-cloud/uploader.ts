@@ -6,7 +6,6 @@ import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from '
 import { STORE_KEY_MAX_LENGTH, readCompanionRestoreSnapshot, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
 
 export const COMPANION_PROFILE_KEY = 'companion.profile.v1';
-export const COMPANION_HISTORY_CLEAR_KEY = 'companion.history-clear.v1';
 export const COMPANION_MEMORY_PREFIX = 'companion.memory.v1:';
 export const COMPANION_SKILL_PREFIX = 'companion.skill.v1:';
 export const COMPANION_SKILL_FILES_PREFIX = 'companion.skill-files.v1:';
@@ -17,9 +16,18 @@ export const COMPANION_CAPABILITIES_KEY = 'companion.capabilities.v1';
 export const COMPANION_PROJECT_RULES_KEY = 'companion.project-rules.v1';
 export const COMPANION_AUTOMATION_PREFIX = 'companion.automation.v1:';
 export const COMPANION_PROJECT_CARRYOVER_KEY = 'companion.project-carryover.v1';
+export const COMPANION_SESSION_CLEAR_KEY = 'companion.session-clear.v1';
 const OWNED_PREFIXES = [COMPANION_PROFILE_KEY, COMPANION_MEMORY_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_SKILL_FILES_PREFIX,
   COMPANION_TODO_PREFIX, COMPANION_ROUTINE_PREFIX, COMPANION_WORKBENCH_KEY, COMPANION_CAPABILITIES_KEY,
-  COMPANION_PROJECT_RULES_KEY, COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY];
+  COMPANION_PROJECT_RULES_KEY, COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_SESSION_CLEAR_KEY];
+
+export function parseCompanionSessionClear(value: unknown): number | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const clearedAtMs = (value as { clearedAtMs?: unknown }).clearedAtMs;
+  return typeof clearedAtMs === 'number' && Number.isSafeInteger(clearedAtMs) && clearedAtMs > 0 && Number.isFinite(new Date(clearedAtMs).getTime())
+    ? clearedAtMs
+    : null;
+}
 const MAX_KEY_LENGTH = 160;
 export const COMPANION_VALUE_MAX_BYTES = 60 * 1024;
 export const COMPANION_VALUE_TOO_LARGE = 'COMPANION_VALUE_TOO_LARGE';
@@ -33,13 +41,6 @@ export interface CompanionPreferenceValue {
   localFiles?: LocalBotSkillFile[];
 }
 export const COMPANION_READ_INCOMPLETE = 'COMPANION_READ_INCOMPLETE';
-
-export function historyClearTime(value: unknown): number | null {
-  const at = (value as { clearedAt?: unknown } | null)?.clearedAt;
-  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at <= 0 || !Number.isFinite(new Date(at).getTime())) return null;
-  if (at > Date.now()) throw new Error('COMPANION_STILL_CHANGING');
-  return at;
-}
 
 const PROFILE_FIELDS = ['name', 'description', 'soul', 'systemPrompt', 'user'] as const;
 export type CompanionProfileSnapshot = Record<(typeof PROFILE_FIELDS)[number], string>;
@@ -112,15 +113,28 @@ export function createCompanionUploader(deps: {
       for (const row of rows) {
         if (!owned(row.key) || typeof row.revision !== 'number') continue;
         const known = entry.prefs[row.key];
-        entry.prefs[row.key] = known?.local
-          ? { ...known, revision: row.revision }
-          : { hash: valueHash(row.value), revision: row.revision };
+        if (row.key === COMPANION_SESSION_CLEAR_KEY) {
+          const serverClearedAt = parseCompanionSessionClear(row.value);
+          const serverHash = valueHash(row.value);
+          entry.prefs[row.key] = {
+            hash: serverHash,
+            revision: row.revision,
+            ...(known?.local && known.hash === serverHash ? { local: true } : {}),
+            ...(serverClearedAt !== null ? { clearedAtMs: serverClearedAt } : {}),
+          };
+        } else {
+          entry.prefs[row.key] = known?.local
+            ? { ...known, revision: row.revision }
+            : { hash: valueHash(row.value), revision: row.revision };
+        }
       }
       entry.prefsSeeded = true;
     });
   }
 
-  async function resolveConflict(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, fallbackRevision: number, guard: UploadGuard) {
+  type AcceptedPreference = { revision: number; hash: string; local: boolean; clearedAtMs?: number; wrote: boolean };
+
+  async function resolveConflict(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, fallbackRevision: number, guard: UploadGuard): Promise<AcceptedPreference> {
     await guard();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
       deps.onLostHome?.();
@@ -129,23 +143,81 @@ export function createCompanionUploader(deps: {
     await guard();
     const server = (await readRows(actorId)).find(row => row.key === key);
     await guard();
-    if (server && valueHash(server.value) === hash) return server.revision;
-    return write(actorId, key, value, json, server?.revision ?? fallbackRevision, guard);
+    if (server) {
+      const serverHash = valueHash(server.value);
+      const serverClearedAt = key === COMPANION_SESSION_CLEAR_KEY ? parseCompanionSessionClear(server.value) : null;
+      if (serverHash === hash) {
+        return {
+          revision: server.revision,
+          hash,
+          local: true,
+          ...(serverClearedAt !== null ? { clearedAtMs: serverClearedAt } : {}),
+          wrote: false,
+        };
+      }
+      if (key === COMPANION_SESSION_CLEAR_KEY) {
+        const localClearedAt = parseCompanionSessionClear(value);
+        if (serverClearedAt !== null && (localClearedAt === null || serverClearedAt >= localClearedAt)) {
+          return { revision: server.revision, hash: serverHash, local: false, clearedAtMs: serverClearedAt, wrote: false };
+        }
+      }
+    }
+    const revision = await write(actorId, key, value, json, server?.revision ?? fallbackRevision, guard);
+    const localClearedAt = key === COMPANION_SESSION_CLEAR_KEY ? parseCompanionSessionClear(value) : null;
+    return {
+      revision,
+      hash,
+      local: true,
+      ...(localClearedAt !== null ? { clearedAtMs: localClearedAt } : {}),
+      wrote: true,
+    };
   }
 
-  async function writePreference(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, guard: UploadGuard) {
+  async function writePreference(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, guard: UploadGuard): Promise<boolean> {
     const prior = deps.state.bot(botId)?.prefs[key];
-    let revision: number;
+    let expectedRevision = prior?.revision ?? 0;
+    if (key === COMPANION_SESSION_CLEAR_KEY && prior && !prior.local && prior.clearedAtMs === undefined && prior.hash !== TOMBSTONE_HASH) {
+      const server = await readPreference(requestFor(guard), actorId, key);
+      if (server) {
+        const serverClearedAt = parseCompanionSessionClear(server.value);
+        const localClearedAt = parseCompanionSessionClear(value);
+        if (serverClearedAt !== null && (localClearedAt === null || serverClearedAt >= localClearedAt)) {
+          await guard();
+          deps.state.update(botId, actorId, entry => {
+            entry.prefs[key] = { hash: valueHash(server.value), revision: server.revision, clearedAtMs: serverClearedAt };
+          });
+          return false;
+        }
+        expectedRevision = server.revision;
+      }
+    }
+    let accepted: AcceptedPreference;
     try {
-      revision = await write(actorId, key, value, json, prior?.revision ?? 0, guard);
+      const revision = await write(actorId, key, value, json, expectedRevision, guard);
+      const localClearedAt = key === COMPANION_SESSION_CLEAR_KEY ? parseCompanionSessionClear(value) : null;
+      accepted = {
+        revision,
+        hash,
+        local: true,
+        ...(localClearedAt !== null ? { clearedAtMs: localClearedAt } : {}),
+        wrote: true,
+      };
     } catch (error) {
       await guard();
       const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
       if (!conflict || typeof conflict.revision !== 'number') throw error;
-      revision = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision, guard);
+      accepted = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision, guard);
     }
     await guard();
-    deps.state.update(botId, actorId, entry => { entry.prefs[key] = { hash, revision, local: true }; });
+    deps.state.update(botId, actorId, entry => {
+      entry.prefs[key] = {
+        hash: accepted.hash,
+        revision: accepted.revision,
+        ...(accepted.local ? { local: true } : {}),
+        ...(accepted.clearedAtMs !== undefined ? { clearedAtMs: accepted.clearedAtMs } : {}),
+      };
+    });
+    return accepted.wrote;
   }
 
   async function seedStore(botId: string, actorId: string, store: CompanionStore, guard: UploadGuard) {
@@ -260,31 +332,17 @@ export function createCompanionUploader(deps: {
     await guard();
     const known = deps.state.bot(botId);
     for (const [key, entry] of Object.entries(known?.prefs ?? {})) {
-      if (blocked.has(key) || unread.some(prefix => key.startsWith(prefix))) continue;
+      if (key === COMPANION_SESSION_CLEAR_KEY || blocked.has(key) || unread.some(prefix => key.startsWith(prefix))) continue;
       if (!desired.has(key) && entry.local && entry.hash !== TOMBSTONE_HASH) desired.set(key, null);
     }
     for (const [key, entry] of Object.entries(known?.stored ?? {})) {
-      if (blocked.has(key) || unread.some(prefix => key.startsWith(prefix))) continue;
+      if (key === COMPANION_SESSION_CLEAR_KEY || blocked.has(key) || unread.some(prefix => key.startsWith(prefix))) continue;
       if (!desired.has(key) && entry.local && (entry.hash !== TOMBSTONE_HASH || known?.prefs[key]?.hash !== TOMBSTONE_HASH)) desired.set(key, null);
     }
     let writes = 0;
     let skipped = 0;
     for (const [key, value] of desired) {
       await guard();
-      if (key === COMPANION_HISTORY_CLEAR_KEY) {
-        const at = historyClearTime(value);
-        if (at === null || at <= (known?.publishedHistoryClear ?? 0)) continue;
-        if (writes >= budget) break;
-        const current = await readPreference(deps.api, actorId, key);
-        await guard();
-        const remote = historyClearTime(current?.value) ?? 0;
-        if (at > remote) {
-          await write(actorId, key, value, canonicalJson(value), current?.revision ?? 0, guard);
-          writes++;
-        }
-        deps.state.update(botId, actorId, entry => { entry.publishedHistoryClear = Math.max(at, remote); });
-        continue;
-      }
       const json = canonicalJson(value);
       const inPreferences = key.length <= MAX_KEY_LENGTH && Buffer.byteLength(json) <= maxBytes;
       const hash = sha256(json);
@@ -353,12 +411,16 @@ export function createCompanionUploader(deps: {
         const storeDeletionPending = value === null && !!storedHere?.local;
         const storeCopyAhead = !!prior && !!storedHere?.local && storedHere.hash !== TOMBSTONE_HASH
           && storedHere.prefRevision !== undefined && prior.revision <= storedHere.prefRevision;
-        if (prior ? prior.hash === hash && !storeCopyAhead : value === null && !storeDeletionPending) {
-          if (prior && !prior.local && value !== null) deps.state.update(botId, actorId, entry => { entry.prefs[key] = { ...prior, local: true }; });
+        const localClearedAt = key === COMPANION_SESSION_CLEAR_KEY ? parseCompanionSessionClear(value) : null;
+        const clearCoveredByServer = key === COMPANION_SESSION_CLEAR_KEY
+          && localClearedAt !== null && prior?.clearedAtMs !== undefined && prior.clearedAtMs >= localClearedAt;
+        if (clearCoveredByServer || (prior ? prior.hash === hash && !storeCopyAhead : value === null && !storeDeletionPending)) {
+          if (prior && !prior.local && value !== null && (!clearCoveredByServer || prior.hash === hash)) {
+            deps.state.update(botId, actorId, entry => { entry.prefs[key] = { ...prior, local: true }; });
+          }
         } else {
           if (writes >= budget) break;
-          writes += 1;
-          await writePreference(botId, actorId, key, value, json, hash, guard);
+          if (await writePreference(botId, actorId, key, value, json, hash, guard)) writes += 1;
         }
       }
       await guard();

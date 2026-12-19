@@ -1,7 +1,7 @@
 import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveCompanionSkillFiles } from '../skillFiles.js';
-import { canonicalJson, COMPANION_VALUE_MAX_BYTES, createCompanionUploader, valueHash as canonicalHash, type CompanionPreferenceValue } from '../uploader.js';
+import { canonicalJson, COMPANION_SESSION_CLEAR_KEY, COMPANION_VALUE_MAX_BYTES, createCompanionUploader, valueHash as canonicalHash, type CompanionPreferenceValue } from '../uploader.js';
 import { createCompanionStore, readCompanionRows, readCompanionValue, STORE_INLINE_MAX_BYTES } from '../store.js';
 import { fakeApi, memoryState, rejection } from './fakes.js';
 
@@ -32,13 +32,13 @@ function setup(server: Array<{ key: string; value: unknown; revision: number }> 
 
 describe('companion profile uploader', () => {
   it('never moves the clear backwards or deletes it when a local copy lacks the boundary', async () => {
-    const key = 'companion.history-clear.v1';
-    const t = setup([{ key, value: { clearedAt: 20 }, revision: 5 }]);
+    const key = COMPANION_SESSION_CLEAR_KEY;
+    const t = setup([{ key, value: { clearedAtMs: 20 }, revision: 5 }]);
     for (const at of [10, 20, 30, null, 10]) {
-      t.setValues(at === null ? [] : [{ key, value: { clearedAt: at } }]);
+      t.setValues(at === null ? [] : [{ key, value: { clearedAtMs: at } }]);
       await t.uploader.syncBot('mia', 'actor-1');
     }
-    expect(t.writes()).toEqual([expect.objectContaining({ key, expectedRevision: 5, value: { clearedAt: 30 } })]);
+    expect(t.writes()).toEqual([expect.objectContaining({ key, expectedRevision: 5, value: { clearedAtMs: 30 } })]);
     const reads = t.calls.length;
     await t.uploader.syncBot('mia', 'actor-1');
     expect(t.calls).toHaveLength(reads);
@@ -846,5 +846,103 @@ describe('companion store', () => {
     expect([...t.prefs.keys()]).toEqual(['companion.profile.v1']);
     expect(t.log.warn).toHaveBeenCalledWith('Companion value too large to upload; skipped', expect.anything());
     expect((await readCompanionRows(t.api, t.store, 'actor')).map(row => row.key)).toEqual(['companion.profile.v1']);
+  });
+});
+
+describe('companion session clear boundary sync', () => {
+  it('uploads companion.session-clear.v1 monotonically and never tombstones it when omitted locally', async () => {
+    const t = setup();
+    t.setValues([profile('soul'), { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 5_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(2);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)).toEqual({
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 5_000 },
+      revision: 1,
+    });
+
+    t.setValues([profile('soul')]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)?.value).toEqual({ clearedAtMs: 5_000 });
+
+    t.setValues([profile('soul'), { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 8_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)).toEqual({
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 8_000 },
+      revision: 2,
+    });
+  });
+
+  it('keeps a newer server clear boundary across seeded cycles and advances once local clear passes it', async () => {
+    const t = setup([{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 9_000 }, revision: 3 }]);
+    t.setValues([{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 4_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(t.writes()).toEqual([]);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)?.value).toEqual({ clearedAtMs: 9_000 });
+
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(t.writes()).toEqual([]);
+
+    t.setValues([{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 12_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)).toEqual({
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 12_000 },
+      revision: 4,
+    });
+  });
+
+  it('does not regress a newer server clear boundary on a 409 revision conflict or subsequent syncs', async () => {
+    const t = setup();
+    t.setValues([{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 2_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
+
+    t.rows.set(COMPANION_SESSION_CLEAR_KEY, {
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 7_000 },
+      revision: 2,
+    });
+    t.setValues([{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 5_000 } }]);
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)).toEqual({
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 7_000 },
+      revision: 2,
+    });
+
+    const writesAfterConflict = t.writes().length;
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(t.writes()).toHaveLength(writesAfterConflict);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)?.value).toEqual({ clearedAtMs: 7_000 });
+  });
+
+  it('guards un-owned legacy state without cached clearedAtMs from overwriting a newer server clear boundary', async () => {
+    const t = setup();
+    t.rows.set(COMPANION_SESSION_CLEAR_KEY, {
+      key: COMPANION_SESSION_CLEAR_KEY,
+      value: { clearedAtMs: 10_000 },
+      revision: 2,
+    });
+    t.state.update('bot', 'actor', entry => {
+      entry.prefsSeeded = true;
+      entry.prefs[COMPANION_SESSION_CLEAR_KEY] = { hash: canonicalHash({ clearedAtMs: 10_000 }), revision: 2 };
+    });
+    const { api, calls } = fakeApi((route, method, data) => {
+      if (route.startsWith('/preferences') && method === 'GET') return [...t.rows.values()];
+      const body = data as { key: string; expectedRevision: number; value: unknown };
+      const current = t.rows.get(body.key)?.revision ?? 0;
+      if (current !== body.expectedRevision) throw rejection(409, 'REVISION_CONFLICT', { revision: current });
+      t.rows.set(body.key, { key: body.key, value: body.value, revision: current + 1 });
+      return { revision: current + 1 };
+    });
+    const uploader = createCompanionUploader({
+      api,
+      state: t.state,
+      readValues: async () => [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: 3_000 } }],
+    });
+    expect(await uploader.syncBot('bot', 'actor')).toBe(0);
+    expect(calls.filter(call => call.method === 'POST')).toEqual([]);
+    expect(t.rows.get(COMPANION_SESSION_CLEAR_KEY)?.value).toEqual({ clearedAtMs: 10_000 });
+    expect(t.state.bot('bot')?.prefs[COMPANION_SESSION_CLEAR_KEY]?.clearedAtMs).toBe(10_000);
   });
 });
