@@ -14,6 +14,7 @@ import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import type { CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import type { DeviceLinkDeviceView } from '../../../desktop/src/shared/deviceLinkIpc.js';
 import { readHostCompanionDirectory } from '../agent/companion-directory.js';
 import { createHostServerApi } from '../server-api.js';
@@ -46,7 +47,7 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number } = {}, writes?: 'take-over' | 'repair' | 'remote') {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean; extraRooms?: number; messageCount?: number } = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -90,6 +91,10 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let roomCount = 0;
   const cloudTraffic: string[] = [];
   const probes: string[] = [];
+  const messages = Array.from({ length: options.messageCount ?? 1 }, (_, index) => ({
+    id: index === 0 ? 'message' : `message-${index + 1}`, seq: String(index + 1), authorId: known.id,
+    createdAt: '2026-01-01T00:00:00Z', content: [{ type: 'text', text: 'earlier message' }],
+  })).reverse();
   const cloud = createServer(async (req, res) => {
     const lane = `${req.method} ${req.url}`;
     cloudTraffic.push(lane);
@@ -121,8 +126,9 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       const release = pauseMessageReply;
       pauseMessageReply = undefined;
       await release?.();
-      body = status === 200 ? [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
-        content: [{ type: 'text', text: 'earlier message' }] }] : {};
+      const query = new URL(req.url, 'http://127.0.0.1').searchParams;
+      const before = Number(query.get('before') ?? Infinity);
+      body = status === 200 ? messages.filter(message => Number(message.seq) < before).slice(0, Number(query.get('limit') ?? 100)) : {};
     } else if (req.url?.startsWith('/preferences?')) {
       const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
       body = req.headers['x-chat-actor'] === known.id ? [{ key, revision: 1, value: writes
@@ -368,6 +374,19 @@ test('known transcript is GET-only during hold, while a cold transcript refuses 
   await assert.rejects(f.request('transcript', 'cold'), /PRECONDITION_FAILED/);
   assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`]);
   assert.deepEqual(f.fingerprint(), fingerprint);
+});
+
+test('a transcript cursor keeps its page boundary when the profile becomes held', async t => {
+  const f = await fixture(t, { messageCount: 102 });
+  const latest = await f.request('transcript', 'known') as CompanionTranscriptPage;
+  assert.equal(latest.messages.length, 100);
+  assert.equal(latest.nextBefore, '3');
+  f.holdAndDispose();
+  const older = await f.request('transcript', 'known', latest.nextBefore) as CompanionTranscriptPage;
+  assert.deepEqual(older.messages.map(message => message.seq), ['1', '2']);
+  assert.equal(older.nextBefore, undefined);
+  const messages = `GET /conversations/${knownRoom}/messages?limit=100`;
+  assert.deepEqual(f.cloudTraffic, [messages, `${messages}&before=3`]);
 });
 
 test('a held known-room GET does not dispatch after the current DB changes during request preparation', async t => {
@@ -634,18 +653,20 @@ test('an error with a registered companion reply check is fenced after authoriza
 });
 
 for (const held of [false, true]) {
-  test(`a denied room invalidates all older transcript pages (held=${held})`, async t => {
+  test(`latest and older transcript pages recheck room access (held=${held})`, async t => {
     const f = await fixture(t);
     if (held) f.holdAndDispose();
     await f.request('transcript', 'known');
+    const older = await f.request('transcript', 'known', '2') as CompanionTranscriptPage;
+    assert.deepEqual(older.messages.map(message => message.seq), ['1']);
     f.setMessageStatus(403);
     await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
-    await assert.rejects(f.request('transcript', 'known', '1'), /PERMISSION_DENIED/);
-    assert.equal(f.cloudTraffic.length, 3);
+    await assert.rejects(f.request('transcript', 'known', '2'), /PERMISSION_DENIED/);
     f.setMessageStatus(200);
-    await f.request('transcript', 'known', '1');
-    assert.equal(f.cloudTraffic.at(-1), `GET /conversations/${knownRoom}/messages?limit=100`,
-      'authorization restored after denial starts a fresh full scan');
+    assert.deepEqual(await f.request('transcript', 'known', '2'), older);
+    const latestRequest = `GET /conversations/${knownRoom}/messages?limit=100`;
+    const olderRequest = `${latestRequest}&before=2`;
+    assert.deepEqual(f.cloudTraffic, [latestRequest, olderRequest, latestRequest, olderRequest, olderRequest]);
   });
 }
 

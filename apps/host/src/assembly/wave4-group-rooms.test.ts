@@ -19,6 +19,11 @@ const chat = ['followThread', 'listThreads', 'previewInvite', 'reactors', 'react
 
 test('cloud queries and thread writes retain their native contracts alongside the five plan writes', () => {
   assert.deepEqual(entries.filter(e => e.channel.startsWith(prefix)).map(e => e.channel), chat.map(name => prefix + name));
+  assert.deepEqual(entries.filter(e => e.channel.startsWith('maker:bot-group:')).map(e => e.channel), [
+    'maker:bot-group:get',
+    'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:bot-group:plan-edit',
+    'maker:bot-group:plan-retry', 'maker:bot-group:plan-start',
+  ]);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
@@ -43,6 +48,88 @@ test('cloud queries and thread writes retain their native contracts alongside th
       ok: false, errorCode: 'SLOWMODE_LIMITED', message: 'SLOWMODE_LIMITED', slowmodeScope: 'unknown',
     }), null);
   }
+});
+
+test('cloud group detail reads through the host path with pagination and option validation', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  const ticket = await a.start();
+  const get = (groupId: string, options?: Record<string, unknown>) => a.post('maker:bot-group:get', {
+    args: options === undefined ? [groupId] : [groupId, options], documentTicket: ticket,
+  });
+  const latest = await get(f.groupId);
+  assert.equal(latest.status, 200, JSON.stringify(latest.body));
+  assert.equal(latest.body.result.ok, true);
+  assert.equal(latest.body.result.group.id, f.groupId);
+  assert.deepEqual(latest.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  assert.equal(latest.body.result.group.hasMoreBefore, false);
+  assert.equal(latest.body.result.group.supportsGroupThreadIndex, true);
+  assert.equal(latest.body.result.group.forwardCursor, undefined);
+  const older = await get(f.groupId, { beforeSequence: 8, limit: 2 });
+  assert.equal(older.body.result.ok, true, JSON.stringify(older.body));
+  assert.deepEqual(older.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5]);
+  assert.equal(older.body.result.group.hasMoreBefore, true);
+  const forward = await get(f.groupId, { afterSequence: '2', limit: 2 });
+  assert.equal(forward.body.result.ok, true, JSON.stringify(forward.body));
+  assert.deepEqual(forward.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [5, 8]);
+  assert.equal(forward.body.result.group.forwardCursor, '8');
+  const tail = await get(f.groupId, { afterSequence: '5', limit: 2 });
+  assert.deepEqual(tail.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [8]);
+  assert.equal(tail.body.result.group.forwardCursor, null);
+  const extras = await get(f.groupId, {
+    sourceMessageIds: [randomUUID()], shownShares: [], includeHistoricalThreads: true,
+  });
+  assert.equal(extras.body.result.ok, true, JSON.stringify(extras.body));
+  assert.deepEqual(extras.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  const cached = await get(f.groupId, { cacheOnly: true });
+  assert.equal(cached.status, 200, JSON.stringify(cached.body));
+  assert.equal(cached.body.result.ok, false);
+  assert.equal(cached.body.result.errorCode, 'NOT_FOUND');
+  for (const options of [{ beforeSequence: -1 }, { limit: 0 }, { afterSequence: 'latest' }]) {
+    const invalid = await get(f.groupId, options);
+    assert.equal(invalid.status, 200, JSON.stringify(invalid.body));
+    assert.equal(invalid.body.result.ok, false);
+    assert.equal(invalid.body.result.errorCode, 'INVALID_PARAMS');
+  }
+  assert.deepEqual(f.writes, []);
+});
+
+test('cloud group detail requires the trusted session issuer and account in the human actor externalId', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  const ticket = await a.start();
+  const get = () => a.post('maker:bot-group:get', { args: [f.groupId], documentTicket: ticket });
+  const trusted = await get();
+  assert.equal(trusted.status, 200, JSON.stringify(trusted.body));
+  assert.equal(trusted.body.result.ok, true);
+  assert.deepEqual(trusted.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  f.person.externalId = `https://other.invalid#${f.ownerId}`;
+  const foreignIssuer = await get();
+  assert.equal(foreignIssuer.status, 403);
+  assert.equal(foreignIssuer.body.error.code, 'PERMISSION_DENIED');
+  f.person.externalId = `${f.issuer}#other`;
+  const foreignAccount = await get();
+  assert.equal(foreignAccount.status, 403);
+  assert.equal(foreignAccount.body.error.code, 'PERMISSION_DENIED');
+  f.person.externalId = `${f.issuer}#${f.ownerId}`;
+  const restored = await get();
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.equal(restored.body.result.ok, true);
+  assert.deepEqual(restored.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  assert.deepEqual(f.writes, []);
+});
+
+test('cloud group detail refuses foreign tickets, devices and retired windows', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  const ticket = await a.start();
+  await b.start();
+  const body = { args: [f.groupId], documentTicket: ticket };
+  assert.equal((await b.post('maker:bot-group:get', body, a.doc.id)).status, 403);
+  assert.equal((await f.device('maker:bot-group:get', a.headers, body)).status, 403);
+  assert.equal((await a.retire()).status, 200);
+  assert.notEqual((await a.post('maker:bot-group:get', { args: [f.groupId] })).status, 200);
+  assert.deepEqual(f.writes, []);
 });
 
 test('window capability assembly binds each registration to an isolated room grant source', async () => {

@@ -9,7 +9,7 @@ import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../re
 import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
 const hooks = vi.hoisted(() => ({
-  migrate: vi.fn(), matches: false, taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+  migrate: vi.fn(), busy: false, matches: false, taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
@@ -24,7 +24,7 @@ vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
   rememberWindowsStandby: vi.fn(),
 }));
 vi.mock('../index.desktop.js', () => {
-  const client = { isDesktopStandby: true, get matchesDesktopVersion() { return hooks.matches; }, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
+  const client = { isDesktopStandby: true, get currentRemoteDesktop() { return hooks.busy ? {} : null; }, get matchesDesktopVersion() { return hooks.matches; }, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
   return {
     getActiveRemoteDaemonBridge: () => hooks.attached ? client : null,
     syncSettingsToRemoteDaemon: vi.fn(),
@@ -219,6 +219,10 @@ it('checks macOS permissions once after an idle migration and skips repeated che
     await vi.advanceTimersByTimeAsync(1000);
     expect(hooks.migrate).not.toHaveBeenCalled();
     hooks.matches = true;
+    hooks.busy = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(hooks.migrate).not.toHaveBeenCalled();
+    hooks.busy = false;
     await vi.advanceTimersByTimeAsync(20000);
     expect(hooks.migrate).toHaveBeenCalledTimes(2);
     expect(ready).not.toHaveBeenCalled();
@@ -228,6 +232,7 @@ it('checks macOS permissions once after an idle migration and skips repeated che
   } finally {
     stop();
     hooks.matches = false;
+    hooks.busy = false;
     hooks.attached = false;
     vi.unstubAllGlobals();
     vi.useRealTimers();

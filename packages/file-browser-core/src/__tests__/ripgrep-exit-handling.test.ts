@@ -229,6 +229,8 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(expanded).toEqual(expect.arrayContaining([
       '*.txt',
       '*.md',
+      '*.mmd',
+      '*.mermaid',
       '*.props',
       '*.axaml',
       '*.csproj.user',
@@ -242,6 +244,7 @@ describe('RipgrepSearcher fatal exit handling', () => {
     ]));
     expect(expanded).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
+    expect(args).toContain('--max-count=100');
   });
 
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {

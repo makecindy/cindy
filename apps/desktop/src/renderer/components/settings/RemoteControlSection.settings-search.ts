@@ -51,7 +51,7 @@ export const remoteControlSettings = defineSettings({
   },
   remoteTerminal: {
     id: 'remoteControl.remoteTerminal',
-    isVisible: ({ mode }) => mode === 'cloud',
+    isVisible: ({ mode, unattendedService }) => mode === 'cloud' && unattendedService !== 'active',
     tab: 'remote-control',
     targetId: 'settings-search-target-remote-terminal',
     fallbackTargetId: 'settings-search-target-remote-devices',
@@ -70,6 +70,18 @@ export const remoteControlSettings = defineSettings({
     descriptionKey: 'settings.devices.remotePowerControlHint',
     sectionKey: 'settings.remoteControl.sections.myDevices',
     aliases: ['远程休眠', '远程重启', '电源', 'wol', 'wake', 'sleep', 'restart', 'power'],
+  },
+  unattended: {
+    id: 'remoteControl.unattended',
+    isVisible: ({ mode, platform, managedCloudInstance, unattendedService }) =>
+      mode === 'cloud' && (platform === 'darwin' || platform === 'linux') && !managedCloudInstance && !!unattendedService,
+    tab: 'remote-control',
+    targetId: 'settings-search-target-unattended',
+    fallbackTargetId: 'settings-search-target-remote-devices',
+    titleKey: 'unattendedService.title',
+    descriptionKey: 'unattendedService.hint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+    aliases: ['unattended', 'start at boot', 'before login', '开机启动', '无人值守', '登录前', '后台服务'],
   },
   sshAccess: {
     id: 'remoteControl.sshAccess',

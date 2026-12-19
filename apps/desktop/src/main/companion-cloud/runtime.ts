@@ -15,7 +15,6 @@ import type {
   CompanionCindyCopy,
   CompanionDeleteOptions,
   CompanionDeletionDisposition,
-  CompanionTranscriptMessage,
   CompanionCloudActionResult,
   CompanionCloudSyncOptions,
   CompanionHomeChoices,
@@ -34,20 +33,20 @@ import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
+import { COMPANION_HOT_WINDOW_PRUNE_INITIAL_DELAY_MS, COMPANION_HOT_WINDOW_PRUNE_INTERVAL_MS, logHotWindowPruneError, pruneCompanionHotWindowTick, type CompanionHotWindowPruneTickResult } from './hotWindowPrune.js';
+import type { PruneCompanionHotWindowArgs, PruneCompanionHotWindowResult } from '../localDb/worker/opHandlers/companionHotWindowPruneTx.js';
 import {
   createRoomScanFailureReporter,
-  createCompanionTranscriptCache,
-  readAllRoomMessages,
   readCompanionRoomHistory,
+  readTranscriptPage,
   searchCompanionRooms,
-  transcriptPageOf,
   type CompanionRoomHistoryResult,
   type CompanionRoomSearchFilter,
   type CompanionRoomSearchResult,
 } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
-import { importCloudHistory } from './materialize.js';
+import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
@@ -70,6 +69,7 @@ export interface CompanionCloudHost {
   canonicalSession: (botId: string) => Promise<string | null>;
   rowsAfter: (sessionId: string, cursor: CompanionMirrorCursor, limit: number) => Promise<CompanionMirrorRow[]>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
+  pruneHotWindowBatch?: (args: PruneCompanionHotWindowArgs) => Promise<PruneCompanionHotWindowResult>;
   deliverToCanonical: DeliverToCanonical;
   onLocalChange?: (listener: (botId: string) => void) => () => void;
   materializer?: Omit<CompanionMaterializeHost, 'latestRows'>;
@@ -111,6 +111,7 @@ export interface CompanionCloudRuntime {
   searchLocalRooms: (botIds: readonly string[], query: string, options?: { filter?: CompanionRoomSearchFilter; timeoutMs?: number }) => Promise<CompanionRoomSearchResult>;
   readOwnRoomHistory: (botId: string, before?: string) => Promise<CompanionRoomHistoryResult | null>;
   syncNow: () => Promise<void>;
+  pruneHotWindowNow: () => Promise<CompanionHotWindowPruneTickResult>;
   reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
   takeOver: (
     botId: string,
@@ -276,7 +277,8 @@ export function startCompanionCloud(input: {
   selfDeviceId?: string;
   current: () => boolean;
   assertWriteAccess?: () => void;
-  transcript?: (roomId: string, actorId: string, refresh: boolean) => Promise<CompanionTranscriptMessage[]>;
+  transcriptPage?: (roomId: string, actorId: string, before: string | undefined, refresh: boolean) => Promise<CompanionTranscriptPage>;
+  invalidateTranscript?: (roomId: string) => void;
   bots: () => CompanionCloudBot[];
   paused?: (botId: string) => boolean;
   actors?: () => CompanionRuntimeActor[];
@@ -299,6 +301,8 @@ export function startCompanionCloud(input: {
     settling?: () => Promise<void> | undefined;
   };
   mirrorIntervalMs?: number;
+  hotWindowPruneIntervalMs?: number;
+  hotWindowPruneInitialDelayMs?: number;
   initialKick?: boolean;
 }): CompanionCloudRuntime {
   const backgroundIdentityApi = input.backgroundIdentity?.api ?? input.api;
@@ -522,6 +526,33 @@ export function startCompanionCloud(input: {
       }
     }
   }, input.mirrorIntervalMs ?? 15_000, 2_000);
+  const lastHotWindowPrunedAt = new Map<string, number>();
+  const runHotWindowPruneTick = async (): Promise<CompanionHotWindowPruneTickResult> => {
+    const waiting = waitCloudSyncSettled();
+    if (waiting) await waiting;
+    if (!live() || !input.selfDeviceId || !input.host.pruneHotWindowBatch) {
+      return { botId: null, deletedCount: 0, batches: 0, skippedGate6Count: 0 };
+    }
+    return pruneCompanionHotWindowTick({
+      live, assertCurrent: fence.assertCurrent, candidates: () => input.bots(), state, publish,
+      lastPrunedAt: lastHotWindowPrunedAt, canonicalSession: input.host.canonicalSession,
+      syncSince: botId => syncOf(botId).since, pruneBatch: input.host.pruneHotWindowBatch,
+      isEligible: (botId, actorId) => {
+        const actor = actorOf(botId);
+        return live() && !!input.selfDeviceId && actor?.id === actorId && actor.homeDeviceId === input.selfDeviceId
+          && !actor.disabled && !uploadsBlocked(botId) && !state.isDemoted(botId) && installOwner(botId) === 'mine';
+      },
+      ...(input.host.isBotBusy ? { isBotBusy: input.host.isBotBusy } : {}),
+      ...(input.log ? { log: input.log } : {}),
+    });
+  };
+  const hotWindowPruner = input.host.pruneHotWindowBatch && input.hotWindowPruneIntervalMs !== 0
+    ? loop(async () => {
+      try { await runHotWindowPruneTick(); }
+      catch (error) { if (live()) logHotWindowPruneError(input.log, error); }
+    }, input.hotWindowPruneIntervalMs ?? COMPANION_HOT_WINDOW_PRUNE_INTERVAL_MS,
+      input.hotWindowPruneInitialDelayMs ?? COMPANION_HOT_WINDOW_PRUNE_INITIAL_DELAY_MS)
+    : null;
   const unsubscribe = input.host.onLocalChange?.(botId => { mirrors.kick(botId); uploads.kick(botId); });
 
   const profiles = new Map<string, { at: number; value: unknown }>();
@@ -533,7 +564,6 @@ export function startCompanionCloud(input: {
     return value;
   };
 
-  const transcripts = createCompanionTranscriptCache();
   const reportRoomScanFailure = createRoomScanFailureReporter(input.log);
   const ROOM_HISTORY_CACHE_MS = 30_000;
   const roomHistoryCache = new Map<string, {
@@ -1440,6 +1470,41 @@ export function startCompanionCloud(input: {
     return task;
   }
 
+  async function rehydratePrunedCloudHistory(
+    botId: string,
+    actorId: string,
+    roomId: string,
+    api: CompanionApi,
+    assertCurrent: () => void,
+  ): Promise<void> {
+    const host = input.host.materializer;
+    if (!host) throw new Error('CLOUD_REHYDRATE_UNAVAILABLE');
+    const sessionId = await input.host.canonicalSession(botId);
+    if (!sessionId) throw new Error('CLOUD_REHYDRATE_UNAVAILABLE');
+    assertCurrent();
+    const guardedApi: CompanionApi = <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+      withCompanionRequestGuard(assertCurrent, () => api<T>(route, method, data, targetActorId));
+    const imported = await importCloudHistoryDetailed({
+      api: guardedApi,
+      host,
+      sessionId,
+      botActorId: actorId,
+      roomId,
+      fence: { assertCurrent },
+      mode: 'full',
+      ...(input.media ? { download: input.media.download } : {}),
+      ...(input.log ? { log: input.log } : {}),
+    });
+    assertCurrent();
+    state.update(botId, actorId, next => {
+      delete next.localPrunedBefore;
+      if (imported.inserted > 0) next.pendingRebuild = true;
+    });
+    if (imported.inserted > 0) {
+      await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } }).catch(() => undefined);
+    }
+  }
+
   const roomClears = loop(async only => {
     for (const botId of state.clearingBotIds()) {
       if (!live()) return;
@@ -1483,6 +1548,11 @@ export function startCompanionCloud(input: {
             }
             if (!currentActor.disabled) throw new Error('ROOM_CLEAR_STOPPED');
           };
+          if (state.bot(botId)?.localPrunedBefore !== undefined) {
+            assertRoomClearCurrent();
+            await rehydratePrunedCloudHistory(botId, entry.actorId, entry.roomId, api, assertRoomClearCurrent);
+            assertRoomClearCurrent();
+          }
           if (!await clearCompanionRoom({
             api,
             state,
@@ -1526,6 +1596,9 @@ export function startCompanionCloud(input: {
     roomIdFor: botId => state.bot(botId)?.roomId ?? null,
     isDirectRoom: roomId => state.botForRoom(roomId) !== null,
     syncNow: async () => { await uploads.run(); await mirrors.run(); },
+    pruneHotWindowNow: () => hotWindowPruner
+      ? hotWindowPruner.exclusive(runHotWindowPruneTick)
+      : runHotWindowPruneTick(),
 
     async reconcile(localProfiles) {
       const self = input.selfDeviceId;
@@ -1859,19 +1932,34 @@ export function startCompanionCloud(input: {
       return result;
     },
 
-    async receivePrivateReport(botId) {
-      const actor = actorOf(botId), host = input.host.materializer;
-      if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId)) return false;
-      const sessionId = await input.host.canonicalSession(botId);
-      if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
-      const roomId = await mirror.ensureRoom(botId,actor.id,actor.name);
-      const inserted = await importCloudHistory({api:input.api,host,sessionId,botActorId:actor.id,roomId,fence,
-        ...(input.media ? {download:input.media.download} : {})});
-      if (inserted > 0) state.update(botId,actor.id,entry => {entry.pendingRebuild=true;});
-      transcripts.invalidate(roomId);
-      invalidateRoomHistory(actor.id);
-      publish();
-      return true;
+    receivePrivateReport(botId) {
+      return mirrors.exclusive(async () => {
+        const actor = actorOf(botId), host = input.host.materializer;
+        if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId) || uploadsBlocked(botId)) return false;
+        const sessionId = await input.host.canonicalSession(botId);
+        if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
+        const roomId = await mirror.ensureRoom(botId, actor.id, actor.name);
+        const [latest] = await input.host.latestRows(sessionId, 1);
+        const imported = await importCloudHistoryDetailed({
+          api: input.api,
+          host,
+          sessionId,
+          botActorId: actor.id,
+          roomId,
+          fence,
+          historyState: { state, botId },
+          ...(latest
+            ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
+            : { mode: 'hot-window' as const }),
+          ...(input.media ? { download: input.media.download } : {}),
+          ...(input.log ? { log: input.log } : {}),
+        });
+        if (imported.inserted > 0) state.update(botId, actor.id, entry => { entry.pendingRebuild = true; });
+        input.invalidateTranscript?.(roomId);
+        invalidateRoomHistory(actor.id);
+        publish();
+        return true;
+      });
     },
 
     searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
@@ -1942,12 +2030,15 @@ export function startCompanionCloud(input: {
       const actor = actorOf(botId);
       if (!actor) throw new Error('COMPANION_NOT_FOUND');
       const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name, assertWritable);
-      if (input.transcript) {
-        const messages = await input.transcript(roomId, actor.id, !before);
-        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      if (input.transcriptPage) {
+        assertWritable?.();
+        return input.transcriptPage(roomId, actor.id, before, !before);
       }
-      return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id),
-        assertWritable && (() => input.api(`/conversations/${roomId}/messages?limit=1`)));
+      const api: CompanionApi = assertWritable
+        ? <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+          withCompanionRequestGuard(assertWritable, () => input.api<T>(route, method, data, targetActorId))
+        : input.api;
+      return readTranscriptPage(api, roomId, actor.id, before);
     },
 
     async profileConfigSnapshot(botId) {
@@ -2118,11 +2209,18 @@ export function startCompanionCloud(input: {
           await settling.get(botId)?.catch(() => undefined);
           await input.drainActorRegistration?.();
           await mirrors.exclusive(() => uploads.exclusive(async () => undefined));
+          await hotWindowPruner?.exclusive(async () => undefined);
           fence.assertCurrent();
           const currentActor = cloudActor(botId);
           if ((currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
             return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
           const before = { ...syncOf(botId) };
+          const existingEntry = state.bot(botId);
+          if (currentActor && existingEntry?.actorId === currentActor.id && existingEntry.localPrunedBefore !== undefined) {
+            const roomId = existingEntry.roomId ?? await mirror.ensureRoom(botId, currentActor.id, currentActor.name, fence.assertCurrent);
+            await rehydratePrunedCloudHistory(botId, currentActor.id, roomId, input.api, fence.assertCurrent);
+            fence.assertCurrent();
+          }
           if (!before.off) {
             await write(botId, false, Date.now(), fence.assertCurrent);
             sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
@@ -2231,11 +2329,15 @@ export function startCompanionCloud(input: {
       oversizedMemoryBlocks.clear();
       disposed = true;
       aborts.abort();
-      uploads.dispose(); mirrors.dispose(); roomClears.dispose(); unsubscribe?.();
+      uploads.dispose(); mirrors.dispose(); roomClears.dispose(); hotWindowPruner?.dispose(); unsubscribe?.();
       if (active === runtime) active = null;
     },
   };
   active = runtime;
-  if (input.initialKick !== false) { uploads.kick(); mirrors.kick(); }
+  if (input.initialKick !== false) {
+    uploads.kick();
+    mirrors.kick();
+    hotWindowPruner?.kick(undefined, input.hotWindowPruneInitialDelayMs ?? COMPANION_HOT_WINDOW_PRUNE_INITIAL_DELAY_MS);
+  }
   return runtime;
 }

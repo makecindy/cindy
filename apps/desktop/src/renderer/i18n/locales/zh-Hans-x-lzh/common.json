@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "无人值守启动",
+    "hint": "开机毋须登入桌面，即可自他机办事。",
+    "setup": "设置…",
+    "disable": "停用…",
+    "online": "后台已启，可远连，退出桌面事亦不辍。",
+    "remoteOff": "后台已启，远控已闭。",
+    "offline": "后台已启，远连未备。",
+    "startTitle": "设无人值守启动",
+    "stopTitle": "停用无人值守启动乎？",
+    "shared": "登入桌面，Cindy 即自连后台，手机与桌面所见任务相同。",
+    "history": "初启另立资料，旧任务、模型与登入信息皆存原处。停用重开 Cindy 即可览。",
+    "disk": "须先解锁启动盘，且网络畅通。可理任务与文件，暂未支持远程桌面与交互终端。",
+    "startStep": "须备同版 Cindy 后台服务。俟任务毕，开终端，尽退 Cindy，依示登入并准远控。",
+    "stopInfo": "停用将闭远控、中断后台任务。记录仍存，重开 Cindy 即复原桌面资料。",
+    "stopStep": "俟任务毕，开终端，尽退 Cindy，依示停用。",
+    "open": "开终端",
+    "opened": "请于终端设毕，重开 Cindy。",
+    "unavailable": "设置助手未能开启",
+    "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "已接本机 Cindy 后台",
+    "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
+    "SERVICE_UPDATE": "桌面与后台版本有异。请同其区与构建版本，复启 Cindy。",
     "WRITER_RESTART_REQUIRED": "交接已记。请重启电脑一次，再启 Cindy 后台服务。若已重启，勿再重启，请以下码告客服。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重开此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已转由 Cindy 后台服务承载。请关闭旧版桌面，开启新版 Cindy 客户端。",
@@ -1328,12 +1352,14 @@
   "remoteDesktop": {
     "windowsTitle": "锁屏操控",
     "windowsready": "已为此番运行之 Cindy 启用。重启 Cindy 后，须再由管理员授权。",
-    "windowsmissing": "许操作锁定画面与管理员提示，须管理员授权。",
+    "windowsmissing": "常用桌面毋须另授权。欲控锁屏或管理员提示，须在本机获管理员许可。重启或更新 Cindy 后须再授权。",
     "windowsinstallRequired": "寻不得 Cindy 之安装位置，请重启 Cindy 而后再试。",
-    "windowsunavailable": "系统服务不可用，请重装 Cindy 而后再试。",
+    "windowsunavailable": "未能确认锁屏控制状态，请再查。",
     "windowsEnable": "准而启之",
     "windowsDisable": "除去服务",
     "windowsError": "授权未竟，请于此机再试。",
+    "windowsSettingsError": "远程桌面之设未明，请再试。",
+    "windowsRemovalError": "未能确认锁屏控制服务已移除。",
     "windowsErrorDetail": "错误码 {{code}}",
     "permissionsTitle": "远程桌面权柄",
     "permissionsIntro": "请于受控 Mac 授权。观其桌面须录屏，用键鼠须许 {{app}} 控制应用。毕则自验。",
@@ -1394,6 +1420,7 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
+    "displayNumber": "显示器 {{number}}",
     "followWindow": "随窗换屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1562,6 +1589,7 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
     "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
+    "standbyDragHint": "若未见「{{app}}」，自浮窗或访达拖入系统权限之列，启其开关。",
     "revealCurrentApp": "于访达中显示 {{app}}",
     "openPermissionInNewWindow": "另启一窗"
   },
@@ -4897,7 +4925,6 @@
         "disableModel": "停此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
-        "upstreamApplicationRequired": "需申请",
         "enableModel": "启此模型",
         "capabilityGroupHint": "不见于模型之选；开关定相应功能可用此模型否",
         "accessWriteFailed": "禁用之设未能存，请再试",
@@ -7666,7 +7693,7 @@
           "defaultWorkspaceChip": "常例：{{name}}",
           "defaultWorkspaceAria": "择派差事时所用之常例案",
           "defaultWorkspaceRadioAria": "立「{{name}}」为常例案",
-          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X、Discord 与企业微信中，未另择案之私聊与群，差事皆落于此。",
+          "defaultWorkspaceRowHint": "所选者即常例案：Telegram、飞书 / Lark、X、Discord、企业微信与钉钉中，未另择案之私聊与群，差事皆落于此。",
           "defaultProjectTag": "常例",
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之权限为完全访问：任一群中 @ 机器人，皆将以完全访问之权于其中运行，慎之。",
           "sharedSettingsPointer": "案、模型与权限，诸官方机器人共用。",
@@ -7976,6 +8003,41 @@
             "copy": "录关联码",
             "copied": "关联码已录",
             "hint": "于企业微信中将关联码私遣予组织之 {{appName}} 机器人，或遣 /bind 并附关联码。"
+          }
+        },
+        "dingtalk": {
+          "description": "关联钉钉名籍，于组织之钉钉机器人私信或群聊中为 {{appName}} 派差事。",
+          "disabledHint": "开此开关则得关联码，于钉钉中遣予组织之 {{appName}} 机器人，即成关联。",
+          "toggleAria": "启闭钉钉（组织）连接",
+          "connect": "关联钉钉",
+          "cancel": "罢关联",
+          "retry": "重关联",
+          "unlink": "解绑钉钉",
+          "unlinkConfirmTitle": "解绑钉钉（组织）乎？",
+          "unlinkConfirmDescription": "解绑之后，钉钉不能再向此台设备派讯；本地之案与他渠道不受影响。",
+          "pluginLabel": "吾之文书、日程 · 钉钉法器",
+          "pluginOpen": "启",
+          "status": {
+            "checking": "方察服务器支持…",
+            "unavailable": "此服务器尚未开放",
+            "disabled": "已停",
+            "none": "未绑",
+            "pending": "请将关联码遣予 {{appName}} 机器人",
+            "awaiting_confirmation": "请于钉钉内确认关联",
+            "confirmed": "已关联 {{user}}",
+            "denied": "关联已拒",
+            "expired": "关联码已逾期",
+            "failed": "关联未成",
+            "revoked": "关联已解",
+            "superseded": "已关联至他台设备",
+            "botNotConfigured": "所属组织尚未设钉钉机器人，请询组织管理者",
+            "personalAccount": "唯组织名籍可用，请以组织名籍登入后再关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "录关联码",
+            "copied": "关联码已录",
+            "hint": "于钉钉中将关联码私遣予组织之 {{appName}} 机器人，或遣 /bind 并附关联码。"
           }
         }
       },
@@ -8463,6 +8525,7 @@
         "providerFeishu": "飞书 / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "企业微信（组织）",
+        "providerDingtalk": "钉钉（组织）",
         "requireConnected": "连上 {{provider}} 后方可修（先于上方打开相应开关，候其连接成功）。",
         "offlineLocal": "{{provider}} 暂连不上，变更存于此机；连上后同步至言谈中之模型卡。",
         "requireBinding": "须先完成 {{provider}} 名籍关联，方可修。",
@@ -16409,6 +16472,10 @@
           "filePreparing": "[📎 {{name}} · 方备遣…]"
         },
         "dingtalk": {
+          "choiceHint": "复以序号或选项之文以择。",
+          "formDone": "已理",
+          "formSubmit": "呈",
+          "thinking": "思索中…",
           "uploadedImageAlt": "图"
         },
         "common": {
@@ -17619,14 +17686,28 @@
         "description": "订阅付费方案，或储值余资，即可用此模型。",
         "action": "览付费之法"
       },
+      "groupQuota": {
+        "short": "余 {{amount}}",
+        "exhausted": "本月已尽",
+        "details": "模型组配额详情",
+        "remainingAmount": "尚余 {{amount}}",
+        "remainingPercent": "本月尚余 {{percent}}",
+        "usedTotal": "本月所用 / 总额",
+        "models": "组中模型",
+        "reset": "重置之时：{{at}}",
+        "shared": "同组模型共用本月配额",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
-        "badge": "需申请",
-        "unlock": "前往申请",
-        "title": "须先申请",
-        "description": "此供方须本人申请使用权限，管理员不能代办。申请获准，即可用之。",
-        "descriptionNoLink": "此供方须本人申请使用权限，管理员不能代办。请询管理员申请之法，获准即可用之。",
-        "action": "前往申请权限",
-        "dismiss": "知道了"
+        "group": "使用 {{provider}} 前须先为君备账号，请预先申请",
+        "groupNoLink": "使用 {{provider}} 前须先为君备账号，请循司内流程申请",
+        "row": "使用前须为君备账号，请预先申请",
+        "rowNoLink": "使用前须为君备账号，请循司内流程申请",
+        "action": "前往申请",
+        "title": "使用前须先备账号",
+        "description": "使用 {{model}} 前，须先为君备妥账号，故请预先申请。",
+        "descriptionNoLink": "使用 {{model}} 前，须先为君备妥账号，请循司内流程申请。",
+        "dismiss": "知悉"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
@@ -19712,6 +19793,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 耗用达上限，已易 {{to}} 续之",
           "auth": "{{from}} 登录已失效，已易 {{to}} 续之",
+          "source-unavailable": "{{from}} 现不可用，已易 {{to}} 续之",
           "unavailable": "{{from}} 连之不通，已易 {{to}} 续之",
           "overload": "{{from}} 之服繁忙，已易 {{to}} 续之",
           "failed": "{{from}} 有恙，已易 {{to}} 续之"
@@ -20121,6 +20203,7 @@
       "actionFailed": "未能施此讯之改动，请再试",
       "partial": "仅录可精确捕获之部分变更",
       "partialNone": "卷已改，然未能录其内容，故不能于此审或撤",
+      "outsideWorkingDirectory": "工作目录外之改易未录于此，请于实改之处察之",
       "partialReversible": "仅撤或复施已精录之变更；未录之改动不在此列",
       "partialActionHint": "仅撤或复施已精录之卷变更",
       "showMore": "再示 {{count}} 卷",
@@ -27752,6 +27835,9 @@
     "verifyAccountAria": "于浏览器中验 {{name}}",
     "verifyAccountDetail": "服务方请先于浏览器中验此号，方可用之。验毕返 Cindy，即见其余额。",
     "loginIdentityMismatch": "所登非所选账号。请重登，选此列所示账号。",
+    "switchAccount": "切换账号",
+    "switchAccountDetail": "欲由 {{previous}} 改用今所登入之 {{current}} 乎？凡系于原账号之差事，再行时皆用新账号及其限额。",
+    "useSignedIn": "用此账号",
     "loginSignedInAs": "登入账号不符 · 今为 {{identity}}",
     "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",

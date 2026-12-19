@@ -13,6 +13,7 @@ import { contributionHandoffMessage, type ContributionHandoffReceipt } from './p
 
 const identity = generateKeyPairSync('ed25519');
 export const nativeWindowPublicKey = identity.publicKey;
+export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 
 type Role = 'main' | 'secondary';
 type SenderEvent = IpcMainEvent | IpcMainInvokeEvent;
