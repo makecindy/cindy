@@ -1218,6 +1218,54 @@ describe('group timeline', () => {
     expect(h.scroll.scrollIndicatorInsets.top).toBe(CHAT_HEADER_MIN_HEIGHT);
   });
 
+  it.each([
+    ['host', 669],
+    ['', 1000],
+  ] as const)('defers Android group reads under the task drawer until resume and reveal (%s, %i dp)', async (deviceId, revealWidth) => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.chat.server = !deviceId;
+    h.chat.markRead = vi.fn(async () => {});
+    h.chat.state = { kind: 'ready', group: group({ messages: [], plans: [], openPlan: null }) };
+    const screen = (covered: boolean, width = 669) => {
+      const geometry = { width, height: 844, insets: h.insets, regularWidth: true, regularHeight: true,
+        barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+      return act(async () => root.render(<GeometryContext.Provider value={geometry}>
+        <BotGroupChatScreen drawerCoveringChat={covered} deviceId={deviceId} deviceName={deviceId} groupId="g1" />
+      </GeometryContext.Provider>));
+    };
+    await screen(false);
+    await screen(true);
+    h.chat.state = { kind: 'ready', group: group({ messages: [message('incoming', 12, { content: 'Hello' })], plans: [], openPlan: null }) };
+    await screen(true);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(669, 400);
+      for (const state of ['background', 'active']) {
+        h.appState = state;
+        h.appStateListeners.forEach(listener => listener(state));
+      }
+      await vi.advanceTimersByTimeAsync(32);
+    });
+    expect(h.chat.markRead).not.toHaveBeenCalled();
+    expect(h.markRead).not.toHaveBeenCalled();
+    await screen(false, revealWidth);
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    expect(h.chat.markRead).toHaveBeenCalledExactlyOnceWith(['incoming']);
+    if (deviceId) expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', deviceId, 'g1', 12000);
+    else expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the normal Android phone read path when the task drawer is unavailable', async () => {
+    h.platform.OS = 'android';
+    await render();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(390, 400);
+    });
+    expect(h.markRead).toHaveBeenLastCalledWith('owner', 'mac', 'g1', 7000);
+  });
+
   it('waits for measured tail positioning before acknowledging replies, including new snapshots', async () => {
     vi.useFakeTimers();
     await render();
