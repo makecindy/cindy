@@ -3625,4 +3625,143 @@ describe('PI durable subagent run store', () => {
       expect(asyncProbeSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('separate heartbeat liveness and updatedAt projection', () => {
+    it('projects fresh heartbeat.json updatedAt onto active runs without rewriting status.json', async () => {
+      const agentHome = await makeRoot();
+      const root = piSubagentRunRoot(agentHome, 'session-hb');
+      const runId = '123e4567-e89b-42d3-a456-426614174101';
+      const now = Date.now();
+      const staleStatusTime = now - 30_000;
+      const freshHeartbeatAt = now - 1_000;
+      await writeStatus(root, status(runId, {
+        parentSessionId: 'session-hb',
+        runnerInstanceId: 'runner-hb-1',
+        runnerPid: 4_194_303,
+        state: 'running',
+        startedAt: staleStatusTime - 5_000,
+        updatedAt: staleStatusTime,
+      }));
+      await writeFile(
+        path.join(root, runId, 'heartbeat.json'),
+        `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-hb-1', at: freshHeartbeatAt })}\n`,
+        { mode: 0o600 },
+      );
+
+      const listed = await listPiSubagentRuns(root);
+      expect(listed).toHaveLength(1);
+      expect(listed[0]?.updatedAt).toBe(freshHeartbeatAt);
+
+      const scanned: PiSubagentRunStatus[] = [];
+      for await (const run of scanPiSubagentRuns(root, { latestPerTask: true })) scanned.push(run);
+      expect(scanned).toHaveLength(1);
+      expect(scanned[0]?.updatedAt).toBe(freshHeartbeatAt);
+
+      expect(await listPiSubagentRunDiagnostics(root)).toEqual([]);
+      expect(await hasActivePiSubagentRuns(agentHome)).toBe(true);
+      expect(hasActivePiSubagentRunsSync(agentHome)).toBe(true);
+    });
+
+    it('marks a run stale after 15s when heartbeat.json also stops advancing and the runner pid is gone', async () => {
+      const agentHome = await makeRoot();
+      const root = piSubagentRunRoot(agentHome, 'session-hb-stale');
+      const runId = '123e4567-e89b-42d3-a456-426614174102';
+      const now = Date.now();
+      const expiredAt = now - 25_000;
+      await writeStatus(root, status(runId, {
+        parentSessionId: 'session-hb-stale',
+        runnerInstanceId: 'runner-hb-2',
+        runnerPid: 4_194_303,
+        state: 'running',
+        startedAt: expiredAt - 10_000,
+        updatedAt: expiredAt - 5_000,
+      }));
+      await writeFile(
+        path.join(root, runId, 'heartbeat.json'),
+        `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-hb-2', at: expiredAt })}\n`,
+        { mode: 0o600 },
+      );
+
+      expect(await listPiSubagentRuns(root)).toEqual([]);
+      const diagnostics = await listPiSubagentRunDiagnostics(root);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toMatchObject({ kind: 'stale', runId, updatedAt: expiredAt });
+      expect(await hasActivePiSubagentRuns(agentHome)).toBe(false);
+      expect(hasActivePiSubagentRunsSync(agentHome)).toBe(false);
+    });
+
+    it('ignores heartbeat.json for terminal runs, mismatched runnerInstanceId, corrupt files, and symlinks', async () => {
+      const root = await makeRoot();
+      const now = Date.now();
+
+      const terminalRunId = '123e4567-e89b-42d3-a456-426614174103';
+      const terminalUpdatedAt = now - 60_000;
+      await writeStatus(root, status(terminalRunId, {
+        runnerInstanceId: 'runner-terminal',
+        state: 'completed',
+        startedAt: terminalUpdatedAt - 5_000,
+        updatedAt: terminalUpdatedAt,
+        endedAt: terminalUpdatedAt,
+      }));
+      await writeFile(
+        path.join(root, terminalRunId, 'heartbeat.json'),
+        `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-terminal', at: now })}\n`,
+      );
+
+      const mismatchRunId = '123e4567-e89b-42d3-a456-426614174104';
+      await writeStatus(root, status(mismatchRunId, {
+        runnerInstanceId: 'runner-real',
+        runnerPid: 4_194_303,
+        state: 'running',
+        startedAt: now - 40_000,
+        updatedAt: now - 30_000,
+      }));
+      await writeFile(
+        path.join(root, mismatchRunId, 'heartbeat.json'),
+        `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-other', at: now })}\n`,
+      );
+
+      const corruptRunId = '123e4567-e89b-42d3-a456-426614174105';
+      await writeStatus(root, status(corruptRunId, {
+        runnerInstanceId: 'runner-corrupt',
+        runnerPid: 4_194_303,
+        state: 'running',
+        startedAt: now - 40_000,
+        updatedAt: now - 30_000,
+      }));
+      await writeFile(path.join(root, corruptRunId, 'heartbeat.json'), '{not-json');
+
+      const symlinkRunId = '123e4567-e89b-42d3-a456-426614174106';
+      await writeStatus(root, status(symlinkRunId, {
+        runnerInstanceId: 'runner-symlink',
+        runnerPid: 4_194_303,
+        state: 'running',
+        startedAt: now - 40_000,
+        updatedAt: now - 30_000,
+      }));
+      const outside = path.join(root, 'outside-heartbeat.json');
+      await writeFile(
+        outside,
+        `${JSON.stringify({ version: 1, runnerInstanceId: 'runner-symlink', at: now })}\n`,
+      );
+      try {
+        await symlink(outside, path.join(root, symlinkRunId, 'heartbeat.json'), 'file');
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+          throw error;
+        }
+      }
+
+      const listed = await listPiSubagentRuns(root);
+      expect(listed.map((run) => run.runId)).toEqual([terminalRunId]);
+      expect(listed[0]?.updatedAt).toBe(terminalUpdatedAt);
+
+      const diagnostics = await listPiSubagentRunDiagnostics(root);
+      expect(diagnostics.map((entry) => entry.runId).sort()).toEqual([
+        mismatchRunId,
+        corruptRunId,
+        symlinkRunId,
+      ].sort());
+    });
+  });
 });

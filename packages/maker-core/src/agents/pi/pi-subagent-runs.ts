@@ -1,10 +1,14 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  closeSync,
   constants as fsConstants,
   createReadStream,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   writeFileSync,
@@ -27,6 +31,8 @@ import {
 } from './windows-process-probe.js';
 
 const RUN_DIR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HEARTBEAT_FILENAME = 'heartbeat.json';
+const MAX_HEARTBEAT_BYTES = 1_024;
 const MAX_STATUS_BYTES = 2 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024 + 4096;
 const MAX_TRANSCRIPT_PAGE_SIZE = 200;
@@ -564,21 +570,95 @@ function parseStatus(value: unknown, expectedRunId: string): PiSubagentRunStatus
   };
 }
 
+function parseHeartbeat(value: unknown, expectedRunnerInstanceId: string): number | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.version !== 1) return null;
+  if (typeof raw.runnerInstanceId !== 'string' || raw.runnerInstanceId !== expectedRunnerInstanceId) return null;
+  if (!finiteNonNegative(raw.at)) return null;
+  return Math.floor(raw.at);
+}
+
+async function readRunHeartbeatAt(runDir: string, expectedRunnerInstanceId: string): Promise<number | null> {
+  try {
+    const { value } = await readSmallJsonOnce(path.join(runDir, HEARTBEAT_FILENAME), MAX_HEARTBEAT_BYTES);
+    return parseHeartbeat(value, expectedRunnerInstanceId);
+  } catch {
+    return null;
+  }
+}
+
+function readRunHeartbeatAtSync(runDir: string, expectedRunnerInstanceId: string): number | null {
+  const file = path.join(runDir, HEARTBEAT_FILENAME);
+  let fd: number | null = null;
+  try {
+    const preflight = lstatSync(file);
+    if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > MAX_HEARTBEAT_BYTES) return null;
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_HEARTBEAT_BYTES) return null;
+    const buffer = Buffer.allocUnsafe(stat.size + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const bytesRead = readSync(fd, buffer, used, buffer.length - used, used);
+      if (bytesRead === 0) break;
+      used += bytesRead;
+    }
+    return used <= stat.size ? parseHeartbeat(JSON.parse(buffer.toString('utf8', 0, used)), expectedRunnerInstanceId) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch (error) { void error; }
+    }
+  }
+}
+
+function applyRunHeartbeat(status: PiSubagentRunStatus, heartbeatAt: number | null): PiSubagentRunStatus {
+  if (isPiSubagentTerminal(status.state) || heartbeatAt === null || heartbeatAt <= status.updatedAt) return status;
+  return { ...status, updatedAt: heartbeatAt };
+}
+
+async function readRunStatusWithHeartbeat(
+  runDir: string,
+  runId: string,
+): Promise<PiSubagentRunStatus | null> {
+  const status = parseStatus(await readSmallJson(path.join(runDir, 'status.json')), runId);
+  if (!status || isPiSubagentTerminal(status.state) || status.runnerInstanceId.startsWith('launch-pending-')) {
+    return status;
+  }
+  return applyRunHeartbeat(status, await readRunHeartbeatAt(runDir, status.runnerInstanceId));
+}
+
+function readRunStatusWithHeartbeatSync(
+  runDir: string,
+  runId: string,
+): PiSubagentRunStatus | null {
+  const status = parseStatus(
+    JSON.parse(readFileSync(path.join(runDir, 'status.json'), 'utf8')),
+    runId,
+  );
+  if (!status || isPiSubagentTerminal(status.state) || status.runnerInstanceId.startsWith('launch-pending-')) {
+    return status;
+  }
+  return applyRunHeartbeat(status, readRunHeartbeatAtSync(runDir, status.runnerInstanceId));
+}
+
 function isTransientFileShareError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
   return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
 }
 
-async function readSmallJsonOnce(file: string): Promise<{ value: unknown; mtimeMs: number }> {
+async function readSmallJsonOnce(file: string, maxBytes = MAX_STATUS_BYTES): Promise<{ value: unknown; mtimeMs: number }> {
   const preflight = await fs.lstat(file);
-  if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > MAX_STATUS_BYTES) {
+  if (preflight.isSymbolicLink() || !preflight.isFile() || preflight.size > maxBytes) {
     throw new Error('oversized, linked, or non-file subagent status');
   }
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   const handle = await fs.open(file, openFlags);
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_STATUS_BYTES) {
+    if (!stat.isFile() || stat.size > maxBytes) {
       throw new Error('oversized, linked, or non-file subagent status');
     }
     const buffer = Buffer.allocUnsafe(stat.size + 1);
@@ -634,7 +714,7 @@ export async function* scanPiSubagentRuns(
     for (const [taskId, selected] of newest) {
       let status: PiSubagentRunStatus | null;
       try {
-        status = parseStatus(await readSmallJson(path.join(root, selected.runId, 'status.json')), selected.runId);
+        status = await readRunStatusWithHeartbeat(path.join(root, selected.runId), selected.runId);
       } catch { continue; }
       if (status?.taskId === taskId && status.startedAt === selected.startedAt
         && !await isPiSubagentRunStaleAsync(status, Date.now())) yield status;
@@ -650,7 +730,7 @@ export async function* scanPiSubagentRuns(
     if (!entry.isDirectory() || !RUN_DIR_RE.test(entry.name)) continue;
     let status: PiSubagentRunStatus | null;
     try {
-      status = parseStatus(await readSmallJson(path.join(root, entry.name, 'status.json')), entry.name);
+      status = await readRunStatusWithHeartbeat(path.join(root, entry.name), entry.name);
     } catch { continue; }
     if (status && !await isPiSubagentRunStaleAsync(status, Date.now())) {
       await options.onRead?.(status);
@@ -1157,7 +1237,7 @@ export async function listPiSubagentRunDiagnostics(root: string): Promise<PiSuba
   for (const runId of runIds) {
     let parsedStatus: PiSubagentRunStatus | null = null;
     try {
-      parsedStatus = parseStatus(await readSmallJson(path.join(root, runId, 'status.json')), runId);
+      parsedStatus = await readRunStatusWithHeartbeat(path.join(root, runId), runId);
       if (parsedStatus && !await isPiSubagentRunStaleAsync(parsedStatus, Date.now())) continue;
     } catch {
     }
@@ -2374,7 +2454,7 @@ export async function hasActivePiSubagentRuns(
       const root = path.join(sessions.path, session.name);
       for await (const run of await fs.opendir(root)) {
         if (!run.isDirectory() || !RUN_DIR_RE.test(run.name)) continue;
-        const status = parseStatus(await readSmallJson(path.join(root, run.name, 'status.json')), run.name);
+        const status = await readRunStatusWithHeartbeat(path.join(root, run.name), run.name);
         if (!status) return true;
         if (isPiSubagentTerminal(status.state)) continue;
         if (scope.hostPid !== undefined) {
@@ -2411,10 +2491,7 @@ export function hasActivePiSubagentRunsSync(
     for (const runEntry of runEntries) {
       if (!runEntry.isDirectory() || !RUN_DIR_RE.test(runEntry.name)) continue;
       try {
-        const status = parseStatus(
-          JSON.parse(readFileSync(path.join(root, runEntry.name, 'status.json'), 'utf8')),
-          runEntry.name,
-        );
+        const status = readRunStatusWithHeartbeatSync(path.join(root, runEntry.name), runEntry.name);
         if (!status) return true;
         if (isPiSubagentTerminal(status.state)) continue;
         if (scope.hostPid !== undefined && !isSweepableByHost(status, scope.hostPid, startTimes)) {
@@ -2448,11 +2525,10 @@ export function requestStopAllPiSubagentRunsSync(
       try {
         let status: PiSubagentRunStatus | null = null;
         try {
-          status = parseStatus(
-            JSON.parse(readFileSync(path.join(runDir, 'status.json'), 'utf8')),
-            runEntry.name,
-          );
-        } catch { }
+          status = readRunStatusWithHeartbeatSync(runDir, runEntry.name);
+        } catch (error) {
+          void error;
+        }
         if (status && (isPiSubagentTerminal(status.state) || isPiSubagentRunStale(status))) continue;
         if (status && scope.hostPid !== undefined && !isSweepableByHost(status, scope.hostPid)) continue;
         const controlPath = path.join(runDir, 'control.json');
