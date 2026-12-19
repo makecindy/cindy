@@ -155,7 +155,7 @@ vi.mock("@/session/remoteSessionStore", () => ({
   },
   useRemoteSessions: () => [],
 }));
-import { TaskTagsPanel, TaskTagDots } from "@/session/TaskTags";
+import { TaskTagsPanel, TaskTagDots, type TaskTagsExpandedState } from "@/session/TaskTags";
 import { NativeTagShortcuts } from "@/session/SessionOptionsExpoSheet";
 import {
   evictTaskTagCatalog,
@@ -389,6 +389,48 @@ it("retries a committed attachment whose response was lost without updating a st
   const actions = h.invoke.mock.calls.map((call) => call[2][0].action);
   expect(actions).toEqual(["get", "create", "attach", "attach"]);
   expect(node.querySelector("input")).toBeNull();
+});
+
+it("finishes one create and attach despite repeated presses submitted from the same form", async () => {
+  const created = { ...tag, id: "ideas", name: "Ideas" };
+  let createCalls = 0;
+  let finishCreate!: () => void;
+  let finishAttach!: () => void;
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "create") {
+      if (++createCalls > 1) throw new Error("ALREADY_EXISTS");
+      await new Promise<void>((resolve) => { finishCreate = resolve; });
+      return { tags: [tag, created], sessions: [] };
+    }
+    if (request.action === "attach") {
+      await new Promise<void>((resolve) => { finishAttach = resolve; });
+      return { tags: [tag, created], sessions: [{ sessionId: "task", tags: [created] }] };
+    }
+    return { tags: [tag], sessions: [] };
+  });
+  let state!: TaskTagsExpandedState;
+  await act(async () => root.render(<TaskTagsPanel session={session} expanded
+    onExpandedChange={onExpandedChange} renderExpanded={(value) => { state = value; return null; }} />));
+  await act(async () => state.onAdd());
+  await act(async () => state.form.onNameChange("Ideas"));
+  const queuedPress = state.form.onSubmit;
+  await act(async () => { queuedPress(); queuedPress(); });
+  await act(async () => finishCreate());
+  expect(h.invoke.mock.calls.map(([, , [request]]) => request.action)).toEqual(["get", "create", "attach"]);
+  await act(async () => queuedPress());
+  expect(createCalls).toBe(1);
+  await act(async () => finishAttach());
+  expect(state.page).toBe("list");
+  expect(state.tags.find((item) => item.id === created.id)?.selected).toBe(true);
+  expect(state.message).toBeUndefined();
+
+  await act(async () => state.onAdd());
+  await act(async () => state.form.onNameChange("Next"));
+  await act(async () => queuedPress());
+  expect(state.page).toBe("add");
+  expect(state.form.name).toBe("Next");
+  expect(state.form.canSubmit).toBe(true);
+  expect(createCalls).toBe(1);
 });
 
 it("drives native tag pages from the shared expanded state", async () => {
