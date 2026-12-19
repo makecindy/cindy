@@ -131,6 +131,7 @@ vi.mock("react-native", async () => {
       fixture.appStateListeners.add(listener); return { remove: () => fixture.appStateListeners.delete(listener) };
     } },
     ActivityIndicator: view,
+    Modal: ({ visible, children }: { visible: boolean; children: React.ReactNode }) => visible ? children : null,
     Alert: { alert: fixture.alert },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
     Image: view,
@@ -213,7 +214,7 @@ export function resourceListener(listener: (device: string, payload: any) => voi
   return () => { fixture.resourceListeners.delete(listener); };
 }
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
+  useDeviceLink: () => ({ status: fixture.online ? "online" : "offline", invoke: fixture.wire, subscribe: fixture.subscribe, unsubscribe: fixture.unsubscribe,
     onRemoteResourceChanged: resourceListener,
   }),
 }));
@@ -334,6 +335,7 @@ vi.mock("@/plugins/PluginTaskSettings", async (importOriginal) => {
 vi.mock("@/plugins/PluginReadmePage", () => ({ PluginReadmePage: () => null }));
 vi.mock("@/plugins/pluginClient", () => ({
   invokePlugin: (...args: any[]) => fixture.invoke(...args),
+  loadPluginPageAssets: async () => ({}),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 export let root: ReturnType<typeof createRoot>;

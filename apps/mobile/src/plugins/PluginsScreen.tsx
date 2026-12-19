@@ -1,5 +1,5 @@
 import { pluginUiApprovalNotice } from "./pluginUiApprovalNotice";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -317,26 +317,29 @@ function PluginDirectory() {
   const registerBack = useCallback((handler: (() => void) | null) => {
     pageBack.current = handler;
   }, []);
-  const goBack = useCallback(() => {
-    if (readmeOpen) setReadmeOpen(false);
-    else if (settingsOpen) setSettingsOpen(false);
+  const handleChildBack = useCallback(() => {
+    if (selected && readmeOpen) setReadmeOpen(false);
+    else if (selected && settingsOpen) setSettingsOpen(false);
     else if (detailOpen && selected?.surface) setDetailOpen(false);
     else if (selected?.surface && pageBack.current) pageBack.current();
     else if (selected && !wide) {
       detailGeneration.current += 1;
       setSelected(undefined);
     } else if (marketDetail && !wide) market.closeDetail();
-    else goBackGuarded(router);
-  }, [detailOpen, readmeOpen, settingsOpen, selected, wide, router, marketDetail, market.closeDetail]);
+    else return false;
+    return true;
+  }, [detailOpen, readmeOpen, settingsOpen, selected, wide, marketDetail, market.closeDetail]);
+  const goBack = useCallback(() => {
+    if (!handleChildBack()) goBackGuarded(router);
+  }, [handleChildBack, router]);
   useEffect(() => setReadmeOpen(false), [selected?.row.key, detailOpen]);
+  const listenForBack = focused && (wide ? Platform.OS === "android" && !!selected : !!(selected || marketDetail));
+  const onHardwareBack = useEffectEvent(() => listenForBack && handleChildBack());
   useEffect(() => {
-    if (!focused || (!selected && !marketDetail) || wide) return;
-    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
-      goBack();
-      return true;
-    });
+    if (!listenForBack) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => onHardwareBack());
     return () => listener.remove();
-  }, [focused, selected, marketDetail, wide, goBack]);
+  }, [listenForBack]);
   const detailGeneration = useRef(0),
     recentTouched = useRef(false);
   const recentOwner = useRef(getMobileAuthOwner()).current;
