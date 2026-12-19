@@ -97,7 +97,7 @@ export function aggregate(snapshots: Snapshot[], todayKey: string) {
 export function isRecapComputer(device: Computer) {
   return (
     !device.isSelf &&
-    device.remoteControlEnabled &&
+    (!device.online || device.remoteControlEnabled) &&
     !['ios', 'android', 'web'].includes(device.platform ?? '')
   );
 }

@@ -137,6 +137,20 @@ describe('mobile recap usage', () => {
     expect(result.snapshots.map((s) => s.id).sort()).toEqual(['new', 'self']);
     expect(request).toHaveBeenCalledTimes(2);
   });
+  it('keeps cached rows for offline computers whose directory view disables remote control', async () => {
+    const request = vi.fn(async () => packet([]));
+    const offline = { ...computer('offline'), online: false, remoteControlEnabled: false };
+    const offlineSaved = { ...saved, id: 'offline' };
+    const result = await synchronize(
+      reader({
+        request,
+        list: async () => ({ devices: [offline] }),
+      }),
+      [offlineSaved],
+    );
+    expect(result).toEqual({ partial: true, snapshots: [offlineSaved] });
+    expect(request).not.toHaveBeenCalled();
+  });
   it('keeps the last complete rows after invalid or truncated replies', async () => {
     for (const reply of [
       packet([{ ...row, inputTokens: -1 }]),
