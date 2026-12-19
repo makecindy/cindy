@@ -256,6 +256,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       options.publish(channel, payload, ownerStamp);
     }
   };
+  let nextRosterWarningAt = 0;
+  const refreshRoster = (admitted: () => void) => {
+    try { admitted(); } catch { return; }
+    try {
+      if (canWritePluginProjection()) publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) });
+    } catch {
+      const now = Date.now();
+      if (now < nextRosterWarningAt) return;
+      nextRosterWarningAt = now + 60_000;
+      try { log.warn('plugin roster refresh failed after history write'); } catch {}
+    }
+  };
   const findGhost = (id: string) => current() ? options.manager.findInstalledInstance(id)
     ?? findInstalledGhostByInstanceId(options.manager.list(), id) ?? null : null;
   const getGhost = (id: string) => {
@@ -1584,7 +1596,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwHostPluginInstallError(result.rejection);
         }
         committed = true;
-        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
+        try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(check); }
         catch { log.warn('ghost update history unavailable'); }
         suspended.delete(id);
         runtime.resetFuse(id);
@@ -1675,7 +1687,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   return {
     nativeUi: { subscribe: nativeUi.subscribe },
     mountCardDelivery: cardDelivery.mount,
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     archiveServices: { bindingStore, handoff, taskPlugins },
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
