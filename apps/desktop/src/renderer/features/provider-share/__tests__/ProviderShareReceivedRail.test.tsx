@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ProviderShareReceived } from '@cindy/device-link';
 
@@ -106,6 +106,45 @@ describe('ProviderSharePasteButton', () => {
 });
 
 describe('ProviderShareReceivedRailGroup', () => {
+  it('does not refresh the local directory when viewing remote settings', async () => {
+    const source: ProviderShareSource = { received: { received: [], loaded: true }, command: vi.fn() };
+    command.mockResolvedValue({ ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 }, confirmedRegions: [], received: [] });
+    setDataOwnerGeneration('recipient', 1);
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={source}>
+          <ProviderShareReceivedRailGroup selectedShareId={null} onSelect={vi.fn()} />
+        </ProviderShareSourceContext.Provider>);
+      });
+      expect(command).not.toHaveBeenCalledWith({ action: 'received' });
+    } finally { setDataOwnerGeneration(null); }
+  });
+
+  it.each([false, true])('discovers an omitted share when opening local settings (other rows: %s)', async populated => {
+    setDataOwnerGeneration('recipient', 1);
+    onTestFinished(() => { setDataOwnerGeneration(null); });
+    const ownerStamp = { dataOwnerId: 'recipient', ownerGeneration: 1 };
+    let rows = populated ? [{ ...share, shareId: 'other', memberId: 'other-member', providerLabel: 'Other' }] : [];
+    let push: ((list: ProviderShareReceived[]) => void) | undefined;
+    window.electronAPI.providerShare.onReceivedChanged = listener => {
+      push = listener;
+      return () => undefined;
+    };
+    command.mockImplementation(async ({ action }) => {
+      if (action === 'received-snapshot') return { ownerStamp, confirmedRegions: [], received: rows };
+      if (action === 'received') return rows;
+      throw new Error(action);
+    });
+    const view = render(<ProviderShareReceivedRailGroup selectedShareId={null} onSelect={vi.fn()} />);
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'received' }));
+    expect(screen.queryByText('Cindy AI')).toBeNull();
+    rows = [...rows, share];
+    await act(async () => { push?.(rows); });
+    expect(await screen.findByText('Cindy AI')).toBeTruthy();
+    view.rerender(<ProviderShareReceivedRailGroup selectedShareId="share-1" onSelect={vi.fn()} />);
+    expect(command.mock.calls.filter(([cmd]) => cmd.action === 'received')).toHaveLength(1);
+  });
+
   it('is hidden while nothing is shared with me', async () => {
     render(<ProviderShareReceivedRailGroup selectedShareId={null} onSelect={() => undefined} />);
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'received' }));
