@@ -7,7 +7,7 @@ import {
   isReviewSessionNotificationTarget,
   sendSessionEventNotification,
 } from '@/lib/sessionEventNotification';
-import { applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, reconcileRemoteSessionActivityWithHostPhase } from '@/features/device-link/remoteSessionActivityStore';
 import { SessionActivityRelay } from '../../main/agent-island/sessionActivityRelay';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -55,6 +55,38 @@ describe('shared session event notifications', () => {
     applyRemoteSessionActivity('host', { sessionId: 'remote-silent', phase: 'running', attention: true });
     notify();
     applyRemoteSessionActivity('host', { sessionId: 'remote-silent', phase: 'completed', attention: true });
+    expect(showSessionEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before-recovered', 'after-recovered'])('does not notify for a recovered terminal completion (%s)', order => {
+    gates.feishu = true;
+    const notify = () => sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'running', attention: false });
+    if (order === 'after-recovered') notify();
+    reconcileRemoteSessionActivityWithHostPhase('host', new Map([
+      ['remote-task', { phase: 'completed', attention: true }],
+    ]));
+    if (order === 'before-recovered') notify();
+    expect(getRemoteSessionActivity('remote-task', 'host')).toMatchObject({ phase: 'completed', attention: true, recovered: true });
+    expect(showSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(['waiter-first', 'recovered-first'] as const)('keeps waiting for the authoritative frame after a recovered terminal (%s)', order => {
+    gates.feishu = true;
+    const notify = () => sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'running', attention: false });
+    if (order === 'waiter-first') {
+      notify();
+    }
+    reconcileRemoteSessionActivityWithHostPhase('host', new Map([
+      ['remote-task', { phase: 'completed', attention: true }],
+    ]));
+    if (order === 'recovered-first') notify();
+    expect(showSessionEvent).not.toHaveBeenCalled();
+
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'completed', attention: true, completionNotification: 'pending' });
+    expect(showSessionEvent).not.toHaveBeenCalled();
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'completed', attention: true });
     expect(showSessionEvent).toHaveBeenCalledTimes(1);
   });
 

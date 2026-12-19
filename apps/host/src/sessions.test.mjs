@@ -97,6 +97,42 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
 });
 
+test('listRunningSessions forwards the completion turn timestamps so the controller can tell turns apart', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'done-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => false },
+  ] };
+  const activity = () => new Map([
+    ['done-1', { phase: 'completed', attention: true, startedAtMs: 1_000, lastActivityAtMs: 2_000 }],
+  ]);
+  const v2 = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, activity);
+  assert.equal(v2.sessions[0].activityStartedAtMs, 1_000);
+  assert.equal(v2.sessions[0].activityLastActivityAtMs, 2_000);
+});
+
+test('listRunningSessions keeps a relay-held run in the v2 snapshot so the controller does not drop its running mirror', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'live-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+  ] };
+  const heldRows = () => [
+    { sessionId: 'held-1', agentKind: 'claude-code', workDir: '', capabilities: undefined, isTurnRunning: false, activityPhase: 'running', activityAttention: false, activityStartedAtMs: 5, activityLastActivityAtMs: 6 },
+    { sessionId: 'live-1', agentKind: 'claude-code', workDir: '', capabilities: undefined, isTurnRunning: false, activityPhase: 'running', activityAttention: false },
+  ];
+  const v2 = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, () => new Map(), () => [], heldRows);
+  assert.equal(v2.format, 'active-sessions-v2');
+  assert.deepEqual(v2.sessions.map((s) => s.sessionId), ['live-1', 'held-1']);
+  assert.deepEqual(v2.sessions[1], {
+    sessionId: 'held-1',
+    agentKind: 'claude-code',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'running',
+    activityAttention: false,
+    activityStartedAtMs: 5,
+    activityLastActivityAtMs: 6,
+  });
+});
+
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
   const owner = { userId: 'u1', clientEpoch: 1 };
   let blocked = true;

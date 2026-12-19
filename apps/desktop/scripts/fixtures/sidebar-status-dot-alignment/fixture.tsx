@@ -21,6 +21,10 @@ import {
 } from '../../../src/renderer/features/cc-agent/lib/mainListModel';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import type { AutomationScheduleSessionInfo } from '../../../src/renderer/features/cc-agent/lib/automationSidebarGrouping';
+import {
+  applyRemoteSessionActivity,
+  reconcileRemoteSessionActivityWithHostPhase,
+} from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
 setDataOwnerGeneration('fixture', 1);
@@ -36,7 +40,10 @@ const sidebarSettingsSnapshot = {
 };
 const isList = ctx.case === 'list' || ctx.case === 'devices-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list';
-const isRemoteRows = ctx.case === 'remote-rows';
+const isRemoteStaleRunning = ctx.case === 'remote-stale-running';
+const isRemoteReconciled = ctx.case === 'remote-reconciled';
+const isRemoteMirror = isRemoteStaleRunning || isRemoteReconciled;
+const isRemoteRows = ctx.case === 'remote-rows' || isRemoteMirror;
 
 function seedSidebarStorage() {
   localStorage.setItem('sidebar.mainListMode', isList ? 'list' : 'text');
@@ -167,7 +174,9 @@ const allSessions = [
   ...remoteSessions,
 ];
 
-const notifications = new Set(allSessions.map((s) => s.id));
+const notifications = new Set(
+  allSessions.filter((s) => !(isRemoteMirror && s.id === 'remote-open-proj')).map((s) => s.id),
+);
 const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
   [
     'auto-group-1',
@@ -197,7 +206,11 @@ const remoteDeviceIndex = isDevices || isRemoteRows
 function SidebarSpecimen() {
   const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot);
   const [collapsed, setCollapsed] = useState<Set<string>>(
-    () => new Set(['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo']),
+    () => new Set(
+      isRemoteMirror
+        ? ['local:/Projects/Cindy']
+        : ['local:/Projects/Cindy', 'device-link:remote-open:/Remote/Repo'],
+    ),
   );
   const grouped = useMemo(() => groupSessions(allSessions), []);
   const projects = grouped.projects;
@@ -253,6 +266,21 @@ function SidebarSpecimen() {
         onCreateDialogue={noop}
       />
     </aside>
+  );
+}
+
+if (isRemoteMirror) {
+  applyRemoteSessionActivity('remote-open', {
+    sessionId: 'remote-open-proj',
+    phase: 'running',
+    attention: false,
+    compactDetail: '',
+  });
+}
+if (isRemoteReconciled) {
+  reconcileRemoteSessionActivityWithHostPhase(
+    'remote-open',
+    new Map([['remote-open-proj', { phase: 'completed', attention: false }]]),
   );
 }
 

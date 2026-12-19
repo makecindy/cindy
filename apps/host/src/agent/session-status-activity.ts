@@ -6,6 +6,8 @@ import { safeSessionActionSummary, toSessionActivity } from '../../../desktop/sr
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
+  heldSessionProbeRows,
+  type HeldSessionProbeRow,
 } from '../../../desktop/src/main/agent-island/silencedRelayHold.js';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import type { AgentIslandSessionActivity, AgentIslandSessionPhase } from '../../../desktop/src/shared/agentIsland.js';
@@ -66,6 +68,7 @@ export interface HostSessionActivitySummary {
   attention: boolean;
   completionToken?: string;
   lastActivityAtMs?: number;
+  startedAtMs?: number;
   currentActionSummary?: string;
 }
 
@@ -542,7 +545,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (disposed) return map;
     ensureManualUnreadHydrated();
     pruneAgentIslandSessions(state, now());
-    for (const snapshot of buildAllSessionActivitySnapshots(state)) {
+    for (const snapshot of silencedRelayHolds.applySnapshots(buildAllSessionActivitySnapshots(state))) {
       map.set(snapshot.sessionId, {
         phase: snapshot.phase,
         attention: snapshot.attention,
@@ -550,6 +553,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         currentActionSummary: safeSessionActionSummary(snapshot),
         ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
           ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
+        ...(snapshot.phase !== 'error' && typeof snapshot.lastActivityAt === 'number'
+          ? { lastActivityAtMs: snapshot.lastActivityAt } : {}),
+        ...(typeof snapshot.startedAt === 'number' ? { startedAtMs: snapshot.startedAt } : {}),
       });
     }
     return map;
@@ -1010,6 +1016,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
       ensureManualUnreadHydrated();
       return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
+    },
+
+    getHeldSessionProbeRows(): HeldSessionProbeRow[] {
+      return heldSessionProbeRows(silencedRelayHolds.heldActivities());
     },
 
     releaseSilentTurnHold(sessionId: string): void {

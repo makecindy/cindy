@@ -42,6 +42,18 @@ describe('SessionActivityRelay', () => {
     relay.dispose();
   });
 
+  it('carries the turn start so the controller can tell two turns apart', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit);
+    relay.publish([activity('s1', 'Done', { phase: 'completed', attention: true, completionToken: 'turn-1', startedAtMs: 1_700_000_000_000 })]);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'completed',
+      turnStartedAtMs: 1_700_000_000_000,
+    }));
+    relay.dispose();
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

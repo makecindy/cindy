@@ -158,6 +158,8 @@ interface AgentIslandSessionState {
   };
   completionNotification?: 'silent';
   pendingDeviceCompletionNotification?: boolean;
+  recoveredTerminal?: boolean;
+  recoveredFromActive?: boolean;
   sessionId: string;
   title: string | null;
   companion: AgentIslandCompanionSnapshot | null;
@@ -1391,7 +1393,7 @@ export function syncAgentIslandDeviceSessions(
       const observedCompletion = transition.event === 'done' || waitingForCompletionNotification;
       session.pendingDeviceCompletionNotification = input.completionNotification === 'pending' && observedCompletion;
       if (input.completionNotification) transition.event = null;
-      else if (waitingForCompletionNotification) transition.event = 'done';
+      else if (waitingForCompletionNotification && !input.recovered) transition.event = 'done';
     } else {
       session.pendingDeviceCompletionNotification = false;
     }
@@ -1503,8 +1505,22 @@ function applyDeviceSessionPhase(
     }
     case 'completed': {
       const silent = input.completionNotification === 'silent';
-      if (previous === 'completed' && (!silent || session.completionNotification === 'silent')) {
+      const authoritative = input.recovered !== true;
+      const replacesRecovered = previous === 'completed' && session.recoveredTerminal === true && authoritative;
+      if (previous === 'completed' && !replacesRecovered && (!silent || session.completionNotification === 'silent')) {
         return { changed: mirrorDeviceSessionSummary(session, input, state.strings.done), event: null };
+      }
+      if (replacesRecovered) {
+        const fromActive = session.recoveredFromActive === true;
+        session.recoveredTerminal = undefined;
+        session.recoveredFromActive = undefined;
+        session.completionNotification = silent ? 'silent' : undefined;
+        mirrorDeviceSessionSummary(session, input, state.strings.done);
+        if (!silent && fromActive) {
+          completeAgentIslandSession(state, session, now, { suppressAttention: false, preserveAttention: false });
+          return { changed: true, event: 'done' };
+        }
+        return { changed: true, event: null };
       }
       clearDeviceSessionInteraction(session);
       session.running = false;
@@ -1512,23 +1528,40 @@ function applyDeviceSessionPhase(
       session.activityLines = [];
       mirrorDeviceSessionSummary(session, input, state.strings.done);
       session.completionAllowedAfterTerminalError = true;
-      completeAgentIslandSession(state, session, now, observed && !silent
+      const reveal = observed && !silent && !input.recovered;
+      completeAgentIslandSession(state, session, now, reveal
         ? { suppressAttention: false, preserveAttention: false }
         : { suppressAttention: true, preserveAttention: true });
-      return { changed: true, event: observed && !silent ? 'done' : null };
+      session.recoveredTerminal = authoritative ? undefined : true;
+      session.recoveredFromActive = !authoritative && observed;
+      return { changed: true, event: observed && !silent && !input.recovered ? 'done' : null };
     }
     case 'error': {
-      if (previous === 'error') return { changed: false, event: null };
+      const authoritative = input.recovered !== true;
+      const replacesRecovered = previous === 'error' && session.recoveredTerminal === true && authoritative;
+      const hostErrorOccurredAt = typeof input.errorExpiresAtMs === 'number'
+        ? input.errorExpiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS
+        : undefined;
+      if (previous === 'error' && !replacesRecovered) {
+        const newerRound = hostErrorOccurredAt !== undefined
+          && (session.errorOccurredAt === null || hostErrorOccurredAt > session.errorOccurredAt);
+        if (!newerRound) return { changed: false, event: null };
+        session.errorOccurredAt = hostErrorOccurredAt;
+        touchSessionActivity(session, now);
+        return { changed: true, event: null };
+      }
       clearDeviceSessionInteraction(session);
       markSessionError(session, now);
+      if (hostErrorOccurredAt !== undefined) session.errorOccurredAt = hostErrorOccurredAt;
       session.detail = input.detail;
       session.detailSource = input.detail ? 'status' : null;
       session.completedUntil = null;
+      session.recoveredTerminal = authoritative ? undefined : true;
       touchSessionActivity(session, now);
       if (observed) {
         session.errorUntil = now + AGENT_ISLAND_ERROR_DWELL_MS;
         requestAttentionReveal(state, session, now, AGENT_ISLAND_ERROR_REVEAL_DWELL_MS, { forceUnread: true });
-      } else {
+      } else if (!session.unread) {
         session.unread = true;
       }
       return { changed: true, event: observed ? 'error' : null };
@@ -2128,6 +2161,8 @@ function markSessionRunning(
     session.startedAt = now;
   }
   session.completionNotification = undefined;
+session.recoveredTerminal = undefined;
+  session.recoveredFromActive = undefined;
   session.manualCompletionToken = undefined;
   session.running = true;
   session.completedUntil = null;
@@ -3039,6 +3074,8 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
   const completionToken = agentIslandCompletionToken(session);
   return {
     ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
+    ...(session.recoveredTerminal ? { recovered: true } : {}),
+    ...(session.recoveredFromActive ? { recoveredFromActive: true } : {}),
     ...(session.groupChat ? { groupChat: { avatars: session.groupChat.avatars, mentionLabel: session.groupChat.mentionLabel } } : {}),
     sessionId: session.sessionId,
     title: session.companion?.name || session.title || session.projectName || session.sessionId.slice(0, 8),
