@@ -630,11 +630,13 @@ export function WorkerTeamView({
   const dirtyMemberHint = count > 0 && (unsavedIdentity || settingsDirty || savingExisting)
     ? t('orca.teamView.existingEdit.finishBeforeAdding', { name: existingName })
     : undefined;
-  const footerWarning = dirtyMemberHint ?? (activeMembersAtLimit || draftExceedsLimit ? capacityMessage
-    : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
-      : invalidMember && !loadingDevices ? t('orca.teamView.invalidMember')
-        : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
-          : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined));
+  const capacityWarning = activeMembersAtLimit || draftExceedsLimit ? capacityMessage : undefined;
+  const preparationWarning = favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
+    : invalidMember && !loadingDevices ? t('orca.teamView.invalidMember') : undefined);
+  const softLimitWarning = !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit }) : undefined;
+  const footerWarning = dirtyMemberHint ?? capacityWarning ?? preparationWarning ?? softLimitWarning
+    ?? (favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
+  const showsLimitHint = !dirtyMemberHint && (capacityWarning || (!preparationWarning && softLimitWarning) || (!footerWarning && reachesLimit));
   const assignmentHint = draft.members.some(({ values }) => values.initialTask.trim())
     ? t('orca.teamView.unassignedByLead') : t('orca.teamView.leadAssignsWork');
   const footerHint = reachesLimit ? capacityMessage : submitHint;
@@ -1514,7 +1516,7 @@ export function WorkerTeamView({
                   aria-label={t(progress ? 'orca.teamProgress.title' : 'orca.teamView.memberSettings')}
                   className={cn('min-w-0 border-t border-[var(--border-default)] p-4 min-[720px]:overflow-y-auto min-[720px]:border-l min-[720px]:border-t-0',
                     !progress && 'worker-team-settings flex flex-col')}>
-                  {progress ? progress.details : <>
+                  {progress ? progress.details(onOpenLimitSettings) : <>
                     {existing ? (
                       <ExistingWorkerEditor member={existing} name={existingName} fields={editFields} onChange={(field, fields) => {
                         if (!baseline) return;
@@ -1627,24 +1629,28 @@ export function WorkerTeamView({
                 {saveBarActions}
               </div>}
               {progress ? progress.actions : <div className={showSaveBar && narrowSaveBar ? 'hidden min-[720px]:contents' : 'contents'}>
-                {!cancelEmpty && <p role={footerWarning || reachesLimit ? 'status' : undefined}
-                  className="mr-auto grid min-w-0 grid-cols-[minmax(0,1fr)] text-12 text-[var(--text-secondary)]">
-                  <span aria-hidden={showFooterLoading || undefined} className={cn('col-start-1 row-start-1 flex items-center gap-1.5', showFooterLoading && 'invisible')}>
-                    {footerWarning ? <TriangleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
-                      : waitForLead && <Clock3 size={13} className="shrink-0" aria-hidden />}
-                    <span>{footerWarning ?? footerHint ?? (waitForLead ? t('orca.teamView.waitForLead') : null)}</span>
-                  </span>
-                  {!footerWarning && !reachesLimit && <span role={showFooterLoading ? 'status' : undefined}
-                    aria-hidden={!showFooterLoading || undefined}
-                    data-loading-hint={showFooterLoading ? undefined : loadingHint}
-                    className={cn('col-start-1 row-start-1 self-center', !showFooterLoading && 'invisible before:content-[attr(data-loading-hint)]')}>
-                    {showFooterLoading ? loadingHint : null}
-                  </span>}
-                </p>}
-                {full && onOpenLimitSettings && (
-                  <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={() => {
-                    void afterVoiceSettles(() => onOpenLimitSettings());
-                  }}>{t('orca.rolePill.settingsCollaboration')}</Button>
+                {!cancelEmpty && (
+                  <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <p role={footerWarning || reachesLimit ? 'status' : undefined}
+                      className="grid min-w-0 grid-cols-[minmax(0,1fr)] text-12 text-[var(--text-secondary)]">
+                      <span aria-hidden={showFooterLoading || undefined} className={cn('col-start-1 row-start-1 flex items-center gap-1.5', showFooterLoading && 'invisible')}>
+                        {footerWarning ? <TriangleAlert size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
+                          : waitForLead && <Clock3 size={13} className="shrink-0" aria-hidden />}
+                        <span>{footerWarning ?? footerHint ?? (waitForLead ? t('orca.teamView.waitForLead') : null)}</span>
+                      </span>
+                      {!footerWarning && !reachesLimit && <span role={showFooterLoading ? 'status' : undefined}
+                        aria-hidden={!showFooterLoading || undefined}
+                        data-loading-hint={showFooterLoading ? undefined : loadingHint}
+                        className={cn('col-start-1 row-start-1 self-center', !showFooterLoading && 'invisible before:content-[attr(data-loading-hint)]')}>
+                        {showFooterLoading ? loadingHint : null}
+                      </span>}
+                    </p>
+                    {showsLimitHint && onOpenLimitSettings && (
+                      <Button type="button" size="xs" variant="secondary" onClick={() => {
+                        void afterVoiceSettles(() => onOpenLimitSettings());
+                      }}>{t('orca.rolePill.settingsCollaboration')}</Button>
+                    )}
+                  </div>
                 )}
                 {!existingMembers && favorites.available && count > 0 && <div className={cn('flex min-w-0 items-center',
                   updateFavorite && 'h-7 shrink-0 rounded-full border border-[var(--border-default)]')}>

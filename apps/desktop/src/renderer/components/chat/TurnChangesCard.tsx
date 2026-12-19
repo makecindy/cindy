@@ -237,13 +237,15 @@ export const TurnChangesCard = memo(function TurnChangesCard({
           )}
           {isPartial && (
             <div className="mt-1 flex items-center gap-1 text-11 text-[var(--warning-fg)]">
-              <AlertTriangle size={12} />
+              <AlertTriangle size={12} className="shrink-0" />
               <span>{t(
-                files.length === 0
-                  ? 'chat.turnChanges.partialNone'
-                  : appliesCapturedSubset
-                    ? 'chat.turnChanges.partialReversible'
-                    : 'chat.turnChanges.partial',
+                changeSet.incompleteReasons.includes('outside-workspace')
+                  ? 'chat.turnChanges.outsideWorkingDirectory'
+                  : files.length === 0
+                    ? 'chat.turnChanges.partialNone'
+                    : appliesCapturedSubset
+                      ? 'chat.turnChanges.partialReversible'
+                      : 'chat.turnChanges.partial',
               )}</span>
             </div>
           )}

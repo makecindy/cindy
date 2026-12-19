@@ -20411,6 +20411,7 @@
       "actionFailed": "No se pudieron aplicar los cambios. Vuelve a intentarlo",
       "partial": "Solo se muestran los cambios registrados con exactitud",
       "partialNone": "Los archivos se modificaron, pero no se pudo registrar su contenido, por lo que no se pueden revisar ni deshacer sus cambios aquí",
+      "outsideWorkingDirectory": "Los cambios fuera del directorio de trabajo actual no se registraron aquí. Revísalos en el directorio donde se realizaron",
       "partialReversible": "Solo se pueden deshacer o reaplicar los cambios registrados con exactitud; los cambios no registrados no se procesan",
       "partialActionHint": "Deshacer o reaplicar solo los cambios en archivos registrados con exactitud",
       "showMore": "Mostrar {{count}} archivos más",

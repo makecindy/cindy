@@ -20411,6 +20411,7 @@
       "actionFailed": "Impossible d'appliquer les modifications. Réessayez",
       "partial": "Seules les modifications capturées avec exactitude sont affichées",
       "partialNone": "Des fichiers ont été modifiés, mais leur contenu n'a pas pu être enregistré : ils ne peuvent donc pas être vérifiés ni annulés ici",
+      "outsideWorkingDirectory": "Les modifications en dehors du répertoire de travail actuel n'ont pas été enregistrées ici. Consultez-les dans le répertoire où elles ont été effectuées",
       "partialReversible": "Seules les modifications capturées avec exactitude peuvent être annulées ou réappliquées ; les modifications non capturées ne sont pas prises en charge",
       "partialActionHint": "Annuler ou réappliquer uniquement les modifications de fichiers capturées avec exactitude",
       "showMore": "Afficher {{count}} fichiers de plus",

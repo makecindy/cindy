@@ -20411,6 +20411,7 @@
       "actionFailed": "Não foi possível aplicar as alterações. Tente novamente",
       "partial": "São mostradas apenas as alterações registadas com exatidão",
       "partialNone": "Os ficheiros foram alterados, mas não foi possível registar o seu conteúdo, pelo que não podem ser revistos nem as suas alterações anuladas aqui",
+      "outsideWorkingDirectory": "As alterações fora do diretório de trabalho atual não foram registadas aqui. Verifique-as no diretório onde foram efetuadas",
       "partialReversible": "Só é possível anular ou reaplicar alterações registadas com exatidão; as alterações não registadas não são processadas",
       "partialActionHint": "Anular ou reaplicar apenas as alterações a ficheiros registadas com exatidão",
       "showMore": "Mostrar mais {{count}} ficheiros",
