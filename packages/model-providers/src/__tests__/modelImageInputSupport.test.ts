@@ -26,7 +26,8 @@ describe('resolveModelImageInputSupport', () => {
 
   it.each([
     ['deepseek/deepseek-v4-pro', false],
-    ['deepseek-v4-flash', false],
+    ['deepseek-v4-flash', true],
+    ['deepseek/deepseek-v4-flash', true],
     ['glm-5.2', false],
     ['gpt-5.5', true],
     ['chatgpt/gpt-5.6-sol', true],
