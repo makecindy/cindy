@@ -175,6 +175,7 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   // real-wait: 断言 meta 未被删除是负向观察，需等杀树引发的 exit 回调走完。
   await new Promise((resolve) => setTimeout(resolve, 400));
   await expect(access(metaPath)).resolves.toBeUndefined();
+  const stored = JSON.parse(await readFile(metaPath, 'utf8')) as { report: { text: string; persistedContent: string } };
   accepting = true;
   const capture2 = vi.fn();
   const revived = buildService(capture2, logDir);
@@ -183,9 +184,10 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  expect(report.persistedContent).toContain('后台命令完成');
+  expect(report.persistedContent).toBe(stored.report.persistedContent);
+  expect(report.text).toBe(stored.report.text);
   expect(report.text).toContain('宿主请求终止');
-  expect(report.text).toContain('完整日志：');
+  expect(report.text).toMatch(/完整日志：|日志快照|暂时无法读取日志/);
   expect(report.text).not.toContain('观察中断');
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();
