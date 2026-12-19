@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, hostIpcFingerprint, hostIpcPath, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { EventEmitter } from 'node:events';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint, hostIpcPath, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { createHostWindowRoles, nativeWindowPublicKeySpki } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import type { ContributionHandoffClient } from '../../../desktop/src/main/plugin-contributions/contributionHandoffClientCore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -18,10 +23,14 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { User } from '../../../desktop/src/shared/authUser.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { CONTRIBUTION_HANDOFF_CHANNELS } from '../agent/wave4/plugin43/contributionHandoffSourceCore.js';
+import { createHostWindowKeyBinding, createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
 import { createHostAssemblyContext } from '../assembly/context.js';
 import { pluginAuthorFamily, type HostPluginAuthorAssemblyPorts } from '../assembly/plugin-author.js';
+import { wave4PluginContributionExecution } from '../assembly/wave4-plugin-contribution-execution.js';
+import { wireWave4PluginLifecycle } from '../assembly/wiring/wave4-plugin-lifecycle.js';
 import { batchOneSources, batchThreeSources } from '../assembly/wiring/services.js';
+import { pluginTransferRoutes } from '../assembly/wiring/plugins.js';
 import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -54,6 +63,9 @@ export interface ContributionBootOptions {
   instancePrefix: string;
   execChannel: string;
   withExecution?: boolean;
+  windowHandoff?: boolean;
+  windowAttach?: 'managed' | 'standalone';
+  publicExecution?: boolean;
   wrapDeviceContext?: boolean;
   customFetch?: typeof globalThis.fetch;
   onManager?: (manager: ReturnType<typeof createHostGhostManager>) => Promise<void>;
@@ -62,7 +74,7 @@ export interface ContributionBootOptions {
 }
 
 interface PeerPayload {
-  mode: 'contend-busy' | 'reconcile-succeed' | 'reconcile-reject';
+  mode: 'contend-busy' | 'reconcile-succeed' | 'reconcile-reject' | 'cancel-review-replay';
   root: string;
   profile: string;
   importSource: string;
@@ -70,6 +82,7 @@ interface PeerPayload {
   backendOrigin: string;
   ownerId: string;
   instanceId: string;
+  cancelReview?: { pluginId: string; release: { releaseId: string; sha256: string; revision: string } };
 }
 
 export function makeContributionToken(issuer: string, sub: string): string {
@@ -85,9 +98,34 @@ export function makeContributionUser(id: string): User {
   };
 }
 
-function buildEntries(execChannel: string): HostIpcEntry[] {
+async function pairedWindowKey(instanceId: string) {
+  const pair = () => {
+    const end = Object.assign(new EventEmitter(), {
+      connected: true,
+      env: { CINDY_HOST_WINDOW_IPC: '1' },
+      send(packet: object) { end.emit('packet', packet); },
+    });
+    return end as unknown as NodeJS.Process;
+  };
+  const host = pair();
+  const desktop = pair();
+  desktop.once('packet', packet => host.emit('message', packet));
+  host.once('packet', () => announceHostWindowKey({ instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() }, desktop));
+  return receiveHostWindowKey(instanceId, host);
+}
+
+export const CONTRIBUTION_PUBLIC_ENTRIES: readonly HostIpcEntry[] = [
+  ...CONTRIBUTION_HANDOFF_CHANNELS.map(channel => findHostIpcEntry(channel)!),
+  findHostIpcEntry(CONTRIBUTION_STATUS_CHANNEL)!,
+  ...HOST_IPC_FAMILIES['wave4-plugin-contribution-execution'],
+];
+
+function buildEntries(execChannel: string, publicExecution = false): HostIpcEntry[] {
   return [
-    { ...findHostIpcEntry(CONTRIBUTION_STATUS_CHANNEL)!, documentScope: 'connection' },
+    ...(publicExecution ? CONTRIBUTION_PUBLIC_ENTRIES : [
+      ...CONTRIBUTION_HANDOFF_CHANNELS.map(channel => findHostIpcEntry(channel)!),
+      findHostIpcEntry(CONTRIBUTION_STATUS_CHANNEL)!,
+    ]),
     {
       channel: execChannel, audience: ['local'], nativeOnly: true, documentScope: 'connection',
       access: 'write', contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
@@ -113,7 +151,7 @@ export async function admitContributionProfile(
 
 export async function bootContributionHostFixture(opts: ContributionBootOptions) {
   const { root, profile, importSource, tempDir, backendOrigin, ownerId, execChannel, registerCleanup, state } = opts;
-  const entries = buildEntries(execChannel);
+  const entries = buildEntries(execChannel, opts.publicExecution);
   const layout = hostRuntimeLayout();
   const occupancy = await admitContributionProfile(profile, layout.drizzleDir, importSource, state);
   assert.ok(occupancy.admission, 'Expected profile admission lease');
@@ -149,7 +187,11 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
   fs.mkdirSync(ownerRoot, { recursive: true });
   const readOwner = getActiveDataOwnerPushStamp;
   const owner = readOwner();
-  const original = createHostConfirmations({ current: () => state.current });
+  let registerWindow: ReturnType<typeof createWave4WindowRegistrar> | undefined;
+  const original = createHostConfirmations({
+    current: () => state.current,
+    ...(opts.windowHandoff ? { onRegistered: (registration, endorsement) => registerWindow!(registration, endorsement) } : {}),
+  });
   registerCleanup(original.close);
   const authority = {
     readOwnerStamp: readOwner,
@@ -164,6 +206,7 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
     maker: () => null, orca: () => null,
     captureDocument: (req, check) => confirmations.captureDocument(req, readOwner, check),
   });
+  registerWindow = createWave4WindowRegistrar(owners.registerSessionWindow);
   const confirmations = owners.bindConfirmations(original);
   configureGhostSnapshotProcess(createSnapshotProcess);
   const manager = createHostGhostManager({ userDataDir: profile, ownerId, trustedSeedRoots: [] });
@@ -200,6 +243,7 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
   };
   const pluginAuthor: Partial<HostPluginAuthorAssemblyPorts> = {};
   const transferEvents: Array<boolean> = [];
+  if (opts.windowHandoff) Object.defineProperty(pluginAuthor, 'transfers', { get: () => pluginTransferRoutes(services) });
   const source = { plugins: () => services.plugins, current: () => state.current };
   const start = await owners.beginStartup();
   const third = batchThreeSources(services as never, { ...source, layout, idleMaintenance: () => null } as never);
@@ -217,7 +261,7 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
         pluginEndpoint: () => backendOrigin,
         authEndpoint: () => backendOrigin,
       }),
-      ...(opts.withExecution === false ? {} : {
+      ...(opts.withExecution === false || opts.windowHandoff ? {} : {
         contributionExecution: {
           assertDesktopDrained() { assert.ok(state.drained, 'Desktop not drained'); },
           onTransfers(transfers) {
@@ -241,7 +285,20 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
     profileHoldGeneration: authority.profileHoldGeneration,
   } as never));
 
+  const publicBindings = opts.publicExecution ? wave4PluginContributionExecution.bind(createHostAssemblyContext({
+    captureContributionExecution: wireWave4PluginLifecycle({ captureWave4: owners.capture } as never).captureContributionExecution,
+  } as never)) as Record<string, HostIpcBinding> : {};
   const bindings: Record<string, HostIpcBinding> = {
+    ...Object.fromEntries(Object.entries(publicBindings).map(([channel, run]): [string, HostIpcBinding] => [channel, async (args, ctx) => {
+      const result = await run(args, ctx);
+      await state.beforeReply();
+      return result;
+    }])),
+    ...Object.fromEntries(CONTRIBUTION_HANDOFF_CHANNELS.map((channel): [string, HostIpcBinding] => [channel, async (args, ctx) => {
+      const op = owners.capture(ctx as never)?.operation('plugins', channel);
+      assert.ok(op, `Missing operation ${channel}`);
+      return op(args[0]);
+    }])),
     [CONTRIBUTION_STATUS_CHANNEL]: async (args, ctx) => {
       const result = await authorBindings[CONTRIBUTION_STATUS_CHANNEL](args, ctx);
       await state.beforeReply();
@@ -267,8 +324,11 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
   const route = createHostIpcRoute({
     instanceId: hostInstanceId, entries, readOwnerStamp: readOwner, assertWritable: authority.assertWritable, bindings,
   });
+  const windowKey = createHostWindowKeyBinding(opts.windowHandoff && opts.windowAttach !== 'standalone'
+    ? await pairedWindowKey(hostInstanceId) : undefined);
   const server = createHostServer({
     token: serverToken, instanceId: hostInstanceId, ipcRoute: route, events: createEventHub(),
+    nativeWindowPublicKey: windowKey.read, bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
     isOwnerReady: () => true, readSessionOwnerStamp: readOwner,
     connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send);
@@ -283,24 +343,48 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
 
   async function openWindow() {
-    const doc = randomUUID(), stream = randomUUID();
+    const born = Date.now();
+    const stamp = born.toString(16).padStart(12, '0');
+    const doc = opts.windowHandoff ? `${stamp.slice(0, 8)}-${stamp.slice(8)}-7${randomUUID().slice(15)}` : randomUUID();
+    const stream = randomUUID();
+    const streamAbort = new AbortController();
+    const docAbort = new AbortController();
+    const frame = { parent: null, isDestroyed: () => false, send() {}, url: 'file:///index.html' };
+    const sender = { mainFrame: frame, isDestroyed: () => false };
+    const win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const roles = createHostWindowRoles({
+      main: () => win, fromSender: () => win, secondary: () => false,
+      trusted: candidate => candidate === win, shell: address => address === 'file:///index.html',
+    });
+    const streamView = { instance: hostInstanceId, owner, id: stream, signal: streamAbort.signal };
     const headers = {
       authorization: 'Bearer ' + serverToken,
       'x-cindy-host-instance': hostInstanceId,
       'x-cindy-model-connection': stream,
       'x-cindy-host-owner': owner.dataOwnerId!,
       'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+      ...(opts.windowHandoff ? { [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
     };
     const ready = Promise.withResolvers<void>();
     const events = startHostEventStream({
       confirmations: true,
+      ...(opts.windowHandoff ? {
+        wallpaperProgress: { owner: readOwner, connection: () => streamView, onReady: (port: never) => roles.ready(port) },
+      } : {}),
       open: (q, signal) => fetch(url + '/events' + q, { headers, signal }),
       onState(s) { if (s.status === 'connected') ready.resolve(); },
       onError: ready.reject,
       onEvent() {},
     });
     registerCleanup(events.stop);
+    registerCleanup(() => streamAbort.abort());
     await ready.promise;
+    let binding: ReturnType<typeof roles.open>;
+    if (opts.windowHandoff) {
+      roles.capture({ sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent, { id: doc, abort: docAbort });
+      binding = roles.open(doc, docAbort.signal, streamView as never, { ...owner, canEnterApp: true }, born, () => true);
+      assert.ok(binding, 'Expected a signed original window');
+    }
     const post = async (channel: string, body: object) => {
       const res = await fetch(url + hostIpcPath(channel), {
         method: 'POST',
@@ -312,15 +396,77 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
       });
       return { status: res.status, body: await res.json() };
     };
-    const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
-    assert.equal(opened.status, 200);
+    const opened = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born, windowBinding: binding?.metadata });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
     const ticket = opened.body.result as string;
     return {
-      doc, ticket, stop: events.stop,
+      doc, ticket, stop: events.stop, binding,
+      disconnect: () => { events.stop(); streamAbort.abort(); },
+      handoff: (channel: string, arg?: unknown) => post(channel, { args: arg === undefined ? [] : [arg], documentTicket: ticket }),
       exec: (channel: string, arg: unknown, extra: { documentTicket?: string; asDevice?: boolean } = {}) =>
         post(execChannel, { args: [{ channel, arg, asDevice: extra.asDevice }], documentTicket: extra.documentTicket ?? ticket }),
       status: (id: string, documentTicket = ticket) => post(CONTRIBUTION_STATUS_CHANNEL, { args: [id], documentTicket }),
-      retire: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket }),
+      retire: async () => {
+        const result = await post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket });
+        docAbort.abort();
+        return result;
+      },
+    };
+  }
+
+  async function openDesktopWindow(contributionHandoff: ContributionHandoffClient) {
+    const streamAbort = new AbortController();
+    const frame = { parent: null, isDestroyed: () => false, send() {}, url: 'file:///index.html' };
+    const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, send() {} });
+    const win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+    const roles = createHostWindowRoles({
+      main: () => win, fromSender: () => win, secondary: () => false,
+      trusted: candidate => candidate === win, shell: address => address === 'file:///index.html',
+    });
+    const streamView = { instance: hostInstanceId, owner: readOwner(), id: randomUUID(), signal: streamAbort.signal };
+    const ready = Promise.withResolvers<void>();
+    const events = startHostEventStream({
+      confirmations: true,
+      wallpaperProgress: { owner: readOwner, connection: () => streamView, onReady: (port: never) => roles.ready(port) },
+      open: (q, signal) => fetch(url + '/events' + q, { signal, headers: {
+        authorization: 'Bearer ' + serverToken, 'x-cindy-host-instance': hostInstanceId,
+        'x-cindy-model-connection': streamView.id, 'x-cindy-host-owner': streamView.owner.dataOwnerId!,
+        'x-cindy-host-owner-generation': String(streamView.owner.ownerGeneration),
+        [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki,
+      } }),
+      onState(s) { if (s.status === 'connected') ready.resolve(); },
+      onError: ready.reject,
+      onEvent() {},
+    });
+    const disconnect = () => { events.stop(); streamAbort.abort(); };
+    registerCleanup(disconnect);
+    await ready.promise;
+    const proxy = createHostIpcProxy({
+      baseUrl: url, token: serverToken, instanceId: hostInstanceId, windows: roles, contributionHandoff,
+      modelConnection: () => streamAbort.signal.aborted ? undefined : streamView as never,
+      readOwner: () => ({ ...readOwner(), canEnterApp: true }), applyAuthState() {},
+    });
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>();
+    const ipcMain = {
+      removeHandler(channel: string) { handlers.delete(channel); },
+      handle(channel: string, listener: (event: unknown, ...args: unknown[]) => Promise<unknown>) { handlers.set(channel, listener); },
+    };
+    const pass = () => {};
+    const routed = registerHostIpcProxies({
+      ipcMain: ipcMain as never, proxy, entries: CONTRIBUTION_PUBLIC_ENTRIES,
+      admit: { 'trusted-app-renderer': pass, 'trusted-main-shell-renderer': pass, 'trusted-main-window-main-frame': pass },
+    });
+    const call = (channel: string, ...args: unknown[]) => {
+      const handler = handlers.get(channel);
+      assert.ok(handler, `Missing Desktop handler ${channel}`);
+      return handler({ sender, senderFrame: frame }, ...args);
+    };
+    return {
+      ipcMain, routed, sender, call, disconnect,
+      reload: () => sender.emit('did-navigate'),
+      close: () => sender.emit('destroyed'),
+      settle: async (call: () => Promise<unknown>) => call().then(value => ({ ok: true as const, value }),
+        (error: { code?: string; message?: string }) => ({ ok: false as const, code: error?.code, message: error?.message })),
     };
   }
 
@@ -352,7 +498,7 @@ export async function bootContributionHostFixture(opts: ContributionBootOptions)
     },
   };
 
-  return { ownerRoot, owners, lease, releaseLease, closeDb, pluginAuthor, transferEvents, openWindow, waitComplete, auth };
+  return { ownerRoot, owners, plugins: pluginRuntime, lease, releaseLease, closeDb, pluginAuthor, transferEvents, openWindow, openDesktopWindow, waitComplete, auth };
 }
 
 function slowFsInfo() {
@@ -405,6 +551,19 @@ async function runPeerCli(): Promise<Record<string, unknown>> {
       registerCleanup: fn => cleanup.push(fn), state,
     });
     const win = await boot.openWindow();
+    if (payload.mode === 'cancel-review-replay') {
+      const intents = path.join(boot.ownerRoot, 'plugin-contributions', 'cancel-review');
+      const replays = [];
+      for (let round = 0; round < 2; round++) {
+        const replay = await win.exec('plugin-contributions:cancel-review', payload.cancelReview);
+        replays.push({
+          code: replay.body.error?.code ?? null, reviewStatus: replay.body.result?.reviewStatus ?? null,
+          markers: fs.existsSync(intents) ? fs.readdirSync(intents).length : 0,
+        });
+      }
+      await boot.owners.retire();
+      return { mode: payload.mode, pid: process.pid, admitted: true, replays, slowFs: slowFsInfo() };
+    }
     const prep = await win.exec('plugin-contributions:prepare', { instanceId: payload.instanceId });
     assert.equal(prep.status, 200, JSON.stringify(prep.body));
     const preparedId = prep.body.result.preparedId as string;

@@ -1,10 +1,17 @@
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { ZodError } from 'zod';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError } from '../../../../../desktop/src/shared/ipc-errors.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../../assembly/request-document.js';
 import type { HostTaskWriteAdmissionDeps } from '../../provisional-session-commit.js';
 import type { HostPluginContribPorts, HostPluginContribRuntime } from '../pluginContribRuntime.js';
+import type { ContributionReleaseView } from '../../../../../desktop/src/shared/pluginContributions.js';
+import type { RemotePluginManagementDeps } from '../../../../../desktop/src/main/cindy-brain/remotePluginManagement.js';
+import { createContributionDeviceOrigins } from './contributionDeviceOriginCore.js';
+import { createContributionSessionOrigins, type ContributionSessionCaller, type ContributionSessionConfirmation } from './contributionSessionOriginCore.js';
 import { createContributionOwnerCore } from './contributionOwnerCore.js';
+import { createContributionSessionQueries } from './contributionSessionQueryCore.js';
 import { createPluginTransferRoutes } from './transfers.js';
 
 type TransferRoutes = ReturnType<typeof createPluginTransferRoutes>;
@@ -47,6 +54,25 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Original contribution executor unavailable');
 }
 
+export type ContributionDevicePublication = NonNullable<RemotePluginManagementDeps['publication']> & { offered(): boolean };
+
+export interface ContributionSessionPublication {
+  ownerKey(): string;
+  assertOwner(owner: string): void;
+  prepare(session: ContributionSessionCaller, instanceId: string): Promise<unknown>;
+  summary(session: ContributionSessionCaller, preparedId: string): unknown;
+  submit(session: ContributionSessionCaller, preparedId: string, confirmed: ContributionSessionConfirmation): Promise<unknown>;
+  status(session: ContributionSessionCaller, transferId: string): unknown;
+  cancel(session: ContributionSessionCaller, transferId: string): void;
+  list(session: ContributionSessionCaller, input: unknown): Promise<unknown>;
+  detail(session: ContributionSessionCaller, pluginId: string, cursor?: string): Promise<unknown>;
+  submission(session: ContributionSessionCaller, pluginId: string, submissionId: string): Promise<unknown>;
+  reviewTarget(session: ContributionSessionCaller, pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+  cancelReview(session: ContributionSessionCaller, pluginId: string, release: unknown, confirmed: ContributionSessionConfirmation): Promise<unknown>;
+  mapContributionError(error: unknown): never;
+}
+
+
 export function createContributionExecutionBridge(ports: ContributionExecutionPorts) {
   const { source } = ports;
   if (!source) {
@@ -58,6 +84,8 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
         return null;
       },
       transfers: (): TransferRoutes | null => null,
+      device: null as ContributionDevicePublication | null,
+      session: null as ContributionSessionPublication | null,
       async retire(): Promise<void> {},
     };
   }
@@ -127,9 +155,18 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
   });
   source.onTransfers?.(transfers);
 
+  const originPorts = {
+    authority: ports.authority,
+    admission: () => (retired || executionLife.signal.aborted ? null : ports.admission()),
+    runtime: () => (retired || executionLife.signal.aborted ? null : ports.runtime()),
+    session: () => ports.pluginSource().session(),
+    ownerScopeKey: () => ports.pluginSource().ownerScopeKey(),
+  };
   const owner = createContributionOwnerCore({
     transfers,
     authority: ports.authority,
+    device: createContributionDeviceOrigins(originPorts),
+    session: createContributionSessionOrigins(originPorts),
     writer() {
       if (retired || executionLife.signal.aborted) return null;
       if (!activeWriter) {
@@ -146,13 +183,21 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
     },
   });
 
+  const queries = createContributionSessionQueries(owner.session.scoped);
+
+  function mapError(error: unknown): never {
+    if (error instanceof ZodError) throwIpcError('INVALID_PARAMS', 'Invalid contribution request');
+    if (isIpcError(error)) throw error;
+    return ports.runtime().contributions.mapContributionError(error);
+  }
+
   function invoke(
     req: HostIpcHandlerContext,
     scope: RequestDocumentScope,
     action: () => Promise<unknown>,
   ): Promise<unknown> {
     requestScopes.set(req, scope);
-    return Promise.resolve().then(action).finally(() => {
+    return Promise.resolve().then(action).catch(mapError).finally(() => {
       if (requestScopes.get(req) === scope) requestScopes.delete(req);
     });
   }
@@ -173,6 +218,41 @@ export function createContributionExecutionBridge(ports: ContributionExecutionPo
       }
     },
     transfers: (): TransferRoutes | null => (retired ? null : transfers),
+    device: {
+      offered() {
+        if (retired || executionLife.signal.aborted) return false;
+        try { source.assertDesktopDrained(); return true; } catch { return false; }
+      },
+      prepare: (instanceId, expected, caller) => owner.device.prepare(caller, { instanceId, expected }),
+      async submit(preparedId, assertCaller, caller) {
+        await assertCaller();
+        return owner.device.submit(caller, preparedId);
+      },
+      status: (transferId, caller) => owner.device.status(caller, transferId),
+      discard: (preparedId, caller) => owner.device.discard(caller, preparedId),
+    } satisfies ContributionDevicePublication,
+    session: {
+      ownerKey() {
+        if (retired || executionLife.signal.aborted) unavailable();
+        source.assertDesktopDrained();
+        return ports.runtime().prepared.contributionOwnerKey();
+      },
+      assertOwner(key) {
+        if (retired || executionLife.signal.aborted) unavailable();
+        ports.runtime().prepared.assertContributionOwner(key);
+      },
+      prepare: (session, instanceId) => owner.session.prepare(session, instanceId),
+      summary: (session, preparedId) => owner.session.summary(session, preparedId),
+      submit: (session, preparedId, confirmed) => owner.session.submit(session, preparedId, confirmed),
+      status: (session, transferId) => owner.session.status(session, transferId),
+      cancel: (session, transferId) => owner.session.cancel(session, transferId),
+      list: (session, input) => queries.list(session, input),
+      detail: (session, pluginId, cursor) => queries.detail(session, pluginId, cursor),
+      submission: (session, pluginId, submissionId) => queries.submission(session, pluginId, submissionId),
+      reviewTarget: (session, pluginId, releaseId) => queries.reviewTarget(session, pluginId, releaseId),
+      cancelReview: (session, pluginId, release, confirmed) => queries.cancelReview(session, pluginId, release, confirmed),
+      mapContributionError: error => ports.runtime().contributions.mapContributionError(error),
+    } satisfies ContributionSessionPublication,
     retire(): Promise<void> {
       if (retiring) return retiring;
       retired = true;

@@ -1,4 +1,5 @@
 import { createContributionExecutionBridge, isContributionExecutionChannel, type ContributionExecutionSource } from './plugin43/contributionExecutionCore.js';
+import { createContributionHandoffSource, isContributionHandoffChannel } from './plugin43/contributionHandoffSourceCore.js';
 import { createPluginReviewSource } from './plugin43/reviews.js';
 import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
   type PluginPublisherTransferSource } from './pluginPublisherExecutionCore.js';
@@ -46,6 +47,7 @@ import { captureImOwnerDatabase } from '../im-personal-sources.js';
 import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
 import { captureHookControl, hookControls } from './hookControlsCore.js';
 import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
+import { adoptContributionOwners, shareHostWindowKey } from '../../assembly/wave4-contribution-live.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
@@ -150,7 +152,7 @@ export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Pr
 
 export function createHostWindowKeyBinding(initial?: KeyObject) {
   let current = initial;
-  return {
+  return shareHostWindowKey({
     read: () => current,
     bind(key: KeyObject) {
       if (current?.equals(key)) return true;
@@ -158,7 +160,7 @@ export function createHostWindowKeyBinding(initial?: KeyObject) {
       current = key;
       return true;
     },
-  };
+  });
 }
 type Check = () => void;
 type Lease = AdmissionLease & NonNullable<ReturnType<DeviceOpsPorts['admission']>>;
@@ -1288,6 +1290,7 @@ export interface BatchThreePorts {
   plugin: (life: AbortSignal) => HostPluginContribPorts;
   publisherTransfers?: PluginPublisherTransferSource;
   contributionExecution?: ContributionExecutionSource;
+  contributionHandoff?: { windowKey(): KeyObject | undefined; onTransfers?: ContributionExecutionSource['onTransfers'] };
   groupEntry: GroupEntryPort;
   groupReads?: Pick<HostBotGroupReadPorts, 'endpoint' | 'chatHistoryStore'>;
   reads: Pick<ChatServerReadsPorts, 'request' | 'log' | 'untitledAttachment'> & {
@@ -1448,8 +1451,25 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
   const executionLease = { ...lease, profile: lease.profile,
     assertCurrent() { verify(); lease.assertCurrent(); }, assertDeliveryCurrent: verify };
+  const contributionHandoff = input.contributionHandoff ? createContributionHandoffSource({
+    instance: ports.instanceId,
+    windowKey: input.contributionHandoff.windowKey,
+    onTransfers: input.contributionHandoff.onTransfers,
+    owner: ports.readOwnerStamp,
+    holdGeneration,
+    runtime() {
+      if (life.aborted) return null;
+      const runtime = publisher();
+      return {
+        accountKey: () => runtime.prepared.contributionAccountKey(),
+        ownerDataDir: () => pluginSource().ownerDataDir(),
+        journalFile: () => runtime.contributions.journalFile(),
+        drain: () => runtime.drainContributions(),
+      };
+    },
+  }) : null;
   const contributionExecution = createContributionExecutionBridge({
-    source: input.contributionExecution,
+    source: input.contributionExecution ?? contributionHandoff?.source,
     authority: ports,
     admission: () => (life.aborted ? null : executionLease),
     captureDocument: ports.captureDocument,
@@ -1811,6 +1831,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       }
       if (isPluginPublisherExecutionChannel(name)) return publisherExecution.bind(name, req, grant);
       if (isContributionExecutionChannel(name)) return contributionExecution.bind(name, req, grant);
+      if (isContributionHandoffChannel(name)) return contributionHandoff?.bind(name, req) ?? null;
       return bindContribution(publisher, name, grant);
     }
     if (area === 'sessionTools') {
@@ -1922,7 +1943,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return result;
     };
   }
-  return { bind: originalDocument, schedule, close: () => settleCloseSteps([
+  return { bind: originalDocument, schedule, publication: contributionExecution.device, contribution: contributionExecution.session, close: () => settleCloseSteps([
     () => maintenance?.retire(), () => publisherExecution.retire(), () => project?.retire(),
     () => imports?.drain(),
     async () => {
@@ -2217,7 +2238,8 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         },
       };
     }
-    return { capture, registerOwnerPorts, async close() {
+    return { capture, registerOwnerPorts, publication: () => (third ? third.publication : null),
+      contribution: () => (third ? third.contribution : null), async close() {
       life.abort();
       await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
         try { await batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
@@ -2267,7 +2289,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
   }
   const bindConfirmations = (host: Confirmations) => confirmationDocuments(host, signedOut);
   captureTrafficRegistrars.set(bindConfirmations, registerCaptureTrafficWindow);
-  return {
+  return adoptContributionOwners({
     bindConfirmations,
     async beginStartup() {
       const closing = retire();
@@ -2315,10 +2337,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
+    devicePublication() { return active?.publication() ?? null; },
+    sessionContribution() { return active?.contribution() ?? null; },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;
     },
     retire,
-  };
+  });
 }

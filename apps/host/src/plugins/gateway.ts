@@ -34,6 +34,9 @@ import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionSessionPublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
+import { createContributionSessionGatewayPorts } from '../agent/wave4/plugin43/contributionSessionGatewayCore.js';
+import { liveSessionContribution } from '../assembly/wave4-contribution-live.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -50,6 +53,7 @@ interface GatewayOptions {
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
+  contribution?(): ContributionSessionPublication | null;
 }
 
 type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null; clearedAt?: unknown };
@@ -222,6 +226,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     startGithubDeviceFlow: (...args) => runtime.startGithubDeviceFlow(...args),
     setupFollowsToolCancellation: true,
     t: runtime.authorization.i18n.t,
+    ...createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
+      (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId)),
   });
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,

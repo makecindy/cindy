@@ -66,6 +66,7 @@ import { hostBlobStore, hostMediaIngest } from '../../media-store.js';
 import { createHostRemoteAvatarTransport } from '../../agent/wave4/companionAvatarCore.js';
 import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../agent/wave4/maintenanceDbSourcesCore.js';
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
+import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
@@ -1241,6 +1242,12 @@ export function batchThreeSources(s: BatchSource, source: {
     publisherTransfers: {
       onTransfers(transfers) {
         setPluginTransferRoutes(s, transfers);
+      },
+    },
+    contributionHandoff: {
+      windowKey: hostWindowKey,
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers, 'contribution');
       },
     },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },

@@ -191,7 +191,7 @@ export function readPackagedDesktopExpectedRelease(
   }
 }
 
-function physicalDirectoryScope(directory: string): string {
+export function physicalDirectoryScope(directory: string): string {
   const real = fs.realpathSync.native(directory);
   const stat = fs.lstatSync(real, { bigint: true });
   if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
@@ -240,7 +240,7 @@ export function isProfileLockFreeSync(profile: string): boolean {
   }
 }
 
-function readEndpointFileSafe(profile: string):
+export function readEndpointFileSafe(profile: string):
   | { readonly state: 'absent' }
   | { readonly state: 'invalid' }
   | { readonly state: 'present'; readonly endpoint: EndpointIdentity } {
