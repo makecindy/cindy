@@ -128,6 +128,7 @@ import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/lib
 import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
+import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
@@ -708,7 +709,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ghost: id => getGhost(id) ?? undefined,
     deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
   });
+  let taskExecution: HostPluginTaskExecutionPorts | undefined;
+  const taskOrigins = createPluginTaskOrigins();
+  taskOrigins.reset(true);
   const pipeQueries = createHostPluginPipeQueries({
+    taskOrigins,
+    canRecover: () => canWritePluginProjection() && isHostWritable() && !options.maintenance?.closed,
+    execution: () => taskExecution,
+    modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
     getGhost,
@@ -936,8 +944,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return !result.ok && signal.aborted && current() ? unknownDelivery : result;
     }
   }
-  const taskOrigins = createPluginTaskOrigins();
-  taskOrigins.reset(true);
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     spawn: ghost => runtime.spawnForTool(ghost), ownerScope, onActivity: noteInteractiveActivity, log,
     sendToGhost(id, payload) {
@@ -1973,6 +1979,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     taskOrigins: { begin: taskOrigins.begin, claimOrigin: taskOrigins.claimOrigin },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
+    recoverTaskWriteAccess: (...args: Parameters<typeof pipeQueries.recoverTaskWriteAccess>) =>
+      pipeQueries.recoverTaskWriteAccess(...args),
+    bindTaskExecutionPorts(ports: HostPluginTaskExecutionPorts) {
+      assertCurrent();
+      pipeQueries.bindTaskQueue(ports);
+      taskExecution = ports;
+    },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
