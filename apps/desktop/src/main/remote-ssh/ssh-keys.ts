@@ -20,10 +20,16 @@ function execFileWithSpawn(
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = execFile(file, [...args], options ?? {}, (error, stdout, stderr) => {
-      if (error) reject(error);
-      else resolve({ stdout: String(stdout), stderr: String(stderr) });
+      if (error) {
+        const enriched = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+        if (stdout !== undefined) enriched.stdout = String(stdout);
+        if (stderr !== undefined) enriched.stderr = String(stderr);
+        reject(enriched);
+      } else {
+        resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+      }
     });
-    child.once('spawn', () => onSpawn?.());
+    child?.once?.('spawn', () => onSpawn?.());
   });
 }
 
@@ -241,7 +247,7 @@ function classifyAgentFailure(err: unknown): { reason: AgentFailureReason; hint:
   if (e.code === 'ENOENT' || /not.*found|command not found/i.test(msg)) {
     return { reason: 'agent_unavailable', hint: 'ssh-add binary not found on PATH' };
   }
-  if (/agent.*not.*running|could not open.*authentication agent|communication.*authentication agent/i.test(msg)) {
+  if (/agent.*not.*running|could not open.*authentication agent|communication.*authentication agent|error connecting to agent/i.test(msg)) {
     return { reason: 'agent_unavailable', hint: 'ssh-agent is not running / SSH_AUTH_SOCK unreachable' };
   }
   if (/incorrect|bad passphrase|wrong passphrase/i.test(msg)) {
