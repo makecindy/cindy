@@ -167,6 +167,30 @@ it('updates Android from global REST/push totals and refreshes on foreground wit
   expect(h.received.size + h.preferenceListeners.size + h.stateListeners.size).toBe(0);
 });
 
+it.each([false, true])('applies the newest received badge after a failed initial write (native Android %s)', async (native) => {
+  const nativeWrite = vi.fn(async (_body: string) => true);
+  if (native) {
+    h.native.setTaskBadgeIdentity = vi.fn(async () => undefined);
+    h.native.applyTaskBadge = nativeWrite;
+  }
+  const counts = () => native
+    ? nativeWrite.mock.calls.map(([body]) => JSON.parse(body).badgeCount)
+    : h.badge.mock.calls.map(([count]) => count);
+  let fail!: (error: Error) => void;
+  (native ? nativeWrite : h.badge).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(counts()).toEqual([6]);
+    for (const next of [summary('2', 8), summary('3', 9)]) {
+      await act(async () => h.received.forEach(fn => fn({ request: { content: { data: { taskActivity: next } } } })));
+    }
+    expect(counts()).toEqual([6]);
+    await act(async () => fail(new Error('Native badge write failed')));
+    expect(counts()).toEqual([6, 9]);
+  } finally { await act(async () => root.unmount()); }
+});
+
 it('preserves native values and stops requesting an unsupported server, and skips self-hosted relay', async () => {
   h.fetch.mockRejectedValue({ status: 404 });
   const root = createRoot(document.createElement('div'));

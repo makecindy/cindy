@@ -207,6 +207,17 @@ describe('push notification realm routing', () => {
     controller.dispose();
   });
 
+  it('reports a failed badge write without retrying until a new update is requested', async () => {
+    const failure = new Error('Write failed');
+    mocks.setBadgeCountAsync.mockRejectedValueOnce(failure);
+    const controller = createTaskBadgeSync(() => 6, () => true);
+    await expect(controller.sync()).rejects.toBe(failure);
+    expect(mocks.setBadgeCountAsync.mock.calls).toEqual([[6]]);
+    await controller.sync();
+    expect(mocks.setBadgeCountAsync.mock.calls).toEqual([[6], [6]]);
+    controller.dispose();
+  });
+
   it('does not restore an old account count after sign-out during a native write', async () => {
     expect(isNotificationRouteVisible('/companions/groups/group?threadRootId=thread',
       { pathname: '/companions/groups/group' })).toBe(false);
