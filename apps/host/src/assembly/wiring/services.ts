@@ -32,7 +32,6 @@ import type { HostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import { homedir, tmpdir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { loadCatalogWithSource } from '@cindy/model-providers';
-import { DEFAULT_APPEARANCE_SETTINGS } from '../../../../desktop/src/shared/appearanceSettings.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { isClaudeSubscriptionProviderId } from '../../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getActiveCatalogRevision, setActiveCatalog, setDiscoveredCodexModels } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -42,7 +41,8 @@ import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
-import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
+import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
+import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
 import { setPluginTransferRoutes } from './plugins.js';
@@ -450,18 +450,22 @@ function batchWallpaper(s: BatchSource, realm: () => 'cn' | 'global', current: (
       appearance: {
         read, referencedWallpapers() {
           const value = read();
-          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl].filter((url): url is string => !!url);
+          return [value.customWallpaperUrl, value.customWallpaperFallbackUrl, ...getHostThemeWallpaperUrls(s.profileDir)]
+            .filter((url): url is string => !!url);
         },
-        async updateAtomic(update, options) {
-          const { appearance: before, sources } = snapshotOf();
-          const keys = sources.appearance.status === 'missing' ? [] : Object.keys(before);
-          const patch = update({ value: before, defaults: DEFAULT_APPEARANCE_SETTINGS,
-            isCustomized: keys.length > 0, customizedKeys: keys });
-          if (!patch) return before;
-          return writeAppearanceSettingsPatch(input, patch, () => {
+        resetFields(fields, assertWritable) {
+          return resetAppearanceSettingsFields(input, fields, () => {
+            check();
+            assertWritable();
+          });
+        },
+        setThemeProjection(defaults) {
+          setHostThemeAppearanceProjection(s.profileDir, defaults);
+        },
+        updateAtomic(update, options) {
+          return updateAppearanceSettingsAtomic(input, update, () => {
             check();
             options?.assertWritable?.();
-            if (JSON.stringify(read()) !== JSON.stringify(before)) missing();
           });
         },
       },
