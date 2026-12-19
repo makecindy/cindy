@@ -123,10 +123,13 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
 
 function terminate(child: ChildProcess): void {
   const pid = child.pid;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid))) return;
   killTree(child, 'SIGTERM');
   const timer = setTimeout(() => {
     if (process.platform !== 'win32' && pid !== undefined) {
-      killProcessGroup(pid, 'SIGKILL');
+      if (isProcessGroupAlive(pid)) killProcessGroup(pid, 'SIGKILL');
+      return;
     }
     killTree(child, 'SIGKILL');
   }, KILL_GRACE_MS);
