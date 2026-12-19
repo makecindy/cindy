@@ -9050,6 +9050,12 @@
         "groupPermissionHint": "Se usan cuando alguien menciona al bot en un grupo o envía /new"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Solo tú puedes activarlo",
+          "follow": "Seguir al compañero",
+          "permissionHint": "Puedes exigir una aprobación más estricta en este chat a partir del próximo mensaje.",
+          "membersHint": "Si lo activas, otros miembros también podrán mencionar al bot. Sus solicitudes tendrán como máximo aprobación automática."
+        },
         "title": "Chats grupales",
         "description": "Asigna a un grupo donde está el bot su propio proyecto, modelo y permisos, y elige si los demás miembros pueden preguntar.",
         "rules": "Lo que no configures: un grupo con proyecto sigue ese proyecto en Proyectos y modelos; un grupo sin proyecto sigue el proyecto del bot o, si no tiene, su configuración de modelo. El chat principal de un grupo y sus temas comparten la misma configuración.",

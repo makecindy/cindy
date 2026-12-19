@@ -8959,6 +8959,12 @@
         "groupPermissionHint": "Gilt, wenn jemand den Bot in einer Gruppe erwähnt oder /new sendet"
       },
       "chats": {
+        "companion": {
+          "ownerOnly": "Nur du kannst den Bot aufrufen",
+          "follow": "Wie beim Partner",
+          "permissionHint": "Für diesen Chat kann ab der nächsten Nachricht eine strengere Freigabe gelten.",
+          "membersHint": "Wenn aktiviert, können auch andere Mitglieder den Bot erwähnen. Für ihre Anfragen gilt höchstens die automatische Freigabe."
+        },
         "title": "Gruppenchats",
         "description": "Lege für eine Gruppe, in der der Bot ist, ein eigenes Projekt, Modell und eigene Berechtigungen fest und bestimme, ob andere Mitglieder fragen dürfen.",
         "rules": "Was du nicht festlegst: Eine Gruppe mit Projekt folgt diesem Projekt unter Projekte und Modelle; eine Gruppe ohne Projekt folgt dem Projekt des Bots oder, wenn er keines hat, seinen Modelleinstellungen. Der Hauptchat einer Gruppe und ihre Themen teilen sich eine Einstellung.",

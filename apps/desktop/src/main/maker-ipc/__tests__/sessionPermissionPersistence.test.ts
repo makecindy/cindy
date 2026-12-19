@@ -32,7 +32,7 @@ import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } 
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { createDingTalkTurnPermissionPolicy } from '../../im/dingtalk/permissionPolicy.js';
-import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from '../../im/shared/temporaryTurnPermission.js';
+import { beginTemporaryImPermission, withImPermissionAttempt } from '../../im/shared/temporaryTurnPermission.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
 function deferred() {
@@ -150,7 +150,7 @@ describe('permission persistence without a live runtime', () => {
       });
       send.mockImplementation(async () => { expect(session.stablePermissionModeState?.mode).toBe('auto'); });
       try {
-        const result = withDingTalkPermissionAttempt(session, () => session.send('guest input', {
+        const result = withImPermissionAttempt(session, () => session.send('guest input', {
           messageUuid: 'guest-input',
           turnPermissionPolicy: policy,
           afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, error => { throw error; }),
@@ -171,6 +171,42 @@ describe('permission persistence without a live runtime', () => {
         }
         await session.close();
       }
+  });
+
+  it.each([true, false])('keeps a Feishu approval limit local to the turn and verifies that it still applies (%s)', async (allowed) => {
+    sqlite.exec(`UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'chat';
+      INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
+      INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','channel','im:feishu:cli_test:g:oc_test');`);
+    const { session, send } = welcomeRuntime('lane', 'codex');
+    await session.setPermissionMode('bypassPermissions');
+    let current = true;
+    let guard!: () => void;
+    let cleanup: (() => void) | undefined;
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+      onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+    });
+    send.mockImplementation(async () => { expect(session.stablePermissionModeState?.mode).toBe('ask'); });
+    try {
+      const result = withImPermissionAttempt(session, () => session.send('group input', {
+        afterTurnReserved: () => beginTemporaryImPermission(session, release => { cleanup = release; }, () => {}, {
+          mode: 'ask', enforceTurnPolicy: false, isCurrent: () => current,
+        }),
+        onAccepted: () => { current = allowed; },
+      }));
+      if (allowed) {
+        await expect(result).resolves.toMatchObject({ accepted: true });
+        expect(send).toHaveBeenCalledOnce();
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(send).not.toHaveBeenCalled();
+      }
+      expect(sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'lane'").pluck().get()).toBe('bypassPermissions');
+    } finally {
+      cleanup?.();
+      await vi.waitFor(() => expect(session.stablePermissionModeState?.mode).toBe('bypassPermissions'));
+      await session.close();
+    }
   });
 
   it('admits an ordinary input once after the writer releases its send fence', async () => {
