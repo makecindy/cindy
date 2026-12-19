@@ -2070,6 +2070,93 @@ describe("app-owned delivery and reconciliation", () => {
     expect(store.getSnapshot()[0]?.cancelRequested).toBe(false);
     expect(deps.cleanup).not.toHaveBeenCalled();
   });
+  it('reconciles a too-late cancellation using the exact acknowledged history before the next poll', async () => {
+    const { store, runner, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, cancelRequested: true });
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a' });
+    deps.cancel.mockResolvedValue(false);
+    deps.history.mockResolvedValue({ rowid: 28, createdAt: '2026-12-06T08:00:00.000Z' });
+
+    await runner.run();
+
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      deviceId: 'mac-a', item: expect.objectContaining({ clientId: 'id-1', sessionId: 'session-a' }),
+    }), true);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(store.getSnapshot()).toEqual([]);
+  });
+
+  it.each(['missing', 'unavailable'] as const)('keeps a too-late cancellation when exact history is %s', async reason => {
+    const { store, runner, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, cancelRequested: true });
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a' });
+    deps.cancel.mockResolvedValue(false);
+    if (reason === 'unavailable') deps.history.mockRejectedValue(new Error('offline'));
+    else deps.history.mockResolvedValue(false);
+
+    await runner.run();
+
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', cancelRequested: false });
+  });
+
+  it('does not discard a too-late cancellation using a history reply from before reconnect', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, cancelRequested: true });
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a' });
+    let epoch = 1;
+    const pending = deferred<DurableHistoryAnchor>();
+    deps.cancel.mockResolvedValue(false);
+    deps.history.mockReturnValueOnce(pending.promise);
+    const running = createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch }).run();
+    await vi.waitFor(() => expect(deps.history).toHaveBeenCalledTimes(1), { timeout: 250 });
+    epoch++;
+    pending.resolve({ rowid: 28, createdAt: '2026-12-06T08:00:00.000Z' });
+    await running;
+
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toHaveLength(1);
+  });
+
+  it('retains a positively reconciled too-late cancellation until the history cache can commit', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, cancelRequested: true });
+    const anchor = { rowid: 28, createdAt: '2026-12-06T08:00:00.000Z' };
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a' });
+    deps.cancel.mockResolvedValue(false);
+    deps.history.mockResolvedValue(anchor);
+
+    const runner = createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false });
+    await runner.run();
+
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', cancelRequested: false, historyConfirmed: true, historyAnchor: anchor,
+    });
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { receipt: 'pending', sessionId: 'session-a' },
+    { receipt: 'removed', sessionId: 'session-a' },
+    { receipt: 'unknown', sessionId: 'different-session' },
+  ] as const)('does not read history after a too-late cancellation for %j', async ({ receipt, sessionId }) => {
+    const { store, runner, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', enqueueStarted: true, cancelRequested: true });
+    deps.projection.mockResolvedValue({ ...projection('id-1', receipt), sessionId });
+    deps.cancel.mockResolvedValue(false);
+
+    await runner.run();
+
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+
   it("reuploads expired attachment references from the durable file without changing clientId", async () => {
     const { store, deps } = await setup();
     const record = message();
