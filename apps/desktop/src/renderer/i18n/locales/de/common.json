@@ -20534,6 +20534,7 @@
       "retryIn": "Automatischer Versuch in {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "Diese Unterhaltung ist mit einem anderen Konto verknüpft. Wähle das ursprüngliche Abo aus und sende die Nachricht in der Warteschlange erneut.",
       "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
       "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
       "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE, ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -547,6 +547,20 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(locales[locale].chat.ghostHook.blockedFallback)).toBeTruthy();
     expect(screen.queryByText(locales[locale].chat.errorBanner.replyFailed)).toBeNull();
     expect(screen.queryByText(locales[locale].chat.errorBanner.networkShowRaw)).toBeNull();
+  });
+
+  it('shows the original subscription recovery in both send error surfaces', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const message = remoteErrorMessageForBanner(new Error(
+      'Error invoking remote method send: Error: [MODEL_SELECTION_UNAVAILABLE] ' + ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE,
+    ));
+    render(<I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+      <ErrorMessageCard message={message} />
+    </I18nextProvider>);
+    expect(screen.getAllByText(locales[locale].chat.subscriptionAccountError.originalSubscriptionRequired)).toHaveLength(2);
+    expect(screen.queryByText(locales[locale].chat.remoteError.MODEL_SELECTION_UNAVAILABLE)).toBeNull();
   });
 
   it.each(['Daily', ''])('explains why the selected route cannot send (name=%j)', async (name) => {

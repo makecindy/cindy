@@ -20420,6 +20420,7 @@
       "retryIn": "{{seconds}} 秒後自試"
     },
     "subscriptionAccountError": {
+      "originalSubscriptionRequired": "此差事繫於他號。請復用原訂閱帳號，重發待發之訊。",
       "poolCooling": "此模型訂閱帳號尚在冷卻，期滿可再試。",
       "poolVerification": "請於行此任務之機開啟模型供應商設定，驗明訂閱帳號後再試。",
       "unreachable": "Codex 帳號服務暫不可達。",

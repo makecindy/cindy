@@ -164,6 +164,7 @@ describe('local Codex subscription changes before send', () => {
     if (scenario === 'unavailable') probe.mockRejectedValue(new Error('No subscription account is available'));
     const bootstrapSwitchedSession = vi.fn();
     const deps = {
+      getSessionRow: async () => f.row,
       pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
       selectSameAgentModel: createSelectSameAgentModel({
         applySessionRuntimeSelection: (task, next, source, selection, options) =>

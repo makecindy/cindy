@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -72,6 +72,13 @@ const NON_RECOVERABLE_AUTH_OR_REQUEST_RE =
 
 const OAUTH_POOL_UNAVAILABLE_RE = /\bno available oauth accounts\b/i;
 
+export function isBoundCodexSubscriptionConflict(signals: NetworkRecoveryErrorSignals): boolean {
+  if (signals.reason === 'BOUND_CODEX_SUBSCRIPTION') return true;
+  if (typeof signals.message !== 'string' || !signals.message.includes(ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE)) return false;
+  const parsed = parseAgentErrorCode(signals.message);
+  return parsed?.code === 'MODEL_SELECTION_UNAVAILABLE' && parsed.fallback.trim() === ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE;
+}
+
 export function classifyNetworkRecoveryReason(
   signals: NetworkRecoveryErrorSignals,
 ): AgentInputNetworkRecoveryReason | null {
@@ -80,6 +87,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
+  if (isBoundCodexSubscriptionConflict(signals)) return null;
   if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
@@ -298,6 +306,10 @@ export class NetworkRecoveryAutoResume {
     sleepHeld = false,
   ): Promise<boolean> {
     if (this.disposed) return false;
+    if (isBoundCodexSubscriptionConflict(signals)) {
+      this.deps.cancel(sessionId, candidateToken);
+      return false;
+    }
     let isOffline = signals.isOffline ?? this.deps.isLocallyOffline?.() ?? false;
     let reason = sleepHeld ? 'network' as const : classifyNetworkRecoveryReason({ ...signals, isOffline });
     if (

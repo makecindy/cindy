@@ -252,6 +252,7 @@
     "retryIn": "Nouvelle tentative automatique dans {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "originalSubscriptionRequired": "Cette conversation est liée à un autre compte. Sélectionnez l’abonnement d’origine et réessayez d’envoyer le message en attente.",
     "poolCooling": "Les comptes pour ce modèle sont temporairement en pause. Réessayez à la fin du délai.",
     "poolVerification": "Ouvrez les paramètres du fournisseur de modèles sur l’ordinateur qui exécute la tâche, terminez la vérification du compte, puis réessayez.",
     "unreachable": "Le service de comptes Codex est temporairement inaccessible.",

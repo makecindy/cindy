@@ -4,6 +4,16 @@ import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
 import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
+export function conflictsWithBoundCodexSubscription(sessionId: string, threadId: string, providerId: string): boolean {
+  const target = resolveSubscriptionPoolProvider(providerId);
+  if (!target || target.kind !== 'openai' || target.apiKey || !target.ownAccount) return false;
+  const native = readAccountBinding(`native:${threadId}`, 'openai');
+  if (!native || native.accountId === target.ownAccount || native.via === target.providerId) return false;
+  const task = readAccountBinding(`task:${sessionId}`, 'openai');
+  return task?.accountId === native.accountId && task.via !== target.providerId
+    && accountProviderId('openai', native.accountId) !== target.providerId;
+}
+
 export function readSessionBoundSubscriptionAccount(
   sessionId: string,
   providerId: string,
