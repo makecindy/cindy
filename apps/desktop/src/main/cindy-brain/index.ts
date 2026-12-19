@@ -343,6 +343,27 @@ function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost |
 }
 
 const inFlightHostToolCalls = new Map<string, number>();
+const sharedGuestPipeInflight = new SharedGuestInflightTracker({
+  getOwnerScopeKey: activeOwnerScopeKey,
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+});
+const UNTRACKED_GHOST_PIPE_TYPES = new Set([
+  'tool-result',
+  'tool-progress',
+  'event-verdict',
+  'file-open-result',
+  'change-check-result',
+]);
+function runTrackedGhostPipeRequest<T>(id: string, payload: unknown, run: () => Promise<T> | T): Promise<T> {
+  const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as { type?: unknown; callId?: unknown }
+    : null;
+  const type = typeof raw?.type === 'string' ? raw.type : '';
+  if (UNTRACKED_GHOST_PIPE_TYPES.has(type)) return Promise.resolve(run());
+  const callId = typeof raw?.callId === 'string' && raw.callId.length > 0 ? raw.callId : undefined;
+  const sharedGuest = isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive);
+  return sharedGuestPipeInflight.track(id, sharedGuest, run);
+}
 let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
 function isPluginPollForegroundActive(pluginId: string): boolean {
   return errandSlotSingleton?.hasActiveUserGesture(pluginId) === true ||
@@ -369,6 +390,9 @@ async function requestCurrentPluginHostToolCall(id: string, payload: unknown, cu
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+    isSharedGuestCaller: (pluginId, callId) =>
+      isPluginHostToolSharedGuestCaller(pluginId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+    sharedGuestInflight: sharedGuestPipeInflight,
     ...desktopPluginHostToolReaders,
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
@@ -1011,6 +1035,7 @@ import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
 import { workdirWriteVerdict } from './fsSlot.js';
 import {
   buildGhostHostCapabilities,
+  ghostManifestWithApprovedHostTools,
   deriveGhostSessionContext,
   ghostSecretExplicitInjectHosts,
   toGhostSessionContextSnapshot,
@@ -1081,7 +1106,8 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { SharedGuestInflightTracker, composePendingGhostCallLookup, handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { isSharedGuestTurnActive, isSharedGuestTurnEvent, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -2984,6 +3010,7 @@ export function getGhostRuntime(): GhostRuntime {
           releasePluginAppearance(storagePart);
         }
         getGhostPipeDispatcher().onRuntimeState(storagePart, state);
+        runtimePluginHost.onRuntimeState(storagePart, state);
         if (state !== 'running') {
           if (state !== 'starting') {
             disposePluginRuntimeHostServices(storagePart, { preserveLiveScreenListBackoff: true });
@@ -3172,6 +3199,25 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
 
+export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
+  return composePendingGhostCallLookup(
+    dispatcherSingleton,
+    nodeRuntimeBrokerSingleton,
+    runtimePluginHost,
+    [
+      networkSlotSingleton,
+      fsSlotSingleton,
+      pluginDownloads,
+      errandSlotSingleton,
+      agentSlotSingleton,
+      cindySlotSingleton,
+      getDesktopHostTerminalService(false),
+      sharedGuestPipeInflight,
+      pluginCompanionHub,
+    ],
+  );
+}
+
 export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
   if (!dispatcherSingleton) return [];
   return resolvePendingGhostCallSessionIds(pluginId, callId, {
@@ -3267,6 +3313,10 @@ export function getGhostAgentSlot(): GhostAgentSlot {
   if (!agentSlotSingleton) {
     agentSlotSingleton = new GhostAgentSlot({
       getGhost: findGhostForInstanceId,
+      isSharedGuestCall: (ghostId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, undefined, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+      getOwnerScopeKey: activeOwnerScopeKey,
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
       log,
     });
   }
@@ -3316,6 +3366,8 @@ export function setPluginCompanionAdapter(adapter: PluginCompanionAdapter | null
   pluginCompanionHub = adapter ? createCompanionWatchHub({
     send: sendToGhostLogic,
     approved: id => hasPluginCompanionsApproval(findGhostForInstanceId(id)),
+    ownerScopeKey: activeOwnerScopeKey,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
   }) : null;
   return pluginCompanionHub;
 }
@@ -3400,6 +3452,10 @@ export function getGhostErrandSlot(): GhostErrandSlot {
   if (!errandSlotSingleton) {
     errandSlotSingleton = new GhostErrandSlot({
       resolveSourceSessionId: getPluginTaskSourceSessionId,
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+      getOwnerScopeKey: activeOwnerScopeKey,
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
       getGhost: findGhostForInstanceId,
       holdPipeCall: (ghostId, callId, budgetMs) =>
         getGhostPipeDispatcher().holdCall(ghostId, callId, budgetMs),
@@ -3422,6 +3478,13 @@ export function hasRunningGhostCindyWork(ghostId: string): boolean {
 
 export function setGhostErrandRunner(runner: GhostErrandRunner | null): void {
   getGhostErrandSlot().setRunner(runner);
+}
+
+export function setGhostDispatchedSessionActiveChecker(
+  check: ((sessionId: string) => boolean) | null,
+): void {
+  getGhostErrandSlot().setDispatchedSessionActiveChecker(check);
+  getGhostAgentSlot().setDispatchedSessionActiveChecker(check);
 }
 
 export function noteGhostUserGesture(ghostId: string): void {
@@ -3482,6 +3545,8 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
         getGhostPipeDispatcher().getPendingCallSignal(ghostId, callId),
       getCallSessionId: (ghostId, callId) =>
         getGhostPipeDispatcher().getPendingCallSessionId(ghostId, callId),
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       openSecretInput: (input) => {
         const bridge = getGhostSetupInteractionBridge();
         if (!bridge) throw new Error('NODE_SECRET_INPUT_UNAVAILABLE');
@@ -3825,7 +3890,11 @@ type PendingActivityRequest = {
 };
 
 export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): {
-  handleEvent(ev: MinimalAgentEvent & { turnOrigin?: { kind?: string } }): void;
+  handleEvent(ev: MinimalAgentEvent & {
+    turnOrigin?: { kind?: string };
+    sessionInstanceId?: string;
+    sessionTurnGeneration?: number;
+  }): void;
   interactionObserver: {
     onStart(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
     onEnd(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
@@ -3883,9 +3952,13 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
     });
   };
 
+  let turnWasSharedGuest = false;
+  let activeEventSharedGuest = false;
   const publish = (...event: Publication): void => {
-    if (state === 'eligible') getGhostSubscriptionGateway().publish(...event);
-    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(event);
+    const sharedGuest = event[3] === true || activeEventSharedGuest || isSharedGuestTurnActive(sessionId) || turnWasSharedGuest;
+    const stamped: Publication = [event[0], event[1], event[2], sharedGuest];
+    if (state === 'eligible') getGhostSubscriptionGateway().publish(...stamped);
+    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(stamped);
   };
   const activity = new GhostActivityTracker({
     sessionId,
@@ -3898,6 +3971,7 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
     now: () => Date.now(),
     sink: {
       turnStart: d => {
+        turnWasSharedGuest = isSharedGuestTurnActive(sessionId);
         publish('turn', 'did-turn-start', d);
         activity.beginTurn();
       },
@@ -3905,6 +3979,7 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
       turnEnd: d => {
         activity.finishTurn();
         publish('turn', 'did-turn-end', d);
+        turnWasSharedGuest = false;
       },
     },
   });
@@ -3960,37 +4035,54 @@ export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown
   return {
     handleEvent(ev) {
       if (disposed) return;
-      if (taskEventIndex.wantsToolEvent(ev.type)) {
-        const owner = getGhostOwnerPushStamp();
-        try { if (owner) taskEventIndex.publishTool(sessionId, ev, owner, getGhostSubscriptionGateway); }
-        catch { log.warn('tool observation projection failed'); }
+      const eventIsSharedGuest = isSharedGuestTurnEvent(sessionId, ev);
+      if (isSharedGuestTurnActive(sessionId)) turnWasSharedGuest = true;
+      const prevEventSharedGuest = activeEventSharedGuest;
+      activeEventSharedGuest = eventIsSharedGuest || turnWasSharedGuest;
+      try {
+        if (taskEventIndex.wantsToolEvent(ev.type)) {
+          const owner = getGhostOwnerPushStamp();
+          try {
+            if (owner) {
+              taskEventIndex.publishTool(
+                sessionId,
+                ev,
+                owner,
+                getGhostSubscriptionGateway,
+                activeEventSharedGuest,
+              );
+            }
+          } catch { log.warn('tool observation projection failed'); }
+        }
+        origin.noteEvent(ev);
+        const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
+        const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
+        const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+        if (!isUserTurn && !isPrTurn) return;
+        if (state === 'ineligible') return;
+        if (isUserTurn && state !== 'pr-fallback-only') {
+          activity.handleEvent(ev);
+          translator.handleEvent(ev);
+        }
+        if (state === 'eligible' || state === 'pr-fallback-only') {
+          if (isPrTurn) dispatchPrPublishEvent(ev);
+          return;
+        }
+        const snapshot: MinimalAgentEvent = {
+          type: ev.type,
+          data: ev.data,
+          source: ev.source,
+          ...(ev.turnContinuationId !== undefined
+            ? { turnContinuationId: ev.turnContinuationId }
+            : {}),
+        };
+        if (isPrTurn) {
+          pushPrPending(snapshot);
+        }
+        kickResolve();
+      } finally {
+        activeEventSharedGuest = prevEventSharedGuest;
       }
-      origin.noteEvent(ev);
-      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
-      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
-      if (!isUserTurn && !isPrTurn) return;
-      if (state === 'ineligible') return;
-      if (isUserTurn && state !== 'pr-fallback-only') {
-        activity.handleEvent(ev);
-        translator.handleEvent(ev);
-      }
-      if (state === 'eligible' || state === 'pr-fallback-only') {
-        if (isPrTurn) dispatchPrPublishEvent(ev);
-        return;
-      }
-      const snapshot: MinimalAgentEvent = {
-        type: ev.type,
-        data: ev.data,
-        source: ev.source,
-        ...(ev.turnContinuationId !== undefined
-          ? { turnContinuationId: ev.turnContinuationId }
-          : {}),
-      };
-      if (isPrTurn) {
-        pushPrPending(snapshot);
-      }
-      kickResolve();
     },
     interactionObserver: {
       onStart(request, route) {
@@ -4210,6 +4302,7 @@ export function runGhostAssistantReplyHook(
   text: string,
 ): void {
   const ownerStamp = getGhostOwnerPushStamp();
+  const sharedGuest = isSharedGuestTurnActive(sessionId);
   const isCurrent = () => isGhostOwnerStampCurrent(ownerStamp);
   void runAssistantReplyHook(
     {
@@ -4220,9 +4313,11 @@ export function runGhostAssistantReplyHook(
         isCurrent() && (await isGhostEligibleSession(sid)).outcome === 'eligible',
       screen: async (sid, t) => {
         if (!isCurrent()) return { action: 'allow' as const };
-        const result = await getGhostSubscriptionGateway().screenAssistantMessage(
-          { sessionId: sid, text: t },
-          ownerStamp,
+        const result = await withSharedGuestInput(sid, sharedGuest, () =>
+          getGhostSubscriptionGateway().screenAssistantMessage(
+            { sessionId: sid, text: t },
+            ownerStamp,
+          ),
         );
         return isCurrent() ? result : { action: 'allow' as const };
       },
@@ -4475,7 +4570,10 @@ let cindySlotSingleton: GhostCindySlot | null = null;
 const anonymousDownloadRoots = new Map<string, { root: string; scope: string }>();
 const pluginDownloads = new PluginDownloadSlot({
   guardedFetch: (...args) => guardedOutboundFetch(...args),
-  getGhost: findGhostForInstanceId, root: id => {
+  getGhost: findGhostForInstanceId,
+  isSharedGuestCall: (ghostId, callId) =>
+    isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
+  root: id => {
     const root = ownerScopedUserDataPath('plugin-downloads', id);
     if (!getActiveAppSession().dataOwnerId) anonymousDownloadRoots.set(id, { root, scope: activeOwnerScopeKey() });
     return root;
@@ -6786,6 +6884,8 @@ export function getGhostCindySlot(): GhostCindySlot {
   if (!cindySlotSingleton) {
     cindySlotSingleton = new GhostCindySlot({
       getGhost: findGhostForInstanceId,
+      isSharedGuestCall: (ghostId, callId) =>
+        isPluginHostToolSharedGuestCaller(ghostId, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       getOwnerScopeKey: () => activeOwnerScopeKey(),
       isOwnerBoundaryPending: () => isGhostBoundaryPending(),
       dispatchMediaRequest: createPluginMediaRequester({
@@ -7580,6 +7680,8 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
         'confirmation-required');
       },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
+      isSharedGuestCall: (id, callId) =>
+        isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       resolveWebSocketAgent: createOutboundHttpAgent,
       createTransferProgress: createGhostFileTransferProgress,
       saveLibraryStream: (id, input) => getGhostLibrarySlot().importStream(id, input),
@@ -7784,6 +7886,8 @@ export function getGhostFsSlot(): GhostFsSlot {
       ownerKey: () => JSON.stringify(getActiveDataOwnerPushStamp()),
       resolvePickedDirectory: getGhostPickedDirectory,
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId),
+      isSharedGuestCall: (id, callId) =>
+        isPluginHostToolSharedGuestCaller(id, callId, getPendingGhostCallLookup(), isSharedGuestTurnActive),
       watchDirectory: async (root, changed, failed) => {
         const { watcherHostClient } = await import('../watcher-host/index.js');
         if (watcherHostClient.isDegraded) throw new Error('FILE_WATCH_UNAVAILABLE');
@@ -10847,8 +10951,12 @@ export function registerGhostIpc(
     files: (id, payload, current) => getGhostFsSlot().handleFsRequest(id, payload, current),
     library: (id, payload) => getGhostLibrarySlot().handleLibraryRequest(id, payload),
     download: (id, payload, current) => pluginDownloads.handle(id, payload, current),
-    node: (id, payload, current) => pluginDownloads.withNodeDownloads(id, payload as Record<string, unknown>,
-      request => getGhostNodeRuntimeBroker().handleRequest(id, request), current),
+    node: (id, payload, current) => {
+      const broker = getGhostNodeRuntimeBroker();
+      return broker.trackNodeRequest(id, payload, sharedGuest =>
+        pluginDownloads.withNodeDownloads(id, payload as Record<string, unknown>,
+          request => broker.handleRequest(id, request, { sharedGuest }), current));
+    },
     hostTools: requestPluginHostToolCall,
     warn: (message, details) => log.warn(message, details),
   });
@@ -10868,6 +10976,7 @@ export function registerGhostIpc(
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
     const type = (payload as { type?: unknown } | null)?.type;
+    return runTrackedGhostPipeRequest(id, payload, async () => {
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
     if (type === 'context-usage-request') {
@@ -10935,7 +11044,7 @@ export function registerGhostIpc(
             'card.taskArchive': true,
             'card.copyLink': true,
           },
-          manifest: ghost?.manifest ?? null,
+          manifest: ghostManifestWithApprovedHostTools(ghost),
           catalogServices: hostServiceCatalog.projectForCapabilities(),
         });
       }
@@ -11041,6 +11150,7 @@ export function registerGhostIpc(
       const targetRevision = answering ? pluginTargetAuthorizationRevision(id) : null;
       return handlePluginCompanionRequest(pluginCompanionAdapter, pluginCompanionHub, payload, {
         ghostId: id,
+        sharedGuest: isPluginHostToolSharedGuestCaller(id, undefined, getPendingGhostCallLookup(), isSharedGuestTurnActive),
         assertAuthorized: () => {
           if (!isCurrent() || !revision || pluginCompanionAuthorizationRevision(id) !== revision ||
               (answering && (!targetRevision || pluginTargetAuthorizationRevision(id) !== targetRevision)))
@@ -11218,6 +11328,7 @@ export function registerGhostIpc(
         target !== null && ghostInstallMutationTargetFor(id) === target);
     }
     throwIpcError('INVALID_PARAMS', '未知的管子消息类型');
+    });
   });
   }, false);
 

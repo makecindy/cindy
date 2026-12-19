@@ -17,6 +17,13 @@ import { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../../../desktop/src/main/cindy-brain/pipeDispatcher.js';
+import {
+  SharedGuestInflightTracker,
+  composePendingGhostCallLookup,
+  isPluginHostToolSharedGuestCaller,
+  type PendingGhostBackgroundLookup,
+} from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { createGhostExecutionPipe } from '../../../desktop/src/main/cindy-brain/executionPipe.js';
 import { createGhostKvStore, removeGhostKvBestEffort } from '../../../desktop/src/main/cindy-brain/ghostKvStore.js';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.js';
@@ -148,6 +155,7 @@ interface PluginRuntimeOptions {
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   hasScheduler?: boolean;
   hasModelRegistry?: boolean | (() => boolean);
+  backgroundGuestWork?: readonly (PendingGhostBackgroundLookup | null | undefined)[];
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
@@ -450,6 +458,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const fsSlot = new GhostFsSlot({ beginOperation: id => retirement.begin(id), getGhost, dataRootDir: () => root('ghost-fs'),
     ownerKey: () => owner, resolvePickedDirectory: getGhostPickedDirectory,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     callInfo: id => current() ? cards.callInfoOf(id) : null,
     inFlightCallInfo: id => current() ? cards.inFlightCallInfoOf(id) : null,
     getSessionSnapshot: async (id, instance) => current() ? resolveGhostFsSessionSnapshot(options.getSession, id, instance) : null,
@@ -462,6 +472,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const network = new GhostNetworkSlot({ getGhost, captureRequestGuard: guard,
     inFlightCallInfo: id => current() ? cards.inFlightCallInfoOf(id) : null,
     getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId) ?? undefined,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     resolveWebSocketAgent: hostOutbound.createOutboundHttpAgent,
     readSecret: secret.readGhostSecret, getLoginEmail: options.getLoginEmail,
     readGhCliToken: () => ghTokenSource.readToken(),
@@ -578,13 +590,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
+  const sharedGuestPipeInflight = new SharedGuestInflightTracker({
+    getOwnerScopeKey: () => owner,
+    isOwnerBoundaryPending: () => !current(),
+  });
   const hostToolRequest = options.hostToolRequest;
   const requestHostTool: PluginRuntimeOptions['hostToolRequest'] = hostToolRequest && ((id, payload, isPageCurrent) => {
     const refusal = pluginPauseFailure();
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
+    const rawCallId = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as { callId?: unknown }).callId
+      : undefined;
+    const callId = typeof rawCallId === 'string' && rawCallId.length > 0 ? rawCallId : undefined;
+    const sharedGuest = isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive) === true;
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+    return sharedGuestPipeInflight.track(
+      id,
+      sharedGuest,
+      () => retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)),
+    ).finally(() => {
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
       else hostToolsInFlight.delete(id);
@@ -602,6 +627,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
     getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     authenticatedFetch: async (id, request, authorization, check, signal) => {
       if (options.maintenance?.closed) return { ok: false as const, errorCode: 'PRECONDITION_FAILED', message: maintenanceRetryMessage };
       return pluginPauseFailure() ?? network.handleAuthenticatedNodeFetch(id, request, authorization, check, signal);
@@ -613,7 +640,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     sendToGhost: (id, payload) => { void sandbox.deliver(id, payload); }, log,
   }, options.maintenance?.assertAccepting);
-  const download = new PluginDownloadSlot({ getGhost, root: id => root('plugin-downloads', id), scope: () => owner,
+  const download = new PluginDownloadSlot({ getGhost,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
+    root: id => root('plugin-downloads', id), scope: () => owner,
     send: (id, event) => { void sandbox.deliver(id, event); }, download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
@@ -664,7 +694,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     network: (id, payload) => network.handleNetworkRequest(id, payload),
     library: (id, payload) => library.handleLibraryRequest(id, payload),
     download: (id, payload, check) => download.handle(id, payload, check),
-    node: (id, payload, check) => download.withNodeDownloads(id, payload as Record<string, unknown>, request => node.handleRequest(id, request), check),
+    node: (id, payload, check) => node.trackNodeRequest(id, payload, sharedGuest =>
+      download.withNodeDownloads(id, payload as Record<string, unknown>,
+        request => node.handleRequest(id, request, { sharedGuest }), check)),
     warn: (message, details) => log.warn(message, details),
   });
   const chromiumFailure = options.chromium?.available === false ? options.chromium : undefined;
@@ -735,7 +767,20 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     maintenanceClosed: () => options.maintenance?.closed === true,
     log,
     ping: ghost => pluginPipe.ping(ghost),
-    send: (ghost, payload) => pluginPipe.send(ghost, payload),
+    send(ghost, payload) {
+      const id = installedGhostStoragePart(ghost);
+      const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? payload as { type?: unknown; callId?: unknown }
+        : null;
+      const rawType = typeof raw?.type === 'string' ? raw.type : '';
+      const trackPipe = rawType !== 'tool-result' && rawType !== 'tool-progress' && rawType !== 'event-verdict';
+      const rawCallId = typeof raw?.callId === 'string' && raw.callId.length > 0 ? raw.callId : undefined;
+      const pipeGuest = trackPipe
+        && isPluginHostToolSharedGuestCaller(id, rawCallId, pendingCallLookup, isSharedGuestTurnActive) === true;
+      return pipeGuest
+        ? sharedGuestPipeInflight.track(id, true, () => pluginPipe.send(ghost, payload))
+        : pluginPipe.send(ghost, payload);
+    },
     pageHandler: (ghost, origin, pageCurrent) => createGhostPageHandler({ ghost, origin, isCurrent: () => !pausedReason() && pageCurrent(),
       ghostKvStore: { read: id => { guard(id)(); return kv.read(id); }, write: (id, value) => { guard(id)(); kv.write(id, value); authorization.changes.emit(id, { source: 'kv' }); },
         captureTarget: id => revision(getGhost(id)), isTargetCurrent: (id, target) => !pausedReason() && current() && target === revision(getGhost(id)) },
@@ -806,7 +851,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     onStateChanged: (id, state) => {
       cardDelivery.stateChanged(id, state);
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
-      dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
+      dispatcher?.onRuntimeState(id, state);
+      taskPlugins?.onRuntimeState(id, state);
+      publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
   const runtimeProbe = (id: string) => {
     if (!current()) return false;
@@ -874,6 +921,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return sandbox.deliver(id, payload);
     },
   });
+  const pendingCallLookup = composePendingGhostCallLookup(
+    dispatcher,
+    node,
+    taskPlugins,
+    [network, fsSlot, download, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
+  )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     isAvailable: id => current() && identityLookup.isGhostAvailableForActiveSession(id) && !suspended.has(id),
@@ -1766,7 +1819,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     taskOrigins: { begin: taskOrigins.begin, claimOrigin: taskOrigins.claimOrigin },
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, pendingCallLookup, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
     identity,

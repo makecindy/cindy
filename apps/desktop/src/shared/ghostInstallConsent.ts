@@ -58,6 +58,7 @@ const consentRiskConsequences = {
   'agent:host-tools:control': 'taskControl',
   'agent:host-tools:scheduler': 'automationControl',
   'agent:host-tools:settings': 'safetySettings',
+  'agent:host-tools:groups-write': 'groupMessaging',
 } as const;
 
 type ConsentRiskConsequence = typeof consentRiskConsequences[keyof typeof consentRiskConsequences] | 'unrestrictedTasks';

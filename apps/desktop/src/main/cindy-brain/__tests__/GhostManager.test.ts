@@ -728,6 +728,83 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     }
   });
 
+  it('persists and projects approvedGroupHostTools across install, update and readInstalledInstanceTarget', async () => {
+    const makeGroupPlugin = (version: string, hostTools: string[]) =>
+      makeCindy(`groups-${version}.cindy`, {
+        ...goodManifest(),
+        id: 'tavern',
+        name: 'Tavern',
+        version,
+        slots: ['tool', 'agent'],
+        agent: { hostTools },
+      }, { 'main.js': '// plugin' });
+
+    const v1File = await makeGroupPlugin('1.0.0', ['history', 'groups-read']);
+    const first = await manager.install(v1File, { namespace: null });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    const instanceKey = installedGhostStoragePart(first.ghost);
+    expect(first.ghost.approvedGroupHostTools).toBeUndefined();
+    expect(manager.readInstalledInstanceTarget(instanceKey)?.approvedGroupHostTools).toBeUndefined();
+
+    const inspectedV1 = await manager.inspect(v1File);
+    if (!('manifest' in inspectedV1)) throw new Error(inspectedV1.rejection.reason);
+    await expect(
+      obtainGhostInstallConsent({ mode: 'automatic' }, first.ghost, inspectedV1.manifest, inspectedV1.packageSha256),
+    ).rejects.toMatchObject({
+      name: 'GhostInstallConsentRequiredError',
+      facts: { kind: 'update', added: [expect.objectContaining({ key: 'agent:host-tools:groups-read' })] },
+    });
+
+    const readPrompt = vi.fn(async () => true);
+    const readDecision = await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt: readPrompt, initiator: 'user', origin: 'market' },
+      first.ghost,
+      inspectedV1.manifest,
+      inspectedV1.packageSha256,
+    );
+    const upgradedRead = await manager.update(v1File, {
+      namespace: null,
+      expectedInstalledApproval: ghostInstallApprovalToken(first.ghost.approval),
+      ...verifyGhostPackageApproval(readDecision, first.ghost, inspectedV1.manifest, inspectedV1.packageSha256),
+    });
+    if (!('ghost' in upgradedRead)) throw new Error(upgradedRead.rejection.reason);
+    expect(upgradedRead.ghost.approvedGroupHostTools).toEqual(['groups-read']);
+    expect(manager.readInstalledInstanceTarget(instanceKey)?.approvedGroupHostTools).toEqual(['groups-read']);
+
+    const v2File = await makeGroupPlugin('1.1.0', ['history', 'groups-read', 'groups-write']);
+    const inspectedV2 = await manager.inspect(v2File);
+    if (!('manifest' in inspectedV2)) throw new Error(inspectedV2.rejection.reason);
+    const writePrompt = vi.fn(async () => true);
+    const writeDecision = await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt: writePrompt, initiator: 'user', origin: 'market' },
+      upgradedRead.ghost,
+      inspectedV2.manifest,
+      inspectedV2.packageSha256,
+    );
+    const upgradedWrite = await manager.update(v2File, {
+      namespace: null,
+      expectedInstalledApproval: ghostInstallApprovalToken(upgradedRead.ghost.approval),
+      ...verifyGhostPackageApproval(writeDecision, upgradedRead.ghost, inspectedV2.manifest, inspectedV2.packageSha256),
+    });
+    if (!('ghost' in upgradedWrite)) throw new Error(upgradedWrite.rejection.reason);
+    expect(upgradedWrite.ghost.approvedGroupHostTools).toEqual(['groups-read', 'groups-write']);
+    expect(manager.readInstalledInstanceTarget(instanceKey)?.approvedGroupHostTools).toEqual(['groups-read', 'groups-write']);
+
+    const v3File = await makeGroupPlugin('1.2.0', ['history', 'groups-read']);
+    const inspectedV3 = await manager.inspect(v3File);
+    if (!('manifest' in inspectedV3)) throw new Error(inspectedV3.rejection.reason);
+    const shrinkDecision = await obtainGhostInstallConsent({ mode: 'automatic' }, upgradedWrite.ghost, inspectedV3.manifest, inspectedV3.packageSha256);
+    expect(shrinkDecision).toEqual({ mode: 'unprompted' });
+    const shrunk = await manager.update(v3File, {
+      namespace: null,
+      expectedInstalledApproval: ghostInstallApprovalToken(upgradedWrite.ghost.approval),
+      ...verifyGhostPackageApproval(shrinkDecision, upgradedWrite.ghost, inspectedV3.manifest, inspectedV3.packageSha256),
+    });
+    if (!('ghost' in shrunk)) throw new Error(shrunk.rejection.reason);
+    expect(shrunk.ghost.approvedGroupHostTools).toEqual(['groups-read']);
+    expect(manager.readInstalledInstanceTarget(instanceKey)?.approvedGroupHostTools).toEqual(['groups-read']);
+  });
+
   it.each([null, 'acme'] as const)('binds task approval to the selected instance %s', async (namespace) => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true } };
     const pkg = await makeCindy('tasks.cindy', manifest, { 'main.js': '// plugin' });

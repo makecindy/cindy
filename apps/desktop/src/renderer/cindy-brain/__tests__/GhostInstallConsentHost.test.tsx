@@ -779,3 +779,25 @@ describe('source-change notice wording', () => {
   });
 });
 
+describe('groups-write high-risk consent rendering', () => {
+  it('renders groups-write in the high-risk summary while keeping groups-read out of high-risk', () => {
+    const readOnly = evaluateGhostInstallConsent(null, {
+      schemaVersion: 3, id: 'tavern-read', name: 'Tavern Read', version: '1.0.0', kind: 'chip', entry: 'main.js',
+      agent: { hostTools: ['groups-read'] },
+    })!;
+    const readView = render(<GhostInstallConsentContent facts={readOnly} />);
+    expect(readView.container.textContent).not.toContain('settings.ghosts.installConsent.risksTitle');
+    readView.unmount();
+
+    const readWrite = evaluateGhostInstallConsent(null, {
+      schemaVersion: 3, id: 'tavern-write', name: 'Tavern Write', version: '1.0.0', kind: 'chip', entry: 'main.js',
+      agent: { hostTools: ['groups-read', 'groups-write'] },
+    })!;
+    const writeView = render(<GhostInstallConsentContent facts={readWrite} />);
+    expect(writeView.container.textContent).toContain('settings.ghosts.installConsent.risksTitle');
+    expect(writeView.container.textContent).toContain('settings.ghosts.perm.hostTools_groups-write');
+    expect(writeView.container.textContent).toContain('The plugin can send messages, reply in threads and add or remove reactions as you in group chats visible to other members without asking each time.');
+    writeView.unmount();
+  });
+});
+

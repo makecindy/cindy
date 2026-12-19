@@ -78,6 +78,7 @@ function downloadIdentity(ghost: InstalledGhost): string {
 export interface PluginDownloadDeps {
   guardedFetch: ReturnType<typeof createOutboundTransport>['guardedOutboundFetch'];
   getGhost(id: string): InstalledGhost | null;
+  isSharedGuestCall?(id: string, callId?: string): boolean;
   root(id: string): string;
   scope(): string;
   send(id: string, event: unknown): void;
@@ -95,9 +96,18 @@ export class PluginDownloadSlot {
   }>();
   private active = new Map<
     string,
-    { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean }
+    { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean; sharedGuest?: boolean }
   >();
   constructor(private deps: PluginDownloadDeps) {}
+  hasPendingSharedGuestWorkFor(id: string): boolean {
+    const scope = this.deps.scope();
+    for (const [key, item] of this.active) {
+      if (item.sharedGuest !== true) continue;
+      const parts = JSON.parse(key) as [string, string, string];
+      if (parts[0] === scope && parts[1] === id && item.current()) return true;
+    }
+    return false;
+  }
   abortAll() {
     this.cache.revokeAll();
     this.confirmations.clear();
@@ -218,6 +228,7 @@ export class PluginDownloadSlot {
     id: string,
     value: unknown,
     callerActive: () => boolean = () => true,
+    inheritedSharedGuest?: boolean,
   ): Promise<unknown> {
     try {
       if (this.stopped) throw Error('Download service stopped');
@@ -309,16 +320,18 @@ export class PluginDownloadSlot {
         }
         this.confirmations.delete(token);
       }
+      const sharedGuest = inheritedSharedGuest === true || this.deps.isSharedGuestCall?.(id) === true;
       const existing = this.active.get(key);
       if (existing) {
         if (kind === 'confirmed-start') throw Error('Download id already in use');
         if (!existing.current()) {
           existing.controller.abort();
           await existing.promise;
-          return this.handle(id, value, callerActive);
+          return this.handle(id, value, callerActive, sharedGuest);
         }
         if (existing.kind !== activeKind || existing.fingerprint !== fingerprint || existing.confirmationKey !== confirmKey)
           throw Error('Download id already in use');
+        if (sharedGuest) existing.sharedGuest = true;
         return existing.promise;
       }
       if (this.active.size >= 8) throw Error('Too many active downloads');
@@ -523,7 +536,7 @@ export class PluginDownloadSlot {
           };
         })
         .finally(() => this.active.delete(key));
-      this.active.set(key, { controller, promise, fingerprint, kind: activeKind, confirmationKey: confirmKey, current });
+      this.active.set(key, { controller, promise, fingerprint, kind: activeKind, confirmationKey: confirmKey, current, ...(sharedGuest ? { sharedGuest: true } : {}) });
       return promise;
     } catch (e) {
       return { ok: false, message: (e as Error).message };

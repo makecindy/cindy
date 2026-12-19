@@ -16,6 +16,7 @@ import {
   confirmedControlPoints,
   confirmedAutoTools,
   confirmedCindyModelActions,
+  confirmedGroupHostTools,
   confirmedHarnesses,
   GhostInstallConsentRecheckError,
   GhostInstallConsentRequiredError,
@@ -303,6 +304,45 @@ it('requires confirmation for predeclared model APIs without re-confirming exist
   expect(confirmedCindyModelActions(decision, old, next)).toEqual(['rerank']);
   expect(confirmedCindyModelActions({ mode: 'unprompted' }, old, next)).toEqual([]);
   expect(await obtainGhostInstallConsent(policy, { ...old, approvedCindyModelActions: ['rerank'] }, next, reviewedDigest))
+    .toEqual({ mode: 'unprompted' });
+});
+it('requires explicit confirmation for legacy predeclared groups-read and groups-write hostTools', async () => {
+  const readOnly = { ...manifest(['api.example.test']), agent: { hostTools: ['history', 'groups-read'] } } as GhostManifest;
+  const readWrite = { ...manifest(['api.example.test']), agent: { hostTools: ['history', 'groups-read', 'groups-write'] } } as GhostManifest;
+  const legacyPredeclared = installed(readWrite);
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+
+  const legacyDecision = await obtainGhostInstallConsent(policy, legacyPredeclared, readWrite, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({
+    kind: 'update',
+    added: [
+      expect.objectContaining({ key: 'agent:host-tools:groups-read' }),
+      expect.objectContaining({ key: 'agent:host-tools:groups-write' }),
+    ],
+    risks: [expect.objectContaining({ consequence: 'groupMessaging' })],
+  });
+  expect(confirmedGroupHostTools(legacyDecision, legacyPredeclared, readWrite)).toEqual(['groups-read', 'groups-write']);
+  expect(verifyGhostPackageApproval(legacyDecision, legacyPredeclared, readWrite, reviewedDigest).approvedGroupHostTools)
+    .toEqual(['groups-read', 'groups-write']);
+  expect(confirmedGroupHostTools({ mode: 'unprompted' }, legacyPredeclared, readWrite)).toEqual([]);
+  expect(confirmedGroupHostTools({ mode: 'exempt', reason: 'server-default-install' }, null, readWrite))
+    .toEqual(['groups-read', 'groups-write']);
+  expect(confirmedGroupHostTools({ mode: 'exempt', reason: 'byok-binding' }, null, readWrite))
+    .toEqual([]);
+
+  const approvedRead = { ...installed(readOnly), approvedGroupHostTools: ['groups-read' as const] };
+  expect(await obtainGhostInstallConsent(policy, approvedRead, readOnly, reviewedDigest)).toEqual({ mode: 'unprompted' });
+  prompt.mockClear();
+  const escalateDecision = await obtainGhostInstallConsent(policy, approvedRead, readWrite, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({
+    kind: 'update',
+    added: [expect.objectContaining({ key: 'agent:host-tools:groups-write' })],
+    risks: [expect.objectContaining({ consequence: 'groupMessaging' })],
+  });
+  expect(verifyGhostPackageApproval(escalateDecision, approvedRead, readWrite, reviewedDigest).approvedGroupHostTools)
+    .toEqual(['groups-write']);
+  expect(await obtainGhostInstallConsent(policy, { ...installed(readWrite), approvedGroupHostTools: ['groups-read', 'groups-write'] }, readWrite, reviewedDigest))
     .toEqual({ mode: 'unprompted' });
 });
 it('asks for task engines as their own permission and records only the engines the user saw', async () => {

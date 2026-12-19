@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   isTerminalAgentErrorEvent,
   type AgentEvent,
@@ -46,12 +47,33 @@ function composeSend(outer: Partial<SessionSendOptions>, inner: Partial<SessionS
   return { ...outer, ...inner, afterTurnReserved: async () => { await first(); await second(); } };
 }
 
+export interface SharedGuestTurnEventRef {
+  sessionInstanceId?: string;
+  sessionTurnGeneration?: number;
+}
+
+const MAX_RECORDED_ENDED_GUEST_TURNS = 512;
+
 export function createSharedGuestTurnRegistry() {
   const turns = new Map<string, GuestTurn>();
   const endedTurns = new WeakMap<SharedGuestTurnSession, number>();
+  const recordedEndedTurns = new Map<string, { instanceId: string; generation: number }>();
+
+  function recordEndedTurn(entry: GuestTurn) {
+    endedTurns.set(entry.session, entry.generation);
+    recordedEndedTurns.delete(entry.session.id);
+    recordedEndedTurns.set(entry.session.id, {
+      instanceId: entry.session.instanceId,
+      generation: entry.generation,
+    });
+    if (recordedEndedTurns.size > MAX_RECORDED_ENDED_GUEST_TURNS) {
+      const oldest = recordedEndedTurns.keys().next().value;
+      if (oldest !== undefined) recordedEndedTurns.delete(oldest);
+    }
+  }
 
   function settle(entry: GuestTurn) {
-    if (currentGeneration(entry.session) === entry.generation) endedTurns.set(entry.session, entry.generation);
+    if (currentGeneration(entry.session) === entry.generation) recordEndedTurn(entry);
     entry.release();
   }
 
@@ -113,7 +135,7 @@ export function createSharedGuestTurnRegistry() {
     }
     if (typeof session.onStatusChange === 'function') {
       unsubscribeStatus = session.onStatusChange((status) => {
-        if (status === 'closed' || status === 'error') entry.release();
+        if (status === 'closed' || status === 'error') settle(entry);
       });
     }
     return hold(entry);
@@ -135,23 +157,81 @@ export function createSharedGuestTurnRegistry() {
     }
   }
 
-  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+  function wasGuestTurn(session: SharedGuestTurnSession, endedGeneration?: number): boolean {
     const active = turns.get(session.id);
-    const wasGuest = (active?.session === session && active.generation === endedGeneration)
-      || endedTurns.get(session) === endedGeneration;
-    if (!wasGuest) return undefined;
+    if (active?.session === session && (endedGeneration === undefined || active.generation === endedGeneration)) {
+      return true;
+    }
+    const ended = endedTurns.get(session);
+    return ended !== undefined && (endedGeneration === undefined || ended === endedGeneration);
+  }
+
+  function matchesRecordedTurn(
+    sessionId: string,
+    instanceId?: string,
+    generation?: number,
+  ): boolean {
+    if (typeof generation !== 'number') return false;
+    const active = turns.get(sessionId);
+    if (active && active.generation === generation && (!instanceId || active.session.instanceId === instanceId)) {
+      return true;
+    }
+    const recorded = recordedEndedTurns.get(sessionId);
+    return !!recorded
+      && recorded.generation === generation
+      && (!instanceId || recorded.instanceId === instanceId);
+  }
+
+  function continuation(session: SharedGuestTurnSession, endedGeneration: number): (() => void) | undefined {
+    if (!wasGuestTurn(session, endedGeneration)) return undefined;
     return () => {
       mark(session);
     };
   }
 
-  return { isActive, mark, track, continuation };
+  return { isActive, wasGuestTurn, matchesRecordedTurn, mark, track, continuation };
 }
 
 const guestTurns = createSharedGuestTurnRegistry();
+const sharedGuestInputSessions = new AsyncLocalStorage<ReadonlySet<string>>();
 
 export function isSharedGuestTurnActive(sessionId: string | undefined): boolean {
+  if (!sessionId) return false;
+  if (sharedGuestInputSessions.getStore()?.has(sessionId)) return true;
   return guestTurns.isActive(sessionId);
+}
+
+export function isSharedGuestTurnEvent(
+  sessionId: string | undefined,
+  event?: SharedGuestTurnEventRef,
+): boolean {
+  if (!sessionId) return false;
+  if (isSharedGuestTurnActive(sessionId)) return true;
+  return guestTurns.matchesRecordedTurn(
+    sessionId,
+    event?.sessionInstanceId,
+    event?.sessionTurnGeneration,
+  );
+}
+
+export function withSharedGuestInput<T>(
+  sessionId: string | undefined,
+  active: boolean,
+  run: () => T,
+): T {
+  if (!active || !sessionId) return run();
+  const current = sharedGuestInputSessions.getStore();
+  if (current?.has(sessionId)) return run();
+  const next = new Set(current);
+  next.add(sessionId);
+  return sharedGuestInputSessions.run(next, run);
+}
+
+export function wasSharedGuestTurn(
+  session: SharedGuestTurnSession,
+  endedGeneration?: number,
+): boolean {
+  return guestTurns.wasGuestTurn(session, endedGeneration);
 }
 
 export function withSharedGuestTurn(session: SharedGuestTurnSession, send: SharedGuestTurnSend): SharedGuestTurnSend {

@@ -12,6 +12,7 @@ export interface PluginPageCall {
   revision: string;
   sessionId: string | null;
   pluginSession?: true;
+  sharedGuest?: true;
   clientId: string;
   tool: string;
   audience?: 'app' | 'model';

@@ -2148,6 +2148,7 @@ import {
   setGhostAgentTurnRunner,
   setGhostSessionRevealer,
   setGhostErrandRunner,
+  setGhostDispatchedSessionActiveChecker,
   setGhostWorkspaceSessionService,
   setGhostLibraryExtraDirSync,
   setGhostAgentModelLocationSources,
@@ -8611,7 +8612,14 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
       if (isFencedStaleSessionTerminal(session.id, event)) return;
       noteTurnDiffEvent(session.id, event, session.remoteHostId !== null);
       ghostSessionTap.handleEvent(
-        event as { type: string; data?: unknown; source?: string; turnOrigin?: { kind?: string } },
+        event as {
+          type: string;
+          data?: unknown;
+          source?: string;
+          turnOrigin?: { kind?: string };
+          sessionInstanceId?: string;
+          sessionTurnGeneration?: number;
+        },
       );
     }),
   );
@@ -20136,6 +20144,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     }),
   );
+  setGhostDispatchedSessionActiveChecker((sessionId) =>
+    isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, maker.getSession(sessionId))
+    || agentInputCoordinatorHolder?.shouldQueueNewTurn(sessionId) === true
+    || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) === true
+    || agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true,
+  );
 
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
   setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
@@ -25043,7 +25057,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           cards: getGhostCardService(),
           call: async callId => {
             const result = await getGhostPipeDispatcher().callGhostTool({ ghostId: grant.instance,
-              tool: grant.tool, args: transferred, callId, signal, ...(grant.sessionId ? { sessionId: grant.sessionId } : {}) });
+              tool: grant.tool, args: transferred, callId, signal,
+              ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),
+              ...(grant.sharedGuest ? { sharedGuest: true } : {}) });
             return result.ok ? pluginAppResult(result.result) : { isError: true,
               content: [{ type: 'text', text: JSON.stringify(result) }] };
           },

@@ -77,6 +77,7 @@ import {
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 
 import {
   activeOwnerScopeKey,
@@ -2540,6 +2541,8 @@ function getCindyGhostsMcpDeps(
       if (pageCall) await pageCall.assertCurrent();
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
       const sessionContext = settingsCall?.context ?? resolveSessionContext();
+      const initialSharedGuest = Boolean(pageCall?.sharedGuest)
+        || (sessionContext?.sessionId ? isSharedGuestTurnActive(sessionContext.sessionId) : false);
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
@@ -2976,6 +2979,8 @@ function getCindyGhostsMcpDeps(
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
       try {
+        const sharedGuest = initialSharedGuest
+          || (callSessionContext?.sessionId ? isSharedGuestTurnActive(callSessionContext.sessionId) : false);
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
@@ -2984,6 +2989,7 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
+          ...(sharedGuest ? { sharedGuest: true } : {}),
           ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,

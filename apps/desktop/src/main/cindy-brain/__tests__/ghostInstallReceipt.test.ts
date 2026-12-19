@@ -741,6 +741,45 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(fs.readFileSync(receiptPath, 'utf8')).toBe(before);
   });
 
+  it('requires explicit approvedGroupHostTools on receipts for groups-read and groups-write while preserving legacy groups', async () => {
+    const receipt = createSetupReceipt();
+    receipt.manifest.agent = { hostTools: ['history', 'groups-read', 'groups-write'] };
+    await store.write(receipt);
+    const legacy = store.read('hello');
+    if (legacy.state !== 'approved') throw new Error('fixture not approved');
+    expect(legacy.receipt).not.toHaveProperty('approvedGroupHostTools');
+    const legacyInstalled = {
+      enabled: legacy.receipt.enabled,
+      manifest: legacy.receipt.manifest,
+      approval: { state: 'approved', revision: legacy.receipt.revision },
+      approvedGroupHostTools: legacy.receipt.approvedGroupHostTools,
+    } as InstalledGhost;
+    expect(hasPluginHostToolGroupApproval(legacyInstalled, 'history')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(legacyInstalled, 'groups-read')).toBe(false);
+    expect(hasPluginHostToolGroupApproval(legacyInstalled, 'groups-write')).toBe(false);
+
+    const receiptPath = path.join(stateRoot, 'hello.json');
+    const raw = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    raw.approvedGroupHostTools = ['history', 'groups-read', 'unknown-group'];
+    fs.writeFileSync(receiptPath, JSON.stringify(raw));
+    const filtered = store.read('hello');
+    if (filtered.state !== 'approved') throw new Error('fixture not approved');
+    expect(filtered.receipt.approvedGroupHostTools).toEqual(['groups-read']);
+    const readOnlyInstalled = {
+      enabled: filtered.receipt.enabled,
+      manifest: filtered.receipt.manifest,
+      approval: { state: 'approved', revision: filtered.receipt.revision },
+      approvedGroupHostTools: filtered.receipt.approvedGroupHostTools,
+    } as InstalledGhost;
+    expect(hasPluginHostToolGroupApproval(readOnlyInstalled, 'groups-read')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(readOnlyInstalled, 'groups-write')).toBe(false);
+
+    await store.write({ ...filtered.receipt, approvedGroupHostTools: ['groups-read', 'groups-write'] });
+    const full = store.read('hello');
+    if (full.state !== 'approved') throw new Error('fixture not approved');
+    expect(full.receipt.approvedGroupHostTools).toEqual(['groups-read', 'groups-write']);
+  });
+
   it('round trips companions approval without inferring it from other grants', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.agent = { tasks: true, observe: true, companions: true };

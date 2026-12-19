@@ -125,10 +125,12 @@ describe('hostCapabilities protocol contracts', () => {
         'card.taskArchive': true,
         'card.copyLink': true,
       },
-      manifest: { agent: { hostTools: ['scheduler', 'computer'] } },
+      manifest: { agent: { hostTools: ['scheduler', 'computer', 'groups-read', 'groups-write'] } },
       catalogServices: [
         { group: 'scheduler', server: 'cindy_scheduler', available: true, tools: ['schedule_create', 'schedule_list'] },
         { group: 'computer', server: 'cindy_computer', available: false, reason: 'unsupported', tools: ['click'] },
+        { group: 'groups-read', server: 'cindy_helper', available: true, tools: ['list_groups', 'read_group_messages'] },
+        { group: 'groups-write', server: 'cindy_helper', available: true, tools: ['send_group_message', 'reply_group_thread'] },
         { group: 'ssh', server: 'cindy_ssh', available: true, tools: ['ssh_exec'] },
       ],
     });
@@ -164,6 +166,8 @@ describe('hostCapabilities protocol contracts', () => {
       hostTools: [
         { group: 'scheduler', server: 'cindy_scheduler', available: true, tools: ['schedule_create', 'schedule_list'] },
         { group: 'computer', server: 'cindy_computer', available: false, reason: 'unsupported', tools: [] },
+        { group: 'groups-read', server: 'cindy_helper', available: true, tools: ['list_groups', 'read_group_messages'] },
+        { group: 'groups-write', server: 'cindy_helper', available: true, tools: ['send_group_message', 'reply_group_thread'] },
       ],
     });
     expect(result.hostTools.some((entry) => entry.group === 'ssh')).toBe(false);

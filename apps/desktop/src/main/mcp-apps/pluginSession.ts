@@ -34,6 +34,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
   currentOwner(): CurrentDbClientSnapshot | null | undefined;
   revision(config: AppServerConfig): string;
   assertViewer?(): void;
+  sharedGuest?: boolean;
 }): Promise<McpAppResourceBinding> {
   const owner = options.currentOwner();
   if (!owner) return sessionPageError('MCP_APP_OWNER_UNAVAILABLE');
@@ -72,6 +73,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
   };
   return {
     pluginSession: true,
+    ...(options.sharedGuest ? { sharedGuest: true } : {}),
     ...(view.readyWhen === 'document-load' ? { readyWhen: view.readyWhen } : {}),
     config: entry.config,
     id: `${row.instance}:${view.id}`,

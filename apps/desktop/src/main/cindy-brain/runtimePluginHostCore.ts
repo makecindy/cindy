@@ -11,9 +11,11 @@ import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
 import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePluginDefaults } from '../maker-host/runtime-plugin-settings.js';
+import { isSharedGuestTurnActive, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
 import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
@@ -83,7 +85,13 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
     }
     return subscriptionGatewaySingleton;
   }
-  return { getGhostSubscriptionGateway, dropGhost: (id: string) => subscriptionGatewaySingleton?.dropGhost(id) };
+  return {
+    getGhostSubscriptionGateway,
+    dropGhost: (id: string) => subscriptionGatewaySingleton?.dropGhost(id),
+    onRuntimeState: (id: string, state: GhostRuntimeState) => subscriptionGatewaySingleton?.onRuntimeState(id, state),
+    hasPendingSharedGuestHookFor: (id: string, isGuestSession?: (sessionId: string) => boolean) =>
+      subscriptionGatewaySingleton?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false,
+  };
 }
 
 export interface RuntimePluginHostPorts extends DeliveryPorts {
@@ -109,7 +117,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   } catch (error) {
     log.warn('runtime plugin defaults unavailable at startup', error);
   }
-  const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
+  const { getGhostSubscriptionGateway, dropGhost, onRuntimeState, hasPendingSharedGuestHookFor } = createSubscriptionGatewayReader(ports);
   async function isGhostEligibleSession(
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
@@ -179,6 +187,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     text: string,
   ): Promise<GhostScreenResult> {
     const ownerStamp = getGhostOwnerPushStamp();
+    const sharedGuest = isSharedGuestTurnActive(sessionId);
     try {
       const hasHookGhost = availableGhosts().some(
         (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-user-message'),
@@ -186,9 +195,11 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
       if (!hasHookGhost) return { action: 'allow' };
       if ((await isGhostEligibleSession(sessionId)).outcome !== 'eligible')
         return { action: 'allow' };
-      const result = await getGhostSubscriptionGateway().screenUserMessage(
-        { sessionId, text },
-        ownerStamp,
+      const result = await withSharedGuestInput(sessionId, sharedGuest, () =>
+        getGhostSubscriptionGateway().screenUserMessage(
+          { sessionId, text },
+          ownerStamp,
+        ),
       );
       return isGhostOwnerStampCurrent(ownerStamp) ? result : { action: 'allow' };
     } catch (err) {
@@ -200,6 +211,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   }
 
   function warmSessionPlugins(sessionId: string): void {
+    if (isSharedGuestTurnActive(sessionId)) return;
     const settings = readRuntimePluginSettings(sessionId);
     if (!settings) return;
     if (ports.hookDeliveryPauseSignal?.()?.aborted || isAppSessionBoundaryPending()) return;
@@ -373,7 +385,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return facts ? { ...facts, ...installedGhostLogicalIdentity(ghost), tool: tool.name } : null;
   }
 
-  return { getGhostSubscriptionGateway, dropGhost, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
+  return { getGhostSubscriptionGateway, dropGhost, onRuntimeState, hasPendingSharedGuestHookFor, isGhostEligibleSession, hasEnabledUserMessageHookGhost,
     screenGhostUserMessage, getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext,
     ghostTaskSystemPrompt, searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin,
     isPluginModelRouteAvailableNow, resolveToolApproval, resolveStartupToolApproval };
