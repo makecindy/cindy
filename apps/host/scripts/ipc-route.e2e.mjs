@@ -187,8 +187,7 @@ try {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
         const mailPreview = entry.channel === 'ghosts:mail-preview';
-        const invalidCode = entry.awaitsAcceptedWork === 'write' || entry.channel.startsWith('local-db:') || mailPreview
-          ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
         if (mailPreview) {
           const writeArgs = [args[0], args[1], true];
