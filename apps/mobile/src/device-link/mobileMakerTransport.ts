@@ -564,6 +564,7 @@ export interface MobileMakerTransport {
     model: string,
     providerId?: string,
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; taskChoice?: true },
+    expectedAgentSwitchRevision?: number,
   ): Promise<{ deferred?: boolean; superseded?: boolean } | undefined>;
   switchSessionAgent(
     sessionId: string,
@@ -1427,9 +1428,9 @@ export function createMobileMakerTransport({
       return call("maker:send", [sessionId, message, createOpts, sendOpts]);
     },
     listActiveSessions: () => call("maker:list-active", [{ summary: true, snapshotVersion: 2 }]),
-    setModel: async (sessionId, model, providerId, selection) => {
-      const wireArgs = selection
-        ? [sessionId, model, providerId ?? null, null, selection]
+    setModel: async (sessionId, model, providerId, selection, expectedAgentSwitchRevision) => {
+      const wireArgs = selection || expectedAgentSwitchRevision !== undefined
+        ? [sessionId, model, providerId ?? null, expectedAgentSwitchRevision ?? null, selection ?? null]
         : providerId
           ? [sessionId, model, providerId]
           : [sessionId, model];

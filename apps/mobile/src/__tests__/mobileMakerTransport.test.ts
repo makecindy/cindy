@@ -1078,6 +1078,17 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("forwards the same-engine revision in the guarded set-model slot", async () => {
+    const { calls, maker } = harness();
+    const selection = { effort: "high", fastMode: false };
+    await maker.setModel("s1", "next", "source", selection, 7);
+    expect(calls).toEqual([{
+      deviceId: "dev-1",
+      channel: "maker:set-model",
+      args: ["s1", "next", "source", 7, selection],
+    }]);
+  });
+
   it("sends the remote-Agent location as the 7th switch-session-agent arg only when given", async () => {
     const { calls, maker } = harness();
 
