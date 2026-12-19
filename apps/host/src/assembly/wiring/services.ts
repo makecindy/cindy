@@ -9,6 +9,7 @@ import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
+import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
@@ -589,7 +590,14 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, source: {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & {
+  readonly hostSessionStop?: {
+    readonly busy?: {
+      readonly forArchive?: (sessionId: string) => boolean;
+      readonly forIdleClose?: (sessionId: string) => boolean;
+    };
+  };
+}, source: {
   current(): boolean;
   credentials: BatchTwoPorts['credentials'];
   config: NonNullable<ReturnType<BatchTwoPorts['scripts']['model']>>['providerConfig'];
@@ -655,6 +663,26 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    taskArchive: {
+      runtime() {
+        const stopBusy = s.hostSessionStop?.busy;
+        if (!source.current() || s.agentGraph !== graph || s.inputQueue !== queue ||
+            typeof stopBusy?.forArchive !== 'function' || typeof stopBusy?.forIdleClose !== 'function') {
+          return null;
+        }
+        const isRunning = (id: string) => stopBusy.forArchive!(id);
+        const isProtected = (id: string) => stopBusy.forIdleClose!(id);
+        return {
+          busy: isRunning,
+          waiting: id => !isRunning(id) && isProtected(id),
+          pending: async id => isRunning(id) || isProtected(id),
+        };
+      },
+      remoteUnknown: () => getKnownControllerIds().length > 0,
+      canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
+      publish,
+      warn: message => s.hostLog.warn(message),
+    },
     async personal(name, payload, grant) {
       const runtime = original();
       const scope = { nativeClient: true, assertWritable() { grant.assertBeforeCommit(); original(); },
