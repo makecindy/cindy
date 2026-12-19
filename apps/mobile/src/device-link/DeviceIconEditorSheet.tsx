@@ -36,7 +36,7 @@ export interface MobileDeviceIconEditorTarget {
 
 const GRID_MIN_COLUMN_WIDTH = 52;
 const GRID_DEFAULT_COLUMNS = 7;
-const GRID_MIN_COLUMNS = 5;
+const GRID_PREFERRED_MIN_COLUMNS = 5;
 
 const HERO_SWAP_SCALE = 0.86;
 const heroEnterEasing = Easing.bezier(...motionEasing.out);
@@ -289,8 +289,10 @@ export function DeviceIconEditorSheet({
             accessibilityRole="radiogroup"
             onLayout={(event) => {
               const width = event.nativeEvent.layout.width - spacing.sm * 2;
-              const next = Math.max(GRID_MIN_COLUMNS, Math.floor(width / GRID_MIN_COLUMN_WIDTH));
-              if (Number.isFinite(next) && next !== columns) setColumns(next);
+              if (!Number.isFinite(width) || width <= 0) return;
+              const preferred = Math.max(GRID_PREFERRED_MIN_COLUMNS, Math.floor(width / GRID_MIN_COLUMN_WIDTH));
+              const capacity = Math.floor((width - StyleSheet.hairlineWidth * 2) / CHOICE_TILE_SIZE);
+              setColumns(Math.max(1, Math.min(preferred, capacity)));
             }}
             style={styles.grid}
           >
@@ -444,6 +446,7 @@ const makeStyles = (colors: ThemeColors) =>
     choiceCell: {
       alignItems: 'center',
       height: CHOICE_TILE_SIZE,
+      minWidth: CHOICE_TILE_SIZE,
       justifyContent: 'center',
     },
     choiceSelection: {

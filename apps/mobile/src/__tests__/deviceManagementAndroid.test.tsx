@@ -104,6 +104,8 @@ vi.mock("lucide-react-native", () => {
     Globe: icon("Globe"),
     HardDrive: icon("HardDrive"),
     Home: icon("Home"),
+    ImagePlus: icon("ImagePlus"),
+    RotateCcw: icon("RotateCcw"),
     Laptop: icon("Laptop"),
     Layers: icon("Layers"),
     MemoryStick: icon("MemoryStick"),
@@ -397,6 +399,31 @@ describe("Android device management follows iOS interactions", () => {
       captured.readConnections.mockClear();
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  it("fits the selected device icon inside its radio target as a tablet sheet narrows and expands", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    const choice = () => captured.pressables.filter(item => item.testID === "deviceIconEditor.choice.tablet").at(-1)!;
+    const cell = () => flatten((choice().style as (state: { pressed: boolean }) => unknown)({ pressed: false }));
+    const measure = (width: number) => captured.layouts.at(-1)!({ nativeEvent: { layout: { width } } });
+    try {
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+      const edit = captured.pressables.find(item => item.testID === "deviceInformation.editIcon")!;
+      await act(async () => (edit.onPress as () => void)());
+      expect.soft(cell()).toMatchObject({ height: 44, minWidth: 44 });
+      await act(async () => (choice().onPress as () => void)());
+      for (const [width, columns] of [[520, 9], [280, 5], [238, 5], [237, 4], [200, 4], [176, 3], [0, 3], [280, 5]]) {
+        await act(async () => measure(width));
+        expect.soft(cell().width).toBe(`${100 / columns}%`);
+        expect(choice().accessibilityState).toMatchObject({ checked: true });
+      }
+      await act(async () => { measure(520); measure(280); });
+      expect(cell().width).toBe("20%");
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
     }
   });
 
