@@ -76,6 +76,16 @@ function isMemoryCacheScopeCurrent(scope: MemoryEntryCacheScope | null): scope i
   );
 }
 
+function memoryEntryIdentity(deviceId: string, target: MobileMemoryEntryTarget): string {
+  return JSON.stringify([
+    deviceId,
+    target.scope ?? '',
+    target.task?.workingDir ?? '',
+    target.task?.remoteHostId ?? '',
+    target.filename,
+  ]);
+}
+
 function memoryEntryCacheKey(
   scope: MemoryEntryCacheScope,
   deviceId: string,
@@ -86,11 +96,7 @@ function memoryEntryCacheKey(
     scope.owner.generation,
     scope.relayKey,
     scope.relayGeneration,
-    deviceId,
-    target.scope ?? '',
-    target.task?.workingDir ?? '',
-    target.task?.remoteHostId ?? '',
-    target.filename,
+    memoryEntryIdentity(deviceId, target),
   ]);
 }
 
@@ -200,7 +206,7 @@ interface MakerMemoryEntrySheetProps {
 
 export function MakerMemoryEntrySheet({ visible, target, ...props }: MakerMemoryEntrySheetProps) {
   if (!visible || !target) return null;
-  const targetKey = JSON.stringify([props.deviceId, target.scope, target.task?.workingDir, target.task?.remoteHostId, target.filename]);
+  const targetKey = memoryEntryIdentity(props.deviceId, target);
   return <MemoryEntrySheet key={targetKey} {...props} target={target} />;
 }
 
@@ -218,7 +224,8 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
   const leaving = useRef(false);
   const isCurrent = useCallback(() => alive.current && isMobileAuthOwnerCurrent(owner.current), []);
 
-  const initialCached = getCachedMemoryEntry(deviceId, target);
+  const entryKey = memoryEntryIdentity(deviceId, target);
+  const [initialCached] = useState(() => getCachedMemoryEntry(deviceId, target));
   const [mode, setMode] = useState<SheetMode>(() => (initialCached ? 'detail' : 'loading'));
   const [attempt, setAttempt] = useState(0);
   const [scopeKey, setScopeKey] = useState<string | null>(() => initialCached?.scopeKey ?? null);
@@ -237,8 +244,16 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
   modeRef.current = mode;
   const detailRef = useRef(detail);
   detailRef.current = detail;
-  const loadedEntryRef = useRef<string | null>(null);
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const loadedEntryRef = useRef<string | null>(initialCached ? entryKey : null);
   const writeSeqRef = useRef(0);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const targetWorkingDir = target.task?.workingDir;
+  const targetRemoteHostId = target.task?.remoteHostId;
 
   const invokeRemote = useCallback(
     async <T,>(actionId: MakerMemoryRemoteActionId, input: Record<string, unknown>): Promise<T> => {
@@ -280,39 +295,58 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
 
   useEffect(() => {
     let cancelled = false;
+    const currentTarget = targetRef.current;
     const cacheScope = captureMemoryCacheScope();
-    const cached = getCachedMemoryEntry(deviceId, target);
-    const entryKey = JSON.stringify([deviceId, target.scope ?? '', target.task ?? null, target.filename]);
+    const cached = getCachedMemoryEntry(deviceId, currentTarget);
     const sameEntry = loadedEntryRef.current === entryKey;
     loadedEntryRef.current = entryKey;
     const keepEditing = () => sameEntry && modeRef.current === 'edit' && detailRef.current !== null;
-    if (cached && attempt === 0) {
-      if (!keepEditing()) {
+    const hydratedCached = Boolean(cached && attempt === 0);
+    const hasVisibleDetail = hydratedCached || (sameEntry && detailRef.current !== null && attempt === 0);
+    if (!keepEditing()) {
+      if (hydratedCached && cached) {
         setScopeKey(cached.scopeKey);
         setScopeSummary(cached.scope);
         setDetail(cached.detail);
         setDraft({ title: cached.detail.title, body: cached.detail.body });
         setMode('detail');
+      } else if (!hasVisibleDetail) {
+        setMode('loading');
       }
-    } else if (!keepEditing()) {
-      setMode('loading');
+      setChangedNotice(false);
+      setDeleteFailed(false);
+      setLatest(null);
+      setSaveState('idle');
     }
-    setChangedNotice(false);
-    setDeleteFailed(false);
-    setLatest(null);
-    setSaveState('idle');
     const readSeq = writeSeqRef.current;
+    const taskLocation = targetWorkingDir !== undefined
+      ? {
+          workingDir: targetWorkingDir,
+          ...(targetRemoteHostId !== undefined ? { remoteHostId: targetRemoteHostId } : {}),
+        }
+      : undefined;
     void invokeRemote<MakerMemoryRemoteReadResult>(MAKER_MEMORY_REMOTE_ACTION.READ, {
       filename: target.filename,
       ...(target.scope ? { scope: target.scope } : {}),
-      ...(target.scope !== 'user' && target.task ? { task: target.task } : {}),
+      ...(target.scope !== 'user' && taskLocation ? { task: taskLocation } : {}),
     })
       .then((loaded) => {
         if (cancelled || !isCurrent() || writeSeqRef.current !== readSeq) return;
-        putCachedMemoryEntry(cacheScope, deviceId, target, loaded);
+        putCachedMemoryEntry(cacheScope, deviceId, currentTarget, loaded);
         const base = detailRef.current;
         if (keepEditing() && base) {
-          if (loaded.detail.updatedAt !== base.updatedAt) {
+          const currentScopeKey = scopeKeyRef.current;
+          if (currentScopeKey && loaded.scopeKey !== currentScopeKey) {
+            return;
+          }
+          setScopeKey(loaded.scopeKey);
+          setScopeSummary(loaded.scope);
+          if (
+            loaded.detail.updatedAt !== base.updatedAt
+            || loaded.detail.title !== base.title
+            || loaded.detail.body !== base.body
+          ) {
+            latestRef.current = loaded.detail;
             setLatest(loaded.detail);
             setSaveState('conflict');
           }
@@ -325,23 +359,23 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
         setMode('detail');
       })
       .catch((error: unknown) => {
-        if (cancelled || !isCurrent()) return;
+        if (cancelled || !isCurrent() || writeSeqRef.current !== readSeq) return;
         if (error instanceof UnsupportedRemoteMemoryError) {
-          deleteCachedMemoryEntry(deviceId, target);
+          deleteCachedMemoryEntry(deviceId, currentTarget);
           setMode('unsupported');
           return;
         }
         if (error instanceof RemoteMemoryDomainError && (error.code === 'NOT_FOUND' || error.code === 'INVALID_PARAMS')) {
-          deleteCachedMemoryEntry(deviceId, target);
+          deleteCachedMemoryEntry(deviceId, currentTarget);
           setMode('missing');
           return;
         }
-        if (!cached) setMode('error');
+        if (!hasVisibleDetail && !keepEditing()) setMode('error');
       });
     return () => {
       cancelled = true;
     };
-  }, [attempt, deviceId, invokeRemote, isCurrent, target.filename, target.scope, target.task]);
+  }, [attempt, deviceId, entryKey, invokeRemote, isCurrent, target.filename, target.scope, targetRemoteHostId, targetWorkingDir]);
 
   const titleMissing = !draft.title.trim();
   const bodyMissing = !draft.body.trim();
@@ -386,7 +420,12 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
             MAKER_MEMORY_REMOTE_ACTION.READ,
             { scopeKey, filename: base.filename },
           ).catch(() => null);
-          if (isCurrent() && refreshed) setLatest(refreshed.detail);
+          if (isCurrent() && refreshed) {
+            writeSeqRef.current += 1;
+            putCachedMemoryEntry(cacheScope, deviceId, target, refreshed);
+            latestRef.current = refreshed.detail;
+            setLatest(refreshed.detail);
+          }
           return false;
         }
         setSaveState('error');
@@ -396,12 +435,17 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
         if (isCurrent()) setBusy(false);
       }
     },
-    [draft.body, draft.title, invokeRemote, isCurrent, scopeKey],
+    [deviceId, draft.body, draft.title, invokeRemote, isCurrent, scopeKey, scopeSummary, target],
   );
 
   const handleDone = () => {
     if (!detail || inFlight.current || leaving.current || !isCurrent()) return;
     if (!dirty) {
+      const nextDetail = latest ?? detail;
+      setDetail(nextDetail);
+      setDraft({ title: nextDetail.title, body: nextDetail.body });
+      setLatest(null);
+      setSaveState('idle');
       setMode('detail');
       return;
     }
@@ -425,10 +469,20 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
             ], { cancelable: true, onDismiss: () => resolve(false) });
           });
           if (!discard || !isCurrent()) return;
-          setDraft({ title: detail.title, body: detail.body });
+          const nextDetail = latestRef.current ?? detailRef.current ?? detail;
+          setDetail(nextDetail);
+          setDraft({ title: nextDetail.title, body: nextDetail.body });
+          latestRef.current = null;
           setLatest(null);
           setSaveState('idle');
         }
+      } else if (mode === 'edit' && latestRef.current) {
+        const nextDetail = latestRef.current;
+        setDetail(nextDetail);
+        setDraft({ title: nextDetail.title, body: nextDetail.body });
+        latestRef.current = null;
+        setLatest(null);
+        setSaveState('idle');
       }
       if (close) onClose();
       else setMode('detail');
@@ -480,6 +534,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
               expectedUpdatedAt: detail.updatedAt,
             })
               .then(() => {
+                writeSeqRef.current += 1;
                 deleteCachedMemoryEntry(deviceId, target);
                 if (isCurrent()) onClose();
               })
@@ -491,6 +546,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
                   return;
                 }
                 if (error instanceof RemoteMemoryDomainError && error.code === 'NOT_FOUND') {
+                  writeSeqRef.current += 1;
                   deleteCachedMemoryEntry(deviceId, target);
                   onClose();
                   return;
@@ -601,6 +657,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
                   setDraft({ title: detail.title, body: detail.body });
                   setSaveState('idle');
                   setLatest(null);
+                  modeRef.current = 'edit';
                   setMode('edit');
                 }}
                 disabled={busy || !online}

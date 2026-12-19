@@ -260,6 +260,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const draftBase = useRef<ProfileValues>({});
   const inFlight = useRef(false);
   const generation = useRef(0);
+  const editorGeneration = useRef(0);
   const current = useRef('');
   const resourceBinding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${i18n.language}`;
   const lastResourceBindingRef = useRef(resourceBinding);
@@ -273,8 +274,44 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     && (values.followsDefault === true) === (draftBase.current.followsDefault === true)
     && (values.followsDefault === true || serializeModelRoutes(readCompanionModelChain(values.modelChain))
       === serializeModelRoutes(readCompanionModelChain(draftBase.current.modelChain)));
-  const draftScope = useRef({ dirty, page, base: page === 'editor' ? editor : data });
-  draftScope.current = { dirty, page, base: page === 'editor' ? editor : data };
+  const draftScope = useRef({ dirty, editing, page, editorPanel, editorResourceId, base: page === 'editor' ? editor : data });
+  draftScope.current = { dirty, editing, page, editorPanel, editorResourceId, base: page === 'editor' ? editor : data };
+  const singleEditorPanel = (profile: CompanionProfileData): ProfilePanel | null =>
+    (profile.panels.length === 1 || (profile.panels.length === 2 && profile.panels[1]?.id === 'remove'))
+    && profile.panels[0]?.action
+      ? profile.panels[0]
+      : null;
+  const applyEditorData = (next: CompanionProfileData, resourceId: string, fallbackBase: CompanionProfileData | null) => {
+    const draft = draftScope.current;
+    if (draft.page !== 'editor' || draft.editorResourceId !== resourceId) return;
+    const base = draft.base ?? fallbackBase;
+    const activePanelId = draft.editorPanel;
+    const matchingPanel = activePanelId
+      ? next.panels.find(item => item.id === activePanelId && item.action)
+      : undefined;
+    if (draft.dirty && base) {
+      const changed = next.resource.revision !== base.resource.revision
+        || !matchingPanel
+        || profileFormDirty(matchingPanel, draftBase.current);
+      if (changed) {
+        setConflict({ page: 'editor', next });
+        setError(false);
+        return;
+      }
+      setEditor(next);
+      setError(false);
+      return;
+    }
+    const resolvedPanel = matchingPanel ?? singleEditorPanel(next);
+    const nextValues = resolvedPanel?.values ?? {};
+    setEditor(next);
+    setEditorPanel(resolvedPanel?.id ?? null);
+    setValues(nextValues);
+    draftBase.current = nextValues;
+    draftScope.current = { ...draft, dirty: false, editing: false, editorPanel: resolvedPanel?.id ?? null, base: next };
+    setEditing(false);
+    setError(false);
+  };
   const label = (value: RemoteText) => resolveRemoteText(value, i18n.language);
   const name = label(data?.resource.display.title ?? resource?.display.title ?? '');
   const memoryList = data?.panels.find(item => item.id === 'memories')?.entries?.[0]?.resourceId;
@@ -300,7 +337,10 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         const draft = draftScope.current;
         if (next && draft.dirty && draft.page !== 'editor' && next.resource.revision !== draft.base?.resource.revision) {
           setConflict({ page: draft.page, next });
-        } else setData(next);
+        } else {
+          setData(next);
+          if (!draft.dirty && draft.page !== 'editor') setEditing(false);
+        }
       }
     } catch {
       if (current.current === started && generation.current === sequence) setError(true);
@@ -330,45 +370,56 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     setNameTakenOnSave(false);
     setEditing(false);
     setBusy(false);
-    return () => { generation.current++; };
+    return () => { generation.current++; editorGeneration.current++; };
   }, [accountGeneration, binding, collectionId, deviceId, i18n.language, props.initialPage, resource?.ref.id, resource?.ref.kind, resourceBinding]);
   useEffect(() => { if (visible && online) void refresh(); }, [visible, online, refresh]);
 
   const openEditor = async (resourceId: string) => {
     if (inFlight.current || !online || !resource) return;
-    const started = binding; const sequence = ++generation.current;
+    const started = binding;
+    const sequence = ++generation.current;
+    const editorSequence = ++editorGeneration.current;
     const cacheScope = captureProfileCacheScope();
     const cachedEditor = getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language);
+    const cachedPanel = cachedEditor ? singleEditorPanel(cachedEditor) : null;
+    const initialValues = cachedPanel?.values ?? {};
     setConflict(null); setEditorResourceId(resourceId); setPage('editor');
     if (cachedEditor) {
       setEditor(cachedEditor);
-      if ((cachedEditor.panels.length === 1 || cachedEditor.panels.length === 2 && cachedEditor.panels[1]?.id === 'remove') && cachedEditor.panels[0]?.action) {
-        setEditorPanel(cachedEditor.panels[0].id); setValues(cachedEditor.panels[0].values);
-      } else {
-        setEditorPanel(null);
-      }
+      setEditorPanel(cachedPanel?.id ?? null);
+      setValues(initialValues);
       setEditorLoading(false);
     } else {
-      setEditor(null); setEditorPanel(null); setEditorLoading(true);
+      setEditor(null); setEditorPanel(null); setValues({}); setEditorLoading(true);
     }
+    draftBase.current = initialValues;
+    draftScope.current = {
+      dirty: false,
+      editing: false,
+      page: 'editor',
+      editorPanel: cachedPanel?.id ?? null,
+      editorResourceId: resourceId,
+      base: cachedEditor,
+    };
     setEditing(false); setError(false); setNameTakenOnSave(false);
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, { ...resource.ref, collectionId, id: resourceId }, i18n.language);
-      if (current.current !== started || sequence !== generation.current) return;
+      if (current.current !== started || sequence !== generation.current || editorSequence !== editorGeneration.current) return;
       putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language, next);
-      setEditor(next);
-      if ((next.panels.length === 1 || next.panels.length === 2 && next.panels[1]?.id === 'remove') && next.panels[0]?.action) {
-        setEditorPanel(next.panels[0].id); setValues(next.panels[0].values);
-      }
-    } catch { if (current.current === started) setError(true); }
-    finally { if (current.current === started && sequence === generation.current) setEditorLoading(false); }
+      applyEditorData(next, resourceId, cachedEditor);
+    } catch {
+      if (current.current === started && sequence === generation.current && editorSequence === editorGeneration.current) setError(true);
+    } finally {
+      if (current.current === started && sequence === generation.current && editorSequence === editorGeneration.current) setEditorLoading(false);
+    }
   };
   const open = (next: string) => {
     if (inFlight.current) return;
     setModelSelection(false);
     if (next === 'memoryEntries') {
       void settleDraft(() => {
+        editorGeneration.current++;
         setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false); setPage(next);
       }); return;
     }
@@ -376,14 +427,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       void settleDraft(() => openEditor(`settings:${resource?.ref.id}/${next === 'personalSkills' ? 'skills' : next}`));
       return;
     }
-    setConflict(null); setEditor(null); setEditorPanel(null); setPage(next); setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false);
-    setValues(data?.panels.find(item => item.id === next)?.values ?? {});
+    editorGeneration.current++;
+    const nextValues = data?.panels.find(item => item.id === next)?.values ?? {};
+    draftBase.current = nextValues;
+    draftScope.current = { dirty: false, editing: false, page: next, editorPanel: null, editorResourceId: '', base: data };
+    setConflict(null); setEditor(null); setEditorPanel(null); setEditorResourceId(''); setEditorLoading(false); setPage(next); setReceipt(null); setError(false); setNameTakenOnSave(false); setConfirmation(null); setEditing(false);
+    setValues(nextValues);
   };
   const submit = async (target: ProfilePanel, confirmed = false): Promise<boolean> => {
     if (target.id === 'models' && unsupportedModelSelection) return false;
     if (!target.action || target.action.disabled || inFlight.current || !online || !resource || conflict?.page === page) return false;
     if (target.action.confirmation && !confirmed) { setConfirmation(target); return false; }
-    inFlight.current = true; generation.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
+    inFlight.current = true; generation.current++; editorGeneration.current++; setBusy(true); setError(false); setNameTakenOnSave(false); setReceipt(null);
     const started = binding;
     let rereadAfterConflict = false;
     let deletionAccepted = false;
@@ -427,7 +482,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           if (current.current !== started) return false;
           putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
           setEditorResourceId(ref.id); setEditor(next); const nextPanel = next.panels.find(item => item.id === target.id && item.action);
-          setEditorPanel(nextPanel?.id ?? null); setValues(nextPanel?.values ?? {});
+          const nextValues = nextPanel?.values ?? {};
+          draftBase.current = nextValues;
+          setEditorPanel(nextPanel?.id ?? null); setValues(nextValues);
           const root = await read();
           if (current.current === started) {
             putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, root);
@@ -440,7 +497,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         const next = await read();
         if (current.current !== started) return false;
         putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
-        setData(next); setValues(next?.panels.find(item => item.id === target.id)?.values ?? {});
+        const nextValues = next?.panels.find(item => item.id === target.id)?.values ?? {};
+        draftBase.current = nextValues;
+        setData(next); setValues(nextValues);
       } catch { setError(true); }
       return true;
     } catch (cause) {
@@ -480,7 +539,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const leavePage = async (close: boolean) => {
     if (close) { onClose(); return; }
     if (page === 'editor' && editor) {
-      if (editorPanel && editor.panels.filter(item => item.action && item.id !== 'remove').length > 1) { setEditorPanel(null); setEditing(false); return; }
+      if (editorPanel && editor.panels.filter(item => item.action && item.id !== 'remove').length > 1) {
+        draftBase.current = {};
+        draftScope.current = { ...draftScope.current, dirty: false, editing: false, editorPanel: null };
+        setEditorPanel(null); setEditing(false); return;
+      }
       const parts = editor.resource.ref.id.split('/');
       if (parts.length > 2) { await openEditor(parts.slice(0, -1).join('/')); return; }
       open(parts[1] === 'skills' || parts[1] === 'connections' ? 'skills' : parts[1] === 'models' ? 'settings' : 'home');
@@ -492,16 +555,18 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (!editor) { await openEditor(editorResourceId); return; }
     const started = binding;
     const sequence = ++generation.current;
+    const editorSequence = ++editorGeneration.current;
     const cacheScope = captureProfileCacheScope();
+    const targetResourceId = editor.resource.ref.id;
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
-      if (current.current !== started || generation.current !== sequence) return;
-      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, editor.resource.ref.id, i18n.language, next);
-      if (dirty && next.resource.revision !== editor.resource.revision) {
-        setConflict({ page: 'editor', next }); setError(false);
-      } else { setEditor(next); setError(false); }
-    } catch { if (current.current === started && generation.current === sequence) setError(true); }
+      if (current.current !== started || generation.current !== sequence || editorGeneration.current !== editorSequence) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, targetResourceId, i18n.language, next);
+      applyEditorData(next, targetResourceId, editor);
+    } catch {
+      if (current.current === started && generation.current === sequence && editorGeneration.current === editorSequence) setError(true);
+    }
   };
   const settleDraft = async (proceed: () => void | Promise<void>) => {
     if (!dirty || !panel) { await proceed(); return; }
@@ -527,9 +592,16 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       { text: t('devices.companions.automation.discard'), style: 'destructive', onPress: () => {
         if (current.current !== binding || inFlight.current) return;
         if (reload && conflict?.page === page) {
-          const nextPanel = conflict.next.panels.find(item => item.id === (page === 'editor' ? editorPanel : page));
-          if (page === 'editor') setEditor(conflict.next); else setData(conflict.next);
-          setValues(nextPanel?.values ?? {}); draftBase.current = nextPanel?.values ?? {};
+          const nextPanel = page === 'editor'
+            ? conflict.next.panels.find(item => item.id === editorPanel && item.action) ?? singleEditorPanel(conflict.next)
+            : conflict.next.panels.find(item => item.id === page);
+          const nextValues = nextPanel?.values ?? {};
+          if (page === 'editor') {
+            setEditor(conflict.next);
+            setEditorPanel(nextPanel?.id ?? null);
+          } else setData(conflict.next);
+          setValues(nextValues); draftBase.current = nextValues;
+          draftScope.current = { ...draftScope.current, dirty: false, editing: false, editorPanel: page === 'editor' ? (nextPanel?.id ?? null) : null, base: conflict.next };
           setEditing(false); setModelSelection(false); setConflict(null); setError(false);
         } else { setEditing(false); onClose(); }
       } },
@@ -548,7 +620,17 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
   const memoryPage = <CompanionMemoryPage memory={memory} online={online} botName={name} memoryEnabled={actionPanel('memory')?.values.memory !== false} />;
   const modelValues = editing ? values : panel?.values ?? {};
-  const changeValues = (next: ProfileValues) => { if (!editing) draftBase.current = panel?.values ?? {}; setValues(next); setEditing(true); };
+  const changeValues = (next: ProfileValues) => {
+    const baseValues = editing ? draftBase.current : (panel?.values ?? {});
+    if (!editing) draftBase.current = baseValues;
+    draftScope.current = {
+      ...draftScope.current,
+      editing: true,
+      dirty: modelSelection || profileFormDirty(panel ? { ...panel, values: baseValues } : undefined, next),
+    };
+    setValues(next);
+    setEditing(true);
+  };
   const pickModel = (index: number) => {
     setModelIndex(index); setModelStage('closing-profile');
   };
@@ -617,7 +699,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   ) : null;
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
-  const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
+  const selectEditorPanel = (item: ProfilePanel) => {
+    draftBase.current = item.values;
+    draftScope.current = { ...draftScope.current, dirty: false, editing: false, editorPanel: item.id };
+    setEditorPanel(item.id); setValues(item.values); setEditing(false);
+  };
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
   const modelPicker = (
     <MountOnFirstOpen open={visible && (modelStage === 'closing-profile' || modelStage === 'picker')}>
