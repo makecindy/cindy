@@ -25,6 +25,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 
 import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
+import { installedGhostMatchingMarketPlugin } from '../plugin-market/marketRemovalCore.js';
 
 import type {
   CindyForgeInstallResult,
@@ -270,6 +271,14 @@ export function publishTargetsFromPort(
   port: (() => Array<'organization' | 'public'> | null) | undefined,
 ): Array<'organization' | 'public'> | null {
   return port?.() ?? null;
+}
+
+export const PLUGIN_MARKET_DISCOVERY_POLICY =
+  '插件市场发现策略（宿主规则）：当任务需要访问某外部服务的账号数据或执行操作，且上方已装插件中无匹配项时，先用 `ghost_market_search` 查市场再考虑让用户登录浏览器；命中已装但禁用插件时提醒用户在主界面侧边栏「插件」中启用，不要重装或擅自启用。用户明确指定使用浏览器、仅浏览公开页面或已有授权流程时照原路径执行。';
+
+export function appendPluginMarketDiscoveryPolicy(roster: string): string {
+  const trimmed = roster.trim();
+  return trimmed ? `${trimmed}\n\n${PLUGIN_MARKET_DISCOVERY_POLICY}` : PLUGIN_MARKET_DISCOVERY_POLICY;
 }
 
 export function createGhostGateway(ports: PluginGatewayPorts) {
@@ -1643,6 +1652,17 @@ function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual:
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
 
+function isAgentPluginToolAvailableByInstance(instanceId: string, tool: string, workingDir: string): boolean {
+  const target = findInstalledGhostByInstanceId(getGhostManager().list(), instanceId);
+  if (!target || installedGhostStoragePart(target) !== instanceId) return false;
+  const visibility = classifyInstalledGhostVisibility(target, workingDir, ghostVisibilityDeps);
+  if (!visibility.ok || visibility.ghost.approval.state !== 'approved') return false;
+  if (getGhostSetupAssessment(instanceId).state !== 'ready') return false;
+  return !pageControlHidden(visibility.ghost)?.tools.has(tool) &&
+    (visibility.ghost.manifest.tools ?? []).some(candidate =>
+      candidate.name === tool && pluginToolVisible(visibility.ghost.manifest, candidate.name, 'model'));
+}
+
 function resolveAgentPluginTool(input: {
   ghostId: string;
   namespace?: string | null;
@@ -1824,13 +1844,21 @@ function getCindyGhostsMcpDeps(
   };
   const marketTools = hostDeps.pluginMarket && requireService('createPluginMarketAgentTools')({
     market: hostDeps.pluginMarket,
-    installedState: (ghostId, namespace) => {
-      const visibility = classifyGhostVisibility(ghostId, resolveSessionContext()?.workingDir ?? null, ghostVisibilityDeps, namespace);
-      const resolved = resolveInstalledGhost(getGhostManager().list(), ghostId, namespace);
+    installedState: (ghostId, namespace, scope) => {
+      const ghosts = getGhostManager().list();
+      const resolved = resolveInstalledGhost(ghosts, ghostId, namespace);
+      const identity = { ghostId, scope, ...(namespace === undefined ? {} : { namespace }) };
+      const ghost = resolved.status === 'unique' ? resolved.ghost
+        : resolved.status === 'missing' ? installedGhostMatchingMarketPlugin(identity, ghosts) : undefined;
+      const workdir = resolveSessionContext()?.workingDir ?? null;
+      const visibilityDeps = { ...ghostVisibilityDeps, listGhosts: () => ghosts };
+      const visibility = ghost && ghost.manifest.id !== ghostId
+        ? classifyInstalledGhostVisibility(ghost, workdir, visibilityDeps)
+        : classifyGhostVisibility(ghostId, workdir, visibilityDeps, namespace);
       return {
-        exists: resolved.status === 'unique',
-        errorCode: visibility.ok ? null : visibility.errorCode,
-        ...(resolved.status === 'unique' ? { ghost: resolved.ghost } : {}),
+        exists: ghost !== undefined,
+        errorCode: !visibility.ok && visibility.errorCode !== 'GHOST_ASLEEP' ? visibility.errorCode : null,
+        ...(ghost ? { ghost } : {}),
       };
     },
     loadedVersion: ports.observeLoadedPluginVersion,
@@ -2008,7 +2036,7 @@ function getCindyGhostsMcpDeps(
     ['cindy-orca', 'Built-in MCP server `cindy_orca` is a Cindy host toolset, not an installed plugin. Call `cindy_orca` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-docs', 'Built-in MCP server `cindy_docs` is a Cindy host toolset, not an installed plugin. Call `cindy_docs` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-wechat', 'Built-in MCP server `cindy_wechat` is a Cindy host toolset, not an installed plugin. Call `cindy_wechat` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
-    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a legacy IM-bot-coupled host toolset, not an installed plugin ID. For standalone Slack workspace access, check installed plugin `slack` (or ghost_market_search with query "slack"); if `cindy_slack` is mounted in this session, call its tools directly.'],
+    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a legacy IM-bot-coupled host toolset, not an installed plugin ID. For standalone Slack workspace access, check installed plugin `slack`. If `cindy_slack` is mounted in this session, call its tools directly.'],
     ['cindy-discord', 'Built-in MCP server `cindy_discord` is a Cindy host toolset, not an installed plugin. Call `cindy_discord` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-im', 'Built-in MCP server `cindy_im` is a Cindy host toolset, not an installed plugin. Call `cindy_im` tools (`list_targets`, `send_message`, `send_file`) directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-feishu-bot', 'Built-in MCP server `cindy_feishu_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_feishu_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2027,9 +2055,9 @@ function getCindyGhostsMcpDeps(
     if (!isValidGhostId(ghostId)) return failure;
     const identity = JSON.stringify({ ghost_id: ghostId, ...(namespace !== undefined ? { namespace } : {}) });
     const next = marketTools
-      ? 'If this plugin is required for the request, use ghost_market_search with query ' + JSON.stringify(ghostId) +
-        ' and match the exact identity ' + identity + '. When sources are complete and one exact listing matches, use ghost_market_install with its plugin_id and release_id to present the native confirmation. ' +
-        'If sources are incomplete or ambiguous, show the host-generated Plugins settings link for the task computer. After acceptance inspect ghost_info and resume only the unfinished step. If declined, stop prompting.'
+      ? 'If the task needs this plugin, use ghost_market_search to match the exact identity ' + identity +
+        '. For a disabled match, ask the user to enable it. Call ghost_market_install only if the user requests or agrees to install it ' +
+        'and a complete local search confirms one exact match. Use its exact plugin_id and release_id.'
       : 'Use the host-generated Plugins settings link for the task computer. Confirm availability there before continuing the unfinished step.';
     return { ...failure, message: failure.message + ' ' + next };
   }
@@ -2053,7 +2081,13 @@ function getCindyGhostsMcpDeps(
       searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
         !device || device === 'local' ? marketTools.search(query)
           : runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query)),
-      installMarket: (request: { pluginId: string; releaseId: string }, signal?: AbortSignal) => marketTools.install(request, signal),
+      installMarket: async (request: { pluginId: string; releaseId: string }, signal?: AbortSignal) => {
+        const sessionId = resolveSessionContext()?.sessionId;
+        if (sessionId && isUnattendedTurn(sessionId)) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Plugin installation requires an interactive task.' };
+        }
+        return marketTools.install(request, signal);
+      },
       updateMarket: (request: Parameters<NonNullable<CindyGhostsMcpDeps['updateMarket']>>[0], signal?: AbortSignal) =>
         runDeviceOperation(request.device, true, signal, (remote, _current, label, targetId) => {
           if (!remote) return marketTools.update(request, signal);
@@ -3173,11 +3207,15 @@ function getCindyGhostsMcpDeps(
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
+        const canonicalSourceDir = currentAccess.allowOutsideWorkdir
+          ? currentAccess.authorizedDir
+          : resolveCanonicalForgeDir(path.resolve(gate.workingDir, dir));
         return {
           ok: true as const,
           packed: attempt.packed,
           iconNote: attempt.iconNote,
           authoring: attempt.authoring,
+          canonicalSourceDir,
           mutationOwner,
           ...(stillGranted.isCurrent
             ? { isCurrent: stillGranted.isCurrent }
@@ -3193,6 +3231,7 @@ function getCindyGhostsMcpDeps(
             packageSha256: createHash('sha256').update(packedAttempt.packed.buf).digest('hex'),
             consentPrompt: installConsentPrompt(),
             mutationOwner: packedAttempt.mutationOwner,
+            canonicalSourceDir: packedAttempt.canonicalSourceDir,
             ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
             ...(installCopy !== undefined ? { installCopy } : {}),
             ...(namespace !== undefined ? { namespace } : {}),
@@ -3358,5 +3397,5 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
 }

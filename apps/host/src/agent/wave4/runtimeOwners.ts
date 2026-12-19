@@ -1,7 +1,8 @@
+import { createContributionExecutionBridge, isContributionExecutionChannel, type ContributionExecutionSource } from './plugin43/contributionExecutionCore.js';
 import { createPluginReviewSource } from './plugin43/reviews.js';
-import { captureContributionScope } from './pluginContributionScopeCore.js';
+import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
+  type PluginPublisherTransferSource } from './pluginPublisherExecutionCore.js';
 import { z } from 'zod';
-import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
 import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -10,10 +11,26 @@ import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
 import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
 import { createChatServerReadsRuntime, type ChatReadsIdentity, type ChatServerReadsPorts } from './chatServerReadsRuntime.js';
+import {
+  CLOUD_CHAT_SERVER_CHANNELS,
+  buildCloudChatIdentity,
+  createCloudChatRoomsCore,
+  type CloudChatRoomsPorts,
+  type CloudChatServerChannel,
+} from './cloudChatRoomsCore.js';
+import { createCompanionAvatarCore, type CompanionAvatarCorePorts } from './companionAvatarCore.js';
+import { readChatActors, readChatMe, type ChatRequest } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
+import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
+import type { createHostGroupEntry } from '../group-entry.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
+import type { createBotGroupReadGrant } from './botGroupReadGrant.js';
+import { bindHostBotGroupGet, createHostBotGroupReads, type HostBotGroupReadPorts, type HostBotGroupRoomRead } from '../../assembly/wave4-bot-group-get.js';
+import type { Snapshot } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
 import { createHelpAskRuntime } from './helpAskRuntime.js';
+import { createDeviceTrafficCore, isDeviceTrafficChannel, type DeviceTrafficPorts } from './deviceTrafficCore.js';
 import { createUserIssuesRuntime } from './userIssuesRuntime.js';
 import { createSshPendingRuntime } from './sshPendingRuntime.js';
 import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
@@ -27,35 +44,65 @@ import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
 import { createHostImSources } from '../im-host-sources.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
 import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
+import { captureHookControl, hookControls } from './hookControlsCore.js';
 import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { openSelectedCindyFile } from './cindyFileImportCore.js';
 import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
 import { createMemberControlRuntime } from './memberControlRuntime.js';
+import {
+  createWorkerCollaborationCore,
+  type TaskArchiveHostPorts,
+} from './workerCollaborationCore.js';
+import type { TaskArchiveDocument } from '../m10/deviceTaskOperations.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
 import { createAccountRecordSources } from '../account-record-sources.js';
 import { assembleAccountRecordOperations } from '../../assembly/account-record-operations-stage5.js';
 import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
+import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutboxCore.js';
+import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
+import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
+import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createPublicKey, type KeyObject } from 'node:crypto';
-import type { HostWindowEndorsement, createHostConfirmations } from '../../host-confirmations.js';
-import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
+import {
+  isCaptureTrafficWindowRole,
+  validateCaptureTrafficStreams,
+  type CaptureTrafficStreamSpec,
+  type CaptureTrafficWindowRole,
+} from '@cindy/maker-shared/host-ipc-registry';
+import type { HostCaptureTrafficEndorsement, HostWindowEndorsement, createHostConfirmations } from '../../host-confirmations.js';
+import { getHostCaptureTrafficBinding, getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
 import { createCloudSshRuntime, type CloudSshRuntimePorts } from './cloudSshRuntime.js';
 import { createWave4CredentialsSshBridge } from './credentialsSshBridge.js';
+import { cloudLoginHostChannels, createWave4CloudLoginOwner } from './cloudLoginHostCore.js';
 import { cloudSettingsSessionChannels } from '../presweep/cloudSettingsSessionOwner.js';
 import { createPluginCredentialRuntime } from './pluginCredentialRuntime.js';
 import { createIconRuntime, type IconRuntimePorts } from './iconRuntime.js';
 import { createHostMarketServiceOwner } from '../../plugins/marketServiceOwner.js';
+import type { HostMarketSystemIdleSample } from './marketIdleUpgradeCore.js';
+import { createMarketInstallRuntimeCore, isMarketInstallChannel, type MarketInstallOwnerExtras } from './marketInstallRuntimeCore.js';
+import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShareRuntimeCore.js';
+import type { PluginMarketInstallProgress } from '../../../../desktop/src/shared/pluginMarket.js';
 import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperRuntime.js';
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
+import { createBotProfileUpdateCore, type BotProfileUpdateCorePorts } from './botProfileUpdateCore.js';
+import { createBotTopicsRuntime } from './botTopicsRuntime.js';
+import { createGroupBotSettingsCore, GROUP_BOT_SETTINGS_CHANNELS, type GroupBotSettingsCorePorts } from './groupBotSettingsCore.js';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { captureBotResourceRoot, runBotReadState } from '../../../../desktop/src/main/maker-ipc/botReadStateCore.js';
+import { createBotReadStateStorage } from '../../../../desktop/src/main/maker-ipc/botReadStateStorage.js';
+import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createSessionWriteRuntime, type SessionWriteRuntimePorts } from './sessionWriteRuntime.js';
 import { getActiveAppSession, onAppSessionCommitted } from '../../../../desktop/src/main/appSessionState.js';
 import { createDeletionReplyOwner } from '../../ipc/document-lifetime.js';
@@ -71,6 +118,7 @@ import { createOfficialAndTeammateRuntime, type ImOwnerPorts } from './officialA
 import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
+import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -103,6 +151,19 @@ export async function receiveHostWindowKey(instanceId: string, parent: NodeJS.Pr
     parent.send!({ type: 'cindy-window-ready-v1', instanceId }, (error: Error | null) => { if (error) finish(); });
   });
 }
+
+export function createHostWindowKeyBinding(initial?: KeyObject) {
+  let current = initial;
+  return {
+    read: () => current,
+    bind(key: KeyObject) {
+      if (current?.equals(key)) return true;
+      if (initial) return false;
+      current = key;
+      return true;
+    },
+  };
+}
 type Check = () => void;
 type Lease = AdmissionLease & NonNullable<ReturnType<DeviceOpsPorts['admission']>>;
 type Rotate = ReturnType<typeof createHostModelAccess>['rotateForOwner'];
@@ -116,7 +177,7 @@ export interface Wave4Scope extends RequestDocumentScope {
   assertBeforeCommit(): void;
 }
 
-type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
+type ExternalArea = 'maintenance' | 'im' | 'deviceOps' | 'taskSharing' | 'workerLifecycle' | 'records' | 'accountMarket' | 'chatRooms' | 'sessionTools' | 'plugins' | 'cloudSsh' | 'credentials' | 'models' | 'wallpaper';
 type RequestOperation = (payload: unknown) => Promise<unknown>;
 type CaptureOperation = (operation: string, request: Request, scope: Wave4Scope) => RequestOperation | null;
 
@@ -153,19 +214,46 @@ export interface DeletionRetirement {
 }
 type AccountInputs = Omit<AccountRuntimePorts, 'profileDir' | 'nativeInstance' | 'registeredDocument' |
   'signedOutDocument' | 'admission' | 'profileHoldGeneration' | 'assertWritable'> & { deletion?: DeletionRetirement };
+type RoomGrantPrefetch = ReturnType<typeof createRoomGrantSource>;
+type RoomGrantPrepared = Awaited<ReturnType<RoomGrantPrefetch>>;
+type RoomGrantCloud = Extract<RoomGrantPrepared, { onDispatch: unknown }>;
+type RoomGrantMinimal = Pick<RoomGrantPrepared, 'capture' | 'run'> & Partial<Omit<RoomGrantCloud, 'capture' | 'run'>>;
 interface WindowBinding {
   send?(channel: string, payload: unknown): void;
-  captureRoom?: ReturnType<typeof createRoomGrantSource>;
+  captureRoom?: (...args: Parameters<RoomGrantPrefetch>) => Promise<RoomGrantMinimal>;
+  captureGroupRead?: ReturnType<typeof createBotGroupReadGrant>;
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
+  marketInstallProgress?(document: string, event: PluginMarketInstallProgress): boolean;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
+}
+interface CaptureTrafficWindowRecord {
+  readonly role: CaptureTrafficWindowRole;
+  readonly connectionGeneration: number;
+  readonly streams: readonly CaptureTrafficStreamSpec[];
+  readonly isRetiring: () => boolean;
+  readonly wasStreamDisconnectOnly?: () => boolean;
+  readonly assertActive?: () => void;
+}
+const captureTrafficRegistrars = new WeakMap<
+  object,
+  (registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement) => void
+>();
+export function createWave4CaptureTrafficRegistrar(
+  bindConfirmations: ReturnType<typeof createWave4RuntimeOwners>['bindConfirmations'],
+) {
+  return (registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement) => {
+    const register = captureTrafficRegistrars.get(bindConfirmations);
+    if (!register) retired();
+    register(registration, endorsement);
+  };
 }
 export function createWave4WindowRegistrar<T extends WindowBinding = WindowBinding>(
   registerWave4Window: (registration: DocumentRegistration, binding: T) => void,
-  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress'>,
+  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress' | 'marketInstallProgress'>,
 ) {
   return (registration: DocumentRegistration, endorsement: HostWindowEndorsement) => {
-    const { windowRole, sendWallpaperProgress } = endorsement;
+    const { windowRole, sendWallpaperProgress, sendMarketInstallProgress } = endorsement;
     if (windowRole !== 'main' && windowRole !== 'secondary') retired();
     const binding = {
       ...capabilities?.(registration),
@@ -174,19 +262,29 @@ export function createWave4WindowRegistrar<T extends WindowBinding = WindowBindi
         if (registration.signal.aborted || registration.document !== document ||
             !sendWallpaperProgress({ downloadId, progress })) retired();
       }),
+      marketInstallProgress: sendMarketInstallProgress && ((document: string, progress: PluginMarketInstallProgress) => {
+        if (registration.signal.aborted || registration.document !== document) return false;
+        return sendMarketInstallProgress(progress);
+      }),
     } as T;
     return registerWave4Window(registration, Object.freeze(binding));
   };
 }
 type Requests = WeakMap<Request, Wave4Scope>;
-type Market = Parameters<typeof createHostMarketServiceOwner>[0];
+type Market = Parameters<typeof createHostMarketServiceOwner>[0] & MarketInstallOwnerExtras;
 type Model = Omit<Parameters<typeof createModelExecutionRuntime>[0], keyof ExecutionOwnerPorts>;
-type Bots = Omit<Parameters<typeof createBotCommitRuntime>[0], keyof ExecutionOwnerPorts>;
+type Bots = Omit<Parameters<typeof createBotCommitRuntime>[0], keyof ExecutionOwnerPorts> & {
+  publishReadState?(payload: BotReadStateChanged): void;
+  botUpdate?: Omit<BotProfileUpdateCorePorts, 'profileDir'>;
+  groupBotSettings?: Omit<GroupBotSettingsCorePorts, 'profileDir'>;
+  topics?: Omit<Parameters<typeof createBotTopicsRuntime>[0], 'profile' | 'lease' | 'holdGeneration' | 'assertWritable'>;
+};
 
 export interface BatchOnePorts {
   realm(): string;
   account?: AccountInputs;
   cloud?: Omit<NonNullable<CloudSshRuntimePorts['cloud']>, 'lifetime'>;
+  sshAccess?: import('./sshAccessCore.js').CaptureLocalSshAccess;
   ssh?(request: Request): CloudSshRuntimePorts['ssh'];
   plugin?: Parameters<typeof createPluginCredentialRuntime>[0]['runtime'];
   icons?: Pick<IconRuntimePorts, 'guardedFetch' | 'partition'>;
@@ -204,6 +302,7 @@ type NativeSources = BatchTwoNative & {
   commitSignedOut?: AccountInputs['commitSignedOut'];
   discovery?: Partial<Model['discovery']>;
   onClaudeModels?: Model['onClaudeModels'];
+  marketBackgroundSync?: boolean;
 };
 
 const lifecycle = [
@@ -218,6 +317,15 @@ const sshCommands = ['maker:remote-ssh:add', 'maker:remote-ssh:update', 'maker:r
 
 function isReceipt(name: string): name is 'auth:account-deletion:get-status' | 'auth:account-deletion:clear-receipt' {
   return name === 'auth:account-deletion:get-status' || name === 'auth:account-deletion:clear-receipt';
+}
+
+function isBatchOneReadOnly(area: ExternalArea, name: string, payload: unknown): boolean {
+  if (area !== 'records') return false;
+  if (name === 'maker:group-bot-settings:get') return true;
+  if (name !== 'maker:bot-read-state') return false;
+  const input = Array.isArray(payload) ? payload[0] : payload;
+  return !!input && typeof input === 'object' && Object.prototype.hasOwnProperty.call(input, 'action')
+    && (input as { action?: unknown }).action === 'snapshot';
 }
 
 function guestScope(req: Request, registration: DocumentRegistration, verify: Check) {
@@ -398,6 +506,7 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
     return result;
   }
   return {
+    registerShare: runtime.registerShare,
     invoke(channel: Parameters<typeof runtime.invoke>[0], args: readonly unknown[], req: Request) {
       if (channel === 'auth:account-deletion:request-challenge' || channel === confirmDeletion) {
         const grant = requests.get(req) ?? retired();
@@ -424,8 +533,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
 function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, ports: OwnerPorts, lease: Lease, requests: Requests, signedOut: Receipts,
   roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, lifetime: AbortSignal) {
   const profile = ports.profileDir;
-  const release: Check[] = [];
-  function once<T>(create: () => T, close?: (value: T) => void) {
+  const release: Array<() => unknown> = [];
+  function once<T>(create: () => T, close?: (value: T) => unknown) {
     let original: T | undefined;
     return () => {
       verify();
@@ -462,6 +571,9 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
   const cloud = once(() => createWave4CredentialsSshBridge(createCloudSshRuntime({
     window, cloud: { ...input.cloud!, lifetime },
   })), x => x.dispose());
+  const cloudLogin = once(() => createWave4CloudLoginOwner({
+    window, cloud: { ...input.cloud!, lifetime }, boundaryPending: ports.isOwnerBoundaryPending,
+  }), x => x.dispose());
   let ssh: ReturnType<typeof createWave4CredentialsSshBridge> | undefined;
   const reuse = once(() => createPluginCredentialRuntime({ window, runtime: input.plugin! }));
   const icons = once(() => createIconRuntime({ ...input.icons, profile, current() {
@@ -481,7 +593,55 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       get admission() { return source.admission; },
       get sessionControlAdmission() { return source.sessionControlAdmission; },
     });
-  });
+  }, x => x.close());
+  const marketShare = once(() => {
+    const source = input.market!;
+    return createMarketShareRuntimeCore({
+      profileDir: profile,
+      market: {
+        ...source,
+        get plugins() { verify(); return source.plugins; },
+        get account() { return source.account; },
+        get accountUser() { return source.accountUser; },
+        get currentSessionToken() { return source.currentSessionToken; },
+        get admission() { return source.admission; },
+        get sessionControlAdmission() { return source.sessionControlAdmission; },
+      },
+      account: input.account ? () => account() : undefined,
+      admission,
+      profileHoldGeneration: ports.profileHoldGeneration,
+      assertWritable: ports.assertWritable,
+      scope: ctx => requests.get(ctx) ?? null,
+    });
+  }, x => x.close());
+  const marketInstall = once(() => {
+    const source = input.market!;
+    return createMarketInstallRuntimeCore({
+      instanceId: ports.instanceId,
+      profileDir: profile,
+      market: {
+        ...source,
+        get plugins() { verify(); return source.plugins; },
+        get account() { return source.account; },
+        get accountUser() { return source.accountUser; },
+        get currentSessionToken() { return source.currentSessionToken; },
+        get admission() { return source.admission; },
+        get sessionControlAdmission() { return source.sessionControlAdmission; },
+      },
+      authority: ports,
+      admission,
+      isHeldForDesktop: () => Boolean(ports.heldReason() || source.hostWriteRefusal()),
+      scope: ctx => requests.get(ctx) ?? null,
+      emitInstallProgress(registration, event) {
+        roles.get(registration)?.marketInstallProgress?.(registration.document, event);
+      },
+      withWriteLock: task => market().withWriteLock(task),
+      onInstallSettled(pluginId, runtimeId) {
+        if (pluginId) market().resolvePendingIdleUpgrade(pluginId);
+        if (runtimeId) market().resolvePendingIdleUpgradeByRuntimeId(runtimeId);
+      },
+    });
+  }, x => x.close());
   const controls = new WeakMap<DocumentRegistration, ReturnType<typeof createSessionWriteRuntime>>();
   function forWindow(registration: DocumentRegistration) {
     let factory = controls.get(registration);
@@ -501,6 +661,33 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
   }), x => { targets.clear(); x.close(); });
   const model = once(() => createModelExecutionRuntime({ ...input.models!, ...execution }), x => x.dispose());
   const bots = once(() => createBotCommitRuntime({ ...input.records!, ...execution }), x => x.dispose());
+  const readState = once(() => createBotReadStateStorage({
+    currentOwner: () => {
+      const stamp = ports.readOwnerStamp();
+      return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+    },
+    boundaryPending: () => ports.isOwnerBoundaryPending(),
+    ownerRoot: () => ownerScopedPath(profile, ports.readOwnerStamp().dataOwnerId ?? retired(), 'bot-read-state'),
+    publish: event => { input.records!.publishReadState?.(event); },
+  }), x => x.retire());
+  const topics = () => {
+    verify();
+    return createBotTopicsRuntime({
+      ...input.records!.topics!,
+      profile,
+      lease: admission,
+      holdGeneration: ports.profileHoldGeneration,
+      assertWritable: ports.assertWritable,
+    });
+  };
+  const profileUpdate = once(() => createBotProfileUpdateCore({
+    ...input.records!.botUpdate!,
+    profileDir: profile,
+  }));
+  const groupBotSettings = once(() => createGroupBotSettingsCore({
+    ...input.records!.groupBotSettings!,
+    profileDir: profile,
+  }));
 
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const args = (payload: unknown): unknown[] => Array.isArray(payload) ? payload : payload === undefined ? [] : [payload];
@@ -510,6 +697,8 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (name === 'plugin-market:cached-server-icon' && (input.icons?.partition || input.iconBinding))
         return value => (input.iconBinding ?? icons()).bind({ assertCurrent: grant.assertCurrent, registerReplyCheck: req.registerReplyCheck }, lease)[name](args(value)[0]);
       if (input.market && name === 'plugin-market:local-icons') return value => market().localIcons(req, args(value)[0]);
+      if (input.market && isMarketInstallChannel(name)) return value => marketInstall().invoke(name, req, args(value));
+      if (input.market && isMarketShareChannel(name)) return value => marketShare().invoke(name, req, args(value));
       if (input.market && name.startsWith('plugin-market:') && Object.hasOwn(market(), name)) {
         const handler = market()[name as keyof ReturnType<typeof market>];
         return value => Reflect.apply(handler, undefined, [req, ...args(value)]);
@@ -521,8 +710,12 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       return reuse()(req, id, payload);
     };
     if (area === 'cloudSsh') {
+      if (name === 'ssh-access:request')
+        return input.sshAccess?.(req, grant, { admission, holdGeneration: ports.profileHoldGeneration }) ?? null;
       const setting = cloudSettingsSessionChannels.find(key => key === name);
       if (setting && input.cloud) return value => cloud().handlers[setting](args(value), req);
+      const login = cloudLoginHostChannels.find(key => key === name);
+      if (login && input.cloud) return value => cloudLogin().invoke(login, args(value), req);
       const action = sshCommands.find(key => key === name);
       if (action && input.ssh) return value => {
         if (!ssh) {
@@ -555,7 +748,11 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       switch (name) {
         case 'appearance-settings:ensure-wallpaper-image': return value => ensure(value, 'image');
         case 'appearance-settings:ensure-wallpaper-video': return value => ensure(value, 'video');
+        case 'appearance-settings:import-wallpaper': return value => writer().importGlobal(args(value)[0]);
         case 'appearance-settings:remove-wallpaper': return () => writer().remove();
+        case 'appearance-settings:reset-fields': return value => writer().resetFields(args(value)[0]);
+        case 'appearance-settings:select-theme': return value => writer().selectTheme(args(value)[0]);
+        case 'companion-wallpapers:import-wallpaper': return value => writer().importCompanion(args(value)[0], args(value)[1]);
         case 'companion-wallpapers:set-patch':
         case 'companion-wallpapers:remove-wallpaper':
         case 'companion-wallpapers:reset':
@@ -578,6 +775,100 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
         if (typeof id !== 'string') retired();
         return bots().forDocument(req).setSync(id, enabled, options);
       };
+      if (name === 'maker:bot-read-state') return value => {
+        const docLifetime = getHostDocumentLifetime(req);
+        const assertWindow = () => {
+          const role = roles.get(grant.registration)?.role;
+          if (role !== 'main' && role !== 'secondary') {
+            throwIpcError('PERMISSION_DENIED', '此操作仅限 Cindy 完整应用窗口');
+          }
+          docLifetime.throwIfAborted();
+          grant.assertCurrent();
+        };
+        assertWindow();
+        req.registerReplyCheck?.(() => {
+          try { assertWindow(); return true; } catch { return false; }
+        });
+        const raw = args(value)[0];
+        const request = raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? { ...(raw as Record<string, unknown>) }
+          : raw;
+        const snapshot = !!request && typeof request === 'object'
+          && (request as { action?: unknown }).action === 'snapshot';
+        return runBotReadState(
+          readState(),
+          request,
+          assertWindow,
+          snapshot ? grant.assertCurrent : grant.assertBeforeCommit,
+          captureBotResourceRoot(profile),
+          grant.assertCurrent,
+        );
+      };
+      if ((name === 'local-db:bots:dm-thread:ensure' || name === 'local-db:bots:dm-thread:list') && input.records.topics) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          const caller = {
+            origin: 'document' as const,
+            document: grant.registration,
+            signal,
+            sharedTask: false as const,
+            owner: req.owner,
+            assertAuthorized(channel: string) {
+              if (channel !== name) retired();
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            registerReplyCheck(check: () => boolean) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          };
+          return topics().capture(caller, name)(args(value)[0]);
+        };
+      }
+      if (name === 'local-db:bots:update' && input.records.botUpdate) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          return profileUpdate().update(args(value)[0], {
+            signal,
+            assertDeliveryCurrent() {
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            assertWritable() {
+              signal.throwIfAborted();
+              grant.assertBeforeCommit();
+            },
+            registerReplyCheck(check) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          });
+        };
+      }
+      if (input.records.groupBotSettings && GROUP_BOT_SETTINGS_CHANNELS.some(key => key === name)) {
+        return value => {
+          const docLifetime = getHostDocumentLifetime(req);
+          const signal = AbortSignal.any([grant.signal, docLifetime]);
+          const callScope = {
+            signal,
+            assertDeliveryCurrent() {
+              signal.throwIfAborted();
+              grant.assertCurrent();
+            },
+            assertWritable() {
+              signal.throwIfAborted();
+              grant.assertBeforeCommit();
+            },
+            registerReplyCheck(check: () => boolean) {
+              req.registerReplyCheck?.(() => !signal.aborted && check());
+            },
+          };
+          if (name === 'maker:group-bot-settings:get') return groupBotSettings().get(args(value)[0], callScope);
+          if (name === 'maker:group-bot-settings:set') return groupBotSettings().set(args(value)[0], callScope);
+          return groupBotSettings().resumeGuests(args(value)[0], callScope);
+        };
+      }
     }
     if (area === 'sessionTools' && input.sessions) {
       const session = () => forWindow(grant.registration)(req);
@@ -595,7 +886,50 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     }
     return null;
   }
-  return Object.assign(bind, { close() { for (const close of release.reverse()) close(); } });
+  return Object.assign(bind, {
+    reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+      verify();
+      if (!input.market) retired();
+      return market().reconcileServerRemovals(options);
+    },
+    startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+      verify();
+      if (!input.market) return;
+      market().startBackgroundSync(options);
+    },
+    onMarketWriteAuthorityResumed() {
+      if (!input.market) return Promise.resolve(null);
+      return market().onWriteAuthorityResumed();
+    },
+    pendingMarketIdleUpgradeCount() {
+      if (!input.market) return 0;
+      return market().pendingIdleUpgradeCount();
+    },
+    runMarketIdleUpgradeCheck() {
+      if (!input.market) return Promise.resolve();
+      return market().runIdleUpgradeCheck();
+    },
+    notifyMarketIdleGlobalBusyActivity() {
+      if (!input.market) return;
+      market().notifyIdleGlobalBusyActivity();
+    },
+    notifyMarketIdleSystemResume() {
+      if (!input.market) return;
+      market().notifyIdleSystemResume();
+    },
+    notifyMarketIdleScreenLocked() {
+      if (!input.market) return;
+      market().notifyIdleScreenLocked();
+    },
+    recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+      if (!input.market) return;
+      market().recordSystemIdleSample(sample);
+    },
+    async close() {
+      const results = await Promise.allSettled(release.reverse().map(fn => Promise.resolve().then(fn)));
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    },
+  });
 }
 
 type Params<F extends (...args: never[]) => unknown> = Parameters<F>[0];
@@ -621,8 +955,10 @@ export interface BatchTwoPorts {
   android: Params<typeof createDeviceLocalRuntime>['android'];
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
+  setupLink?(): SetupLink | null;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
+  history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
   scripts: Pick<Scripts, 'model' | 'resolveSessionWorkDir' | 'getSessionProvider' | 'listProviders' | 'fallbackDir' | 'pluginSkillProjection'>;
   outbound: ProviderAndPreferenceSources['outbound'];
   captureDeviceAuthority: DeviceOpsPorts['captureDeviceAuthority'];
@@ -633,6 +969,8 @@ export interface BatchTwoPorts {
   personal(name: string, payload: unknown, grant: Wave4Scope): Promise<unknown>;
   listAdoptable(): Promise<unknown>;
   assertImOwner(): void;
+  taskArchive?: TaskArchiveHostPorts;
+  taskSharing?: Omit<TaskSharingPorts, 'profileDir' | 'admission' | 'profileHoldGeneration' | 'assertWritable' | 'readOwnerStamp' | 'isOwnerBoundaryPending' | 'heldReason' | 'orca' | 'captureDeviceAuthority'>;
 }
 type BatchTwoNative = {
   localRooms?: Rooms['local'];
@@ -645,13 +983,14 @@ type BatchTwoNative = {
 const personalControls = ['telegramBot:set-config', 'telegramBot:set-online', 'telegramBot:disconnect',
   'discordBot:set-config', 'discordBot:reconnect', 'discordBot:disconnect', 'feishuBot:clear'];
 const imKeys = new Set<string>([...personalControls, ...IM_PERSONAL_CHANNELS.filter(key =>
-  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS]);
+  !IM_PERSONAL_RUNTIME_CHANNELS.some(other => other === key)), ...IM_TEAMMATE_STAGE5_CHANNELS, ...IM_OFFICIAL_CHANNELS, ...hookControls]);
 const historyChannel = 'local-db:history:query';
 const recordKeys: readonly History[] = [historyChannel, 'local-db:messages:updateContent', 'local-db:sessions:discard-unused',
   'local-db:sessions:patch-meta', 'local-db:sessions:project-archive', 'local-db:sessions:restore-if-archived'];
 
 function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPorts, lease: Lease, requests: Requests,
-  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined) {
+  verify: Check, lifetime: AbortSignal, connection: () => IM | null, windowFor: (scope: Wave4Scope) => WindowBinding | undefined,
+  liveDocuments: () => readonly TaskArchiveDocument[]) {
   const profile = ports.profileDir;
   const admission = () => { verify(); return lease; };
   const holdGeneration = ports.profileHoldGeneration;
@@ -674,9 +1013,34 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let android: ReturnType<typeof createDeviceLocalRuntime> | undefined;
   let team: ReturnType<typeof createMemberControlRuntime> | undefined;
   let drafts: ReturnType<typeof createSessionRecordsRuntime> | undefined;
+  let sharing: ReturnType<typeof createTaskSharingCore> | undefined;
   const device = () => android ??= createDeviceLocalRuntime({ ...local, selfDeviceId: input.device, android: input.android });
   const members = () => team ??= createMemberControlRuntime({ ...local, ...input.members });
   const composer = () => drafts ??= createSessionRecordsRuntime(local);
+  const collaboration = createWorkerCollaborationCore({
+    profileDir: profile,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    admission,
+    heldReason: ports.heldReason,
+    orca: ports.orca,
+    documents: liveDocuments,
+    taskArchive: input.taskArchive,
+  });
+  const taskSharing = () => sharing ??= createTaskSharingCore({
+    profileDir: profile,
+    admission,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    heldReason: ports.heldReason,
+    orca: ports.orca,
+    captureDeviceAuthority: input.captureDeviceAuthority,
+    ...(input.taskSharing ?? {}),
+  });
   const files = bindProviderAndPreferenceSources(() => ({
     sessionControl: { profile: lease.profile, current: admission }, readOwner: ports.readOwnerStamp,
     holdGeneration, outbound: input.outbound,
@@ -685,6 +1049,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     profileHoldGeneration: holdGeneration, assertWritable: ports.assertWritable, publish: input.publish });
   const records = { ...input.records, ...native.effects, current: source.current, busy: input.records.busy };
   const execute = createSessionRecordExecutionRuntime(records);
+  let outbox: ReturnType<typeof createRemoteOutboxRuntime> | undefined;
+  let historyReads: ReturnType<typeof createSessionHistoryReads> | undefined;
+  let writable: ReturnType<typeof createWritableDirectoryRuntime> | undefined;
   function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
     if ((key === historyChannel) !== remote) retired();
     const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
@@ -845,10 +1212,15 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
-  function setup(grant: Wave4Scope, ctx: Request) {
-    const document = grant.registration;
+  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
+    return senderId;
+  }
+  function setup(grant: Wave4Scope, ctx: Request) {
+    const document = grant.registration;
+    const senderId = senderFor(document);
     const actions = createDeviceSetupSummary({ ...input.setup, current(id) {
       grant.assertCurrent();
       if (id !== senderId) return null;
@@ -862,22 +1234,44 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope, remote: boolean): RequestOperation | null {
     const args = (value: unknown) => Array.isArray(value) ? value : value === undefined ? [] : [value];
     if (area === 'records') {
+      if (isRemoteOutboxChannel(name)) return remote ? null : value => (outbox ??= createRemoteOutboxRuntime({ profile, current: source.current }))(
+        name, args(value), { document: grant.registration, signal: grant.signal, assertCurrent: grant.assertCurrent,
+          registerReplyCheck: check => req.registerReplyCheck?.(check) });
       const key = recordKeys.find(k => k === name);
       if (key) return async value => record(key, args(value), req, grant, remote);
       if (name === 'maker:composer-draft:list') return () => composer().list(req);
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
+    const control = area === 'im' && imKeys.has(name) ? hookControls.find(key => key === name) : undefined;
+    if (control) return value => enqueue(grant, captureHookControl(control, args(value), ctx, grant, {
+      connection, assertOwner: input.assertImOwner, publish: input.publish,
+      changeCompanion: payload => officialSettings(grant)['maker:hook-control:set-provider-companion']([payload], ctx),
+    }));
     const origin = { admission, holdGeneration, readOwner: ports.readOwnerStamp,
       isDocumentCurrent(id: string) { grant.assertCurrent(); return id === grant.registration.document; } };
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
+    if (area === 'taskSharing' && !remote) {
+      switch (name) {
+        case 'shared-task:account':
+        case 'maker:shared-task':
+          return value => taskSharing().sharedTaskCommand(req, grant, name, args(value)[0]);
+        case 'maker:session:enable-orca':
+          return value => taskSharing().enableOrca(req, grant, args(value)[0], args(value)[1]);
+        case 'create-project-from-task:create':
+          return value => taskSharing().createProjectFromTask(req, grant, args(value)[0]);
+      }
+    }
     if (area === 'deviceOps') {
       switch (name) {
+        case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
         case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
         case 'maker:android:set-default-device': return value => device().setDefaultDevice(req, args(value)[0]);
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
+        case 'setup-migration:first-run-guide':
+        case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
         case 'setup-migration:sources': return () => {
           const { actions, caller } = setup(grant, req);
           return actions.sources(caller);
@@ -886,6 +1280,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           const { actions, caller } = setup(grant, req);
           return actions.dismiss(caller, args(value)[0]);
         };
+        case 'task-management:request': return value => collaboration.taskManagement(req, grant, args(value)[0]);
       }
     }
     if (area === 'workerLifecycle') {
@@ -896,25 +1291,58 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           const [lead, worker, task, snapshot, wait] = args(value);
           return members().dispatchAssignment(req, lead, worker, task, snapshot, wait);
         };
+        case 'maker:worker-roles:get': return value => collaboration.nativeRoles(req, grant, 'maker:worker-roles:get', args(value));
+        case 'maker:worker-roles:apply': return value => collaboration.nativeRoles(req, grant, 'maker:worker-roles:apply', args(value));
+        case 'maker:worker:create': return value => collaboration.createWorker(req, grant, args(value)[0]);
+        case 'maker:schedule:test-pre-run-hook': return value => collaboration.testPreRunHook(req, grant, args(value)[0]);
         case 'maker:rewind:commit': return value => {
           const original = input.engine();
           const engine = original && { ...original, restoreWorkspace: original.restoreWorkspace ?? native.restoreWorkspace };
           return createNodeRewindCommit({ ...origin, engine: () => input.engine() === original ? engine : null })(args(value), ctx);
         };
-        case 'maker:schedule:generate-pre-run-hook': return value => createNodeHookGenerator({ ...input.scripts, ...origin })(args(value)[0], ctx);
+        case 'maker:schedule:generate-pre-run-hook': return async value => {
+          const payload = args(value)[0];
+          const result = await createNodeHookGenerator({ ...input.scripts, ...origin })(payload, ctx);
+          if (result && typeof result === 'object' && 'ok' in result && result.ok === true &&
+              payload && typeof payload === 'object' && 'targetSessionId' in payload) {
+            const generated = result as { command?: unknown; filePath?: unknown; content?: unknown };
+            await collaboration.recordGeneratedHook(
+              grant,
+              (payload as { targetSessionId?: unknown }).targetSessionId,
+              generated.command,
+              generated.filePath,
+              generated.content,
+            );
+          }
+          return result;
+        };
       }
+    }
+    if (area === 'sessionTools' && name === 'maker:set-writable-dirs' && !remote) return value => {
+      const [id, dirs] = args(value);
+      writable ??= createWritableDirectoryRuntime({ ...local, ...input.members, documentScope: 'connection' });
+      return writable.setWritableDirs(req, id, dirs);
+    };
+    if (area === 'sessionTools' && isSessionHistoryReadChannel(name) && !remote && input.history) {
+      const history = input.history;
+      return value => (historyReads ??= createSessionHistoryReads({ profile, admission, readOwner: ports.readOwnerStamp,
+        holdGeneration, getMaker: () => history.getMaker(), executor: () => history.executor(),
+        contextRecovery: () => history.contextRecovery() }))(name, args(value),
+      { request: req, document: grant.registration.document, signal: grant.signal, assertCurrent: grant.assertCurrent });
     }
     if (area === 'plugins' && name === 'ghosts:library-overview')
       return value => createNodeLibraryOverview({ ...origin, plugins: input.plugins })(args(value)[0], ctx);
     if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
     return null;
   }
-  return { bind, teammateView, async close() {
+  return { bind, teammateView, retireDocument: collaboration.retireDocument, async close() {
+    collaboration.close();
     android?.retire();
     team?.retire();
+    writable?.retire();
     const drain = drafts?.retire();
     try {
-      await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -924,6 +1352,13 @@ type Imports = Params<typeof createHostSessionImportRuntime>;
 type Project = Omit<ProjectOperationPorts, keyof LocalRuntimePorts>;
 type Publisher = ReturnType<typeof createHostPluginContribRuntime>;
 type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>>[0];
+
+type GroupEntryPort = () => (NonNullable<ReturnType<Rooms['groupEntry']>> & Partial<Pick<
+  ReturnType<typeof createHostGroupEntry>,
+  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'subscribeRoom' | 'cleanupDetachedRoom'
+  | 'cancelMessageEdits' | 'checkRoomLeases' | 'companionCanClaim' | 'retryAttachment'
+>>) | null;
+type CloudChatGrantChannel = Exclude<CloudChatServerChannel, 'maker:chat-server:status'>;
 
 export interface BatchThreePorts {
   dbMaintenance?: DbMaintenanceSources;
@@ -935,9 +1370,25 @@ export interface BatchThreePorts {
   issues: Omit<Params<typeof createUserIssuesRuntime>, 'admission' | 'holdGeneration'>;
   ssh: Params<typeof createSshPendingRuntime>;
   plugin: (life: AbortSignal) => HostPluginContribPorts;
-  groupEntry: Rooms['groupEntry'];
-  reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
+  publisherTransfers?: PluginPublisherTransferSource;
+  contributionExecution?: ContributionExecutionSource;
+  groupEntry: GroupEntryPort;
+  groupReads?: Pick<HostBotGroupReadPorts, 'endpoint' | 'chatHistoryStore'>;
+  reads: Pick<ChatServerReadsPorts, 'request' | 'log' | 'untitledAttachment'> & {
+    shares: ChatServerReadsPorts['shares'] & Partial<CloudChatRoomsPorts['shares']>;
+  };
   readIdentity(check: Check, signal: AbortSignal): Promise<ChatReadsIdentity>;
+  cloudChat?: {
+    ossBaseUrl(): string | null | undefined;
+    token(): string | null;
+    outboundFetch(url: string, init: RequestInit, beforeDispatch?: () => void): Promise<Response>;
+    listCompanionDevices?(): Promise<readonly { deviceId: string; online: boolean }[]>;
+    decodeAvatar?: CloudChatRoomsPorts['decodeAvatar'];
+    readLocalProfiles: CloudChatRoomsPorts['readLocalProfiles'];
+    publishAttachments?(groupId: string, attachments: Record<string, BotGroupAttachment>): void;
+  };
+  companionAvatar?: Omit<CompanionAvatarCorePorts, 'profileDir'>;
+  deviceTraffic?: Pick<DeviceTrafficPorts, 'log'>;
 }
 
 const roomCommands: readonly RoomAction[] = [
@@ -947,7 +1398,28 @@ const roomCommands: readonly RoomAction[] = [
   'maker:bot-group:stop', 'maker:bot-group:update', 'maker:chat-server:followThread',
   'maker:chat-server:reply', 'maker:chat-server:shareToMain',
 ];
-const reads = ['thread', 'listThreads', 'previewInvite', 'readers', 'reactors'] as const;
+const reads = { thread: 'thread', listThreads: 'listThreads', previewInvite: 'previewInvite', readers: 'readers',
+  reactors: 'reactors', 'reactors-page': 'reactorsPage' } as const;
+const cloudChatMethods = new Map<CloudChatServerChannel, Exclude<keyof ReturnType<typeof createCloudChatRoomsCore>, never>>([
+  ['maker:chat-server:acceptInvite', 'acceptInvite'],
+  ['maker:chat-server:createInvite', 'createInvite'],
+  ['maker:chat-server:manage', 'manage'],
+  ['maker:chat-server:mask', 'mask'],
+  ['maker:chat-server:mentions', 'mentions'],
+  ['maker:chat-server:ownedBots', 'ownedBots'],
+  ['maker:chat-server:react', 'react'],
+  ['maker:chat-server:revokeInvite', 'revokeInvite'],
+]);
+function isCloudChatReadOnly(area: ExternalArea, name: string, payload: unknown): boolean {
+  if (area !== 'chatRooms') return false;
+  if (name === 'maker:chat-server:status' || name === 'maker:chat-server:ownedBots') return true;
+  const record = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown> : null;
+  if (name === 'maker:chat-server:mask') return !record || record.action === undefined;
+  if (name === 'maker:chat-server:mentions') return !record || record.readIds === undefined;
+  if (name === 'maker:companion-avatar:resolve') return !record || record.fetch !== true;
+  return false;
+}
 const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createProjectOperationRuntime>, 'retire'>>([
   ['worktree:checkout', 'checkout'], ['worktree:sync-branch', 'syncBranch'],
   ['maker:project-automation:pending-imports', 'pendingImports'], ['maker:project-automation:reconcile', 'reconcile'],
@@ -955,39 +1427,11 @@ const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createPro
 ]);
 
 const id = z.string().min(1).max(256);
-const installed = z.object({ instanceId: id, expected: z.object({
-  directory: z.string().min(1).max(4096), approvalToken: id,
-}).strict().optional() }).strict();
 const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
 
-function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
-  requester: () => PublisherRequester, prepared: Map<string, DocumentRegistration>,
-  transferScope: () => ReturnType<typeof captureContributionScope>): RequestOperation | null {
-  const scope = name === 'plugin-contributions:prepare' || name === 'plugin-contributions:submit'
-    ? transferScope() : { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
-  function owned(value: unknown) {
-    const key = id.parse(value);
-    if (prepared.get(key) !== grant.registration) retired();
-    return key;
-  }
+function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope): RequestOperation | null {
+  const scope = { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
   switch (name) {
-    case 'plugin-contributions:prepare': return async raw => {
-      const { instanceId, expected } = installed.parse(raw);
-      const result = await get().contributions.prepareContribution(instanceId, 'manual', expected, scope);
-      grant.assertCurrent();
-      const { registration } = grant;
-      prepared.set(result.preparedId, registration);
-      registration.signal.addEventListener('abort', () => {
-        if (prepared.get(result.preparedId) === registration) prepared.delete(result.preparedId);
-      }, { once: true });
-      return result;
-    };
-    case 'plugin-contributions:submit': return raw => get().contributions.submitContribution(owned(raw), undefined, scope);
-    case 'plugin-contributions:discard': return async raw => {
-      const key = owned(raw);
-      await get().contributions.discardContribution(key, scope);
-      prepared.delete(key);
-    };
     case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
       query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']),
       cursor: z.string().max(4096).optional(),
@@ -1001,25 +1445,13 @@ function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
       const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
       return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
     };
-    case 'plugin-publisher:start-installed': return raw => {
-      const { instanceId, expected } = installed.parse(raw);
-      return get().publisher.startInstalledPluginPublish(instanceId, expected, requester(), scope);
-    };
-    case 'plugin-publisher:resolve-confirm': return async raw => {
-      const payload = z.object({ requestId: z.string().min(1).max(128), confirmed: z.boolean(),
-        visibilityAudience: visibilityAudienceSchema.optional() }).parse(raw);
-      const sender = requester();
-      const { publisher } = get();
-      publisher.trackPublisherConfirmRequester(sender);
-      grant.assertBeforeCommit();
-      return { handled: publisher.confirmBridge.resolve(sender.id, payload.requestId, payload.confirmed, payload.visibilityAudience) };
-    };
     default: return null;
   }
 }
 
 function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
-  roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, life: AbortSignal, native: BatchTwoNative) {
+  roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, life: AbortSignal, native: BatchTwoNative,
+  requests: Requests, readCaptureTrafficWindow: (registration: DocumentRegistration) => CaptureTrafficWindowRecord | undefined) {
   const profile = ports.profileDir;
   const admission = () => { verify(); return lease; };
   const holdGeneration = ports.profileHoldGeneration;
@@ -1036,13 +1468,88 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   let plugin: Publisher | undefined;
   let pluginPorts: ReturnType<BatchThreePorts['plugin']> | undefined;
   let reviews: ReturnType<typeof createPluginReviewSource> | undefined;
+  let traffic: ReturnType<typeof createDeviceTrafficCore> | undefined;
+  const deviceTraffic = () => traffic ??= createDeviceTrafficCore({
+    profileDir: profile,
+    admission,
+    profileHoldGeneration: holdGeneration,
+    assertWritable: ports.assertWritable,
+    readOwnerStamp: ports.readOwnerStamp,
+    isOwnerBoundaryPending: ports.isOwnerBoundaryPending,
+    heldReason: ports.heldReason,
+    captureReporter(request, transport) {
+      const scope = requests.get(request);
+      if (!scope) return null;
+      scope.assertCurrent();
+      const record = readCaptureTrafficWindow(scope.registration);
+      if (!record) return null;
+      const expectedRole: CaptureTrafficWindowRole = transport === 'file-peer' ? 'capture-files' : 'capture-direct';
+      if (record.role !== expectedRole) return null;
+      const spec = record.streams.find(item => item.transport === transport);
+      if (!spec) return null;
+      const binding = getHostCaptureTrafficBinding(request);
+      if (
+        !binding
+        || binding.binding.windowRole !== record.role
+        || binding.binding.connectionGeneration !== record.connectionGeneration
+      ) {
+        return null;
+      }
+      const stamp = scope.registration.owner;
+      if (!stamp.dataOwnerId) return null;
+      return {
+        owner: stamp.dataOwnerId,
+        ownerGeneration: stamp.ownerGeneration,
+        transport: spec.transport,
+        reporter: spec.reporter,
+        generation: spec.generation,
+        stream: spec.stream,
+        windowMode: transport === 'file-peer' ? 'files' : 'direct',
+        connectionGeneration: record.connectionGeneration,
+        wasStreamDisconnectOnly: record.wasStreamDisconnectOnly,
+        get retiring() {
+          return record.isRetiring() || binding.isRetiring();
+        },
+        assertCurrent() {
+          scope.assertCurrent();
+          record.assertActive?.();
+          const live = getHostCaptureTrafficBinding(request);
+          if (
+            !live
+            || live.binding.windowRole !== record.role
+            || live.binding.connectionGeneration !== record.connectionGeneration
+            || readCaptureTrafficWindow(scope.registration) !== record
+          ) {
+            retired();
+          }
+        },
+      };
+    },
+    log: input.deviceTraffic?.log ?? { warn() {} },
+  });
   const pluginSource = () => pluginPorts ??= input.plugin(life);
   const publisher = () => plugin ??= createHostPluginContribRuntime(pluginSource());
   const reviewLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: verify };
+  const executionLease = { ...lease, profile: lease.profile,
+    assertCurrent() { verify(); lease.assertCurrent(); }, assertDeliveryCurrent: verify };
+  const contributionExecution = createContributionExecutionBridge({
+    source: input.contributionExecution,
+    authority: ports,
+    admission: () => (life.aborted ? null : executionLease),
+    captureDocument: ports.captureDocument,
+    runtime: publisher,
+    pluginSource,
+    life,
+    sendWindow(registration, channel, payload) {
+      const send = roles.get(registration)?.send;
+      if (!send) return false;
+      send(channel, payload);
+      return true;
+    },
+  });
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
-  const prepared = new Map<string, DocumentRegistration>();
-  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture'] };
+  type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture']; snapshot?: Snapshot };
   const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
   function window(grant: Wave4Scope) {
@@ -1069,6 +1576,27 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
+  const publisherExecution = createPluginPublisherExecutionCore({
+    runtime: publisher,
+    pluginSource,
+    authority: ports,
+    lease: executionLease,
+    admission: () => (life.aborted ? null : executionLease),
+    captureDocument: ports.captureDocument,
+    life,
+    source: input.publisherTransfers,
+    requester,
+    sendWindow(registration, channel, payload) {
+      const send = roles.get(registration)?.send;
+      if (!send) return false;
+      send(channel, payload);
+      return true;
+    },
+    captureDismiss(registration) {
+      const send = roles.get(registration)?.send;
+      return send ? requestId => send('plugin-publisher:confirm', { dismissed: requestId }) : null;
+    },
+  });
   function documentRole(key: string) {
     const registration = registrations.get(key);
     return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
@@ -1128,6 +1656,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   });
   const queries = createChatServerReadsRuntime({
     ...input.reads, identity: () => roomCalls.getStore()?.identity ?? null,
+    reactorSnapshot: room => {
+      const snapshot = roomCalls.getStore()?.snapshot;
+      if (snapshot?.room.id !== room) return retired();
+      return snapshot;
+    },
     session() {
       const connection = input.groupEntry()?.captureConnectionLifetime();
       if (!connection) return null;
@@ -1137,6 +1670,41 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     },
   });
   const receipts = new ChatOperationReceipts();
+  const fallbackPersonalList = createConversationListState();
+  let cloudRooms: ReturnType<typeof createCloudChatRoomsCore> | undefined;
+  const ensureCloudRooms = () => cloudRooms ??= createCloudChatRoomsCore({
+    request: input.reads.request,
+    shares: {
+      resolveChatInviteShare: input.reads.shares.resolveChatInviteShare,
+      createChatInviteShare: input.reads.shares.createChatInviteShare ?? (() => Promise.reject(new Error('CHAT_UNAVAILABLE'))),
+      notifyChatInviteRevoked: input.reads.shares.notifyChatInviteRevoked ?? (() => Promise.resolve()),
+      chatInviteShareBase: input.reads.shares.chatInviteShareBase ?? (() => { throw new Error('CHAT_UNAVAILABLE'); }),
+    },
+    ossBaseUrl: () => input.cloudChat?.ossBaseUrl(),
+    token: () => input.cloudChat?.token() ?? null,
+    outboundFetch: (url, init, before) => (input.cloudChat?.outboundFetch ?? retired())(url, init, before),
+    listCompanionDevices: input.cloudChat?.listCompanionDevices,
+    decodeAvatar: input.cloudChat?.decodeAvatar,
+    readLocalProfiles: botIds => input.cloudChat?.readLocalProfiles(botIds) ?? Promise.resolve([]),
+    companionCanClaim: botId => input.groupEntry()?.companionCanClaim?.(botId) ?? true,
+    personalList: () => input.groupEntry()?.personalList?.() ?? fallbackPersonalList,
+    retryAttachment: (groupId, mediaId, name, check) => {
+      const entry = input.groupEntry();
+      return entry?.retryAttachment ? entry.retryAttachment(groupId, mediaId, name, check) : Promise.resolve(null);
+    },
+    onChanged: groupId => { input.groupEntry()?.emitChanged?.(groupId); },
+    onAttachmentsChanged: (groupId, attachments) => { input.cloudChat?.publishAttachments?.(groupId, attachments); },
+    onCleanupDetachedRoom: async groupId => { await input.groupEntry()?.cleanupDetachedRoom?.(groupId); },
+    onCancelMessageEdits: (groupId, messageId) => { input.groupEntry()?.cancelMessageEdits?.(groupId, messageId); },
+    onCheckRoomLeases: (groupId, scope) => { input.groupEntry()?.checkRoomLeases?.(groupId, scope); },
+    onSubscribeRoom: groupId => { input.groupEntry()?.subscribeRoom?.(groupId); },
+    log: input.reads.log,
+  });
+  let companionAvatar: ReturnType<typeof createCompanionAvatarCore> | undefined;
+  const ensureCompanionAvatar = () => companionAvatar ??= createCompanionAvatarCore({
+    profileDir: profile,
+    ...(input.companionAvatar ?? retired()),
+  });
   const previewWarnings = new Map<string, number>();
   function warnPreview(code: string) {
     const now = Date.now();
@@ -1144,7 +1712,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     previewWarnings.set(code, now + 30_000);
     input.reads.log?.(`Chat invite preview failed during query: ${code}`, code);
   }
-  async function readChat(method: typeof reads[number], ctx: Request, raw: unknown) {
+  async function readChat(method: typeof reads[keyof typeof reads], ctx: Request, raw: unknown) {
     const grant = rooms();
     const request = z.object({ groupId: z.string().min(1).optional() }).passthrough().parse(raw);
     const room = method === 'previewInvite' ? undefined : request.groupId ?? retired();
@@ -1175,22 +1743,145 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     check();
     return { ok: true, ...result };
   }
+  let groupReads: ReturnType<typeof createHostBotGroupReads> | undefined;
+  life.addEventListener('abort', () => groupReads?.dispose(), { once: true });
+  const botGroupReads = () => groupReads ??= createHostBotGroupReads({
+    groupEntry: input.groupEntry, endpoint: () => input.groupReads?.endpoint() ?? null,
+    profileHeld: () => !!ports.heldReason(), profileHoldGeneration: holdGeneration, chatHistoryStore: input.groupReads?.chatHistoryStore,
+  });
+  const readRoom = (ctx: Request, grant: Wave4Scope): HostBotGroupRoomRead => async (groupId, options, read) => {
+    const state = roomCalls.getStore() ?? retired();
+    const prefetch = window(grant).captureRoom ?? retired();
+    const prepared = await prefetch(ctx, grant, 'maker:bot-group:get', { groupId, options });
+    grant.assertBeforeCommit();
+    state.capture = prepared.capture;
+    state.snapshot = prepared.snapshot;
+    return prepared.run(async () => {
+      const { authority, assertGrantCurrent } = captureRoom(ctx, groupId);
+      const original = input.groupEntry() ?? retired();
+      const connection = original.captureConnectionLifetime() ?? retired();
+      const check = () => {
+        assertGrantCurrent();
+        if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
+        connection.assertCurrent();
+        authority.assertReadable(groupId);
+      };
+      check();
+      ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+      const result = await read(check);
+      check();
+      return result;
+    });
+  };
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
+      if (name === 'maker:chat-server:status') {
+        const registered = window(grant);
+        const assertWindowCurrent = () => {
+          grant.assertCurrent();
+          if (roles.get(grant.registration) !== registered) retired();
+        };
+        req.registerReplyCheck?.(() => { try { assertWindowCurrent(); return true; } catch { return false; } });
+        return async () => {
+          assertWindowCurrent();
+          if (getActiveAppSession().mode !== 'cloud') return { enabled: false, connected: false };
+          const entry = input.groupEntry();
+          if (!entry) return { enabled: false, connected: false };
+          const connection = entry.captureConnectionLifetime();
+          const connected = connection !== null && !connection.signal.aborted;
+          assertWindowCurrent();
+          return {
+            enabled: true,
+            connected,
+            ...(connected && entry.knownPersonalMask?.() ? { personalMask: true } : {}),
+          };
+        };
+      }
+      if (name === 'maker:companion-avatar:resolve') {
+        const registered = window(grant);
+        const assertWindowDelivery = () => {
+          grant.assertCurrent();
+          if (roles.get(grant.registration) !== registered) retired();
+        };
+        const assertWindowWritable = () => {
+          assertWindowDelivery();
+          grant.assertBeforeCommit();
+        };
+        req.registerReplyCheck?.(() => { try { assertWindowDelivery(); return true; } catch { return false; } });
+        return async payload => {
+          const docSignal = getHostDocumentLifetime(req);
+          const hold = holdGeneration();
+          return ensureCompanionAvatar().resolve(payload, {
+            key: JSON.stringify([grant.registration.document, grant.document.generation, hold]),
+            signal: AbortSignal.any([grant.signal, docSignal]),
+            assertDeliveryCurrent: assertWindowDelivery,
+            assertWritable: assertWindowWritable,
+          });
+        };
+      }
+      const cloudChannel = CLOUD_CHAT_SERVER_CHANNELS.find((key): key is CloudChatGrantChannel =>
+        key === name && key !== 'maker:chat-server:status');
+      if (cloudChannel) {
+        const cloudMethod = cloudChatMethods.get(cloudChannel) ?? retired();
+        return async payload => {
+          const prefetch = window(grant).captureRoom ?? retired();
+          const raw = structuredClone(payload);
+          const prepared = await prefetch(ctx, grant, cloudChannel, raw);
+          const authority = prepared.authority ?? retired();
+          const revision = prepared.revision ?? retired();
+          const onDispatch = prepared.onDispatch ?? retired();
+          if (prepared.writable !== false) grant.assertBeforeCommit();
+          const room = prepared.snapshot?.room.id;
+          return prepared.run(async () => {
+            const checkRead = () => { grant.signal.throwIfAborted(); authority.assertDeliveryCurrent(room); };
+            const api: ChatRequest = (route, method, body, actor) =>
+              input.reads.request(route, grant.signal, method, body, actor, checkRead, true, undefined, checkRead);
+            const [me, actors] = await Promise.all([readChatMe(api), readChatActors(api)]);
+            checkRead();
+            const cloudIdentity = buildCloudChatIdentity(me, actors);
+            return ensureCloudRooms()[cloudMethod]({
+              authority,
+              revision,
+              signal: grant.signal,
+              document: grant.registration.document,
+              identity: cloudIdentity,
+              snapshot: prepared.snapshot,
+              canFinalize() {
+                authority.assertDeliveryCurrent(room);
+                try {
+                  grant.assertBeforeCommit();
+                  return !ports.heldReason();
+                } catch {
+                  return false;
+                }
+              },
+              onDispatch,
+            }, raw);
+          });
+        };
+      }
       const command = roomCommands.find(key => key === name);
-      const method = reads.find(key => name === 'maker:chat-server:' + key);
-      if (!command && !method) return null;
+      const readName = (Object.keys(reads) as Array<keyof typeof reads>).find(key => name === 'maker:chat-server:' + key);
+      const method = readName && reads[readName];
+      const groupGet = name === 'maker:bot-group:get';
+      if (!command && !method && !groupGet) return null;
       return payload => {
         const state: RoomCall = { grant };
         return roomCalls.run(state, async () => {
-          const prefetch = window(grant).captureRoom ?? retired();
           const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
-          const channel = command ?? `maker:chat-server:${method ?? retired()}` as const;
+          if (groupGet) {
+            const capture = window(grant).captureGroupRead ?? retired();
+            return bindHostBotGroupGet(botGroupReads(), capture, readRoom(ctx, grant))(ctx, grant, args[0]);
+          }
+          const prefetch = window(grant).captureRoom ?? retired();
+          const channel = command ?? `maker:chat-server:${readName ?? retired()}` as const;
           const prepared = await prefetch(ctx, grant, channel, args[0]);
           grant.assertBeforeCommit();
           state.capture = prepared.capture;
-          return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
+          state.snapshot = prepared.snapshot;
+          if (command) return prepared.run(() => commands()(command, args, ctx));
+          return prepared.run(() => readChat(method ?? retired(), ctx, args[0]));
         });
       };
     }
@@ -1202,8 +1893,9 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
           profileHoldGeneration: holdGeneration });
         return raw => (review(name, req, grant) ?? retired())(raw);
       }
-      return bindContribution(publisher, name, grant, () => requester(grant, req), prepared,
-        () => captureContributionScope(req, grant, getHostDocumentLifetime(req), ports, lease));
+      if (isPluginPublisherExecutionChannel(name)) return publisherExecution.bind(name, req, grant);
+      if (isContributionExecutionChannel(name)) return contributionExecution.bind(name, req, grant);
+      return bindContribution(publisher, name, grant);
     }
     if (area === 'sessionTools') {
       const action = projectActions.get(name);
@@ -1282,12 +1974,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
+        case 'maker:memory:tidy-run': return () => call().tidyRun();
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();
           return maintain().handlers[name](Array.isArray(raw) ? raw : [raw], ctx);
         };
       }
+    }
+    if (area === 'deviceOps' && isDeviceTrafficChannel(name)) {
+      return raw => {
+        const payload = Array.isArray(raw) ? raw[0] : raw;
+        return deviceTraffic().report(req, grant, name, payload);
+      };
     }
     return null;
   }
@@ -1307,11 +2006,24 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return result;
     };
   }
-  return { bind: originalDocument, schedule, async close() {
-    maintenance?.retire();
-    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose()]);
-    for (const result of done) if (result.status === 'rejected') throw result.reason;
-  } };
+  return { bind: originalDocument, schedule, close: () => settleCloseSteps([
+    () => maintenance?.retire(), () => publisherExecution.retire(), () => project?.retire(),
+    () => imports?.drain(),
+    async () => {
+      try { await contributionExecution.retire(); }
+      finally { await plugin?.dispose(); }
+    },
+    () => traffic?.close(),
+  ]) };
+}
+
+function settleStep(step: () => unknown) {
+  try { return Promise.resolve(step()); } catch (error) { return Promise.reject(error); }
+}
+
+export async function settleCloseSteps(steps: ReadonlyArray<() => unknown>) {
+  const done = await Promise.allSettled(steps.map(settleStep));
+  for (const result of done) if (result.status === 'rejected') throw result.reason;
 }
 
 export async function closeWave4OwnerSlots(
@@ -1325,15 +2037,12 @@ export async function closeWave4OwnerSlots(
   calls: Iterable<Promise<unknown>>,
   after: () => Promise<void> | void,
 ) {
-  const settle = (step: () => unknown) => {
-    try { return Promise.resolve(step()); } catch (error) { return Promise.reject(error); }
-  };
   const results = await Promise.allSettled([
-    settle(() => slots.binding?.close()),
-    settle(() => slots.review?.drain()),
-    settle(() => slots.im?.close()),
-    settle(() => slots.second?.close()),
-    settle(() => slots.third?.close()),
+    settleStep(() => slots.binding?.close()),
+    settleStep(() => slots.review?.drain()),
+    settleStep(() => slots.im?.close()),
+    settleStep(() => slots.second?.close()),
+    settleStep(() => slots.third?.close()),
     ...calls,
   ]);
   await after();
@@ -1349,11 +2058,15 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
   let anonymous = new WeakMap<Request, DocumentRegistration>();
   let roles = new WeakMap<DocumentRegistration, WindowBinding>();
   let windows = new Map<string, DocumentRegistration>();
+  let captureTrafficWindows = new WeakMap<DocumentRegistration, CaptureTrafficWindowRecord>();
+  let captureDocuments = new Map<string, DocumentRegistration>();
   function attach(sources: Wave4OwnerSources | null, epoch: number, originalLease: Lease, originalOwner: Owner) {
     const life = new AbortController();
     const calls = new Set<Promise<unknown>>();
     const requests = new WeakMap<Request, Wave4Scope>();
     const documents = new WeakMap<DocumentRegistration, MediaDocument>();
+    const liveDocs = new Map<DocumentRegistration, TaskArchiveDocument>();
+    const liveDocuments = () => [...liveDocs.values()];
     let capturedOnce = false;
     let binding: NativeSources['binding'];
     const verify = () => {
@@ -1375,9 +2088,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     let second: ReturnType<typeof batchTwo> | undefined;
     function mounted() {
       if (!sources?.second) return;
-      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration));
+      return second ??= batchTwo(sources.second, extraPorts, ports, originalLease, requests, verify, life.signal, sources.im.official, grant => roles.get(grant.registration), liveDocuments);
     }
-    const third = sources?.third && batchThree(sources.third, ports, originalLease, roles, verify, life.signal, extraPorts);
+    const third = sources?.third && batchThree(sources.third, ports, originalLease, roles, verify, life.signal, extraPorts,
+      requests, registration => captureTrafficWindows.get(registration));
     third?.schedule();
     let supplied = false;
     function registerOwnerPorts(owner: Owner, lease: Lease, extra: NativeSources) {
@@ -1399,6 +2113,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
       supplied = true;
+      if (extra.marketBackgroundSync && inputs.market) {
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        try { batch.startMarketBackgroundSync(); } catch {}
+      }
     }
     let receipts: Promise<ReturnType<typeof accountOwner>> | undefined;
     function scope(req: Request) {
@@ -1417,9 +2135,15 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       let doc = documents.get(registration);
       if (!doc) {
         const signal = AbortSignal.any([life.signal, registration.signal]);
+        const generation = ++documentGeneration;
         doc = { owner: originalOwner, documentId: registration.document, identity: registration,
-          generation: ++documentGeneration, signal, assertCurrent() { signal.throwIfAborted(); verify(); } };
+          generation, signal, assertCurrent() { signal.throwIfAborted(); verify(); } };
         documents.set(registration, doc);
+        liveDocs.set(registration, { id: registration.document, generation });
+        registration.signal.addEventListener('abort', () => {
+          liveDocs.delete(registration);
+          second?.retireDocument(registration.document);
+        }, { once: true });
       }
       const hold = ports.profileHoldGeneration();
       const signal = AbortSignal.any([captured.signal, life.signal]);
@@ -1485,9 +2209,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       const grant = origin ? remoteScope(req, origin) : scope(req);
       if (!grant) return null;
       capturedOnce = true;
-      const run = async <T>(operation: () => T | Promise<T>, confirm = false) => {
-        grant.assertBeforeCommit();
-        const result = Promise.resolve().then(() => { grant.assertBeforeCommit(); return operation(); });
+      const run = async <T>(operation: () => T | Promise<T>, confirm = false, readOnly = false) => {
+        const admit = readOnly ? grant.assertCurrent : grant.assertBeforeCommit;
+        admit();
+        const result = Promise.resolve().then(() => { admit(); return operation(); });
         calls.add(result);
         try {
           const value = await result;
@@ -1514,11 +2239,13 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           return result;
         });
       };
-      const local = () => { if (origin) retired(); return grant; };
+      const local = () => { if (origin || captureTrafficWindows.has(grant.registration)) retired(); return grant; };
+      const denyCapture = () => { if (captureTrafficWindows.has(grant.registration)) retired(); };
       return {
         scope: grant,
-        rotate: () => run(() => !origin && sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired()),
+        rotate: () => run(() => { denyCapture(); return !origin && sources ? sources.rotate({ signal: grant.signal, assertBeforeCommit: grant.assertBeforeCommit }) : retired(); }),
         git: (channel: GitReviewSourceWrite, payload: unknown) => run(async () => {
+          denyCapture();
           if (origin || !review || !worktree || !Object.hasOwn(review.handlers, channel)) retired();
           const original = worktree.getWorktree(), maker = ports.maker();
           if (!maker || !original) retired();
@@ -1527,19 +2254,22 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           deliver();
           return result;
         }),
-        terminate: (payload: unknown) => run(() => !origin && sources ? terminate(req, payload, grant.signal) : retired()),
-        acknowledgeDone: (payload: unknown) => worker('acknowledgeDone', payload),
-        archive: (payload: unknown) => worker('archive', payload),
+        terminate: (payload: unknown) => run(() => { denyCapture(); return !origin && sources ? terminate(req, payload, grant.signal) : retired(); }),
+        acknowledgeDone: (payload: unknown) => { denyCapture(); return worker('acknowledgeDone', payload); },
+        archive: (payload: unknown) => { denyCapture(); return worker('archive', payload); },
         official: () => im?.official(local()) ?? null,
         teammate: () => extraPorts.regional ? mounted()?.teammateView(local()) ?? null : im?.teammate(local()) ?? null,
         captureMedia() {
           grant.assertCurrent();
-          if (origin || !sources || !media) return null;
+          if (origin || captureTrafficWindows.has(grant.registration) || !sources || !media) return null;
           media.enrollDocument(grant.document);
           return media.capture(req);
         },
         operation(area: ExternalArea, name: string) {
           grant.assertCurrent();
+          if (captureTrafficWindows.has(grant.registration) && (area !== 'deviceOps' || !isDeviceTrafficChannel(name))) {
+            return null;
+          }
           if (!sources) {
             const open = ports.signedOut;
             if (!open || area !== 'accountMarket' || !isReceipt(name)) return null;
@@ -1555,12 +2285,16 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
           }
           if (origin && (area !== 'records' || name !== historyChannel)) return null;
           const operation = (!origin && third?.bind(area, name, req, grant)) || mounted()?.bind(area, name, req, grant, !!origin);
-          if (operation) return (payload: unknown) => run(() => operation(payload));
+          if (operation) return (payload: unknown) => run(() => operation(payload), false, isCloudChatReadOnly(area, name, payload));
           if (origin) return null;
           if (inputs) {
             batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
             const invoke = batch(area, name, req, grant);
-            if (invoke) return (payload: unknown) => run(() => invoke(payload), area === 'accountMarket' && name === confirmDeletion);
+            if (invoke) return (payload: unknown) => run(
+              () => invoke(payload),
+              area === 'accountMarket' && name === confirmDeletion,
+              isBatchOneReadOnly(area, name, payload),
+            );
           }
           const factory = sources.extensions?.[area];
           const op = factory?.(name, req, grant);
@@ -1571,18 +2305,64 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         },
       };
     }
-    return { capture, registerOwnerPorts, async close() {
-      life.abort();
-      await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
-        try { batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
-      });
-    } };
+    return {
+      capture,
+      registerOwnerPorts,
+      reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+        verify();
+        if (!inputs?.market) retired();
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.reconcileMarketRemovals(options);
+      },
+      startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+        verify();
+        if (!inputs?.market) return;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        batch.startMarketBackgroundSync(options);
+      },
+      onMarketWriteAuthorityResumed() {
+        if (!inputs?.market || !batch) return Promise.resolve(null);
+        return batch.onMarketWriteAuthorityResumed();
+      },
+      pendingMarketIdleUpgradeCount() {
+        if (!inputs?.market || !batch) return 0;
+        return batch.pendingMarketIdleUpgradeCount();
+      },
+      runMarketIdleUpgradeCheck() {
+        if (!inputs?.market || !batch) return Promise.resolve();
+        return batch.runMarketIdleUpgradeCheck();
+      },
+      notifyMarketIdleGlobalBusyActivity() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleGlobalBusyActivity();
+      },
+      notifyMarketIdleSystemResume() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleSystemResume();
+      },
+      notifyMarketIdleScreenLocked() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleScreenLocked();
+      },
+      recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+        if (!inputs?.market || !batch) return;
+        batch.recordMarketSystemIdleSample(sample);
+      },
+      async close() {
+        life.abort();
+        await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
+          try { await batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
+        });
+      },
+    };
   }
   function retire() {
     ++next;
     anonymous = new WeakMap();
     roles = new WeakMap();
     windows = new Map();
+    captureTrafficWindows = new WeakMap();
+    captureDocuments = new Map();
     const prior = active;
     active = undefined;
     if (prior) {
@@ -1593,8 +2373,34 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     }
     return draining ?? Promise.resolve();
   }
+  function registerCaptureTrafficWindow(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement) {
+    const owner = ports.readOwnerStamp();
+    if (!active || !owner.dataOwnerId || owner.dataOwnerId !== registration.owner.dataOwnerId ||
+        owner.ownerGeneration !== registration.owner.ownerGeneration || !registration.connection ||
+        registration.signal.aborted || roles.has(registration) || windows.has(registration.document) ||
+        captureTrafficWindows.has(registration) || captureDocuments.has(registration.document)) retired();
+    if (!isCaptureTrafficWindowRole(endorsement.windowRole)) retired();
+    const streams = validateCaptureTrafficStreams(endorsement.windowRole, endorsement.streams);
+    if (!streams || !Number.isSafeInteger(endorsement.connectionGeneration) || endorsement.connectionGeneration < 1 ||
+        typeof endorsement.isRetiring !== 'function') retired();
+    const generation = captureDocuments;
+    generation.set(registration.document, registration);
+    registration.signal.addEventListener('abort', () => {
+      if (generation.get(registration.document) === registration) generation.delete(registration.document);
+    }, { once: true });
+    captureTrafficWindows.set(registration, Object.freeze({
+      role: endorsement.windowRole,
+      connectionGeneration: endorsement.connectionGeneration,
+      streams,
+      isRetiring: endorsement.isRetiring,
+      wasStreamDisconnectOnly: endorsement.wasStreamDisconnectOnly,
+      assertActive: endorsement.assertActive,
+    }));
+  }
+  const bindConfirmations = (host: Confirmations) => confirmationDocuments(host, signedOut);
+  captureTrafficRegistrars.set(bindConfirmations, registerCaptureTrafficWindow);
   return {
-    bindConfirmations: (host: Confirmations) => confirmationDocuments(host, signedOut),
+    bindConfirmations,
     async beginStartup() {
       const closing = retire();
       const epoch = next;
@@ -1619,7 +2425,8 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       const owner = ports.readOwnerStamp();
       if (!active || !owner.dataOwnerId || owner.dataOwnerId !== registration.owner.dataOwnerId ||
           owner.ownerGeneration !== registration.owner.ownerGeneration || !registration.connection ||
-          registration.signal.aborted || roles.has(registration) || windows.has(registration.document)) retired();
+          registration.signal.aborted || roles.has(registration) || windows.has(registration.document) ||
+          captureTrafficWindows.has(registration) || captureDocuments.has(registration.document)) retired();
       const generation = windows;
       generation.set(registration.document, registration);
       registration.signal.addEventListener('abort', () => {
@@ -1640,6 +2447,34 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
+    reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+      if (!active) retired();
+      return active.reconcileMarketRemovals(options);
+    },
+    startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+      active?.startMarketBackgroundSync(options);
+    },
+    onMarketWriteAuthorityResumed() {
+      return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    pendingMarketIdleUpgradeCount() {
+      return active?.pendingMarketIdleUpgradeCount() ?? 0;
+    },
+    runMarketIdleUpgradeCheck() {
+      return active?.runMarketIdleUpgradeCheck() ?? Promise.resolve();
+    },
+    notifyMarketIdleGlobalBusyActivity() {
+      active?.notifyMarketIdleGlobalBusyActivity();
+    },
+    notifyMarketIdleSystemResume() {
+      active?.notifyMarketIdleSystemResume();
+    },
+    notifyMarketIdleScreenLocked() {
+      active?.notifyMarketIdleScreenLocked();
+    },
+    recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+      active?.recordMarketSystemIdleSample(sample);
+    },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   BYOK_CREDENTIALS_PATH,
   BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATHS,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
@@ -22,10 +23,19 @@ export interface ByokConnection {
   provider: ByokProvider;
   credential: ReadyCredential;
 }
+export interface ByokOperationFence {
+  isCurrent(): boolean;
+  refusal(): Error;
+}
 export interface ByokSyncDependencies {
   cache?: ByokCache;
   onDirectoryAccepted?(): void;
-  fetch(path: string, options: { method: 'GET'; cache: 'no-store'; headers?: Record<string, string> }): Promise<unknown>;
+  onStatusChange?(status: ByokSyncStatus): void;
+  captureOperationFence?(): ByokOperationFence;
+  fetch(
+    path: string,
+    options: { method: 'GET'; cache: 'no-store'; headers?: Record<string, string>; signal?: AbortSignal },
+  ): Promise<unknown>;
   replace(
     owner: ByokOwner | null,
     connections: readonly ByokConnection[],
@@ -36,18 +46,38 @@ export interface ByokSyncDependencies {
 }
 import type { ByokStatus as ByokSyncStatus } from '../../shared/modelAccess.js';
 
+const DIRECTORY_V3_CAPABILITIES = [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY] as const;
 const TIMEOUT_MS = 20_000;
 export const PENDING_RETRY_DELAY_MS = 30_000;
 export const PENDING_RETRY_LIMIT = 3;
-function deadline<T>(promise: Promise<T>): Promise<T> {
+function abortReason(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error(typeof signal.reason === 'string' && signal.reason ? signal.reason : 'BYOK_SYNC_ABORTED');
+  error.name = 'AbortError';
+  return error;
+}
+function deadline<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
+  let onAbort: (() => void) | undefined;
+  void promise.catch(() => undefined);
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
+      if (signal?.aborted) {
+        reject(abortReason(signal));
+        return;
+      }
+      if (signal) {
+        onAbort = () => reject(abortReason(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       timer = setTimeout(() => reject(new Error('BYOK_SYNC_TIMEOUT')), TIMEOUT_MS);
       timer.unref?.();
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  });
 }
 
 function preserveBindingProjection(
@@ -84,21 +114,37 @@ function preserveBindingProjection(
     const projection = { ...(prior.pluginEngine ? { pluginEngine: prior.pluginEngine } : {}),
       ...(prior.invalidPluginEngine ? { invalidPluginEngine: prior.invalidPluginEngine } : {}), models };
     if (target) Object.assign(target, projection);
-    else out.push({ ...prior, ...projection, imageBinding: undefined });
+    else {
+      const { upstreamGuide: _guide, ...previousProvider } = prior;
+      out.push({ ...previousProvider, ...projection, imageBinding: undefined });
+    }
   }
   return out.filter(provider => provider.models.length || provider.invalidPluginEngine || provider.pluginEngine);
 }
 
 export function createByokSync(deps: ByokSyncDependencies) {
+  interface InflightRun {
+    promise: Promise<boolean>;
+    generation: number;
+    runId: number;
+    fence: ByokOperationFence | undefined;
+    controller: AbortController;
+    recovery: { status: ByokSyncStatus };
+    lastSyncBefore: number | undefined;
+    unguardedWaiters: number;
+    callerSignals: Set<AbortSignal>;
+  }
   let owner: ByokOwner | null = null;
   let epoch = 0;
+  let flightEpoch = 0;
   let catalog: ByokProvidersResponse | null = null;
   let connections: ByokConnection[] = [];
   let status: ByokSyncStatus = { state: 'idle', providers: [] };
   let queue = Promise.resolve();
-  let inflight: Promise<boolean> | null = null;
+  let inflight: InflightRun | null = null;
   let lastSyncStartedAt: number | undefined;
   let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingRetryController: AbortController | null = null;
   let pendingRetryAttempts = 0;
   let directoryVersion = 0;
   let directoryCapabilities: readonly string[] = [];
@@ -111,7 +157,36 @@ export function createByokSync(deps: ByokSyncDependencies) {
   function current(generation: number) {
     return generation === epoch && owner !== null;
   }
-  function publish(next: ByokConnection[], directory = catalog?.providers ?? [], persist = true) {
+  function fenceCurrent(fence?: ByokOperationFence) {
+    return fence ? fence.isCurrent() : true;
+  }
+  function activeFlight(generation: number, runId: number, fence?: ByokOperationFence, signal?: AbortSignal) {
+    return current(generation) && runId === flightEpoch && fenceCurrent(fence) && !signal?.aborted;
+  }
+  function setStatus(next: ByokSyncStatus, notify = true) {
+    const changed = !isDeepStrictEqual(status, next);
+    status = next;
+    if (notify && changed) deps.onStatusChange?.(structuredClone(status));
+  }
+  function buildStatus(state: ByokSyncStatus['state'], pendingIds?: ReadonlySet<string>): ByokSyncStatus {
+    return {
+      state,
+      providers: (catalog?.providers ?? []).map((provider) => {
+        const ready = connections.some((entry) => entry.provider.id === provider.id);
+        return {
+          providerId: provider.id,
+          state: ready ? 'ready' : pendingIds?.has(provider.id) ? 'pending' : 'unavailable',
+        };
+      }),
+    };
+  }
+  function publish(
+    next: ByokConnection[],
+    directory = catalog?.providers ?? [],
+    persist = true,
+    guard?: () => boolean,
+  ): boolean {
+    if (guard && !guard()) return false;
     try {
       deps.replace(owner, next, directory, liveDirectory, authoritativeDirectory);
     } catch (error) {
@@ -119,19 +194,14 @@ export function createByokSync(deps: ByokSyncDependencies) {
       throw error;
     }
     connections = next;
-    if (persist && owner && catalog && (authoritativeDirectory || retainedBindings.length === 0))
+    if (persist && owner && catalog && (authoritativeDirectory || retainedBindings.length === 0)) {
+      if (guard && !guard()) return false;
       deps.cache?.save(owner, { ...catalog, providers: [...directory] }, next, directoryCapabilities);
+    }
+    return true;
   }
-  function updateStatus(state: ByokSyncStatus['state']) {
-    status = {
-      state,
-      providers: (catalog?.providers ?? []).map((provider) => ({
-        providerId: provider.id,
-        state: connections.some((entry) => entry.provider.id === provider.id)
-          ? 'ready'
-          : 'unavailable',
-      })),
-    };
+  function updateStatus(state: ByokSyncStatus['state'], notify = true, pendingIds?: ReadonlySet<string>) {
+    setStatus(buildStatus(state, pendingIds), notify);
   }
   function enqueue<T>(operation: () => Promise<T>) {
     const run = queue.then(operation);
@@ -141,54 +211,105 @@ export function createByokSync(deps: ByokSyncDependencies) {
   function clearPendingRetry() {
     if (pendingRetryTimer) clearTimeout(pendingRetryTimer);
     pendingRetryTimer = null;
+    if (pendingRetryController) {
+      const controller = pendingRetryController;
+      pendingRetryController = null;
+      if (!controller.signal.aborted) controller.abort();
+    }
+  }
+  function abortActiveFlight(notifyRestore: boolean) {
+    flightEpoch++;
+    clearPendingRetry();
+    const run = inflight;
+    if (run) {
+      inflight = null;
+      if (run.generation === epoch) {
+        lastSyncStartedAt = run.lastSyncBefore;
+        if (status.state === 'syncing') {
+          setStatus(run.recovery.status, notifyRestore && fenceCurrent(run.fence));
+        }
+      }
+      if (!run.controller.signal.aborted) run.controller.abort();
+    }
   }
   function hasPendingProvider(): boolean {
     return status.providers.some((item) => item.state === 'pending');
   }
-  function schedulePendingRetry(generation: number) {
+  function schedulePendingRetry(generation: number, runId: number, fence?: ByokOperationFence) {
     clearPendingRetry();
     if (
       !current(generation) ||
+      runId !== flightEpoch ||
+      !fenceCurrent(fence) ||
       !hasPendingProvider() ||
       pendingRetryAttempts >= PENDING_RETRY_LIMIT
     )
       return;
     pendingRetryTimer = setTimeout(() => {
       pendingRetryTimer = null;
-      if (!current(generation)) return;
+      if (!current(generation) || runId !== flightEpoch || !fenceCurrent(fence)) return;
       pendingRetryAttempts++;
       void enqueue(async () => {
-        if (!current(generation) || !hasPendingProvider()) return;
+        if (!current(generation) || runId !== flightEpoch || !fenceCurrent(fence) || !hasPendingProvider()) return;
+        const retryController = new AbortController();
+        pendingRetryController = retryController;
+        const retryAdmitted = () => activeFlight(generation, runId, fence, retryController.signal);
         try {
           const raw = await deadline(
-            deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store' }),
+            deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store', signal: retryController.signal }),
+            retryController.signal,
           );
-          if (!current(generation)) return;
-          applyCredentials(raw);
-          if (hasPendingProvider()) schedulePendingRetry(generation);
+          if (!retryAdmitted()) return;
+          applyCredentials(raw, retryAdmitted);
+          if (retryAdmitted() && hasPendingProvider()) schedulePendingRetry(generation, runId, fence);
         } catch {
-          if (current(generation) && hasPendingProvider()) schedulePendingRetry(generation);
+          if (retryAdmitted() && hasPendingProvider()) schedulePendingRetry(generation, runId, fence);
+        } finally {
+          if (pendingRetryController === retryController) pendingRetryController = null;
         }
       }).catch(() => undefined);
     }, PENDING_RETRY_DELAY_MS);
     pendingRetryTimer.unref?.();
   }
-  async function refresh(generation: number) {
-    if (!current(generation)) return false;
-    status = { ...status, state: 'syncing' };
+  async function refresh(
+    generation: number,
+    runId: number,
+    fence: ByokOperationFence | undefined,
+    controller: AbortController,
+    recovery: InflightRun['recovery'],
+    lastSyncBefore: number | undefined,
+  ) {
+    const failIfFenceLost = () => {
+      if (current(generation) && fence && !fence.isCurrent()) {
+        if (runId === flightEpoch) {
+          if (status.state === 'syncing') setStatus(recovery.status, false);
+          lastSyncStartedAt = lastSyncBefore;
+        }
+        if (!controller.signal.aborted) controller.abort(fence.refusal());
+        throw fence.refusal();
+      }
+    };
+    const stillActive = () => activeFlight(generation, runId, fence, controller.signal);
+    failIfFenceLost();
+    if (!stillActive()) return false;
+    setStatus({ ...status, state: 'syncing' });
     let confirmed = false;
     try {
-      const options = { method: 'GET', cache: 'no-store' } as const;
+      const options = { method: 'GET', cache: 'no-store', signal: controller.signal } as const;
       let version = directoryVersion;
       let raw: unknown;
       for (;;) {
+        failIfFenceLost();
+        if (!stillActive()) return false;
         try {
           raw = await deadline(deps.fetch(BYOK_PROVIDERS_PATHS[version]!, version === 0
-            ? { ...options, headers: { "X-Cindy-Model-Capabilities": BYOK_PLUGIN_ENGINES_CAPABILITY } } : options));
+            ? { ...options, headers: { "X-Cindy-Model-Capabilities": DIRECTORY_V3_CAPABILITIES.join(",") } } : options),
+            controller.signal);
           break;
         } catch (error) {
+          failIfFenceLost();
           if (
-            current(generation) &&
+            stillActive() &&
             version + 1 < BYOK_PROVIDERS_PATHS.length &&
             error instanceof ServerApiError &&
             error.statusCode === 400
@@ -199,12 +320,12 @@ export function createByokSync(deps: ByokSyncDependencies) {
           throw error;
         }
       }
-      if (!current(generation)) return false;
-      const capabilities = version === 0 ? [BYOK_PLUGIN_ENGINES_CAPABILITY] : [];
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      const capabilities = version === 0 ? DIRECTORY_V3_CAPABILITIES : [];
       const parsed = parseByokProvidersResponse(raw, capabilities);
       if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
         throw new Error('BYOK_INVALID_DIRECTORY');
-      directoryVersion = version;
       if (
         lastResponseCatalog?.revision === parsed.value.revision &&
         isDeepStrictEqual(directoryCapabilities, capabilities) &&
@@ -216,6 +337,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
       ) {
         throw new Error('BYOK_DIRECTORY_REVISION_CONFLICT');
       }
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      directoryVersion = version;
       const accepted = parsed.value.schemaVersion === 3 && parsed.value.capabilities?.includes(BYOK_PLUGIN_ENGINES_CAPABILITY) === true;
       authoritativeDirectory = accepted;
       if (accepted) {
@@ -237,27 +361,52 @@ export function createByokSync(deps: ByokSyncDependencies) {
         return existing ? [{ provider, credential: existing.credential }] : [];
       });
       directoryCapabilities = capabilities;
-      publish(retained, nextCatalog.providers, false);
+      if (!publish(retained, nextCatalog.providers, false, () => { failIfFenceLost(); return stillActive(); })) {
+        failIfFenceLost();
+        return false;
+      }
       catalog = nextCatalog;
+      recovery.status = buildStatus('idle');
       confirmed = accepted;
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      setStatus({ ...recovery.status, state: 'syncing' }, false);
       if (authoritativeDirectory) deps.onDirectoryAccepted?.();
-      if (owner && (authoritativeDirectory || retainedBindings.length === 0)) deps.cache?.save(owner, catalog, connections, directoryCapabilities);
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      if (owner && (authoritativeDirectory || retainedBindings.length === 0)) {
+        deps.cache?.save(owner, catalog, connections, directoryCapabilities);
+      } else if (owner) {
+        deps.cache?.clearGuideCopy(owner);
+      }
       if (catalog.providers.length === 0) {
+        failIfFenceLost();
+        if (!stillActive()) return false;
         updateStatus('ready');
         return confirmed;
       }
+      failIfFenceLost();
+      if (!stillActive()) return false;
       const rawCredentials = await deadline(
-        deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store' }),
+        deps.fetch(BYOK_CREDENTIALS_PATH, { method: 'GET', cache: 'no-store', signal: controller.signal }),
+        controller.signal,
       );
-      if (!current(generation)) return false;
-      applyCredentials(rawCredentials);
-      schedulePendingRetry(generation);
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      applyCredentials(rawCredentials, () => { failIfFenceLost(); return stillActive(); });
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      schedulePendingRetry(generation, runId, fence);
     } catch {
-      if (current(generation)) updateStatus('failed');
+      failIfFenceLost();
+      if (!stillActive()) return false;
+      updateStatus('failed');
     }
-    return confirmed && current(generation);
+    failIfFenceLost();
+    return confirmed && stillActive();
   }
-  function applyCredentials(raw: unknown) {
+  function applyCredentials(raw: unknown, guard?: () => boolean) {
+    if (guard && !guard()) return;
     const parsed = parseByokCredentialsResponse(raw);
     if (!parsed.ok || parsed.value.organizationId !== owner!.organizationId)
       throw new Error('BYOK_INVALID_CREDENTIALS');
@@ -271,31 +420,68 @@ export function createByokSync(deps: ByokSyncDependencies) {
       if (credential?.connectionRevision !== provider.connectionRevision) continue;
       if (credential.status === 'ready') next.push({ provider, credential });
     }
-    publish(next);
-    updateStatus('ready');
-    status.providers = status.providers.map((item) => {
-      const credential = parsed.value.credentials.find(
-        (entry) => entry.providerId === item.providerId,
+    if (!publish(next, catalog?.providers ?? [], true, guard)) return;
+    if (guard && !guard()) return;
+    const pendingIds = new Set(
+      parsed.value.credentials.filter((entry) => entry.status === 'pending').map((entry) => entry.providerId),
+    );
+    updateStatus('ready', true, pendingIds);
+  }
+  function attachCaller(run: InflightRun, signal?: AbortSignal): Promise<boolean> {
+    if (!signal) {
+      run.unguardedWaiters++;
+      return run.promise;
+    }
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    run.callerSignals.add(signal);
+    return new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        run.callerSignals.delete(signal);
+        if (inflight === run && run.unguardedWaiters === 0 && run.callerSignals.size === 0) {
+          abortActiveFlight(true);
+        }
+        reject(abortReason(signal));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      run.promise.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          run.callerSignals.delete(signal);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          run.callerSignals.delete(signal);
+          reject(error);
+        },
       );
-      return item.state !== 'ready' && credential?.status === 'pending'
-        ? { ...item, state: 'pending' }
-        : item;
     });
   }
 
   return {
     setOwner(next: ByokOwner | null) {
       if (owner?.scope === next?.scope && owner?.organizationId === next?.organizationId) return;
+      const priorStatus = structuredClone(status);
       epoch++;
+      flightEpoch++;
+      const priorRun = inflight;
+      inflight = null;
+      if (priorRun && !priorRun.controller.signal.aborted) priorRun.controller.abort();
+      clearPendingRetry();
       deps.replace(owner, []);
       owner = next;
       catalog = null;
       connections = [];
       status = { state: 'idle', providers: [] };
       queue = Promise.resolve();
-      inflight = null;
       lastSyncStartedAt = undefined;
-      clearPendingRetry();
       pendingRetryAttempts = 0;
       directoryVersion = 0;
       directoryCapabilities = [];
@@ -313,34 +499,68 @@ export function createByokSync(deps: ByokSyncDependencies) {
           directoryCapabilities = cached.capabilities ?? [];
           try {
             publish(cached.connections, cached.catalog.providers, false);
-            updateStatus('idle');
+            updateStatus('idle', false);
           } catch {
             catalog = null;
             connections = [];
-            updateStatus('failed');
+            updateStatus('failed', false);
           }
         }
       }
+      if (!isDeepStrictEqual(priorStatus, status)) deps.onStatusChange?.(structuredClone(status));
     },
-    sync(minimumIntervalMs = 0): Promise<boolean> {
+    sync(minimumIntervalMs = 0, signal?: AbortSignal): Promise<boolean> {
+      if (signal?.aborted) return Promise.reject(abortReason(signal));
+      const fence = deps.captureOperationFence?.();
+      if (fence && !fence.isCurrent()) return Promise.reject(fence.refusal());
       if (!owner) return Promise.resolve(false);
-      if (inflight) return inflight;
+      if (inflight) {
+        if (
+          inflight.generation === epoch &&
+          inflight.runId === flightEpoch &&
+          fenceCurrent(inflight.fence) &&
+          !inflight.controller.signal.aborted
+        ) {
+          return attachCaller(inflight, signal);
+        }
+        abortActiveFlight(false);
+      }
       const now = Date.now();
       if (lastSyncStartedAt !== undefined && now >= lastSyncStartedAt && now - lastSyncStartedAt < minimumIntervalMs) {
         return Promise.resolve(false);
       }
+      const recovery = { status: structuredClone(status) };
+      const lastSyncBefore = lastSyncStartedAt;
       lastSyncStartedAt = now;
       const generation = epoch;
       clearPendingRetry();
       pendingRetryAttempts = 0;
-      const run = enqueue(() => refresh(generation));
+      const runId = ++flightEpoch;
+      const controller = new AbortController();
+      const promise = enqueue(() =>
+        refresh(generation, runId, fence, controller, recovery, lastSyncBefore),
+      );
+      const run: InflightRun = {
+        promise,
+        generation,
+        runId,
+        fence,
+        controller,
+        recovery,
+        lastSyncBefore,
+        unguardedWaiters: 0,
+        callerSignals: new Set(),
+      };
       inflight = run;
-      void run
+      void promise
         .finally(() => {
           if (inflight === run) inflight = null;
         })
         .catch(() => undefined);
-      return run;
+      return attachCaller(run, signal);
+    },
+    cancel(notify = true) {
+      abortActiveFlight(notify);
     },
     getStatus(): ByokSyncStatus {
       return structuredClone(status);

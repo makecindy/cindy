@@ -3509,7 +3509,7 @@ export class PiAgent extends BaseAgent {
       }
     }
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -3751,7 +3751,8 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')] : []),
+        ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')]
+          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -5207,6 +5208,7 @@ export class PiAgent extends BaseAgent {
         } : {}),
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
+        JITI_FS_CACHE: '0',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };
@@ -5276,6 +5278,7 @@ export class PiAgent extends BaseAgent {
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
+        localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
           if (event.type === 'extension_ui_request' && event.method === 'input'
@@ -5303,7 +5306,10 @@ export class PiAgent extends BaseAgent {
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && event.message === 'cindy:request-worktree:' + runtimeInstanceId) {
-            if (imQuery && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) imQuery.requested = true;
+            if (imQuery && !imQuery.snapshot?.activated && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) {
+              imQuery.requested = true;
+              if (imQuery.snapshot) ctx.worktreeRequest = imQuery;
+            }
             return;
           }
           if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
@@ -8604,7 +8610,9 @@ export class PiAgent extends BaseAgent {
         { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
         { includeFiles: false },
       ),
-      opts.includeManagedPiPackages ? this.deps.resolvePiManagedPackageResources?.().catch(() => undefined) : undefined,
+      opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
+        ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => undefined)
+        : undefined,
       this.deps.getManagedSkills?.(),
     ]);
     const out: ListAgentSkillsResult = {

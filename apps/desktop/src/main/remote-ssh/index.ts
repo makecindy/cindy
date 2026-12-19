@@ -125,18 +125,14 @@ import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppre
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
 import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
+import { formatSshAgentUnavailableMessage } from '../../shared/sshAgentUnavailableMessage.js';
 
 export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
 
-function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
-  switch (reason) {
-    case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
-    case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
-    case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
-    default: return t('ipcError.SSH_AGENT_UNAVAILABLE');
-  }
+export function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
+  return formatSshAgentUnavailableMessage(t, reason);
 }
 
 async function installRemoteAgent(

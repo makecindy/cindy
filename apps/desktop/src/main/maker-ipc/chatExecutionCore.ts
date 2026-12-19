@@ -4,11 +4,11 @@ import { z } from 'zod';
 import { resolveBotGroupMentions, type BotGroupMentionMember } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOwnerName, chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import {
-  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
+  BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
-  isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId,
+  isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
@@ -203,7 +203,7 @@ export interface ChatExecutionRun {
   inTask?: boolean;
   mentionable?: BotGroupMentionMember[];
   assistant?: true;
-  assistantStartEffortUnsupported?: boolean;
+  unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
@@ -244,7 +244,7 @@ function discussionTurnBrief(plan: ServerPlan, position: number, history: readon
   const notes = history.filter(m => plan.note_message_ids?.includes(m.id)).map(bodyText);
   return [
     `Buddies answer this request one at a time. You are turn ${position + 1} of ${plan.steps.length}.${step?.task ? ` Your focus: ${step.task}.` : ''} Give your own view and build on the earlier answers instead of repeating them.`,
-    untrustedJsonBlock({ request: plan.request_text, earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
+    untrustedJsonBlock({ request: plan.request_text && stripBotGroupAttachmentLinks(plan.request_text), earlierAnswers, ...(notes.length ? { addedByRequester: notes } : {}) }),
   ];
 }
 function isEarlierQuoteSource(original: Message, source: Message) {
@@ -316,18 +316,23 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   const importingMaskReports = new Set<string>();
 
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
-  const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; assistantStartEffortUnsupported: boolean }>();
-  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic, assistantStartEffortUnsupported = false): void {
-    failureDiagnostics.set(key, { diagnostic, assistantStartEffortUnsupported });
+  const failureDiagnostics = new Map<string, { diagnostic: BotGroupLocalFailureDiagnostic; unsupportedStartEffort?: Running['unsupportedStartEffort'] }>();
+  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic, unsupportedStartEffort?: Running['unsupportedStartEffort']): void {
+    failureDiagnostics.set(key, { diagnostic, unsupportedStartEffort });
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
   }
 
-  function presentLocalAssistantFailures(failures: BotGroupExecutionFailureView[]): BotGroupExecutionFailureView[] {
+  function presentLocalStartFailures(roomId: string, failures: BotGroupExecutionFailureView[]): BotGroupExecutionFailureView[] {
     return failures.map(failure => {
       const entry = failureDiagnostics.get(`${failure.executionId}:${failure.epoch}`);
-      if (!entry?.assistantStartEffortUnsupported || !failure.localDiagnostic) return failure;
+      const effort = entry?.unsupportedStartEffort;
+      if (!effort || !failure.localDiagnostic) return failure;
+      if (effort !== 'assistant' && (effort.roomId !== roomId || effort.botId !== failure.botId
+        || effort.sourceMessageId !== failure.sourceMessageId || failure.code !== 'RUNTIME_ERROR')) return failure;
       return { ...failure, localDiagnostic: {
-        ...failure.localDiagnostic, summary: 'The selected reasoning effort is not supported by this model.',
+        ...failure.localDiagnostic,
+        ...(effort !== 'assistant' ? { errorCode: effort.groupOverride ? 'GROUP_BOT_EFFORT_UNSUPPORTED' : 'BOT_EFFORT_UNSUPPORTED' } : {}),
+        summary: 'The selected reasoning effort is not supported by this model.',
       } };
     });
   }
@@ -577,8 +582,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const member = members.find(value => value.id === failure.botId);
       const failureKey = `${failure.executionId}:${failure.epoch}`;
       const cachedCode = failureCodes.get(failureKey);
-      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey)?.diagnostic : undefined;
-      return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
+      const localBotId = localBot(failure.botId)?.id;
+      const local = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
+      const effort = local?.unsupportedStartEffort;
+      const localDiagnostic = effort && effort !== 'assistant' && (member?.ownerActorId !== ports.selfId
+        || member.state !== 'joined' || isAssistant(member) || localBotId !== effort.botId)
+        ? undefined : local?.diagnostic;
+      return [{ ...failure, botId: localBotId ?? failure.botId,
         botName: member ? nameOf(member, members) : ports.actors.find(actor => actor.id === failure.botId)?.name ?? '',
         code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
         ...(localDiagnostic ? { localDiagnostic } : {}) }];
@@ -874,7 +884,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       const originalText = quotedMessage && quotedText(quotedMessage);
       const excerpt = quotedMessage
-        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
+        ? (originalText ? botGroupQuoteExcerpt(markdownPreviewText(originalText, { maxChars: BOT_GROUP_QUOTE_EXCERPT_MAX }) || originalText) : botGroupQuoteAttachmentName(quotedAttachments(quotedMessage)))
         : source.threadRootId ? undefined : quote?.excerpt || quote?.attachmentName;
       const note = quote && excerpt ? t('bots.groupChat.assistant.replyingTo')
         .replace(/{{name}}|{{text}}/g, token => token === '{{name}}' ? quote.authorName : excerpt) : undefined;
@@ -921,7 +931,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     } catch (error) {
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
-      if (error instanceof GroupAssistantTaskStartError) run.assistantStartEffortUnsupported = error.unsupportedEffort;
+      if (error instanceof GroupAssistantTaskStartError && error.unsupportedEffort) run.unsupportedStartEffort = 'assistant';
       await settleExecution(run, {
         sessionId: run.sessionId,
         activeInputClientId: run.clientId,
@@ -1058,7 +1068,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
         const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
-        const participant = s.members.find(member => member.id === execution.bot_id)?.name || bot.displayName;
+        const member = s.members.find(candidate => candidate.id === execution.bot_id);
+        const participant = member?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
           : execution.mask_kind === 'reply' ? t('bots.groupChat.mask.title') : undefined;
         const planSubject = run.plan
@@ -1085,6 +1096,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             : run.plan ? { plan: { planId: run.plan.id, workDir: run.workspace?.workDir ?? '', sessionId: run.workspace?.ownerSessionId ?? undefined } } : {}),
           ...(threadRootId ? { threadRootId } : {}) });
         if (!lane.ok && lane.errorCode === 'READ_ONLY_ENGINE_UNSUPPORTED') throw new ReadOnlyEngineUnsupportedError(threadRootId);
+        if (!lane.ok && lane.errorCode === 'EFFORT_UNSUPPORTED') {
+          if (!execution.mask_owner_id && member?.ownerActorId === ports.selfId && member.state === 'joined' && !isAssistant(member)) {
+            run.unsupportedStartEffort = { roomId, botId: bot.id, sourceMessageId: execution.source_message_id,
+              groupOverride: Boolean(localBotSettings?.modelRoute) };
+          }
+          throw new Error('RUNTIME_ERROR');
+        }
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
@@ -1323,6 +1341,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!digest && !execution.mask_owner_id) run.mentionable = mentionableTeammates(s, execution.bot_id);
       const request = { currentRequest: source ? { ...focusMessage(source), replyToMention: replyMention(source, run), location: thread ? 'thread' : 'main' } : { id: execution.source_message_id, unavailable: true } };
       const talk = run.plan?.kind === 'talk' ? run.plan : undefined;
+      const workPlanRequest = stripBotGroupAttachmentLinks(run.plan?.request_text ?? '');
       const talkAnswerIds = new Set(talk?.steps.filter(step => step.position < execution.plan_step!)
         .flatMap(step => step.resultMessageId ? [step.resultMessageId] : []));
       const threadBackground = (messages: Message[]) => messages.filter(message => !talkAnswerIds.has(message.id));
@@ -1414,11 +1433,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
         ]),
-        ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: run.plan.request_text,
+        ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: workPlanRequest,
           attachments: attachments.map(a => a.name), attachmentsIncluded: true, steps: run.plan.steps, position: execution.plan_step!, workDir: run.workspace.workDir, branch: run.workspace.branch,
           recent: [], userNotes: run.plan.note_message_ids?.length ? { kind: 'more', texts: history.filter(m => run.plan!.note_message_ids!.includes(m.id)).map(bodyText) } : undefined, handoffs: run.plan.steps.filter(step => step.position < execution.plan_step!).flatMap(step => { const result = history.find(m => m.id === step.resultMessageId);
             return result ? [{ position: step.position, botName: step.botName, note: bodyText(result), files: [] }] : []; }) })
-          : untrustedJsonBlock({ request: run.plan.request_text, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
+          : untrustedJsonBlock({ request: workPlanRequest, steps: run.plan.steps, yourStep: execution.plan_step })] : []),
         ...(run.plan && !talk ? ['Earlier step artifacts come as attachments; copy needed files into your working directory before editing.'] : []),
         ...(!run.plan || talk ? ['If you have nothing useful to add, reply with exactly NO_REPLY.'] : []),
         ...(run.mentionable?.length
@@ -1843,7 +1862,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
     },
-    failureSnapshot, presentLocalAssistantFailures, readMessage, settleLaneTurn,
+    failureSnapshot, presentLocalStartFailures, readMessage, settleLaneTurn,
     ...plans,
     dispose() {
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }

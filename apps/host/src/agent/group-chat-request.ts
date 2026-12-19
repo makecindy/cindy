@@ -7,6 +7,8 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'];
 const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
+const inboxErrors = ['INBOX_UNAVAILABLE', 'ORGANIZATION_REQUIRED', 'HUMAN_REQUIRED', 'NOT_HANDLING_DEVICE', 'DEVICE_REQUIRED',
+  'CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'REPLY_TARGET_NOT_FOUND'];
 const previewErrors = [...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
   'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'];
 
@@ -51,9 +53,15 @@ export function createHostGroupChatRequest(ports: {
         ...(readOnly || singleDispatch ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
-          'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
-          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
-          ...(route === '/invite-links/preview' ? inviteErrors : route === '/public-addresses/preview' ? addressErrors : [])],
+          'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED',
+          'CONVERSATION_DISSOLVED', 'EXECUTION_NOT_FOUND', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
+          'ROLE_REQUIRED', 'OWNER_REQUIRED', 'LAST_OWNER', 'ACTOR_NOT_OWNED', 'MEMBER_NOT_FOUND', 'MEMBER_LIMIT',
+          'HUMAN_OWNER_REQUIRED', 'LIFECYCLE_UNAVAILABLE', 'UNSUPPORTED_OPERATION', 'MESSAGE_DELETE_FORBIDDEN',
+          'TOPIC_LOCK_FORBIDDEN', 'SLOWMODE_LIMITED', 'INVITE_REVOKE_UNSUPPORTED',
+          ...(route === '/invite-links/preview' || route === '/invite-links/accept' || route.endsWith('/invite-links/revoke')
+            ? inviteErrors
+            : route === '/public-addresses/preview' || route === '/public-addresses/join' ? addressErrors
+              : route.startsWith('/inbox/') ? inboxErrors : [])],
         prepareHop,
         authAdmission() {
           try {

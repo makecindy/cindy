@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 const h = vi.hoisted(() => ({
   getProfile: vi.fn(),
@@ -11,7 +12,7 @@ const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   around: vi.fn(),
   list: vi.fn(),
-  pushListeners: new Set<(payload: { sessionId: string }) => void>(),
+  pushListeners: new Set<(payload: { sessionId: string; message?: { clientId: string } }) => void>(),
   running: new Map(),
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
@@ -91,7 +92,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
       bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
-      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
+      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string; message?: { clientId: string } }) => void) => {
         h.pushListeners.add(listener);
         return () => h.pushListeners.delete(listener);
       } },
@@ -331,6 +332,25 @@ describe('private topic panel resize', () => {
       await act(async () => pending.resolve([{ rootClientId: 'c1', replyCount: 99 }]));
       expect(h.list).toHaveBeenCalledTimes(4);
       expect(screen.getAllByText('3 replies')).toHaveLength(2);
+
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 4 }]);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'different-chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}other` } });
+          listener({ sessionId: 'chat', message: { clientId: 'ordinary-message' } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}one` } });
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}two` } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(5);
+      expect(screen.getAllByText('4 replies')).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

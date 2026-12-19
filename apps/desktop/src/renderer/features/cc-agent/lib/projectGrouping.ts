@@ -350,8 +350,6 @@ const toMs = (iso: string | null | undefined): number => {
 const sortTimeMs = (s: Session): number =>
   toMs(getSessionListActivityAt(s));
 
-const sortTimeIso = (s: Session): string => getSessionListActivityAt(s);
-
 export const compareSessionsBySortTimeDesc = (a: Session, b: Session): number =>
   sortTimeMs(b) - sortTimeMs(a);
 
@@ -372,6 +370,23 @@ export const compareSessionsByStatusThenSortTimeDesc = (a: Session, b: Session):
   if (r !== 0) return r;
   return sortTimeMs(b) - sortTimeMs(a);
 };
+
+function sortedByStatusAndActivity(sessions: readonly Session[], latestIso = '') {
+  let latestMs = toMs(latestIso);
+  const sorted = sessions
+    .map((session) => {
+      const iso = getSessionListActivityAt(session);
+      const time = toMs(iso);
+      if (time > latestMs) {
+        latestMs = time;
+        latestIso = iso;
+      }
+      return { session, rank: statusRank(session), time };
+    })
+    .sort((a, b) => a.rank - b.rank || b.time - a.time)
+    .map(({ session }) => session);
+  return { sorted, latestIso };
+}
 
 export const comparePinnedByStatusThenPinnedDesc = (a: Session, b: Session): number => {
   const r = statusRank(a) - statusRank(b);
@@ -502,8 +517,11 @@ export function groupSessions(
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(s));
     const noPhysicalMessages = (s._count?.messages ?? 0) === 0;
     const isOrcaLead = isOrcaLeadSession(s);
-    const isAutoPlacedSession =
-      !!s.companion?.taskProjectDir || s.source === 'scheduler' || s.source === 'plugin' || s.id === options.provisionalDraftTaskId;
+    const isAutoPlacedSession = !!s.companion?.taskProjectDir
+      || (s.workspaceKind === 'project' && !!s.createdBySession?.sessionId)
+      || s.source === 'scheduler'
+      || s.source === 'plugin'
+      || s.id === options.provisionalDraftTaskId;
     if (
       dir == null ||
       (!options.includeDraftsInProjects &&
@@ -608,9 +626,6 @@ export function groupSessions(
     }
   }
 
-  dialogues.sort(compareSessionsByStatusThenSortTimeDesc);
-  unclassified.sort(compareSessionsByStatusThenSortTimeDesc);
-
   const allProjectKeys = Array.from(groups.keys());
   const allDisplayDirs = allProjectKeys.map(
     (projectKey) => identityByKey.get(projectKey)?.workingDir ?? projectKey,
@@ -659,16 +674,7 @@ export function groupSessions(
   const projects: ProjectNode[] = [];
   for (const [projectKey, sess] of groups) {
     const identity = identityByKey.get(projectKey);
-    const sorted = sess.slice().sort(compareSessionsByStatusThenSortTimeDesc);
-    let latestIso = persistentLastUsedByKey.get(projectKey) ?? '';
-    let latestMs = toMs(latestIso);
-    for (const s of sess) {
-      const t = sortTimeMs(s);
-      if (t > latestMs) {
-        latestMs = t;
-        latestIso = sortTimeIso(s);
-      }
-    }
+    const { sorted, latestIso } = sortedByStatusAndActivity(sess, persistentLastUsedByKey.get(projectKey));
     const minSeg = minSegByDir.get(projectKey) ?? 1;
 
     const workingDir = identity?.workingDir ?? projectKey;
@@ -720,5 +726,10 @@ export function groupSessions(
 
   projects.sort(compareProjectsByLatestSessionDesc);
 
-  return { pinned, dialogues, unclassified, projects };
+  return {
+    pinned,
+    dialogues: sortedByStatusAndActivity(dialogues).sorted,
+    unclassified: sortedByStatusAndActivity(unclassified).sorted,
+    projects,
+  };
 }

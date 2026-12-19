@@ -4,7 +4,7 @@ import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.j
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { readSavedChildTaskFailureKind, type ChildTaskTerminalFailureKind } from './childTaskFailureReceiptCore.js';
 
-export const USAGE_LIMIT_WAITS_FILENAME = 'usage-limit-waits.json';
+export { USAGE_LIMIT_WAITS_FILENAME } from './recoveryWaitFiles.js';
 
 export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';

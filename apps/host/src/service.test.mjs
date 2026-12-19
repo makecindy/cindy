@@ -1,8 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
+import { setBroadcastTapListener, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.ts';
+import { createModelGroupHandlers } from '../../desktop/src/main/model-groups/handlersCore.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 
 const HELD = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
 
@@ -84,6 +92,14 @@ test('while held, an install consent can be declined but not accepted; a plugin 
   const answer = (path, confirmed) => invoke(path, { requestId: 'request', confirmed }, { caller: 'device:test' });
   await assert.rejects(answer('/api/ghosts/install-consent/resolve', true), isHeldRefusal);
   assert.deepEqual(calls, [], 'the acceptance reached no handler');
+  const resolved = [];
+  const cancel = await invoke('/api/ghosts/install-consent/resolve', { requestId: 'request', cancel: true }, {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  });
+  assert.deepEqual(cancel, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'request', undefined, true]]);
   assert.equal((await answer('/api/ghosts/install-consent/resolve', false)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', true)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', false)).status, 200);
@@ -139,9 +155,56 @@ test('while held, every other path is refused, typed, before its handler runs; o
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
 
+test('a Host local smart routing save emits one shared-setter notification per account', async (t) => {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-model-groups-service-'));
+  const pushes = [];
+  let serviceAnnouncements = 0;
+  setBroadcastTapListener((channel, payload, ownerStamp) => {
+    pushes.push({ channel, payload, ownerStamp });
+    return true;
+  });
+  t.after(() => {
+    setBroadcastTapListener(null);
+    configureHostOwner({ userDataDir, ownerId: null });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  const modelGroups = createModelGroupHandlers({
+    runtime: () => ({}),
+    isDeviceLink: () => false,
+    deviceLinkOrigin: () => undefined,
+    readSessionTarget: async () => null,
+    readTaskAccount: () => undefined,
+    routeNotePorts: {},
+  });
+  const invoke = createHostService({
+    readOwnerStamp: () => getActiveDataOwnerPushStamp(),
+    modelGroups,
+    modelGroupsChanged: (ownerStamp) => {
+      serviceAnnouncements += 1;
+      tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, ownerStamp);
+    },
+  });
+  const expected = [];
+  for (const ownerId of ['owner-a', 'owner-b']) {
+    configureHostOwner({ userDataDir, ownerId });
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    expected.push({ channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {}, ownerStamp });
+    const saved = await invoke('/api/model-groups/set', { config: { routes: [] } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.routes, []);
+  }
+
+  assert.deepEqual(pushes, expected);
+  assert.equal(serviceAnnouncements, 0);
+});
+
 test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
   const calls = [];
+  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   const invoke = createHostService({
+    readOwnerStamp: () => owner,
+    modelGroupsChanged: () => { assert.fail('remote saves notify in DeviceLink'); },
     modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
   });
   for (const revision of [undefined, '', 7]) {
@@ -242,4 +305,45 @@ test('forwards the tail recovery guard on retry and clear-error', async () => {
     ['clear', 's', { expectedTailRecoveryId: 't' }],
     ['clear', 's'],
   ]);
+});
+
+test('install-consent deferAfterEngineTurns is admitted only for trusted document installs and still blocked while held or with forge flags', async () => {
+  let held = null;
+  const { invoke } = stubbedService(() => held);
+  const resolved = [];
+  const docContext = {
+    caller: 'native:test',
+    trustedNativeClient: true,
+    resolveDocumentConfirmation(...args) { resolved.push(args); return true; },
+  };
+  const ok = await invoke(
+    '/api/ghosts/install-consent/resolve',
+    { requestId: 'req-1', confirmed: true, deferAfterEngineTurns: true },
+    docContext,
+  );
+  assert.deepEqual(ok, { status: 200, body: { handled: true } });
+  assert.deepEqual(resolved, [['install', 'req-1', true, false, true]]);
+
+  for (const [pathname, body, ctx] of [
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-2', confirmed: false, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-3', cancel: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-4', confirmed: true, deferAfterEngineTurns: 'yes' }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-5', confirmed: true, deferAfterEngineTurns: true }, { caller: 'device:test' }],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-6', confirmed: true, deferAfterEngineTurns: true }, docContext],
+    ['/api/ghosts/confirm/resolve', { requestId: 'req-7', confirmed: true, deferAfterEngineTurns: false }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-8', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-9', confirmed: true, deferAfterEngineTurns: true, grantForgeAlwaysAllow: true }, docContext],
+    ['/api/ghosts/install-consent/resolve', { requestId: 'req-10', confirmed: true, deferAfterEngineTurns: true, permissionUpdates: [] }, docContext],
+  ]) {
+    const res = await invoke(pathname, body, ctx);
+    assert.equal(res.status, 400, `${pathname} ${JSON.stringify(body)}`);
+  }
+  assert.equal(resolved.length, 1);
+
+  held = HELD;
+  await assert.rejects(
+    invoke('/api/ghosts/install-consent/resolve', { requestId: 'req-11', confirmed: true, deferAfterEngineTurns: true }, docContext),
+    isHeldRefusal,
+  );
+  assert.equal(resolved.length, 1);
 });

@@ -38,6 +38,7 @@ import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import {
   createSessionRecordFinalizationExecutor,
   inspectSessionRecordFinalizationReadiness,
+  publishSessionRecordFinalizationPorts,
   SESSION_RECORD_FINALIZATION_CHANNELS,
   type SessionRecordFinalizationCentralPorts,
   type SessionRecordFinalizationChannel,
@@ -52,15 +53,18 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { requiresNativeOwnerEvent } from './native-owner-events.js';
+import { families as sessionRecordDomain } from './domains/session-records.js';
 import {
-  createSessionRecordFinalizationBindings,
-  SESSION_RECORD_FINALIZATION_STAGING_ENTRIES,
+  SESSION_RECORD_FINALIZATION_ENTRIES,
+  sessionRecordFinalization,
   wireSessionRecordFinalization,
 } from './session-record-finalization.js';
+import { wireSessionRecords } from './wiring/session-records.js';
+import { startHostProductionOwner } from './production-owner-startup.js';
 import { startHostSharedTasks } from './shared-tasks-stage5.js';
 import { batchTwoSources, createSessionControlAdmission } from './wiring/services.js';
 
-const entries = SESSION_RECORD_FINALIZATION_STAGING_ENTRIES;
+const entries = SESSION_RECORD_FINALIZATION_ENTRIES;
 const discard = 'local-db:sessions:discard-unused';
 const patchMeta = 'local-db:sessions:patch-meta';
 const projectArchive = 'local-db:sessions:project-archive';
@@ -74,6 +78,9 @@ interface FixtureOptions {
   readonly withCentral?: boolean;
   readonly omitCentral?: keyof SessionRecordFinalizationCentralPorts | 'busy.forArchive';
   readonly startShared?: boolean;
+  readonly registry?: boolean;
+  readonly production?: boolean;
+  readonly productionShared?: boolean;
 }
 
 async function fixture(context: TestContext, options: FixtureOptions = {}) {
@@ -373,13 +380,15 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     }),
   };
 
-  const resolveFinalizationPorts = options.withCentral === false
-    ? undefined
-    : (gen: SessionRecordFinalizationGeneration) => {
-      if (state.dropSharedHandle) return { ...centralFull, sharedTasks: undefined };
-      if (gen.owner.dataOwnerId !== 'owner-a') return undefined;
-      return centralFull;
-    };
+  const resolveCentral = (gen: SessionRecordFinalizationGeneration) => {
+    if (state.dropSharedHandle) return { ...centralFull, sharedTasks: undefined };
+    if (gen.owner.dataOwnerId !== 'owner-a') return undefined;
+    return centralFull;
+  };
+  const resolveFinalizationPorts = options.withCentral === false || options.registry ? undefined : resolveCentral;
+  if (options.registry && options.withCentral !== false) {
+    t.after(publishSessionRecordFinalizationPorts(getCurrentDbClientSnapshot()!, resolveCentral));
+  }
 
   const services: SessionRecordFinalizationServices = {
     profileDir: profile,
@@ -421,16 +430,39 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
 
   const source = { current: () => state.leaseCurrent };
   const start = await owners.beginStartup();
-  start({
+  const startup = {
     ...source,
     rotate: async () => assert.fail('unexpected rotate'),
     im: { official: () => null },
     second: batchTwoSources(batchTwoFixtureServices as never, source as never),
-  });
+  };
+  let production: ReturnType<typeof startHostProductionOwner>;
+  if (options.production) {
+    const graph = {};
+    production = startHostProductionOwner(start, { ...startup, batch: { realm: () => 'global' } } as never, {
+      ownerId: initialOwner.dataOwnerId!, accountEpoch: initialOwner.ownerGeneration,
+      accountRealm: 'global', fallbackRegion: () => 'global',
+      startupLease: admission, originalDatabase: getCurrentDbClientSnapshot()!, originalGraph: graph,
+      readCurrent: () => ({ graph, lease: state.leaseCurrent ? admission : null }),
+      queue: authority as never, worktrees: () => worktrees, assertWritable: authority.assertWritable,
+      registerWave4OwnerPorts: owners.registerOwnerPorts, captureWave4: owners.capture,
+      onCompensationError: () => assert.fail('unexpected compensation'), orca,
+      drainHistories: services.inputQueue!.drainHistories!, closeRuntime: services.inputQueue!.closeRuntime!,
+      disposeSession: services.inputQueue!.disposeSession!,
+      clearSessionIntent: centralFull.clearSessionIntent!, acknowledgeSessionRead: centralFull.acknowledgeSessionRead!,
+      pinned: services.hostTaskSummary!.pinned!, markManuallyRenamed: services.hostAutoTitle!.markManuallyRenamed!,
+      iconPartition: { credentials: { read: unexpected, write: unexpected } as never, outbound: unexpected },
+      ...(sharedHandle && options.productionShared !== false ? { sharedTasks: sharedHandle } : {}),
+    });
+    assert.ok(production);
+    t.after(() => production?.dispose());
+  } else {
+    start(startup);
+  }
   t.after(() => owners.retire());
 
   const wired = wireSessionRecordFinalization(services);
-  const rawBindings = createSessionRecordFinalizationBindings(wired.sessionRecordFinalization);
+  const rawBindings = sessionRecordFinalization.bind(wired as never);
   const bindings = Object.fromEntries(Object.entries(rawBindings).map(([ch, fn]) => [
     ch,
     async (args: readonly unknown[], req: Parameters<typeof fn>[1]) => {
@@ -572,6 +604,8 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     cold,
     window,
     archiveSyncCalls: () => archiveSyncCalls,
+    production: () => production,
+    sharedHandle,
     hold() {
       state.held = true;
       state.generation++;
@@ -596,15 +630,14 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
   };
 }
 
-test('three terminal lifecycle channels remain unmounted in public HOST_IPC_ENTRIES and wire lazily', () => {
-  const registered = new Set(HOST_IPC_ENTRIES.map(e => e.channel));
+test('the three terminal lifecycle channels are mounted once through the session records domain and wire lazily', () => {
   for (const ch of SESSION_RECORD_FINALIZATION_CHANNELS) {
-    assert.equal(registered.has(ch), false, ch + ' must remain A until central ports land');
+    assert.equal(HOST_IPC_ENTRIES.filter(e => e.channel === ch).length, 1, ch);
   }
-  assert.deepEqual(
-    entries.map(e => e.channel),
-    [...SESSION_RECORD_FINALIZATION_CHANNELS],
-  );
+  assert.deepEqual(entries.map(e => e.channel), [...SESSION_RECORD_FINALIZATION_CHANNELS]);
+  assert.equal(sessionRecordDomain.filter(family => family === sessionRecordFinalization).length, 1);
+  assert.deepEqual(Object.keys(sessionRecordFinalization.bind({} as never)).sort(), [...SESSION_RECORD_FINALIZATION_CHANNELS].sort());
+  assert.deepEqual(Object.keys(sessionRecordFinalization.ports), ['sessionRecordFinalization']);
 
   const reads: PropertyKey[] = [];
   const proxy = new Proxy({}, {
@@ -616,6 +649,7 @@ test('three terminal lifecycle channels remain unmounted in public HOST_IPC_ENTR
   const wired = wireSessionRecordFinalization(proxy as never);
   assert.equal(typeof wired.sessionRecordFinalization, 'function');
   assert.deepEqual(reads, []);
+  assert.equal(typeof wireSessionRecords({} as never).sessionRecordFinalization, 'function');
 });
 
 test('missing central finalization capabilities refuse all three channels without fake bindings or side effects', async t => {
@@ -626,7 +660,7 @@ test('missing central finalization capabilities refuse all three channels withou
   assert.equal(readiness.ready, false);
   assert.deepEqual(
     [...readiness.missing].sort(),
-    ['acknowledgeSessionRead', 'clearSessionIntent', 'orca.endTeam', 'withSessionDeletion', 'worktrees.captureRecordRecycle'],
+    ['acknowledgeSessionRead', 'clearSessionIntent', 'orca.endTeam', 'worktrees.captureRecordRecycle'],
   );
 
   for (const [ch, args] of [
@@ -644,9 +678,32 @@ test('missing central finalization capabilities refuse all three channels withou
   assert.equal(f.events.getEventsSince(0).length, 0);
 });
 
-for (const omitted of ['sharedTasks', 'worktrees', 'orca', 'acknowledgeSessionRead', 'clearSessionIntent', 'busy.forArchive'] as const) {
+test('without the shared task writer only tasks with an open share are refused before commit', async t => {
+  const f = await fixture(t, { omitCentral: 'sharedTasks' });
+  const a = await f.window('win-no-shared-writer');
+  for (const [ch, args, id] of [
+    [discard, ['unused'], 'unused'],
+    [patchMeta, ['patch-target', { status: 'archived' }], 'patch-target'],
+    [patchMeta, ['parent-del', { status: 'deleted' }], 'parent-del'],
+  ] as const) {
+    const res = await a.call(ch, args);
+    assert.equal((await res.json()).error?.code, 'PRECONDITION_FAILED', id);
+    assert.equal(f.cold('SELECT status AS value FROM sessions WHERE id = ?', id), 'active', id);
+    assert.equal(isSessionSharedTaskActive(id), true, id);
+  }
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'child-side'"), 'active');
+  assert.equal(f.cold('SELECT count(*) AS value FROM transitions'), 0);
+  assert.equal(f.cold("SELECT count(*) AS value FROM shared_task_events WHERE kind = 'local-close'"), 0);
+  assert.deepEqual(f.effectsLog, []);
+
+  const ordinary = await a.call(patchMeta, ['busy-task', { status: 'archived' }]);
+  assert.equal(ordinary.status, 200);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'busy-task'"), 'archived');
+});
+
+for (const omitted of ['worktrees', 'orca', 'acknowledgeSessionRead', 'clearSessionIntent', 'busy.forArchive'] as const) {
   test('omitting single required port refuses all three channels cleanly: ' + omitted, async t => {
-    const f = await fixture(t, { omitCentral: omitted, startShared: omitted !== 'sharedTasks' });
+    const f = await fixture(t, { omitCentral: omitted });
     const a = await f.window('win-omit-' + omitted.replace(/\./g, '-'));
 
     for (const [ch, args] of [
@@ -698,8 +755,95 @@ test('busy.forArchive enforces recovering turns, background tasks, provisional s
   assert.equal(f.effectsLog.length, 0);
 });
 
-test('all three channels execute single cleanup, real shared-task closure, child deletion, and unauthorized rejection', async t => {
-  const f = await fixture(t);
+test('a production cold start without the shared task runtime serves ordinary tasks and refuses only a task with an open share before commit', async t => {
+  const f = await fixture(t, { production: true, startShared: false, withCentral: false });
+  const generation = { owner: f.initialOwner, database: getCurrentDbClientSnapshot()!, originalLease: f.services.admission! };
+  assert.deepEqual(inspectSessionRecordFinalizationReadiness(f.services, generation), { ready: true, missing: [] });
+  f.raw.prepare(`INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at)
+    VALUES ('share-project-b', 'project-b', 1, 'authority', 0, NULL, ?)`).run(Date.now());
+  const a = await f.window('win-cold');
+  const ok = async (ch: SessionRecordFinalizationChannel, args: readonly unknown[]) => {
+    const res = await a.call(ch, args);
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    return body.result;
+  };
+
+  await ok(patchMeta, ['used', { title: '冷启动改名' }]);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '冷启动改名');
+  await ok(projectArchive, [{ directory: f.workspaceDir, operation: 'preview', action: 'archive' }]);
+  await ok(discard, ['unused']);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'unused'"), 'deleted');
+  assert.deepEqual(['disposeSession:unused:true', 'clearSessionIntent:unused', 'acknowledgeSessionRead:unused:explicit']
+    .map(step => f.effectsLog.filter(e => e === step).length), [1, 1, 1]);
+
+  const shared = await a.call(patchMeta, ['project-b', { status: 'archived' }]);
+  assert.equal(shared.status, 409);
+  assert.equal((await shared.json()).error?.code, 'PRECONDITION_FAILED');
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'project-b'"), 'active');
+  assert.equal(f.cold("SELECT count(*) AS value FROM transitions WHERE session_id = 'project-b'"), 0);
+  assert.equal(f.cold("SELECT count(*) AS value FROM shared_task_events WHERE session_id = 'project-b'"), 1);
+  assert.equal(f.effectsLog.some(e => e.endsWith(':project-b') || e.includes(':project-b:')), false);
+
+  f.hold();
+  const held = await a.call(patchMeta, ['project-a', { status: 'archived' }]);
+  assert.notEqual(held.status, 200);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'project-a'"), 'active');
+  f.state.held = false;
+  await ok(patchMeta, ['project-a', { status: 'archived' }]);
+  const archivedAt = f.cold("SELECT archived_at AS value FROM sessions WHERE id = 'project-a'");
+  assert.equal(typeof archivedAt, 'number');
+  await ok(patchMeta, ['project-a', { status: 'archived' }]);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'project-a'"), 'archived');
+  assert.equal(f.cold("SELECT archived_at AS value FROM sessions WHERE id = 'project-a'"), archivedAt);
+  assert.equal(f.cold("SELECT count(*) AS value FROM transitions WHERE session_id = 'project-a'"), 1);
+
+  await f.production()!.dispose();
+  const retired = await a.call(patchMeta, ['used', { title: '退役后改名' }]);
+  assert.notEqual(retired.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '冷启动改名');
+});
+
+test('a production start whose shared task writer is not registered refuses shared tasks before commit and keeps ordinary tasks', async t => {
+  const f = await fixture(t, { production: true, productionShared: false, withCentral: false });
+  const a = await f.window('win-unregistered');
+  const res = await a.call(discard, ['unused']);
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error?.code, 'PRECONDITION_FAILED');
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'unused'"), 'active');
+  assert.equal(isSessionSharedTaskActive('unused'), true);
+  assert.equal(f.cold("SELECT count(*) AS value FROM shared_task_events WHERE kind = 'local-close'"), 0);
+  const ordinary = await a.call(patchMeta, ['busy-task', { status: 'archived' }]);
+  assert.equal(ordinary.status, 200);
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'busy-task'"), 'archived');
+  assert.equal(f.effectsLog.some(e => e.includes('unused')), false);
+});
+
+test('patch-meta rename marks the title once without lifecycle teardown and a retired window cannot rename again', async t => {
+  const f = await fixture(t, { registry: true });
+  const a = await f.window('win-rename-a');
+  const b = await f.window('win-rename-b');
+
+  const renamed = await a.call(patchMeta, ['used', { title: '改名后的任务' }]);
+  assert.equal(renamed.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '改名后的任务');
+  assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'used'"), 'active');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used']);
+
+  assert.equal((await a.retire()).status, 200);
+  const stale = await a.call(patchMeta, ['used', { title: '旧窗口改名' }]);
+  assert.notEqual(stale.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '改名后的任务');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used']);
+
+  const again = await b.call(patchMeta, ['used', { title: '新窗口改名' }]);
+  assert.equal(again.status, 200);
+  assert.equal(f.cold("SELECT title AS value FROM sessions WHERE id = 'used'"), '新窗口改名');
+  assert.deepEqual(f.effectsLog, ['markManuallyRenamed:used', 'markManuallyRenamed:used']);
+});
+
+for (const via of ['explicit', 'registry'] as const) test('all three channels execute single cleanup, real shared-task closure, child deletion, and unauthorized rejection via ' + via + ' ports', async t => {
+  const f = await fixture(t, { registry: via === 'registry' });
   const a = await f.window('win-a');
   const b = await f.window('win-b');
 
@@ -750,6 +894,7 @@ test('all three channels execute single cleanup, real shared-task closure, child
   assert.equal((await usedReject.json()).error?.code, 'PRECONDITION_FAILED');
   assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'used'"), 'active');
 
+  const started = performance.now();
   const discarded = await a.call(discard, ['unused']);
   assert.equal(discarded.status, 200);
   assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'unused'"), 'deleted');
@@ -784,6 +929,11 @@ test('all three channels execute single cleanup, real shared-task closure, child
   assert.equal(isSessionSharedTaskActive('project-a'), false);
   assert.equal(f.cold("SELECT terminal AS value FROM shared_task_events WHERE session_id = 'project-a' AND kind = 'local-close'"), 1);
   assert.equal(f.revokedShares.filter(id => id === 'share-project-a').length, 1);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
+    assert.ok(slow && slow.first.some(ms => ms > 0));
+    t.diagnostic('positive fs delay ms=' + Math.max(...slow.first) + ' business elapsed ms=' + Math.round(performance.now() - started));
+  }
 });
 
 test('shared-task teardown failure propagates without swallowing, skips finish, and retries cleanly once without double transitions', async t => {
@@ -815,7 +965,7 @@ test('shared-task teardown failure propagates without swallowing, skips finish, 
   f.state.dropSharedHandle = true;
   const dropped = await b.call(discard, ['unused']);
   assert.notEqual(dropped.status, 200);
-  assert.equal((await dropped.json()).error?.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal((await dropped.json()).error?.code, 'PRECONDITION_FAILED');
   assert.equal(f.cold("SELECT status AS value FROM sessions WHERE id = 'unused'"), 'active');
 });
 

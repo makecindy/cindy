@@ -60,12 +60,34 @@ function s(partial: Partial<Session>): Session {
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
     deviceLinkDeviceName: partial.deviceLinkDeviceName,
     deviceLinkConnectionStatus: partial.deviceLinkConnectionStatus,
+    createdBySession: partial.createdBySession,
     extraDirs: partial.extraDirs ?? [],
     createdAt: partial.createdAt ?? '2026-01-01T00:00:00.000Z',
     updatedAt,
     _count: partial._count,
   };
 }
+
+it('computes each project activity once per grouping, preserving status order and refreshing in-place changes', () => {
+  let reads = 0;
+  const rows = [2, 3, 1, 4].map((day) => {
+    const row = s({ id: String(day), workingDir: '/repo', status: day === 4 ? 'archived' : 'active' });
+    let time = new Date(Date.UTC(2026, 0, day)).toISOString();
+    Object.defineProperty(row, 'lastActivityAt', {
+      get: () => { reads++; return time; },
+      set: (next: string) => { time = next; },
+    });
+    return row;
+  });
+  const first = groupSessions(rows).projects[0];
+  expect(first.sessions.map((row) => row.id)).toEqual(['3', '2', '1', '4']);
+  expect(first.latestActivityAt).toBe('2026-01-04T00:00:00.000Z');
+  expect(reads).toBeLessThanOrEqual(rows.length);
+  rows[0].lastActivityAt = '2030-01-01T00:00:00Z';
+  const next = groupSessions(rows).projects[0];
+  expect(next.sessions[0]).toBe(rows[0]);
+  expect(next.latestActivityAt).toBe('2030-01-01T00:00:00Z');
+});
 
 describe('host project alias display', () => {
   it.each([undefined, 'remote-device'])('keeps execution directories under the selected project (%s)', deviceLinkDeviceId => {
@@ -955,6 +977,47 @@ describe('groupSessions', () => {
     expect(r.projects).toHaveLength(1);
     expect(r.projects[0].sessions).toHaveLength(1);
     expect(r.projects[0].sessions[0]).toBe(real);
+  });
+
+  it.each(['local', 'remote'])('groups a %s dedicated project session before its first message and leaves manual drafts outside', (scope) => {
+    const folder = { workingDir: '/p/repo', lastUsedAt: '2026-01-01T00:00:00.000Z', knownAgentKinds: ['cc'] };
+    const device = {
+      deviceLinkDeviceId: 'host-a',
+      deviceLinkDeviceName: 'Host A',
+      deviceLinkConnectionStatus: 'connected' as const,
+    };
+    const empty = {
+      source: 'desktop' as const, workspaceKind: 'project' as const, userSendAt: null, _count: { messages: 0 },
+      workingDir: folder.workingDir, projectDir: folder.workingDir, ...(scope === 'remote' ? device : {}),
+    };
+    const draft = s(empty);
+    const dedicated = s({
+      ...empty,
+      createdBySession: { kind: 'session', sessionId: 'buddy-source', botId: 'buddy', messageClientId: 'message-1' },
+    });
+    const result = groupSessions([draft, dedicated], scope === 'remote'
+      ? { persistentRemoteProjects: [{ ...folder, ...device }] }
+      : { persistentLocalProjects: [folder] });
+
+    expect(result.unclassified).toEqual([draft]);
+    expect(result.projects).toHaveLength(1);
+    expect(result.projects[0]).toMatchObject({
+      projectKey: scope === 'remote' ? 'device:host-a:/p/repo' : 'local:/p/repo',
+      sessions: [dedicated],
+    });
+  });
+
+  it('keeps origin-linked empty sessions without a project in their original sections', () => {
+    const createdBySession = { kind: 'session' as const, sessionId: 'buddy-source' };
+    const empty = { createdBySession, userSendAt: null, _count: { messages: 0 } };
+    const unbound = s({ ...empty, workspaceKind: 'project' });
+    const dialogue = s({ ...empty, workspaceKind: 'dialogue', workingDir: '/dialogues/dedicated' });
+
+    const result = groupSessions([unbound, dialogue]);
+
+    expect(result.unclassified).toEqual([unbound]);
+    expect(result.dialogues).toEqual([dialogue]);
+    expect(result.projects).toEqual([]);
   });
 
   it('places the new-task page\'s unsent task under its chosen project', () => {

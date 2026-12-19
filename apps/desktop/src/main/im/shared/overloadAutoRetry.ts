@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -60,7 +61,7 @@ export function isChannelOverloadError(
       ? (errorData as { reason: string }).reason
       : null;
   const reason = errorReason ?? dataReason;
-  if (reason === 'UPSTREAM_OVERLOADED') return false;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === 'UPSTREAM_OVERLOADED') return false;
   return (
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
@@ -319,7 +320,7 @@ function isNonFallbackControlError(err: unknown): boolean {
 }
 
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
-  return signals.mediaRequestFailure === true || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
+  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
 }
 
 export function isChannelFallbackCandidateError(
@@ -389,7 +390,7 @@ export function isPreDispatchAccountSwitchError(
   if (!isPreDispatchFallbackCandidateError(errorData, errorReason)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
   const message = signals.message ?? '';
-  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)) {
+  if (Boolean(signals.providerGroupUsageLimit) || /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(message)) {
     return false;
   }
   const code = parseAgentErrorCode(message)?.code;
@@ -580,7 +581,7 @@ export function decideChannelFallbackRecovery(input: {
 
   const groupExhausted =
     Boolean(signals.providerGroupUsageLimit) ||
-    /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(signals.message ?? '');
+    /\[REMOTE_AGENT_GROUP_(?:USAGE_LIMIT|COOLING)\]/.test(signals.message ?? '');
   if (
     !input.fromStartupFailure &&
     input.canSwitchAccount === true &&

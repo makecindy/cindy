@@ -189,6 +189,7 @@ export interface SessionControlDeps {
   releaseQueueHold(params: {
     callerSessionId?: string;
     targetSessionId: string;
+    queuedMessageId?: string;
   }): Promise<ControlResult<{ released: true }, SessionQueueControlErrorCode>>;
   steerSession(params: {
     callerSessionId?: string;
@@ -290,7 +291,9 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
     description: '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：' +
       'pause 暂停后续输入和待答交互的执行，不中止已在运行的模型或工具；' +
       '暂停不冻结 IM 渠道已发出提问的原有超时，到期按原逻辑取消。' +
-      'resume 解除执行暂停并恢复原队列；retry 复用原错误重试；compact 使用目标引擎的原生手动压缩。仅 Pi 任务支持附加 instructions。' +
+      'resume 解除执行暂停，queuePaused=false 时仍可能有失败队首，按 queueBlock 核查。' +
+      'retry 请求重试原错误，requested 仅表示已请求，请用 get_session_runtime 和 list_session_queue 核实结果。' +
+      'compact 使用目标引擎的原生手动压缩。仅 Pi 任务支持附加 instructions。' +
       '送达未知的消息不会自动重放；显式 resume/retry 沿用用户继续／重试入口，调用前须核实投递状态。' +
       '原生能力或目标电脑版本不支持时明确报错。Agent 与声明 control 的插件共用原生产事务。',
     inputShape: {
@@ -484,10 +487,10 @@ export function registerHoldSessionQueuedMessageTool(
     name: 'hold_session_queued_message',
     category: 'control',
     description:
-      '把队列停点挂到一条排队消息上:它之前的消息照常执行,到它为止不再自动发送,等你决定。' +
-      '至多一个停点,设新的会把旧的(包括用户手设的)顶掉。' +
+      '暂停一条排队消息:只有这条先不自动发送,队列里其他消息照常按顺序发送,等你决定。' +
+      '可以同时暂停多条,互不影响。' +
       SESSION_QUEUE_MANAGEABLE_SCOPE +
-      '失败码: QUEUED_MESSAGE_NOT_FOUND / MESSAGE_CONSUMING(已开始投递,停点没设上) / NOT_AUTHORIZED。',
+      '失败码: QUEUED_MESSAGE_NOT_FOUND / MESSAGE_CONSUMING(已开始投递,没暂停上) / NOT_AUTHORIZED。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id(操作自己任务的队列时传当前 session id)。'),
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
@@ -518,11 +521,13 @@ export function registerReleaseSessionQueueHoldTool(
     name: 'release_session_queue_hold',
     category: 'control',
     description:
-      '解掉目标队列上的停点，队列恢复自动派发。session 调用只能解自己任务的队列；插件调用与设置停点同权限，由宿主复核插件身份。',
+      '恢复目标队列里被暂停的消息，让它回到原位置继续自动发送。传 queued_message_id 只恢复这一条，省略时恢复全部暂停的消息。' +
+      'session 调用只能恢复自己任务的队列；插件调用与暂停同权限，由宿主复核插件身份。',
     inputShape: {
-      session_id: z.string().min(1).describe('要解除停点的 session id。'),
+      session_id: z.string().min(1).describe('要恢复暂停消息的 session id。'),
+      queued_message_id: z.string().min(1).optional().describe('只恢复这一条排队消息;省略时恢复全部暂停的消息。'),
     },
-    handler: async ({ session_id }) => {
+    handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
       const callerSessionId = requireCallerSession(deps);
@@ -532,6 +537,7 @@ export function registerReleaseSessionQueueHoldTool(
       const result = await deps.releaseQueueHold({
         callerSessionId: callerSessionId ?? undefined,
         targetSessionId: normalized.sessionId,
+        ...(queued_message_id ? { queuedMessageId: queued_message_id } : {}),
       });
       if (!result.ok) return mapControlFailure(result);
       return okPayload({ session_id: normalized.sessionId, held: false });

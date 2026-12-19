@@ -197,7 +197,7 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
     try { guard(); }
     catch (error) { await stream.close(); throw error; }
     return localAgentNetMediaReceipt({ getUrl: stream.url, size: stream.size, mimeType: reference.contentType,
-      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() });
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), protectLocalFile: stream.retain });
   }
   const directory = new Directory(Paths.cache, 'agent-net-staging');
   directory.create({ intermediates: true, idempotent: true });

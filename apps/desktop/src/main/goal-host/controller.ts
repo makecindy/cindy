@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createGoalEditBoundary } from './goalEditCore.js';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
@@ -211,7 +212,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
         shouldFire: false,
       };
     }
-    const stoppedByUser = /abort|cancel|interrupt|stopped/i.test(msg);
+    const stoppedByUser = outcome.errorReason !== ACP_ACTION_REQUIRED_REASON && /abort|cancel|interrupt|stopped/i.test(msg);
     return {
       status: stoppedByUser ? 'paused' : 'blocked',
       lastReason:
@@ -1054,6 +1055,41 @@ export class GoalController {
     this.deps.emitStatus({ sessionId, goal: null });
     if (previousGoal) this.deps.onGoalStopped?.(sessionId, this.now());
     this.turns.delete(sessionId);
+  }
+
+  async settleMovedGoal(
+    sessionId: string, decide: (state: GoalState | null) => 'pause' | 'keep', reason: string,
+  ): Promise<'paused' | 'kept'> {
+    this.assertActive();
+    const updateIf = this.deps.storage.updateIf?.bind(this.deps.storage);
+    if (!updateIf) throw new Error('MIGRATION_HOST_NOT_READY');
+    const observed = await this.deps.storage.get(sessionId);
+    this.assertActive();
+    if (decide(observed) === 'keep' || !observed) return 'kept';
+    this.cancelDeferredManualResume(sessionId);
+    this.cancelUsageResume(sessionId);
+    const previousBoundary = this.turns.get(sessionId);
+    this.stopSession(sessionId);
+    const pauseBoundary = freshTurn(
+      true,
+      previousBoundary?.pendingPersistence ?? null,
+      previousBoundary?.pendingCompletion ?? null,
+    );
+    this.turns.set(sessionId, pauseBoundary);
+    await this.awaitPendingPersistence(pauseBoundary);
+    if (this.turns.get(sessionId) !== pauseBoundary) throw new Error('MIGRATION_TASK_CHANGED');
+    const state = await this.deps.storage.get(sessionId);
+    if (this.turns.get(sessionId) !== pauseBoundary) throw new Error('MIGRATION_TASK_CHANGED');
+    if (decide(state) === 'keep' || !state) return 'kept';
+    const updated = await this.trackPersistence(pauseBoundary, updateIf(state, {
+      status: 'paused',
+      ...(state.status === 'usageLimited' && { usageResetAt: null, networkFirstFailedAt: null, networkOnlineAttempts: 0 }),
+      lastReason: reason,
+      updatedAt: this.now(),
+    }));
+    if (!updated) throw new Error('MIGRATION_TASK_CHANGED');
+    if (this.turns.get(sessionId) === pauseBoundary) this.emit(updated, state.status);
+    return 'paused';
   }
 
   async pauseGoal(sessionId: string, reason?: string): Promise<void> {
@@ -2052,7 +2088,8 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if (!heldForSleep && (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
+    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON &&
+      (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
       this.deps.tryModelGroupRecovery) {
       const sleepGate = this.deps.sleepGate;
       while (sleepGate?.isHeld() && await this.isSleepHeldFor(sessionId)) {

@@ -16,7 +16,7 @@ export default {
     'append-composer-permission': { about: 'Append explicit Full access from the Lead composer without confirmation' },
     'append-hard-limit': { about: 'Explain why teams that exceed the available slots are disabled' },
     'append-clear': { about: 'Clear the pending append roster and restore the previous draft explicitly' },
-    'append-plan': { about: 'Plan additions beside existing read-only members of an active team' },
+    'append-plan': { about: 'Plan additions beside existing members of an active team' },
     'append-creating': { about: 'Show running append progress with the mode switch disabled' },
     'append-partial': { about: 'Keep the active roster visible while offering retry for a failed addition' },
     'append-partial-reopen': { about: 'Reopen a partial append and submit only the remaining member' },
@@ -24,6 +24,7 @@ export default {
     'append-permission': { about: 'Close a mixed-permission draft without writes, then append with the default permission captured' },
     'append-permission-retry': { about: 'Retry a member with the same default permission captured on submission' },
     default: { about: 'Open the team planner, switch modes without losing the draft, then let progress continue in the background' },
+    'chat-single': { about: 'Show the completed chat card for one Worker' },
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task-cancel': { about: 'Remove the last member and return to the ordinary composer' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
@@ -43,6 +44,13 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
+    const viewTeamLabel = await ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
+    const checkEmptyAppendAction = async (dialog) => {
+      const name = ui.role === 'before'
+        ? await ui.t('orca.teamView.appendMembers', { count: 0 })
+        : await ui.t('orca.teamProgress.done');
+      assert.equal(await dialog.getByRole('button', { name, exact: true }).isDisabled(), ui.role === 'before');
+    };
     const composerPermission = ui.case === 'append-composer-permission';
     if (ui.case.startsWith('append-composer') && !composerPermission) {
       const hasSidebar = ui.case === 'append-composer-open';
@@ -58,10 +66,8 @@ export default {
       await button.click();
       await roster.last().waitFor();
       assert.equal(await roster.count(), 2);
-      assert.equal(await roster.getByRole('button').count(), 2);
-      assert.equal(await dialog.getByRole('button', {
-        name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true,
-      }).isDisabled(), true);
+      assert.equal(await roster.getByRole('button').count(), ui.role === 'before' ? 2 : 4);
+      await checkEmptyAppendAction(dialog);
       if (atLimit) {
         assert.equal(await dialog.getByRole('button', {
           name: await ui.t('orca.teamView.developmentReview'), exact: true,
@@ -136,16 +142,21 @@ export default {
       const existing = canvas.locator('[data-existing-team-member]');
       const allCards = canvas.locator('[data-existing-team-member], button[data-team-action][aria-pressed]');
       const existingLabel = await ui.t('orca.teamView.alreadyOnTeam');
-      await existing.getByText(existingLabel, { exact: true }).first().waitFor();
+      const membershipIcons = existing.getByRole('img', { name: existingLabel, exact: true });
+      const existingBadges = ui.role === 'before'
+        ? membershipIcons.or(existing.getByText(existingLabel, { exact: true })) : membershipIcons;
+      await existingBadges.first().waitFor();
+      assert.equal(await existingBadges.count(), 2);
       assert.equal(await existing.count(), 2);
       assert.equal(await allCards.count(), 2);
-      const existingNames = await existing.locator('span.text-13 > span[title]').allTextContents();
+      const existingNameNodes = existing.locator('span.text-13 span[title]');
+      const existingNames = await existingNameNodes.allTextContents();
       assert.deepEqual(existingNames, ['开发', '调研']);
-      assert.equal(await existing.getByRole('button').count(), 2);
+      assert.equal(await existing.getByRole('button').count(), ui.role === 'before' ? 2 : 4);
       assert.equal(await dialog.getByRole('dialog', { name: await ui.t('orca.teamView.addMember') }).count(), 0);
       assert.equal(await canvas.getByRole('button', { name: '开发 2', exact: true }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: templateLabel, exact: true }).getAttribute('aria-pressed'), 'false');
-      assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+      await checkEmptyAppendAction(dialog);
       assert.equal(await canvas.locator('.worker-team-device span[aria-hidden][class*="bg-[var(--status-success)]"]').count(), 2);
       const folder = existing.getByText('design-system', { exact: true });
       assert.equal(await folder.getAttribute('title'), '/projects/design-system');
@@ -187,7 +198,7 @@ export default {
         await ui.capture('comparison');
         if (ui.role === 'before') return;
         assert.equal(await allCards.count(), 2);
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+        await checkEmptyAppendAction(dialog);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.restoreDraft'), exact: true }).click();
         assert.equal(await allCards.count(), 3);
         await reviewer.click();
@@ -200,9 +211,9 @@ export default {
       await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).waitFor();
       assert.equal(await existing.count(), 2);
       assert.equal(await allCards.count(), 4);
-      assert.deepEqual(await existing.locator('span.text-13 > span[title]').allTextContents(), existingNames);
+      assert.deepEqual(await existingNameNodes.allTextContents(), existingNames);
       if (ui.case === 'append-plan' || ui.case === 'append-favorite') {
-        for (const key of ['save', 'saveNew', 'saved', 'saveChanges']) {
+        for (const key of ['save', 'saveNew', 'saved', 'update']) {
           const name = await ui.t(`orca.teamView.favorites.${key}`);
           assert.equal(await dialog.getByRole('button', { name, exact: true, includeHidden: true }).count(), 0);
         }
@@ -307,7 +318,7 @@ export default {
         await existing.nth(3).waitFor();
         assert.equal(await existing.count(), 4);
         assert.equal(await allCards.count(), 4);
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+        await checkEmptyAppendAction(dialog);
       }
       return;
     }
@@ -445,7 +456,7 @@ export default {
       await dialog.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true }).click();
       await dialog.getByRole('button', { name: await ui.t('orca.teamProgress.background'), exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await page.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       const close = dialog.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true });
       await close.waitFor();
       const pointerFocus = await close.evaluate(async element => {
@@ -518,7 +529,7 @@ export default {
       await card.getByText(await ui.t('orca.teamChatCard.count', { ready: 3, total: 4 }), { exact: true }).waitFor();
       await card.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).waitFor();
       await ui.capture('comparison');
-      await card.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await card.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       const single = page.getByRole('radio', { name: await ui.t('orca.teamMode.single'), exact: true });
       const team = page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true });
       await team.waitFor();
@@ -671,12 +682,21 @@ export default {
     }
     await single.click();
     await team.click();
+    const singleMember = ui.case === 'chat-single';
+    if (singleMember) {
+      await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.reviewer.name'), exact: true }).click();
+      const settings = page.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
+      await settings.getByRole('button', {
+        name: await ui.t('orca.teamView.removeMember', { name: await ui.t('orca.createWorker.templates.reviewer.name') }), exact: true,
+      }).click();
+    }
+    const count = singleMember ? 1 : 2;
     await page.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true }).click();
     await page.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel') }).waitFor();
     await ui.capture('planner');
     const canvas = page.getByTestId('worker-team-canvas');
     const plannerCanvas = await canvas.elementHandle();
-    await page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true }).click();
+    await page.getByRole('button', { name: await ui.t('orca.teamView.start', { count }), exact: true }).click();
     const progress = page.getByRole('dialog', { name: await ui.t('orca.createWorker.enableCollabTitle'), exact: true });
     const panel = progress.getByRole('complementary', { name: await ui.t('orca.teamProgress.title'), exact: true });
     await panel.getByText(await ui.t('orca.teamProgress.status.creating'), { exact: true }).waitFor();
@@ -690,22 +710,52 @@ export default {
     await page.evaluate(() => globalThis.collabStart.releaseTeamFirst());
     const partial = page.getByRole('region', { name: await ui.t('orca.teamChatCard.partial'), exact: true });
     const finished = page.getByRole('region', { name: await ui.t('orca.teamChatCard.finished'), exact: true });
+    const captureNarrowCard = async (card, name) => {
+      for (const width of [360, 480]) {
+        const layout = await card.evaluate((element, width) => {
+          element.style.maxWidth = width + 'px';
+          const header = element.querySelector('header');
+          const [title, count] = header.querySelector('[aria-live]').children;
+          const titleBox = title.getBoundingClientRect();
+          const countBox = count.getBoundingClientRect();
+          const buttons = [...header.querySelectorAll('button')];
+          const group = buttons[0].parentElement.getBoundingClientRect();
+          const headerBox = header.getBoundingClientRect();
+          return {
+            titleAligned: Math.abs(titleBox.y + titleBox.height / 2 - countBox.y - countBox.height / 2) < 1,
+            countVisible: count.scrollWidth <= count.clientWidth && countBox.right <= headerBox.right + 1,
+            groupAligned: Math.abs(group.right - headerBox.right) < 1,
+            buttonsTogether: buttons.every(button => {
+              const box = button.getBoundingClientRect();
+              return Math.abs(box.top - group.top) < 1 && box.right <= group.right + 1
+                && getComputedStyle(button).whiteSpace === 'nowrap';
+            }),
+          };
+        }, width);
+        await ui.capture(name + '-' + width, { locator: card });
+        await card.evaluate(element => element.style.removeProperty('max-width'));
+        assert.deepEqual(layout, { titleAligned: true, countVisible: true, groupAligned: true, buttonsTogether: true });
+      }
+    };
     if (ui.case === 'partial') {
       await partial.waitFor();
-      await ui.capture('chat-partial');
-      await partial.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+      await ui.capture('chat-partial', { locator: partial });
+      if (ui.role !== 'before') await captureNarrowCard(partial, 'chat-partial');
+      await partial.getByRole('button', { name: viewTeamLabel, exact: true }).click();
       await panel.getByText(await ui.t('orca.teamProgress.status.not-created'), { exact: true }).waitFor();
       await ui.capture('partial-creation');
       await progress.getByRole('button', { name: await ui.t('orca.teamView.close'), exact: true }).click();
       await partial.getByRole('button', { name: await ui.t('orca.teamChatCard.retryFailed'), exact: true }).click();
     }
     await finished.waitFor();
-    await ui.capture('chat-summary');
-    await finished.getByRole('button', { name: await ui.t('orca.teamChatCard.viewProgress'), exact: true }).click();
+    assert.equal(await finished.getByRole('listitem').count(), count);
+    await ui.capture('chat-summary', { locator: finished });
+    if (singleMember && ui.role !== 'before') await captureNarrowCard(finished, 'chat-summary');
+    await finished.getByRole('button', { name: viewTeamLabel, exact: true }).click();
     await progress.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).waitFor();
     await canvas.locator('[data-creating="true"]').waitFor({ state: 'detached' });
-    assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), '2');
-    assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), ['developer', 'reviewer']);
+    assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'), String(count));
+    assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), singleMember ? ['developer'] : ['developer', 'reviewer']);
     await ui.capture('finished');
   },
 };

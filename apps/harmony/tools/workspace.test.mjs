@@ -5,7 +5,17 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
-import './build-protocol.mjs';
+import { matchesImporter } from './build-protocol.mjs';
+
+test('Harmony protocol overrides match Windows and POSIX importers at the same path boundary', () => {
+  const suffix = '/agent-net/src/portableBytes.ts';
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.ts', suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\agent-net\src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`\\server\repo\packages\agent-net/src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\other-agent-net\src\portableBytes.ts`, suffix), false);
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.tsx', suffix), false);
+  assert.equal(matchesImporter('', suffix), false);
+});
 
 const bundled = await build({
   stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
@@ -3026,6 +3036,22 @@ test('keep the four-step task plan visible during updates and on history replay'
   assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
 });
 
+test('ACP Agent history stays in ordinary work even with Claude-shaped result text', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace, taskPage} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#acp-agent');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const messages = taskPage([
+    {id:'r', role:'tool_result', toolUseId:'call', content:'<tool_use_error>example</tool_use_error>'},
+    {id:'a', role:'tool_use', toolUseId:'call', content:JSON.stringify({toolName:'Agent', acpKind:'think'})},
+    {id:'ask', role:'user', content:'Inspect report'},
+  ].map(row => ({...row, sessionId:'task', clientId:row.id})), 'task');
+  assert.equal(messages.find(row => row.id === 'a').agentCall, undefined);
+  ws.show({device:'host', task:'task', messages});
+  assert.ok(!view.messages.some(row => row.role === 'subagent'));
+  assert.ok(view.messages.some(row => row.searchChildren?.some(child => child.id === 'r' && child.title.includes('example'))));
+});
+
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
@@ -3322,6 +3348,20 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
     { ...teammateTask, id: 'waiting', interrupted: true }, { ...teammateTask, id: 'idle' }], now);
   assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
   assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
+});
+
+test('keep a silently completed home task out of Pending from its persisted policy without live activity', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#silent-policy');
+  const now = Date.UTC(2026, 11, 17);
+  const row = (id, lastTurnInboxPolicy) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    updatedAt: new Date(now - 60_000).toISOString(), ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) });
+  const rows = [row('silent', 'silent'), row('ordinary', null), row('older-host'), row('corrupt', 'loud')];
+  assert.equal(rows[0].lastTurnInboxPolicy, 'silent');
+  assert.equal('lastTurnInboxPolicy' in rows[3], false);
+  const pending = inboxGroups(rows, now).find(section => section.key === 'inbox-inbox').rows.map(item => item.id);
+  assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
@@ -6576,4 +6616,94 @@ test('switching back from a remote execution host sends explicit agentDeviceId n
   assert.equal(app.state.permission, 'plan');
   assert.equal(app.state.planEnabled, true);
   assert.equal(app.taskRow.permissionMode, 'plan');
+});
+
+test('Harmony taskPage formats compacted tool results, surfaces diagnostics errors, and uses projected previews', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#compacted-tool-result');
+  const rows = taskPage([
+    {
+      id: 'tr-projected',
+      sessionId: 'task-1',
+      clientId: 'tr-projected',
+      role: 'tool_result',
+      toolUseId: 'tool-2',
+      createdAt: 2000,
+      content: JSON.stringify({
+        ok: true,
+        truncated: true,
+        xdt_card_id: 'card-1',
+        preview: 'Projected card summary',
+        diagnostics: { isError: true },
+      }),
+    },
+    {
+      id: 'tr-compacted',
+      sessionId: 'task-1',
+      clientId: 'tr-compacted',
+      role: 'tool_result',
+      toolUseId: 'tool-1',
+      createdAt: 1000,
+      content: JSON.stringify({
+        type: 'tool_result_compacted',
+        version: 1,
+        originalBytes: 12 * 1024,
+        compactedAt: 2000,
+        diagnostics: { isError: true, errorCode: 'TIMEOUT' },
+      }),
+    },
+  ], 'task-1');
+  assert.equal(rows[0].title, '完整工具输出已释放（原始大小 12 KB）');
+  assert.equal(rows[0].toolFailed, true);
+  assert.equal(rows[1].title, 'Projected card summary');
+  assert.equal(rows[1].toolFailed, true);
+});
+
+test('Harmony direct cloud companion room respects companion.session-clear.v1 and stops older paging at the boundary', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(950), actor = roomUuid(951), self = roomUuid(952);
+  const clearAt = Date.UTC(2026, 0, 1, 0, 10);
+  const prefActors = [];
+  const firstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const secondPage = [
+    roomMessage(100, actor, 15),
+    roomMessage(99, self, 10),
+    roomMessage(98, actor, 5),
+  ];
+  const app = await roomFixture('direct-clear-boundary', async (url, _body, _token, _method, chatActor) => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      prefActors.push(chatActor);
+      return [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 1 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') return firstPage;
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return secondPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  assert.deepEqual(prefActors, [actor]);
+  assert.equal(room.clearedAt, clearAt);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '101');
+
+  await app.companions.readRoom(true);
+  assert.deepEqual(prefActors, [actor]);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(98)), false);
+  assert.equal(room.before, null);
 });

@@ -31,10 +31,11 @@ export interface PendingQueueBubbleProps {
   editLocks: readonly string[];
   interactionLocks: readonly string[];
   stopIndex?: number;
+  holdPerMessage?: boolean;
   mergeCount?: number;
   onMerge?(all: boolean): void;
   onHold?(clientId: string): void;
-  onReleaseHold?(): void;
+  onReleaseHold?(clientId: string): void;
   readOnly?: boolean;
   retainedUnsent?: boolean;
   hideRetryDelivery?: boolean;
@@ -109,6 +110,7 @@ export function PendingQueueBubble({
   editLocks,
   interactionLocks,
   stopIndex = -1,
+  holdPerMessage = false,
   mergeCount = 0,
   onMerge,
   onHold,
@@ -128,7 +130,11 @@ export function PendingQueueBubble({
   const { t } = useTranslation();
   const presentation = getPendingQueueRowPresentation(entry);
   const editing = editingClientId === entry.clientId;
-  const queueStatus = t(entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
+  const holdRow = resolveQueueHoldRow(stopIndex, index, { held: entry.held === true, perMessage: holdPerMessage });
+  const heldStatus = holdPerMessage && holdRow.isHeld;
+  const queueStatus = t(heldStatus
+    ? 'newChat.pendingQueue.heldStatus'
+    : entry.waitingForRemoteAccount ? 'newChat.pendingQueue.waitingForDevice' : 'newChat.pendingQueue.queued');
   const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
   const availability = buildQueueRowPresentation({
     item: entry,
@@ -143,7 +149,6 @@ export function PendingQueueBubble({
     },
   });
   const busy = Object.values(availability.actions).every((action) => action.disabled);
-  const holdRow = resolveQueueHoldRow(stopIndex, index);
   const holdAvailable = Boolean(onHold) && !readOnly && holdRow.canHold && !busy;
   const releaseAvailable = Boolean(onReleaseHold) && !readOnly && holdRow.canRelease && !busy;
   const movableRow = holdRow.movable;
@@ -182,7 +187,7 @@ export function PendingQueueBubble({
           ? 'newChat.pendingQueue.syntheticContinueLabel'
           : 'newChat.pendingQueue.syntheticTriggerLabel',
       )
-    : presentation.isOrca || presentation.isScheduler || presentation.isSession
+    : presentation.isOrca || presentation.isScheduler || presentation.isSession || presentation.isPlugin
       ? (presentation.rangedSourceText ?? presentation.displayText)
       : entry.chatMessage.content;
   const status = (
@@ -207,8 +212,9 @@ export function PendingQueueBubble({
               disabled={menuDisabled}
               className={`flex items-center gap-1 rounded-lg px-1 enabled:hover:bg-[var(--surface-hover)] disabled:cursor-default ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}
               aria-label={queueStatus}
+              title={heldStatus ? t('newChat.pendingQueue.heldMessageHint') : undefined}
             >
-              <ListEnd size={14} />
+              {heldStatus ? <Pause size={14} /> : <ListEnd size={14} />}
               <span>{queueStatus}</span>
               {!menuDisabled && <ChevronDown size={12} />}
             </button>
@@ -241,7 +247,7 @@ export function PendingQueueBubble({
               <DropdownMenuItem
                 className="gap-2"
                 onSelect={() => {
-                  if (!menuDisabled) onReleaseHold?.();
+                  if (!menuDisabled) onReleaseHold?.(entry.clientId);
                 }}
               >
                 <Play size={16} className="shrink-0" />
@@ -314,10 +320,10 @@ export function PendingQueueBubble({
   return (
     <div
       data-pending-queue-message={entry.clientId}
-      data-queue-hold={holdRow.isHeld ? 'stop' : holdRow.isAfterStop ? 'after-stop' : undefined}
+      data-queue-hold={heldStatus ? 'held' : holdRow.isHeld ? 'stop' : holdRow.isAfterStop ? 'after-stop' : undefined}
       className={holdRow.dimmed && !editing ? 'group opacity-45' : 'group'}
     >
-      {holdRow.isHeld && (
+      {holdRow.isHeld && !holdPerMessage && (
         <div className="mb-1 text-right">
           <Tip text={t('newChat.pendingQueue.heldHint')} side="top">
             <span className="inline-flex max-w-full items-center gap-1 text-12 text-[var(--text-secondary)]">

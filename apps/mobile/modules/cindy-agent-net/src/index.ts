@@ -22,6 +22,7 @@ export interface AgentNetNativeModule {
   startLan?(port: number, txt: string): Promise<string>;
   updateLan?(id: string, txt: string): Promise<void>;
   stopLan?(id: string): Promise<void>;
+  networkInterfaceType?(): string | null;
   localIpAddresses?(): Promise<string[]>;
   resolveHost?(host: string): Promise<string | null>;
   addListener(event: 'onLanService', listener: (event: { id: string; port: number; addresses: string[]; txt: Record<string, string> }) => void): { remove(): void };

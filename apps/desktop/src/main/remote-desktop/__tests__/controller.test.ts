@@ -1,13 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
+import { DesktopFileHost } from '../desktopFilesTransportCore';
 import { enumerateDesktopSources } from '../captureSource';
 import type { RemoteDesktopIceReply, RemoteDesktopLease } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
 
+const diagnosticWarn = vi.hoisted(() => vi.fn());
 const diagnosticLog = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: diagnosticLog, warn: vi.fn() }),
+  createLogger: () => ({ debug: diagnosticLog, warn: diagnosticWarn }),
 }));
+
+it('only offers files on capable hosts and binds transfers to the current controller', async () => {
+  const { controller, deps, start, revoke } = harness();
+  const caps = () => controller.request('phone', { op: 'capabilities' });
+  expect(await caps()).not.toHaveProperty('desktopFiles');
+  const clipboard = vi.fn(async () => ({ version: '1', paths: [] }));
+  deps.files = new DesktopFileHost(clipboard);
+  expect(await caps()).toMatchObject({ desktopFiles: true, desktopFileStream: true, desktopFileDirect: true });
+  const { lease } = await start();
+  const begin = { op: 'desktopFiles', lease, action: 'begin', entries: [{ path: 'f', size: 2 }] } as const;
+  const request = () => controller.request('phone', { ...begin, entries: [...begin.entries] });
+  await expect(request()).rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  const extended = { ...begin, stream: true, direct: true, point: { x: 0, y: 0 }, entries: [...begin.entries] };
+  await expect(controller.request('phone', extended)).rejects.toThrow('DESKTOP_FILE_DIRECT_REQUIRED');
+  deps.directFiles = peer => peer === 'phone';
+  await expect(controller.request('phone', extended)).rejects.toThrow('DESKTOP_DROP_TARGET');
+  expect(clipboard).not.toHaveBeenCalled();
+  const { id } = await request() as { id: string };
+  expect(clipboard).toHaveBeenCalledTimes(1);
+  const abort = () => controller.request('phone', { op: 'desktopFiles', action: 'cancel', id, lease });
+  await controller.request('phone', { op: 'control', lease, enabled: false });
+  await expect(abort()).rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  await expect(abort()).rejects.toThrow('CLIPBOARD_EXPIRED');
+  revoke();
+  await expect(request()).rejects.toThrow();
+  expect(clipboard).toHaveBeenCalledTimes(1);
+});
 
 function harness() {
   let now = 1000;
@@ -346,6 +377,41 @@ it('does not allocate a lease after host setup was cancelled', async () => {
   expect(h.controller.state).toBeNull();
 });
 describe('remote desktop authority and lifecycle', () => {
+  it.each(['unconfirmed', 'rejected', 'revoked'] as const)(
+    'does not inspect the desktop after %s input', async (reason) => {
+      const h = harness();
+      h.deps.editableAvailable = async () => true;
+      h.deps.editableAt = vi.fn(async () => true);
+      h.deps.input = () => {
+        if (reason === 'unconfirmed') return;
+        if (reason === 'rejected') return Promise.reject(new Error('failed'));
+        return Promise.resolve(true);
+      };
+      const { lease } = await h.start();
+      await h.controller.request('phone', { op: 'control', lease, enabled: true });
+      h.controller.input(lease, 1, [{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }]);
+      const result = h.controller.request('phone', { op: 'editableClick', lease, sequence: 1 });
+      if (reason === 'revoked') {
+        h.revoke();
+        await expect(result).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      } else {
+        expect(await result).toEqual({ editable: false });
+      }
+      expect(h.deps.editableAt).not.toHaveBeenCalled();
+    },
+  );
+  it('forgets the last click even when the next batch throws before delivery', async () => {
+    const h = harness();
+    h.deps.editableAt = vi.fn(async () => true);
+    const { lease } = await h.start();
+    await h.controller.request('phone', { op: 'control', lease, enabled: true });
+    h.controller.input(lease, 1, [{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }]);
+    h.deps.input = () => { throw new Error('unavailable'); };
+    expect(() => h.controller.input(lease, 2, [{ kind: 'release' }])).toThrow('unavailable');
+    expect(await h.controller.request('phone', { op: 'editableClick', lease, sequence: 2 }))
+      .toEqual({ editable: false });
+    expect(h.deps.editableAt).not.toHaveBeenCalled();
+  });
   it('probes a delivered left click once and drops the result after new input', async () => {
     const h = harness();
     let resolve!: (value: boolean) => void;
@@ -1752,12 +1818,12 @@ describe('remote desktop authority and lifecycle', () => {
         finish = resolve;
       });
     const start = h.controller.request('phone', { op: 'control', lease, enabled: true });
-    await expect(
-      h.controller.request('phone', { op: 'control', lease, enabled: true }),
-    ).rejects.toThrow('BUSY');
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
     h.controller.stop();
     finish();
     await expect(start).rejects.toThrow('EXPIRED');
+    await expect(waiting).rejects.toThrow('EXPIRED');
     expect(h.controller.state).toBeNull();
   });
   it('arbitrates pending starts instead of allocating two leases', async () => {
@@ -2034,6 +2100,22 @@ it.each(['control', 'failure'] as const)(
     expect(h.deps.stopVideo).not.toHaveBeenCalled();
   },
 );
+it('retires the lease after a reported mute failure without a duplicate safety warning', async () => {
+  const { WindowsMuteError } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const h = harness();
+  const { lease } = await h.start();
+  await h.controller.request('phone', { op: 'control', lease, enabled: true });
+  h.deps.stopHostMute = vi.fn(async () => { throw new WindowsMuteError(); });
+  diagnosticWarn.mockClear();
+  await expect(h.controller.request('phone', { op: 'control', lease, enabled: false }))
+    .rejects.toThrow('DESKTOP_HOST_MUTE_UNAVAILABLE');
+  await expect(h.controller.request('phone', { op: 'hostMute', lease, enabled: true }))
+    .rejects.toThrow('DESKTOP_VIEW_ONLY');
+  await h.controller.request('phone', { op: 'stop', lease });
+  expect(h.deps.stopVideo).toHaveBeenCalled();
+  expect(diagnosticWarn).not.toHaveBeenCalled();
+});
+
 it('keeps privacy and host mute through phone picture-in-picture, stopping only clipboard sync', async () => {
   const h = harness(),
     { lease } = await h.start();
@@ -2237,7 +2319,7 @@ it('reports each background viewing change once, ending it when control returns'
     [lease, false],
   ]);
 });
-it('keeps background viewing when a control request is refused as busy', async () => {
+it('waits for an in-flight control start instead of refusing the next request as busy', async () => {
   const h = harness(),
     { lease } = await h.start();
   let started!: () => void;
@@ -2250,14 +2332,135 @@ it('keeps background viewing when a control request is refused as busy', async (
   h.deps.videoBackground = vi.fn();
   const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
   await Promise.resolve();
-  await h.controller.request('phone', { op: 'presentation', lease, enabled: true });
-  await expect(
-    h.controller.request('phone', { op: 'control', lease, enabled: true }),
-  ).rejects.toThrow('DESKTOP_INPUT_BUSY');
-  expect(h.controller.isBackgroundViewing(lease)).toBe(true);
-  expect(vi.mocked(h.deps.videoBackground).mock.calls.at(-1)).toEqual([lease, true]);
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  let settled = false;
+  void waiting.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  await Promise.resolve();
+  expect(settled).toBe(false);
   started();
-  await starting.catch(() => {});
+  const [, reply] = await Promise.all([starting, waiting]);
+  expect((reply as { controlling: boolean }).controlling).toBe(true);
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+});
+it('does not mistake a sibling retry for revocation after a failed start', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let fail!: (error: Error) => void;
+  let finish!: () => void;
+  h.deps.startInput = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const first = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const firstFailure = expect(first).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+  const second = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const third = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+  await firstFailure;
+  await Promise.resolve();
+  finish();
+  await expect(Promise.all([second, third])).resolves.toEqual([
+    expect.objectContaining({ controlling: true }),
+    expect.objectContaining({ controlling: true }),
+  ]);
+  expect(h.deps.startInput).toHaveBeenCalledTimes(2);
+});
+it('refuses a control start that waited through a revoke instead of switching control back on', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let started!: () => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        started = resolve;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await h.controller.request('phone', { op: 'control', lease, enabled: false });
+  const failing = Promise.all([
+    expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+    expect(waiting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+  ]);
+  started();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  await failing;
+  expect(h.controller.state?.controlling).toBe(false);
+});
+
+it('rejects a queued media control start whose caller already gave up waiting', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('keeps a queued relay control start waiting past the media channel budget', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  let attempts = 0;
+  h.deps.startInput = vi.fn(() => {
+    attempts += 1;
+    if (attempts === 1)
+      return new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+    return Promise.resolve();
+  });
+  h.deps.videoBackground = vi.fn();
+  try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).resolves.toMatchObject({ controlling: true });
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(2);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 describe('automatic control (autoControl)', () => {
@@ -3025,4 +3228,189 @@ describe('multi-device takeover and input recovery races', () => {
       }
     },
   );
+});
+
+describe('protected Windows desktop startup', () => {
+  const start = { op: 'start', displayId: '1', control: true, privacyScreenOnStart: true };
+  function guarded() {
+    const h = harness();
+    const capabilities = h.deps.capabilities;
+    h.deps.capabilities = async () => ({
+      ...await capabilities(), platform: 'win32', privacyScreen: true, privacyScreenOnStart: true,
+    });
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = vi.fn();
+    h.deps.lockScreen = vi.fn(async () => {});
+    return h;
+  }
+
+  it('publishes no lease or media before cover and input both finish', async () => {
+    const { deps, controller } = guarded();
+    let cover!: () => void;
+    let input!: () => void;
+    deps.privacyScreen = vi.fn(() => new Promise<void>(resolve => { cover = resolve; }));
+    deps.startInput = vi.fn(() => new Promise<void>(resolve => { input = resolve; }));
+    const observed: unknown[] = [];
+    deps.changed = () => observed.push(controller.state);
+    const result = controller.request('phone', start);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(controller.state).toBeNull();
+    expect(deps.startInput).not.toHaveBeenCalled();
+    expect(deps.privacyScreen).toHaveBeenCalledWith(true, expect.any(Function), 'protected-start');
+    expect(controller.privacyActive).toBe(false);
+    cover();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(controller.leaseId).toBeNull();
+    expect(observed).toEqual([]);
+    for (const op of ['control', 'frame', 'offer']) {
+      await expect(controller.request('phone', {
+        op, lease: 'pending', enabled: true, sdp: 'v=0\r\n', attemptId: 'attempt',
+      }, 'media')).rejects.toThrow();
+    }
+    expect(() => controller.input('pending', 1, [])).toThrow();
+    expect(deps.input).not.toHaveBeenCalled();
+    expect(deps.frame).not.toHaveBeenCalled();
+    expect(deps.offer).not.toHaveBeenCalled();
+    input();
+    await expect(result).resolves.toMatchObject({ controlling: true, privacyActive: true });
+    expect(controller.privacyActive).toBe(true);
+    expect(observed).toEqual([{ peer: 'phone', controlling: true }]);
+  });
+
+  it.each([undefined, false])('cannot promote a manual-only privacy provider to protected start (%s)', async (intent) => {
+    const { deps, controller } = guarded();
+    const capabilities = deps.capabilities;
+    deps.capabilities = async () => ({ ...await capabilities(), privacyScreenOnStart: intent });
+    const response = await controller.request('phone', { op: 'capabilities' });
+    expect(response).toMatchObject({ privacyScreen: true });
+    expect(response).not.toHaveProperty('privacyScreenOnStart');
+    await expect(controller.request('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(deps.privacyScreen).not.toHaveBeenCalled();
+    expect(deps.startInput).not.toHaveBeenCalled();
+    expect(controller.state).toBeNull();
+  });
+
+  it('requires Windows capability, provider, control and authorization', async () => {
+    for (const override of [{ platform: 'darwin' }, { privacyScreen: false }, { canControl: false }, { enabled: false }]) {
+      const { deps, controller } = guarded();
+      const caps = deps.capabilities;
+      deps.capabilities = async () => ({ ...await caps(), ...override, privacyScreenOnStart: true });
+      expect(await controller.request('phone', { op: 'capabilities' })).not.toHaveProperty('privacyScreenOnStart', true);
+      await expect(controller.request('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+      expect(deps.startInput).not.toHaveBeenCalled();
+    }
+    const { deps, controller } = guarded();
+    deps.privacyScreen = undefined;
+    await expect(controller.request('phone', start)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  });
+
+  it.each(['revoke', 'stop', 'loss', 'timeout', 'input', 'cover'])('fails closed on %s', async mode => {
+    vi.useFakeTimers();
+    try {
+      const { controller, deps, revoke } = guarded();
+      let finish!: () => void;
+      let current!: () => boolean;
+      deps.privacyScreen = vi.fn(async (_enabled, valid) => {
+        current = valid;
+        if (mode === 'cover') throw new Error('private');
+        if (mode !== 'input') await new Promise<void>(resolve => { finish = resolve; });
+      });
+      if (mode === 'input') deps.startInput = async () => { throw new Error('not available'); };
+      const failed = expect(controller.request('phone', start)).rejects.toThrow(
+        mode === 'timeout' ? 'DESKTOP_PRIVACY_TIMEOUT' : 'DESKTOP_PRIVACY_UNAVAILABLE',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode === 'revoke') revoke();
+      if (mode === 'stop') await controller.stop('phone');
+      if (mode === 'loss') await controller.privacyFailed();
+      await vi.advanceTimersByTimeAsync(8000);
+      await failed;
+      finish?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current()).toBe(false);
+      expect(controller.state).toBeNull();
+      expect(deps.lockScreen).not.toHaveBeenCalled();
+      expect(deps.stopPrivacyScreen).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps protection on control loss and refuses downgrade or display mutation', async () => {
+    const { controller, deps } = guarded();
+    const { lease } = await controller.request('phone', start) as RemoteDesktopLease;
+    const call = (op: string, enabled: boolean) => controller.request('phone', { op, lease, enabled });
+    await expect(controller.request('phone', {
+      op: 'switchDisplay', displayId: '2', lease,
+    })).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(controller.request('phone', {
+      op: 'start', displayId: '1', takeover: true,
+    }, 'media')).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(call('privacyScreen', false)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(call('privacyScreen', true)).resolves.toEqual({ enabled: true });
+    await expect(controller.request('phone', { op: 'start', displayId: '1', resume: true })).rejects.toThrow();
+    await call('control', false);
+    await call('control', true);
+    expect(deps.stopPrivacyScreen).not.toHaveBeenCalled();
+    await controller.privacyFailed();
+    expect(controller.state).toBeNull();
+    expect(deps.lockScreen).not.toHaveBeenCalled();
+  });
+
+  it('rejects concurrent takeover and ignores a late acknowledgement after cancellation', async () => {
+    const { controller, deps } = guarded();
+    let finish!: () => void;
+    let valid!: () => boolean;
+    deps.privacyScreen = async (_, current) => {
+      valid = current;
+      await new Promise<void>(resolve => { finish = resolve; });
+    };
+    const pending = controller.request('phone', start);
+    await new Promise(resolve => setImmediate(resolve));
+    await expect(controller.request('other', { ...start, takeover: true })).rejects.toThrow('DESKTOP_BUSY');
+    controller.signalingLost('phone');
+    await expect(pending).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    deps.privacyScreen = async () => {};
+    const next = await controller.request('other', start) as RemoteDesktopLease;
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(valid()).toBe(false);
+    expect(controller.hasLease(next.lease)).toBe(true);
+    expect(deps.startInput).toHaveBeenCalledOnce();
+    expect(deps.stopPrivacyScreen).toHaveBeenCalledOnce();
+  });
+
+  it('never replies with a stale lease if publication synchronously ends the session', async () => {
+    const { controller, deps } = guarded();
+    deps.changed = () => {
+      if (controller.state) void controller.privacyFailed();
+    };
+    await expect(controller.request('phone', start)).rejects.toThrow('DESKTOP_STOPPED');
+    expect(controller.state).toBeNull();
+    expect(deps.stopVideo).toHaveBeenCalledOnce();
+    expect(deps.stopPrivacyScreen).toHaveBeenCalledOnce();
+    expect(vi.mocked(deps.stopVideo).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(deps.stopPrivacyScreen!).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('requires a fresh cover for resume and takeover, and never offers an old frame', async () => {
+    const { controller, deps } = guarded();
+    const first = await controller.request('phone', start) as RemoteDesktopLease;
+    const next = await controller.request('phone', { ...start, resume: true }) as RemoteDesktopLease;
+    expect(controller.hasLease(first.lease)).toBe(false);
+    const third = await controller.request('other', { ...start, takeover: true }) as RemoteDesktopLease;
+    expect(controller.hasLease(next.lease)).toBe(false);
+    expect(controller.hasLease(third.lease)).toBe(true);
+    expect(deps.privacyScreen).toHaveBeenCalledTimes(3);
+    await expect(controller.request('phone', { op: 'frame', lease: next.lease })).rejects.toThrow();
+    expect(deps.frame).not.toHaveBeenCalled();
+    await controller.stop('other', false);
+    await expect(controller.request('other', {
+      op: 'start', resume: true, displayId: '1',
+    })).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    await expect(controller.request('other', {
+      op: 'start', displayId: '1',
+    })).resolves.toMatchObject({ controlling: false });
+  });
 });

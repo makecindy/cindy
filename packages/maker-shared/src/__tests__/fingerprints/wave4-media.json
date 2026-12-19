@@ -1,9 +1,20 @@
 {
+  "appearance-settings:import-wallpaper": "401b196514ba69fa",
   "appearance-settings:remove-wallpaper": "dbd762c27a0e7e16",
+  "appearance-settings:reset-fields": "708bf78499c9a226",
+  "appearance-settings:select-theme": "d89f63b029c372a7",
+  "chat-attachment:cleanup": "80562fd83547d714",
+  "chat-attachment:stage": "305e1a39ddef296f",
+  "cindy-media:chat-attachments-clear": "49c8fb4b3e6e876b",
   "cindy-media:report-draft-urls": "1ea779ef6cd7dbfa",
   "cindy-media:storage-scan": "dacdaad624b0f46f",
   "companion-wallpapers:delete-entry": "5bd468830afc390b",
+  "companion-wallpapers:import-wallpaper": "023744e5100baaa0",
   "companion-wallpapers:remove-wallpaper": "5308d00426e570f2",
   "companion-wallpapers:reset": "71bd6b027d42d088",
-  "companion-wallpapers:set-patch": "2dce44d0a12eaa60"
+  "companion-wallpapers:set-patch": "2dce44d0a12eaa60",
+  "image-cache:cleanup-files": "71342232e23c0210",
+  "image-cache:cleanup-session": "abac86f0a8999de9",
+  "image-cache:from-buffer": "c741ee48abef1d47",
+  "image-cache:from-path": "0d240b5b145582b8"
 }

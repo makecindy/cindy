@@ -10,14 +10,29 @@ sources:
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
+  - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
-verified: 2026-12-05
-verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
+  - "apps/desktop/src/main/maker-host/auth-adapters.ts"
+  - "apps/desktop/src/main/maker-host/codex-global-rules.ts"
+  - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
+  - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
+  - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
+  - "apps/desktop/src/renderer/components/settings/usage/recapStory.ts"
+  - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
+  - "apps/desktop/src/renderer/assets/recapCharts.ts"
+  - "apps/desktop/src/main/usage/recapProviderYears.ts"
+  - "packages/maker-shared/src/recapConnections.ts"
+  - "apps/mobile/src/recap/RecapTicket.tsx"
+verified: 2026-12-19
+verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -28,6 +43,32 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Why does my year in review show fewer subscriptions than expected?
+
+Open **Settings → Usage history**, select a computer or **All devices**, then open the year in review and go to **My setup**.
+
+- **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
+- **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
+
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts without account identities.
+
+## How can I see how each model’s usage has grown?
+
+In your year in review, drag along the chart in **Daily top 3** or **Top 3 · Last 7 days** to see the rankings for a date. Each point shows the model’s token count for that day or the seven-day period ending on that date. All models share a fixed scale starting at zero. Open **Details** to see exact counts and each model’s share for the period.
+
+For example, if a model’s usage grows from 4 million to 8 million tokens, its line doubles in height even if its share falls from 80% to 40%.
+
+## Antigravity account temporarily unavailable after a disconnection
+
+On the computer running the task, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
+
+If the task is already waiting for the network to return, Cindy rechecks any unconfirmed account identity during recovery. The task can continue once Cindy confirms the original account. If the task stopped, return to it and select **Retry**. If you see a different email address, check the account assigned to the task before deciding whether to switch.
+
+## Troubleshoot a local OpenAI subscription connection
+
+- **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
+- **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
 
 ## Reuse an existing Codex login
 
@@ -42,3 +83,14 @@ If a task appears in native Codex Recents:
 3. If you want to reuse the login with isolated history, state that requirement in your feedback. Do not manually delete or move Codex state databases, session files or the entire configuration directory to clear Recents: that can affect native tasks and resuming older sessions.
 
 Include the Cindy version, connection history and whether a new task appears. Credentials, full directory paths and conversation content are not needed.
+
+## Why did my personal Codex instructions change after switching OpenAI accounts?
+
+A local Codex task can use both project instructions and personal instructions from the account directory. After switching accounts, check personal instructions separately even if the project's `AGENTS.md` still applies.
+
+- **Separate subscription accounts created by Cindy** each have their own configuration directory, such as `~/.codex-cindy-…`. These directories do not automatically sync `~/.codex/AGENTS.md`. For instructions specific to one account, confirm which directory that account uses and maintain its `AGENTS.md` there.
+- **When you connect an existing login**, personal instructions come from the Codex directory you selected. If Cindy uses a separate history directory, it prepares copies of the instructions from the selected directory and preserves existing user-managed files. Edit the source files in the selected directory.
+
+To use the same preference across accounts in Cindy, open **Settings → Personalization**, find **Custom Prompts**, enter the preference and select **Save**. This setting also applies to Claude sessions in Cindy. Start a new local Codex task to check the result. For example, set “Start each answer with a one-sentence summary” and then ask a regular question.
+
+If the result is unexpected, check which account the task used and whether its directory also contains `AGENTS.override.md`. When reporting the issue, share how you connected the account and which files exist. Omit full paths, instruction text and credentials.
