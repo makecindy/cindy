@@ -372,6 +372,19 @@ it("accepts a cold-host answer after readiness, Windows probe, sources and offer
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("keeps the full answer budget but releases a stalled automatic direct attempt when relay is ready", async () => {
+  const h = viewer();
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(net.connectMs);
+  await h.api.answer({ ...h.latest("offer"), sdp: "answer", directFallbackReady: true });
+  await vi.advanceTimersByTimeAsync(net.autoDirectConnectMs - 1);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.peers[0].close).toHaveBeenCalledTimes(1);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("separates answer wait from connection checks and drops the previous attempt answer", async () => {
   const h = viewer();
   await h.api.start();
