@@ -32,6 +32,8 @@ import {
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
+  TELEGRAM_UPLOAD_FEATURE,
+  TELEGRAM_LOCAL_UPLOAD,
   makeXMediaResult,
   makeBindState,
   makeBindUpdate,
@@ -225,6 +227,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',
@@ -1810,6 +1813,50 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
 };
 
 describe('Telegram provider capability, binding and prefs', () => {
+  it('releases the pending Telegram chunk on cancellation and isolates late replies from retries', async () => {
+    const dispatcher = stubDispatcher();
+    const transports: HookTransportOpts[] = [];
+    const sendBinary = vi.fn((_frame: Buffer) => true);
+    const manager = makeManager(memoryStore({ url: 'wss://hook.test', enabled: false, telegramEnabled: true }), {
+      dispatcher,
+      createTransport: opts => {
+        transports.push(opts);
+        return { send: () => true, sendBinary, dispose: vi.fn() };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const transport = transports[0]!;
+    transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
+    transport.onStatus('connected', null);
+    const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
+    const cancel = new AbortController();
+    const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
+    const reply = (index: number) => {
+      const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
+      transport.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true);
+    };
+    vi.useFakeTimers();
+    try {
+      const first = send(cancel.signal).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      cancel.abort();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+      const retry = send(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      reply(0);
+      expect(vi.getTimerCount()).toBe(1);
+      reply(1);
+      await expect(retry).resolves.toEqual(expect.any(String));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendBinary).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('冷启动与账号重激活都从缓存恢复 Telegram actions', async () => {
     const store = memoryStore({
       url: 'wss://unused.example',
@@ -4109,6 +4156,7 @@ describe('官方 Discord provider lane', () => {
     expect(opts.buildHello().features).toEqual([
       ...DISCORD_FEATURES,
       'attachment-upload-v1',
+      'discord-upload-25m-v1',
       HOOK_FEATURE_IM_OUTBOUND,
       HOOK_FEATURE_IM_OUTBOUND_V2,
     ]);
@@ -4346,14 +4394,14 @@ describe('官方企业微信(组织) provider lane', () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
-  it('hello 只声明三项基础能力, 不声明主动外发; 服务端未宣告 provider:wecom 时拒收派发', () => {
+  it('hello 声明基础能力和附件分块, 不声明主动外发; 服务端未宣告 provider:wecom 时拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = wecomLaneHarness({ dispatcher }, { wecomEnabled: true });
     manager.sync();
     const opts = transports[0];
     if (opts === undefined) throw new Error('WeCom transport was not created');
     expect(opts.url).toBe('wss://feishu-hook.example.test/wecom');
-    expect(opts.buildHello().features).toEqual(WECOM_FEATURES);
+    expect(opts.buildHello().features).toEqual([...WECOM_FEATURES, 'attachment-upload-v1']);
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
     opts.onStatus('connected', null);
     expect(manager.snapshot().wecom).toMatchObject({ enabled: true, status: 'connected', available: false });
@@ -4578,14 +4626,14 @@ describe('官方钉钉(组织) provider lane', () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
-  it('hello 只声明三项基础能力, 与企微车道各用各的连接; 服务端未宣告 provider:dingtalk 时拒收派发', () => {
+  it('hello 声明基础能力和附件分块, 与企微车道各用各的连接; 服务端未宣告 provider:dingtalk 时拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = dingtalkLaneHarness({ dispatcher }, { dingtalkEnabled: true });
     manager.sync();
     expect(transports).toHaveLength(1);
     const opts = transports[0]!;
     expect(opts.url).toBe('wss://feishu-hook.example.test/dingtalk');
-    expect(opts.buildHello().features).toEqual(DINGTALK_FEATURES);
+    expect(opts.buildHello().features).toEqual([...DINGTALK_FEATURES, 'attachment-upload-v1']);
     expect(manager.snapshot().wecom).toMatchObject({ enabled: false, status: 'disabled' });
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
     opts.onStatus('connected', null);

@@ -7,8 +7,6 @@ import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.
 import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
-import { chatGroupFailure, rateLimitDeadline } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
 import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
@@ -26,6 +24,8 @@ import { createConversationListState } from '@cindy/maker-shared/chatConversatio
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import type { createHostGroupEntry } from '../group-entry.js';
 import type { createRoomGrantSource } from './roomGrantSource.js';
+import type { createBotGroupReadGrant } from './botGroupReadGrant.js';
+import { bindHostBotGroupGet, createHostBotGroupReads, type HostBotGroupReadPorts, type HostBotGroupRoomRead } from '../../assembly/wave4-bot-group-get.js';
 import type { Snapshot } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupRoomsExecutionRuntime } from './groupRoomsExecutionRuntime.js';
 import { createHostPluginContribRuntime, type HostPluginContribPorts } from './pluginContribRuntime.js';
@@ -191,6 +191,7 @@ type RoomGrantMinimal = Pick<RoomGrantPrepared, 'capture' | 'run'> & Partial<Omi
 interface WindowBinding {
   send?(channel: string, payload: unknown): void;
   captureRoom?: (...args: Parameters<RoomGrantPrefetch>) => Promise<RoomGrantMinimal>;
+  captureGroupRead?: ReturnType<typeof createBotGroupReadGrant>;
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
@@ -1016,6 +1017,7 @@ export interface BatchThreePorts {
   plugin: (life: AbortSignal) => HostPluginContribPorts;
   publisherTransfers?: PluginPublisherTransferSource;
   groupEntry: GroupEntryPort;
+  groupReads?: Pick<HostBotGroupReadPorts, 'endpoint' | 'chatHistoryStore'>;
   reads: Pick<ChatServerReadsPorts, 'request' | 'log' | 'untitledAttachment'> & {
     shares: ChatServerReadsPorts['shares'] & Partial<CloudChatRoomsPorts['shares']>;
   };
@@ -1338,37 +1340,36 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     check();
     return { ok: true, ...result };
   }
-  async function readGroup(ctx: Request, raw: unknown) {
-    const grant = rooms();
-    const payload = raw && typeof raw === 'object' && 'groupId' in raw
-      ? raw as { groupId?: unknown; options?: unknown } : { groupId: raw };
-    const request = z.object({ groupId: z.string().min(1).max(36) }).passthrough().parse(payload);
-    const { authority, assertGrantCurrent } = captureRoom(ctx, request.groupId);
-    const original = input.groupEntry() ?? retired();
-    const connection = original.captureConnectionLifetime() ?? retired();
-    const check = () => {
-      assertGrantCurrent();
-      if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
-      connection.assertCurrent();
-      authority.assertReadable(request.groupId);
-    };
-    check();
-    ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+  let groupReads: ReturnType<typeof createHostBotGroupReads> | undefined;
+  life.addEventListener('abort', () => groupReads?.dispose(), { once: true });
+  const botGroupReads = () => groupReads ??= createHostBotGroupReads({
+    groupEntry: input.groupEntry, endpoint: () => input.groupReads?.endpoint() ?? null,
+    profileHeld: () => !!ports.heldReason(), profileHoldGeneration: holdGeneration, chatHistoryStore: input.groupReads?.chatHistoryStore,
+  });
+  const readRoom = (ctx: Request, grant: Wave4Scope): HostBotGroupRoomRead => async (groupId, options, read) => {
     const state = roomCalls.getStore() ?? retired();
-    state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
-    check();
-    try {
-      const group = await original.readGroupDetail(request.groupId, payload.options);
+    const prefetch = window(grant).captureRoom ?? retired();
+    const prepared = await prefetch(ctx, grant, 'maker:bot-group:get', { groupId, options });
+    grant.assertBeforeCommit();
+    state.capture = prepared.capture;
+    state.snapshot = prepared.snapshot;
+    return prepared.run(async () => {
+      const { authority, assertGrantCurrent } = captureRoom(ctx, groupId);
+      const original = input.groupEntry() ?? retired();
+      const connection = original.captureConnectionLifetime() ?? retired();
+      const check = () => {
+        assertGrantCurrent();
+        if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
+        connection.assertCurrent();
+        authority.assertReadable(groupId);
+      };
       check();
-      return { ok: true as const, group };
-    } catch (error) {
-      if (isIpcError(error)) throw error;
+      ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+      const result = await read(check);
       check();
-      const normalized = error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error;
-      const retryAt = rateLimitDeadline(normalized, 15_000, Date.now());
-      return { ...chatGroupFailure(normalized), ...(retryAt !== undefined ? { retryAt } : {}) };
-    }
-  }
+      return result;
+    });
+  };
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
@@ -1465,15 +1466,18 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return payload => {
         const state: RoomCall = { grant };
         return roomCalls.run(state, async () => {
-          const prefetch = window(grant).captureRoom ?? retired();
           const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
-          const channel = command ?? (groupGet ? 'maker:bot-group:get' : `maker:chat-server:${readName ?? retired()}` as const);
+          if (groupGet) {
+            const capture = window(grant).captureGroupRead ?? retired();
+            return bindHostBotGroupGet(botGroupReads(), capture, readRoom(ctx, grant))(ctx, grant, args[0]);
+          }
+          const prefetch = window(grant).captureRoom ?? retired();
+          const channel = command ?? `maker:chat-server:${readName ?? retired()}` as const;
           const prepared = await prefetch(ctx, grant, channel, args[0]);
           grant.assertBeforeCommit();
           state.capture = prepared.capture;
           state.snapshot = prepared.snapshot;
           if (command) return prepared.run(() => commands()(command, args, ctx));
-          if (groupGet) return prepared.run(() => readGroup(ctx, args[0]));
           return prepared.run(() => readChat(method ?? retired(), ctx, args[0]));
         });
       };

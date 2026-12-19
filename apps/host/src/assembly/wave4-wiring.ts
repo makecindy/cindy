@@ -1,3 +1,4 @@
+import { bindPluginTaskCreation } from './plugin-task-creation.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
@@ -73,6 +74,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   }
   function startupSources(input: Wave4StartupInput) {
     const services = readServices();
+    bindPluginTaskCreation(services, input);
     return {
       batch: batchOneSources(services, {
         current: input.current,

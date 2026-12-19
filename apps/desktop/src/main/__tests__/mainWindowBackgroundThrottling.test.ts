@@ -3,6 +3,8 @@ import { setAwayCoverActive } from '../remote-desktop/privacyScreenPresence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../shared/mcpAppRetentionFlag';
 import {
   hasAnySessionInTurn,
   isTerminalTurnErrorEvent,
@@ -27,17 +29,40 @@ describe('主 BrowserWindow 后台节流', () => {
     vi.useRealTimers();
   });
 
-  it('主 renderer 窗口创建时默认允许后台节流', () => {
-    const createWindowMatch = source.match(
+  function mainWindowWebPreferencesSource(): string {
+    const match = source.match(
       /const mainWindow = new BrowserWindow\(\{[\s\S]*?webPreferences:\s*\{([\s\S]*?)\n\s*\},\n\s*\}\);/,
     );
-    expect(createWindowMatch).not.toBeNull();
-    const webPreferencesSource = createWindowMatch?.[1];
-    if (!webPreferencesSource) {
-      throw new Error('mainWindow webPreferences block not found');
-    }
+    if (!match) throw new Error('mainWindow webPreferences block not found');
+    return match[1];
+  }
+
+  it('主 renderer 窗口创建时默认允许后台节流', () => {
+    const webPreferencesSource = mainWindowWebPreferencesSource();
     expect(webPreferencesSource).toMatch(/backgroundThrottling:\s*true/);
     expect(webPreferencesSource).not.toMatch(/backgroundThrottling:\s*false/);
+  });
+
+  it.each([false, true])('passes retention v2 to the main window preload when enabled (%s)', mcpAppRetentionV2Enabled => {
+    const preferences = runInNewContext('({' + mainWindowWebPreferencesSource() + '})', {
+      __dirname,
+      path: { join },
+      process: { platform: 'linux', env: {} },
+      winBackdropConfig: {},
+      createWindowBackdropMaterialArgument: () => '--backdrop=none',
+      createVoiceGlobalShortcutSupportedArgument: () => '--voice-shortcut=false',
+      supportsGlobalVoiceShortcut: () => false,
+      gpuFallback: false,
+      cloudWindowArguments: () => [],
+      hostClientMode: false,
+      serviceSetupAvailable: false,
+      mcpAppRetentionV2Enabled,
+      MCP_APP_RETENTION_V2_ARGUMENT,
+      LOCKED_SECURE_WEB_PREFERENCES: {},
+    }) as { preload: string; additionalArguments: string[] };
+    expect(preferences.preload).toBe(join(__dirname, 'preload.js'));
+    expect(preferences.additionalArguments.filter(arg => arg === MCP_APP_RETENTION_V2_ARGUMENT))
+      .toEqual(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []);
   });
 
   it('active turn 期间通过 webContents 运行态切换后台节流', () => {

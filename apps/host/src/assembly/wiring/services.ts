@@ -13,6 +13,7 @@ import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cin
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
+import { createSqliteChatHistoryStore } from '../../../../desktop/src/main/maker-ipc/chatHistoryStore.js';
 import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupProjection,
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
@@ -966,6 +967,14 @@ export function batchThreeSources(s: BatchSource, source: {
       },
     },
     groupEntry: source.groupEntry,
+    groupReads: {
+      endpoint,
+      chatHistoryStore(url, human, reader, current) {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner) missing();
+        return createSqliteChatHistoryStore(owner.client, url, human, reader, current);
+      },
+    },
     reads: { request, shares, log: message => s.hostLog.warn(message), untitledAttachment },
     async readIdentity(check, signal) {
       const api: ChatRequest = (route, method, body, actor) => request(route, signal, method, body, actor, check, true, undefined, check);

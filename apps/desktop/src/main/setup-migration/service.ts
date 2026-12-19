@@ -659,7 +659,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   async function state(): Promise<SetupMigrationState> {
-    if (!deps.ownerKey()) return { lastRun: null };
+    const owner = deps.ownerKey();
+    if (!owner) return { lastRun: null };
     const persisted = deps.readState();
     const lastRun = persisted.lastRun
       ? {
@@ -668,6 +669,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;
+    requireCurrent(owner);
     return {
       lastRun,
       ...(persisted.pendingMigrationOffer === true && !lastRun ? { pendingMigrationOffer: true } : {}),

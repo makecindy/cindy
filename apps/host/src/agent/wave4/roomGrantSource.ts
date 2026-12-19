@@ -135,7 +135,8 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     const room = action === 'create' || action === 'preview' || action === 'join' || action === 'actor' ? undefined : chatId.parse(
       typeof input === 'string' ? input : input && typeof input === 'object' && 'groupId' in input ? input.groupId : undefined);
     const writable = isWritableCall(action, input);
-    const admitted = writable ? captureDomainAdmission(ports.profile, lease) : null;
+    const requiresAdmission = writable || channel === 'maker:bot-group:get';
+    const admitted = requiresAdmission ? captureDomainAdmission(ports.profile, lease) : null;
     const signal = AbortSignal.any([scope.signal, ctx.signal, registration.signal]);
     let retired = false;
     const delivery = () => {
@@ -151,7 +152,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       else if (admitted) admitted();
       else lease.assertCurrent();
     };
-    const before = () => { delivery(); if (writable) { scope.assertBeforeCommit(); admitted!(); } };
+    const before = () => { delivery(); if (admitted) { scope.assertBeforeCommit(); admitted(); } };
     before();
     const effects = new Map<string, {
       type: string; target?: string; archive?: boolean; dissolve?: boolean; transfer?: boolean; botAccess?: boolean;
@@ -170,7 +171,11 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         && (effect.target !== pin.self || data?.state === 'left' || effect.transfer === true || effect.botAccess === true || change?.type === 'conversation.updated')) effect.observed = true;
       else retired = true;
     };
-    const pin = entry.retainRoomGrant(room, invalidate, action === 'direct-read' ? { kind: 'direct' } : undefined);
+    const options = channel === 'maker:bot-group:get' && input && typeof input === 'object' && 'options' in input ? input.options : undefined;
+    const direct = !!options && typeof options === 'object' && 'conversationKind' in options && options.conversationKind === 'direct';
+    const pin = entry.retainRoomGrant(room, invalidate, channel === 'maker:bot-group:get'
+      ? { kind: direct ? 'direct' : 'group', detail: true }
+      : action === 'direct-read' ? { kind: 'direct' } : undefined);
     const lifetime = AbortSignal.any([signal, pin.connection.signal]);
     const release = () => {
       retired = true;
@@ -180,7 +185,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     lifetime.addEventListener('abort', release, { once: true });
     try {
       onReplyFinished(release);
-      const snapshot = await pin.prefetch(lifetime, before, writable);
+      const snapshot = await pin.prefetch(lifetime, before, requiresAdmission);
       before();
       const revision = room ? revisionOf(snapshot ?? deny(), room, pin.self, action) : action;
       const registrationId = registrations.get(registration) ?? randomUUID();
