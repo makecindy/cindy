@@ -21,6 +21,7 @@ vi.mock('@/session/ComposerKeyboardScope', () => {
 const glass = vi.hoisted(() => ({ available: false }));
 const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
 const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+vi.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('@/session/ComposerFrame', async () => {
   const actual = await vi.importActual<typeof import('@/session/ComposerFrame')>('@/session/ComposerFrame');
   return { ...actual, get nativeComposerFrameAvailable() { return glass.available; } };
