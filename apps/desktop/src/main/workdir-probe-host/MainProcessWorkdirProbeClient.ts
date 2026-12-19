@@ -119,7 +119,7 @@ export class MainProcessWorkdirProbeClient {
   private enqueue<T>(operation: ProbeOperation, timeoutMs: number): Promise<T> {
     if (timeoutMs <= 0) return Promise.reject(this.timeout('directory probe deadline elapsed'));
     const existing = this.inFlightByPath.get(operation.key);
-    if (existing && (existing.kind !== 'probe' || existing.customWork)) {
+    if (existing && (existing.kind === 'mkdir' || existing.customWork)) {
       return existing.inFlightPromise as Promise<T>;
     }
     if (!existing && this.queue.length >= this.maxQueued) {
@@ -214,7 +214,7 @@ export class MainProcessWorkdirProbeClient {
 
     void this.execute(entry.kind, entry.dir, entry.isCurrent).then(
       (result) => {
-        if (entry.kind === 'probe') this.expireOverdue(entry, 'response-timeout');
+        if (entry.kind !== 'mkdir') this.expireOverdue(entry, 'response-timeout');
         const caller = entry.callers.values().next().value;
         if (!result.ok && caller) {
           this.deps.log.warn('workdir probe filesystem result', {

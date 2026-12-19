@@ -148,6 +148,79 @@ describe('MainProcessWorkdirProbeClient', () => {
     client.dispose();
   });
 
+  it('lets a realpath caller wait for the original read after the previous caller timed out', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<string>();
+    const realpath = vi.fn(async () => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat: async () => ({ isDirectory: () => true }), mkdir: async () => undefined, realpath, readdir: async () => [] },
+    });
+    const rawFirst = client.probe('/slow', '/slow', 20, 'realpath');
+    const first = rawFirst.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(20);
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+
+    const retry = client.probe('/slow', '/slow', 100, 'realpath');
+    const retryResult = retry.catch((error) => error);
+    expect(retry).not.toBe(rawFirst);
+    let settled = false;
+    void retryResult.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(settled).toBe(false);
+
+    slow.resolve('/resolved');
+    await expect(retryResult).resolves.toMatchObject({ ok: true, path: '/resolved' });
+    expect(realpath).toHaveBeenCalledExactlyOnceWith('/slow');
+    client.dispose();
+  });
+
+  it('waits for the same directory listing after an earlier similar-name search timed out', async () => {
+    vi.useFakeTimers();
+    const listing = Promise.withResolvers<string[]>();
+    const readdir = vi.fn(async () => listing.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat: async () => ({ isDirectory: () => true }), mkdir: async () => undefined, realpath: async dir => dir, readdir },
+    });
+    const dir = path.join('/projects', 'notes ');
+    try {
+      const first = client.probe(dir, dir, 20, 'similar').catch(error => error);
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+      const retry = client.probe(dir, dir, 100, 'similar');
+      listing.resolve(['notes']);
+      await expect(retry).resolves.toEqual({ ok: true, isDirectory: false, path: path.join('/projects', 'notes') });
+      expect(readdir).toHaveBeenCalledExactlyOnceWith(path.dirname(dir));
+    } finally {
+      listing.resolve([]);
+      client.dispose();
+    }
+  });
+
+  it.each(['realpath', 'similar'] as const)('expires an overdue %s caller before dispatching its result', async kind => {
+    vi.useFakeTimers();
+    const read = Promise.withResolvers<void>();
+    const realpath = vi.fn(async () => { await read.promise; return '/resolved'; });
+    const readdir = vi.fn(async () => { await read.promise; return ['Notes']; });
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat: async () => ({ isDirectory: () => true }), mkdir: async () => undefined, realpath, readdir },
+    });
+    try {
+      const slow = client.probe('/notes', '/notes', 100, kind);
+      const fast = client.probe('/notes', '/notes', 20, kind).catch(error => error);
+      vi.setSystemTime(Date.now() + 21);
+      read.resolve();
+      await expect(fast).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+      await expect(slow).resolves.toMatchObject({ ok: true, path: kind === 'realpath' ? '/resolved' : path.join('/', 'Notes') });
+      expect(kind === 'realpath' ? realpath : readdir).toHaveBeenCalledOnce();
+    } finally {
+      read.resolve();
+      client.dispose();
+    }
+  });
+
   it('keeps a later caller alive after the first probe caller times out', async () => {
     vi.useFakeTimers();
     const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
@@ -188,6 +261,48 @@ describe('MainProcessWorkdirProbeClient', () => {
     await expect(first).resolves.toMatchObject({ ok: true, isDirectory: true });
     expect(stat).toHaveBeenCalledExactlyOnceWith('/slow');
     expect(log.warn).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it('times out a new caller when a late shared failure settles after its deadline', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(() => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const first = client.probe('/slow', '/slow', 20).catch((error) => error);
+    const second = client.probe('/slow', '/slow', 40).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(first).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    await expect(second).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+
+    const retry = client.probe('/slow', '/slow', 50).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(10);
+    vi.setSystemTime(Date.now() + 45);
+    slow.reject(new Error('late failure'));
+    await expect(retry).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    expect(stat).toHaveBeenCalledTimes(1);
+    client.dispose();
+  });
+
+  it('times out the short caller and keeps the original failure for the long caller when a paused loop fails a shared stat', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ isDirectory(): boolean }>();
+    const stat = vi.fn(() => slow.promise);
+    const client = new MainProcessWorkdirProbeClient({
+      log,
+      fs: { stat, mkdir: async () => undefined, realpath: async (dir) => dir, readdir: async () => [] },
+    });
+    const short = client.probe('/slow', '/slow', 20).catch((error) => error);
+    const long = client.probe('/slow', '/slow', 200).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(5);
+    vi.setSystemTime(Date.now() + 25);
+    slow.reject(Object.assign(new Error('disk failure'), { code: 'EIO' }));
+    await expect(short).resolves.toMatchObject({ code: 'WORKDIR_PROBE_TIMEOUT' });
+    await expect(long).resolves.toEqual({ ok: false, code: 'EIO' });
+    expect(stat).toHaveBeenCalledTimes(1);
     client.dispose();
   });
 
