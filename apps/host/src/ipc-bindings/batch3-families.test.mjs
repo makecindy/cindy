@@ -599,6 +599,39 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   );
   assert.deepEqual(await h.invoke('maker:model-image-input:set', target, null, stamp), { value: null, mixed: false });
 
+  assert.deepEqual(await h.invoke('maker:model-catalog-thinking:get', target), {
+    value: null,
+    isCustomized: false,
+  });
+  assert.deepEqual(
+    await h.invoke('maker:model-catalog-thinking:set', target, { value: ['low', 'high'], defaultEffort: 'high' }, stamp),
+    { value: ['low', 'high'], defaultEffort: 'high', isCustomized: true },
+  );
+  assert.deepEqual(await h.invoke('maker:model-catalog-thinking:get', target), {
+    value: ['low', 'high'],
+    defaultEffort: 'high',
+    isCustomized: true,
+  });
+  await assert.rejects(
+    h.invoke('maker:model-catalog-thinking:set', target, { value: ['bogus'] }, stamp),
+    err => err.code === 'INVALID_PARAMS',
+  );
+  await assert.rejects(
+    h.invoke('maker:model-catalog-thinking:set', target, { value: ['low'], defaultEffort: 'high' }, stamp),
+    err => err.code === 'INVALID_PARAMS',
+  );
+  await assert.rejects(
+    h.invoke('maker:model-catalog-thinking:set', target, { value: ['low'] }, {
+      dataOwnerId: 'stale-owner',
+      ownerGeneration: stamp.ownerGeneration,
+    }),
+    err => err.code === 'PRECONDITION_FAILED',
+  );
+  assert.deepEqual(
+    await h.invoke('maker:model-catalog-thinking:set', target, { value: null }, stamp),
+    { value: null, isCustomized: false },
+  );
+
   const emptyPrice = await h.invoke('maker:model-price-override:get', target);
   assert.equal(emptyPrice.editable, true);
   assert.equal(emptyPrice.override, null);

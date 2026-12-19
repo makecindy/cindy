@@ -1188,6 +1188,25 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[1]?.supportsImageInput).toBe(true);
   });
 
+  it("keeps an explicit text-only declaration instead of falling back to images", () => {
+    const p = buildUserProvider({
+      id: "text-only",
+      name: "Text only",
+      runtimes: {
+        pi: {
+          baseUrl: "https://text.example/v1",
+          wireProtocol: "openai-chat",
+          models: [
+            { id: "deepseek-v4-pro", name: "Text", supportsImageInput: false },
+            { id: "private-model", name: "Undeclared" },
+          ],
+        },
+      },
+    });
+    expect(p.models.pi?.[0]?.supportsImageInput).toBe(false);
+    expect(p.models.pi?.[1]?.supportsImageInput).toBeUndefined();
+  });
+
   it("does not export unverified CC/Codex efforts for managed Ollama", () => {
     const p = buildUserProvider({
       id: "cindy-local-ollama",

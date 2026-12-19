@@ -1,5 +1,5 @@
 import { canWriteReasoningOverride, isReasoningOverride } from '../../../desktop/src/shared/modelReasoningOverride.js';
-import type { AgentKind, Catalog, ProviderView } from '@cindy/model-providers';
+import type { AgentKind, Catalog, Effort, ProviderView } from '@cindy/model-providers';
 import {
   isOrganizationManagedProvider,
   remoteProviderDisableKey,
@@ -11,6 +11,7 @@ import {
   type ConnectionArtwork,
 } from '@cindy/model-providers/branding';
 import type { ModelImageInputView } from '../../../desktop/src/shared/modelImageInputOverride.js';
+import type { ModelCatalogThinkingView } from '../../../desktop/src/shared/modelCatalogThinking.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
@@ -47,7 +48,9 @@ import {
 } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import {
   readModelCatalogOverrides,
+  readModelCatalogThinking,
   readModelImageInputOverride,
+  setModelCatalogThinking,
   writeModelImageInputOverride,
   writeModelReasoningOverride,
 } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
@@ -130,6 +133,17 @@ const IMAGE_INPUT_VIEW_FIELDS = {
   value: 'required',
   mixed: 'required',
 } as const satisfies ResultFields<ModelImageInputView>;
+
+const THINKING_VIEW_FIELDS = {
+  value: 'required',
+  defaultEffort: 'optional',
+  isCustomized: 'required',
+  diverged: 'optional',
+} as const satisfies ResultFields<ModelCatalogThinkingView>;
+
+const VALID_THINKING_TIERS: ReadonlySet<Effort> = new Set([
+  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+]);
 
 const MODEL_TARGET_FIELDS = {
   providerId: 'required',
@@ -240,6 +254,12 @@ export const MAKER_MODEL_SETTINGS_RESULT_FIELDS: HostIpcResultFields = {
   },
   'maker:model-image-input:set': {
     result: IMAGE_INPUT_VIEW_FIELDS,
+  },
+  'maker:model-catalog-thinking:get': {
+    result: THINKING_VIEW_FIELDS,
+  },
+  'maker:model-catalog-thinking:set': {
+    result: THINKING_VIEW_FIELDS,
   },
   'maker:model-reasoning:set': { result: OK_TRUE_FIELDS },
   'maker:model-price-override:get': PRICE_OVERRIDE_TABLES,
@@ -464,6 +484,59 @@ export function makerModelSettingsIpcBindings(
   const readImageInputTargets = (targets: ModelPriceOverrideTarget[]): ModelImageInputView => {
     const values = targets.map((target) => readModelImageInputOverride(target));
     return { value: values[0]!, mixed: values.some((item) => item !== values[0]) };
+  };
+
+  const sameTiers = (a: readonly string[] | null, b: readonly string[] | null): boolean =>
+    a === b
+    || (a !== null && b !== null && a.length === b.length && a.every((tier, index) => tier === b[index]));
+
+  const readThinkingTargets = (targets: ModelPriceOverrideTarget[]): ModelCatalogThinkingView => {
+    const views = targets.map((target) => readModelCatalogThinking(target));
+    const piIndex = targets.findIndex((target) => target.agent === 'pi');
+    const primary = piIndex >= 0 ? views[piIndex]! : views[0]!;
+    const value = primary.value
+      ?? (piIndex >= 0 ? null : views.find((view) => view.value !== null)?.value ?? null);
+    return {
+      value,
+      ...(value !== null ? { defaultEffort: primary.defaultEffort ?? null } : {}),
+      isCustomized: views.some((view) => view.isCustomized),
+      ...(views.some((view) => !sameTiers(view.value, primary.value) || view.isCustomized !== primary.isCustomized)
+        ? { diverged: true }
+        : {}),
+    };
+  };
+
+  const parseThinkingDeclaration = (
+    input: unknown,
+  ): { value: Effort[] | null; defaultEffort: Effort | null } => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throwIpcError('INVALID_PARAMS', 'invalid thinking declaration');
+    }
+    const raw = (input as { value?: unknown }).value;
+    let value: Effort[] | null = null;
+    if (raw !== null) {
+      if (!Array.isArray(raw)) {
+        throwIpcError('INVALID_PARAMS', 'thinking tiers must be an array or null');
+      }
+      value = raw.map((tier) => {
+        if (typeof tier !== 'string' || !VALID_THINKING_TIERS.has(tier as Effort)) {
+          throwIpcError('INVALID_PARAMS', `invalid thinking tier '${String(tier)}'`);
+        }
+        return tier as Effort;
+      });
+      if (new Set(value).size !== value.length) {
+        throwIpcError('INVALID_PARAMS', 'thinking tiers must not repeat');
+      }
+    }
+    const defaultRaw = (input as { defaultEffort?: unknown }).defaultEffort;
+    if (defaultRaw === undefined || defaultRaw === null) return { value, defaultEffort: null };
+    if (typeof defaultRaw !== 'string' || !VALID_THINKING_TIERS.has(defaultRaw as Effort)) {
+      throwIpcError('INVALID_PARAMS', `invalid default thinking tier '${String(defaultRaw)}'`);
+    }
+    if (value === null || !value.includes(defaultRaw as Effort)) {
+      throwIpcError('INVALID_PARAMS', 'default thinking tier must be one of the declared tiers');
+    }
+    return { value, defaultEffort: defaultRaw as Effort };
   };
 
   const requirePriceTargetModel = async (target: ModelPriceOverrideTarget): Promise<ProviderView> => {
@@ -718,6 +791,56 @@ export function makerModelSettingsIpcBindings(
         assertSameOwner(ownerScope, 'active account changed after setting image input');
         deps.broadcastProviderChanged();
         return readImageInputTargets(targets);
+      });
+    },
+
+    'maker:model-catalog-thinking:get': ([input]) => {
+      return readThinkingTargets(parseImageInputTargets(input));
+    },
+
+    'maker:model-catalog-thinking:set': async ([input, declaration, ownerInput]) => {
+      const ownerObj = ownerInput as { dataOwnerId?: unknown; ownerGeneration?: unknown } | null;
+      const requestedOwner = assertRequestedOwner(
+        ownerObj?.dataOwnerId,
+        ownerObj?.ownerGeneration,
+        'active account changed before setting thinking tiers',
+      );
+      const targets = parseImageInputTargets(input);
+      const { value, defaultEffort } = parseThinkingDeclaration(declaration);
+      if (targets[0]!.providerId === 'xd') {
+        throwIpcError('INVALID_PARAMS', 'Cindy AI Gateway model capabilities are server-controlled');
+      }
+      if (isOrgManagedProviderId(targets[0]!.providerId)) {
+        throwIpcError('PERMISSION_DENIED', 'Model capabilities are managed by your organization');
+      }
+      const ownerScope = captureOwnerScope();
+      return enqueuePriceMutation(async () => {
+        assertCanWrite(ownerScope, 'active account changed before setting thinking tiers');
+        assertRequestedOwner(
+          requestedOwner.dataOwnerId,
+          requestedOwner.ownerGeneration,
+          'active account changed before setting thinking tiers',
+        );
+        if (value !== null) {
+          for (const target of targets) await requirePriceTargetModel(target);
+        }
+        assertCanWrite(ownerScope, 'active account changed before setting thinking tiers');
+        assertRequestedOwner(
+          requestedOwner.dataOwnerId,
+          requestedOwner.ownerGeneration,
+          'active account changed before setting thinking tiers',
+        );
+        try {
+          await setModelCatalogThinking(targets, value, defaultEffort);
+        } catch (err) {
+          throwIpcError('INVALID_PARAMS', err instanceof Error ? err.message : String(err));
+        }
+        setLocalCatalogOverrides(readModelCatalogOverrides());
+        const piTargets = targets.filter((target) => target.agent === 'pi');
+        if (piTargets.length > 0) await deps.refreshContextSettings(piTargets);
+        assertSameOwner(ownerScope, 'active account changed after setting thinking tiers');
+        deps.broadcastProviderChanged();
+        return readThinkingTargets(targets);
       });
     },
 

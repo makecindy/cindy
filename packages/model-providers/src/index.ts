@@ -299,6 +299,9 @@ export {
 } from "./visionCapability.js";
 export type { VisionCapability } from "./visionCapability.js";
 
+export { resolveModelImageInputSupport } from "./modelImageInputSupport.js";
+export type { ModelImageInputDeclaration } from "./modelImageInputSupport.js";
+
 export {
   parseLocalModelCatalog,
   localModelDescription,

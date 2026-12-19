@@ -284,7 +284,7 @@ function toCatalogModel(
     defaultEffort,
     group: `custom:${providerId}`,
     defaultEnabled: m.defaultEnabled ?? true,
-    ...(m.supportsImageInput === true ? { supportsImageInput: true } : {}),
+    ...(m.supportsImageInput !== undefined ? { supportsImageInput: m.supportsImageInput } : {}),
     ...(m.thinkingToggle === true ? { thinkingToggle: true } : {}),
     ...(supportsFastMode ? { supportsFastMode: true } : {}),
   };
