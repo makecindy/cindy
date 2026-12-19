@@ -579,7 +579,8 @@
     "chatModeSwitchedToTopic": "Themenmodus beginnt hier",
     "chatModeSwitchedToStandard": "Standardchat wird hier fortgesetzt",
     "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
-    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt"
+    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+    "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -834,7 +835,9 @@
     "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
     "unknownMember": "Mitglied",
     "you": "Du",
-    "formerMember": "Ehemaliges Mitglied"
+    "formerMember": "Ehemaliges Mitglied",
+    "remaining_one": "und {{count}} weitere Person",
+    "remaining_other": "und {{count}} weitere Personen"
   },
   "failureHint": {
     "title": "Fehlgeschlagene Antworten",

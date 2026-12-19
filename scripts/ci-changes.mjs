@@ -44,6 +44,12 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/components/settings/usage/**",
+	"apps/desktop/src/renderer/assets/recap*",
+	"apps/desktop/src/renderer/assets/recap3d/**",
+	"apps/desktop/src/renderer/assets/RecapCat.tsx",
+	"apps/desktop/src/shared/usageModelLabel.ts",
+	"apps/desktop/src/main/usage/usageDeviceRows.ts",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/main/device-link/**",
 	"apps/desktop/src/main/pathResolver.ts",

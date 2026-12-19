@@ -14,6 +14,9 @@ export default {
     },
   },
   cases: {
+    unattended: { about: 'Set up boot service on this computer', storage: V2_ON, viewport: { width: 820, height: 730 } },
+    'unattended-enabled': { about: 'Service attached and online', storage: V2_ON, viewport: { width: 820, height: 730 } },
+    'unattended-off': { about: 'Stop boot service while remote control is off', storage: V2_ON, viewport: { width: 820, height: 730 } },
     'rename-self': { about: 'Renaming this computer updates its topology label and openable card, while its reported hostname stays the same', storage: V2_ON },
     traffic: { about: 'Compare the two local transports over five minutes, one hour and one rolling day', storage: V2_ON },
     'app-nodes': { about: 'Friend, unknown App and offline Friend keep their App label and platform icon; no Cindy remote actions or control-off warning', storage: V2_ON },
@@ -80,6 +83,19 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('unattended')) {
+      const row = page.locator('#settings-search-target-unattended');
+      const status = ui.case === 'unattended' ? 'hint' : ui.case === 'unattended-off' ? 'remoteOff' : 'online';
+      await row.getByText(await ui.t('unattendedService.' + status), { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('#settings-search-target-remote-terminal').count(), ui.case === 'unattended' ? 1 : 0);
+      await ui.capture('settings');
+      await row.getByRole('button').click();
+      await page.getByRole('alertdialog').waitFor({ timeout: 5000 });
+      await ui.capture('confirm');
+      await page.getByRole('button', { name: await ui.t('unattendedService.open'), exact: true }).click();
+      await page.getByText(await ui.t('unattendedService.unavailable'), { exact: true }).waitFor({ timeout: 5000 });
+      return;
+    }
     await page.getByRole('switch', { name: await ui.t('settings.remoteControl.v2.switch.title') }).waitFor();
     if (ui.case === 'removed-rejoin') {
       await page.getByText(await ui.t('settings.devices.rejoin.hint'), { exact: true }).waitFor({ timeout: 3000 });

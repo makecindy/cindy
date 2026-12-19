@@ -1,6 +1,8 @@
+export { families as accountRestoredNotice } from './account-restored-notice.js';
 export { families as accountsCompanions } from './accounts-companions.js';
 export { families as analytics } from './analytics.js';
 export { families as catalogsCredentials } from './catalogs-credentials.js';
+export { families as databaseMaintenance } from './database-maintenance.js';
 export { families as devicesOrca } from './devices-orca.js';
 export { families as imConnections } from './im-connections.js';
 export { families as im } from './im.js';
@@ -9,7 +11,9 @@ export { families as pluginOperations } from './plugin-operations.js';
 export { families as plugins } from './plugins.js';
 export { families as privacyConsent } from './privacy-consent.js';
 export { families as providerDirectory } from './provider-directory.js';
+export { families as sessionHistoryOps } from './session-history-ops.js';
 export { families as sessionRecords } from './session-records.js';
+export { families as sessionShareImport } from './session-share-import.js';
 export { families as sessions } from './sessions.js';
 export { families as shared } from './shared.js';
 export { families as wave4AccountSafety } from './wave4-account-safety.js';

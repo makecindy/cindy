@@ -10,7 +10,7 @@ import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/dev
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
-import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -26,7 +26,7 @@ export interface HostDelegationConfig {
   readonly expectedRelease?: CutoverReleaseIdentity;
 }
 
-import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
+import { nativeWindowPublicKeySpki } from './hostWindowRoleCore.js';
 import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
@@ -64,8 +64,7 @@ export function announceHostWindowKey(config: HostDelegationConfig | null, paren
   if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
   delete parent.env.CINDY_HOST_WINDOW_IPC;
   if (!parent.connected || !parent.send || !config?.instanceId) return;
-  const spki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki }, (error: Error | null) => {
+  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki: nativeWindowPublicKeySpki }, (error: Error | null) => {
     if (error) console.warn('[host] Window endorsement unavailable');
   });
 }
@@ -86,7 +85,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${config.token}`,
-          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
+          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(extraHeaders ?? {}),
         },
         body: JSON.stringify(body ?? null),
@@ -805,6 +804,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onPluginUiState?: (frame: { document: string; streamId: string; ownerStamp: unknown; epoch: string; updates: unknown[] }) => void;
   readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
@@ -853,6 +853,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    pluginUi: !!input.onPluginUiState,
     wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
       connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
     } : undefined,
@@ -873,7 +874,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
-          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(instance ? { 'x-cindy-host-instance': instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
           ...(modelConnection ? { [MODEL_CONNECTION_HEADER]: modelConnection.id } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
@@ -926,6 +927,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'plugin_ui_state') {
+        input.onPluginUiState?.({ document: payload.document, streamId: payload.streamId, ownerStamp: payload.ownerStamp,
+          epoch: payload.epoch, updates: payload.updates });
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {

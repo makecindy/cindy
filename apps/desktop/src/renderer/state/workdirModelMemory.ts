@@ -18,7 +18,7 @@ import {
   workingDirComparisonKey,
 } from '../../shared/workingDir';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion';
-import { getModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import { connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import type { NewMakerDraft } from './newMakerDraft';
 
 const STORAGE_KEY = 'xdt:workdirModelMemory:v1';
@@ -99,13 +99,26 @@ function slotPrefix(ownerId: string | null = activeDataOwnerId): string {
     : `${STORAGE_KEY}:anon:dir:`;
 }
 
-export function workdirModelSlotStorageKey(
+function fullSlotKey(
   workingDir: string,
+  remoteHostId: string | null | undefined,
   ownerId: string | null = activeDataOwnerId,
 ): string | null {
   const key = normalizeWorkdirMemoryKey(workingDir);
   if (!key) return null;
-  return `${slotPrefix(normalizeOwnerId(ownerId))}${encodeURIComponent(key)}`;
+  const encodedKey = encodeURIComponent(key);
+  const hostId = typeof remoteHostId === 'string' ? remoteHostId.trim() : '';
+  return hostId
+    ? `${slotPrefix(ownerId)}ssh:${encodeURIComponent(hostId)}:dir:${encodedKey}`
+    : `${slotPrefix(ownerId)}${encodedKey}`;
+}
+
+export function workdirModelSlotStorageKey(
+  workingDir: string,
+  ownerId: string | null = activeDataOwnerId,
+  remoteHostId?: string | null,
+): string | null {
+  return fullSlotKey(workingDir, remoteHostId, normalizeOwnerId(ownerId));
 }
 
 function emit(): void {
@@ -331,10 +344,14 @@ function enforceFallbackLruCap(prefix: string): void {
   }
 }
 
-export function getWorkdirModelChoice(workingDir: string | null | undefined): WorkdirModelChoice | null {
-  const key = normalizeWorkdirMemoryKey(workingDir);
-  if (!key) return null;
-  const fullKey = `${slotPrefix()}${encodeURIComponent(key)}`;
+export function getWorkdirModelChoice(
+  workingDir: string | null | undefined,
+  options?: { remoteHostId?: string | null },
+): WorkdirModelChoice | null {
+  const fullKey = workingDir
+    ? fullSlotKey(workingDir, options?.remoteHostId)
+    : null;
+  if (!fullKey) return null;
   const storage = getLocalStorage();
   if (storage) {
     const read = readSlotFromStorageWithStatus(storage, fullKey);
@@ -346,16 +363,16 @@ export function getWorkdirModelChoice(workingDir: string | null | undefined): Wo
 export function setWorkdirModelChoice(
   workingDir: string | null | undefined,
   choice: WorkdirModelChoice | null,
-  options?: { ownerId?: string | null },
+  options?: { ownerId?: string | null; remoteHostId?: string | null },
 ): void {
   if (options && 'ownerId' in options) {
     const expectedOwner = normalizeOwnerId(options.ownerId);
     if (expectedOwner !== activeDataOwnerId) return;
   }
-  const key = normalizeWorkdirMemoryKey(workingDir);
-  if (!key) return;
+  if (!workingDir) return;
   const prefix = slotPrefix();
-  const fullKey = `${prefix}${encodeURIComponent(key)}`;
+  const fullKey = fullSlotKey(workingDir, options?.remoteHostId);
+  if (!fullKey) return;
   const storage = getLocalStorage();
 
   if (choice === null) {
@@ -417,12 +434,8 @@ export function isWorkdirBuiltinChoiceSelectable(
     return false;
   }
   const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(builtin.vendor));
-  const usableProviders = context.providers.filter(
-    (provider) =>
-      provider.connected &&
-      !provider.suspended &&
-      !provider.modelDiscoveryFailure &&
-      provider.agents.includes(agentKind),
+  const usableProviders = connectedProvidersForAgent([...context.providers], agentKind).filter(
+    (provider) => !provider.modelDiscoveryFailure,
   );
   if (builtin.providerId) {
     const provider = usableProviders.find((item) => item.id === builtin.providerId);
@@ -569,6 +582,7 @@ export function buildBuiltinWorkdirModelChoice(input: WorkdirBuiltinChoiceFields
 export interface RestoredWorkdirDraftState {
   ownerGeneration: number;
   workdirKey: string;
+  remoteHostId: string | null;
   kind: WorkdirModelChoice['kind'];
   builtin?: WorkdirBuiltinChoiceFields;
   modelGroup?: ModelGroupSelection | null;
@@ -581,11 +595,13 @@ let activeRestoredWorkdirOverlay: RestoredWorkdirDraftState | null = null;
 export function getRestoredWorkdirDraftState(
   ownerGeneration: number,
   workdirKey: string | null,
+  remoteHostId: string | null = null,
 ): RestoredWorkdirDraftState | null {
   if (!workdirKey || !activeRestoredWorkdirOverlay) return null;
   if (
     activeRestoredWorkdirOverlay.ownerGeneration !== ownerGeneration ||
-    activeRestoredWorkdirOverlay.workdirKey !== workdirKey
+    activeRestoredWorkdirOverlay.workdirKey !== workdirKey ||
+    activeRestoredWorkdirOverlay.remoteHostId !== remoteHostId
   ) {
     return null;
   }

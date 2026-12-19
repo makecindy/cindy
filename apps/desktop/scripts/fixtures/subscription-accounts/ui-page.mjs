@@ -16,6 +16,7 @@ export default {
     'plugin-engine-capacity': { about: 'A weekly quota with separate remaining and total estimates', viewport: { width: 680, height: 320 } },
     'plugin-engine-capacity-narrow': { about: 'Weekly estimates at 320-pixel content width', viewport: { width: 320, height: 350 } },
     'plugin-engine-quota-timeout': { about: 'Cached quota, an inline timeout and a pending retry on the affected account' },
+    'plugin-engine-mismatch': { about: 'Review both Google accounts and the effect on linked tasks before switching', viewport: { width: 640, height: 400 } },
     'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
@@ -67,6 +68,16 @@ export default {
       return;
     }
     await page.getByTestId('subscription-accounts').waitFor();
+    if (ui.case === 'plugin-engine-mismatch') {
+      const row = page.getByTestId('subscription-account');
+      await row.getByText('work@example.test').waitFor();
+      await ui.capture('mismatch');
+      if (ui.role === 'before') return;
+      await row.getByRole('button', { name: await ui.t('subscriptionAccounts.switchAccount'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('subscriptionAccounts.useSignedIn'), exact: true }).waitFor();
+      await ui.capture('confirm-switch');
+      return;
+    }
     if (ui.case === 'plugin-engine-quota-timeout') {
       await expandAccounts(page);
       const row = page.getByTestId('subscription-account').nth(1);

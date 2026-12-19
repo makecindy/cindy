@@ -3,6 +3,7 @@ import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErro
 import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
@@ -53,6 +54,7 @@ const REMOTE_CONNECTION_UNAVAILABLE_CODES = new Set([
 const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_MODEL_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_COOLING',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
   'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
@@ -224,9 +226,16 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
   );
 }
 
+function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): InterruptedTurnErrorSignals {
+  const message = signals.message;
+  if (!message?.includes('\nmodel=') || parseAgentErrorCode(message)?.code !== 'REMOTE_AGENT_GROUP_COOLING') return signals;
+  return { ...signals, message: message.slice(0, message.indexOf('\nmodel=')) };
+}
+
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
+  input = withoutCoolingDetails(input);
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -300,9 +309,10 @@ export interface ModelGroupRecovery {
   refusedTurnClientId?: string;
 }
 
-export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
-export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+  const signals = withoutCoolingDetails(raw);
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
@@ -312,6 +322,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
+  if (isAcpSourceUnavailableError(signals.message ?? '', reason)) return 'source-unavailable';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || status === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';

@@ -14,6 +14,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { sharedSubscription } from '../sharedSubscriptions';
 import { codexSource, pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
@@ -1265,6 +1266,32 @@ describe('buildMenubarView routing tree', () => {
   const anthropicRoute: MenubarRouteInput = {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
+
+  it('counts all authorized OpenAI accounts once in a merged provider and keeps the standalone share representative', () => {
+    const local = [10, 20, 30, 40].map((remaining, index) =>
+      pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
+    const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const shared = sharedSubscription({
+      shareId: 'one', memberId: 'member', providerId: 'openai', providerLabel: 'OpenAI',
+      deviceName: 'Cindy', hostDeviceId: 'remote', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: true, accounts: [
+        ...[95, 96, 97, 98, 99].map(n => account(n)), account(100, NOW), { ...account(100), state: 'offline' },
+      ] },
+    }, NOW)!;
+    const received = member('openai', undefined, { agentDeviceId: shared.id });
+    const view = routed([...local, shared], [{
+      kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
+    }]);
+    expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
+    expect(view.sources.find(source => source.id === shared.id)?.value).toBe('99');
+    expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
+  });
 
   it('keeps Qianfan visible without counting it in merged or custom routes', () => {
     const mimo = codex('mixed', 20, { providerId: 'mixed', family: 'mimo-token-plan', brand: 'MiMo' });

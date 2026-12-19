@@ -9,6 +9,7 @@ import {
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
+  HOOK_FEATURE_PROVIDER_DINGTALK,
   HOOK_FEATURE_SESSION_PICKER,
   TELEGRAM_UPLOAD_FEATURE,
   IM_OUTBOUND_TOOL_SEND_FILE,
@@ -34,6 +35,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     feishuEnabled: false,
     discordEnabled: false,
     wecomEnabled: false,
+    dingtalkEnabled: false,
     urlOverride: 'wss://slack.test',
     workspaces: {},
     bindingsCache: [],
@@ -49,6 +51,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     discordDefaultWorkspace: null,
     wecomBindingCache: null,
     wecomDefaultWorkspace: null,
+    dingtalkBindingCache: null,
+    dingtalkDefaultWorkspace: null,
     ...init,
   };
   return {
@@ -62,6 +66,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
       feishuBindingsCache: (state.feishuBindingsCache ?? []).map((e) => ({ ...e })),
       discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
       wecomBindingCache: state.wecomBindingCache ? { ...state.wecomBindingCache } : null,
+      dingtalkBindingCache: state.dingtalkBindingCache ? { ...state.dingtalkBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://slack.test',
     setEnabled: (enabled) => { state = { ...state, enabled }; return state; },
@@ -71,13 +76,14 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'x' ? 'xEnabled' :
         provider === 'feishu' ? 'feishuEnabled' :
         provider === 'discord' ? 'discordEnabled' :
-        provider === 'wecom' ? 'wecomEnabled' : 'enabled';
+        provider === 'wecom' ? 'wecomEnabled' :
+        provider === 'dingtalk' ? 'dingtalkEnabled' : 'enabled';
       state = { ...state, [key]: enabled };
       return state;
     },
     anyProviderEnabled: () =>
       state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
-      state.wecomEnabled,
+      state.wecomEnabled || state.dingtalkEnabled,
     setWorkspaces: (workspaces) => { state = { ...state, workspaces }; return state; },
     applyProjectWorkspaces: (plan) => { state = { ...state, workspaces: plan.workspaces, retiredWorkspaces: plan.retired }; return state; },
     markProjectCatalogMigrated: () => { state = { ...state, projectCatalogMigrated: true }; return state; },
@@ -88,7 +94,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'telegram' ? 'telegramBindingCache' :
         provider === 'x' ? 'xBindingCache' :
         provider === 'feishu' ? 'feishuBindingCache' :
-        provider === 'wecom' ? 'wecomBindingCache' : 'discordBindingCache';
+        provider === 'wecom' ? 'wecomBindingCache' :
+        provider === 'dingtalk' ? 'dingtalkBindingCache' : 'discordBindingCache';
       state = { ...state, [key]: cache };
       return state;
     },
@@ -108,7 +115,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'x' ? 'xDefaultWorkspace' :
         provider === 'feishu' ? 'feishuDefaultWorkspace' :
         provider === 'discord' ? 'discordDefaultWorkspace' :
-        provider === 'wecom' ? 'wecomDefaultWorkspace' : 'telegramDefaultWorkspace';
+        provider === 'wecom' ? 'wecomDefaultWorkspace' :
+        provider === 'dingtalk' ? 'dingtalkDefaultWorkspace' : 'telegramDefaultWorkspace';
       state = { ...state, [key]: alias };
       return state;
     },
@@ -125,11 +133,13 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     const byUrl = new Map<string, { opts: HookTransportOpts; frames: HookMessage[] }>();
     const manager = createHookControlManager({
       store: memoryStore(init),
+      resolveTelegramDispatcher: async () => undefined,
       getTelegramUrl: () => 'wss://telegram.test',
       getXUrl: () => '',
       getFeishuUrl: () => 'wss://feishu.test',
       getDiscordUrl: () => 'wss://discord.test',
       getWecomUrl: () => 'wss://wecom.test',
+      getDingtalkUrl: () => 'wss://dingtalk.test',
       getAuthToken: async () => 'token',
       refreshAuthToken: async () => true,
       deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Mac' }),
@@ -236,6 +246,18 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       attachmentUploadId: expect.any(String) });
     lane.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
     expect((await pending).ok).toBe(true);
+  });
+
+  it.each([false, true])('limits Discord to the negotiated upload size (extended: %s)', extended => {
+    const { manager, byUrl } = setup({ discordEnabled: true });
+    const lane = byUrl.get('wss://discord.test')!;
+    lane.opts.onWelcome?.({ serverName: 'discord', features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD,
+      'attachment-upload-v1', ...(extended ? ['discord-upload-25m-v1'] : []),
+    ] });
+    lane.opts.onStatus('connected', null);
+    expect(manager.getOfficialImAvailability().discord.attachmentMaxBytes)
+      .toBe(extended ? 25 * 1024 ** 2 - 1 : 20 * 1024 ** 2);
   });
 
   it('announces im-outbound-v1 in hello, short-circuits old servers cleanly, and routes tool round-trips', async () => {
@@ -424,6 +446,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       HOOK_FEATURE_PROVIDER_BIND,
       HOOK_FEATURE_PROVIDER_PREFS,
       HOOK_FEATURE_PROVIDER_WECOM,
+      'attachment-upload-v1',
     ]);
     wc.opts.onWelcome?.({
       serverName: 'feishu-hook-wecom',
@@ -431,6 +454,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         HOOK_FEATURE_PROVIDER_BIND,
         HOOK_FEATURE_PROVIDER_PREFS,
         HOOK_FEATURE_PROVIDER_WECOM,
+        'attachment-upload-v1',
         HOOK_FEATURE_IM_OUTBOUND,
         HOOK_FEATURE_IM_OUTBOUND_V2,
       ],
@@ -457,6 +481,8 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     );
     expect(manager.getOfficialImAvailability().wecom).toMatchObject({
       provider: 'wecom',
+      serverSupportsAttachmentUpload: true,
+      attachmentMaxBytes: 50 * 1024 ** 2,
       enabled: true,
       connected: true,
       bound: true,
@@ -470,5 +496,64 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     });
     expect(!res.ok && res.error.code).toBe('UNSUPPORTED');
     expect(wc.frames.filter((f) => f.type === 'tool.request')).toHaveLength(0);
+  });
+
+  it('never claims proactive outbound for the official DingTalk lane, even if the server advertises it', async () => {
+    const { manager, byUrl } = setup({ dingtalkEnabled: true });
+    const dt = byUrl.get('wss://dingtalk.test')!;
+    expect(dt.opts.buildHello().features).toEqual([
+      HOOK_FEATURE_PROVIDER_BIND,
+      HOOK_FEATURE_PROVIDER_PREFS,
+      HOOK_FEATURE_PROVIDER_DINGTALK,
+      'attachment-upload-v1',
+    ]);
+    dt.opts.onWelcome?.({
+      serverName: 'feishu-hook-dingtalk',
+      features: [
+        HOOK_FEATURE_PROVIDER_BIND,
+        HOOK_FEATURE_PROVIDER_PREFS,
+        HOOK_FEATURE_PROVIDER_DINGTALK,
+        'attachment-upload-v1',
+        HOOK_FEATURE_IM_OUTBOUND,
+        HOOK_FEATURE_IM_OUTBOUND_V2,
+      ],
+    });
+    dt.opts.onStatus('connected', null);
+    dt.opts.onMessage(
+      makeProviderBindState({
+        provider: 'dingtalk',
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'dt-b1',
+        principalId: 'staff-1',
+        principalName: 'Staff One',
+        scopeId: 'dingrobot1',
+        scopeName: 'Org Robot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    expect(manager.getOfficialImAvailability().dingtalk).toMatchObject({
+      provider: 'dingtalk',
+      serverSupportsAttachmentUpload: true,
+      attachmentMaxBytes: 20 * 1024 ** 2,
+      enabled: true,
+      connected: true,
+      bound: true,
+      serverSupportsOutbound: false,
+      serverSupportsOutboundV2: false,
+    });
+    const res = await manager.callOfficialImTool('dingtalk', IM_OUTBOUND_TOOL_SEND_MESSAGE, {
+      chatId: 'staff-1',
+      kind: 'dm',
+      text: 'hi',
+    });
+    expect(!res.ok && res.error.code).toBe('UNSUPPORTED');
+    expect(dt.frames.filter((f) => f.type === 'tool.request')).toHaveLength(0);
   });
 });
