@@ -45,6 +45,7 @@ export async function unarchiveSessionAfterSend(
     return;
   }
   if (row.status !== 'archived' || row.orcaRole === 'worker' || isHostManagedSession(row)) return;
+  if (row.deviceLinkDeviceId !== deviceId && row.canonicalDeviceId !== deviceId) return;
   const target = resolveSessionWriteDevices(sessionId, row, deviceId);
   if (!target || isSharedTaskPeer(target.rpcDeviceId)) return;
   const { shardId, rpcDeviceId } = target;
