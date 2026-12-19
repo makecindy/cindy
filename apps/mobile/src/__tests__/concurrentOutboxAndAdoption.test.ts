@@ -288,6 +288,36 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(discarded).not.toHaveBeenCalled();
   });
 
+  it('uploads the retained replacement instead of a removed file at the same draft slot', async () => {
+    const previous: DurableOutboxRecord = {
+      version: 1, accountId: 'alice:cn', deviceId: 'mac-1', createdAt: 1, state: 'failed',
+      uploads: [makeUpload(0, 'photo.jpg')],
+      item: buildOutboxItem({
+        clientId: 'draft-message', sessionId: 'session-1', text: 'compare', permissionModeAtSend: 'default',
+        readyAttachments: [],
+        claimedUploads: [{ localId: 'picker', kind: 'image', previewUri: 'file:///photo.jpg', failed: false }],
+      }),
+    };
+    const removed = makeAttachment('removed', 'photo.jpg');
+    const discard = vi.fn();
+    registerAdoptedInFlightUpload(outboxUploadAdoptionKey(previous, 0), outboxUploadAdoptionPrefix(previous), {
+      promise: Promise.resolve(removed), abort: vi.fn(), discard,
+    });
+    const replacement = { ...previous.uploads[0]!, fileName: 'slot-0-retry.jpg' };
+    const retry = { ...previous, uploads: [replacement] };
+    const kept = makeAttachment('kept', 'photo.jpg');
+    const uploads = await import('@/session/mobileAttachmentUpload');
+    const send = vi.spyOn(uploads, 'uploadMobileAttachmentFromFile').mockResolvedValue(kept);
+    try {
+      expect(await uploadRetainedAttachment(retry, replacement, async () => 'tok', () => true)).toEqual(kept);
+      expect(send).toHaveBeenCalledOnce();
+      cancelAdoptedInFlightUploads(retry);
+      expect(discard).toHaveBeenCalledExactlyOnceWith(removed);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   it.each([false, true])('cancels adopted uploads and discards late results (claimed=%s)', async claimed => {
     const abort = vi.fn();
     const discard = vi.fn();
@@ -296,6 +326,7 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
       accountId: 'alice:cn',
       deviceId: 'mac-1',
       item: { sessionId: 's1', clientId: 'c1' },
+      uploads: [makeUpload(0, 'photo.jpg')],
     } as DurableOutboxRecord;
 
     registerAdoptedInFlightUpload(
