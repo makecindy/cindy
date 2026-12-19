@@ -127,7 +127,7 @@ test('registers exactly the bridged keys and fails closed when no original execu
   const bridge = createWave4CredentialsSshBridge({ window: h.window });
   const keys = Object.keys(bridge.handlers).sort();
   assert.deepEqual(keys, [...WAVE4_CREDENTIALS_CHANNELS, ...WAVE4_SSH_CHANNELS, ...WAVE4_CLOUD_WINDOW_CHANNELS].sort());
-  assert.equal(new Set(keys).size, 31);
+  assert.equal(new Set(keys).size, 32);
   for (const absent of ['auth:enter-local', 'auth:exit-local', 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade',
     'safe-storage-store', 'maker:claude-oauth:login', 'local-agent:connections', 'maker:remote-ssh:generate-key'])
     assert.equal(absent in bridge.handlers, false, absent);
