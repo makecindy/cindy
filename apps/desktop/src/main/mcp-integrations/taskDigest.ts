@@ -1,4 +1,5 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
 import type {
   TaskDigestCurrentRoute,
@@ -328,9 +329,14 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
-  const currentActionSummary = !input.facts.shared && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
-    ? activity.currentActionSummary.trim()
+  const queueBlock = !input.facts.shared && input.queuedCount !== 0 && !input.queuePaused
+    ? visibleSessionQueueBlock(input.queueBlock)
     : undefined;
+  const currentActionSummary = queueBlock?.code === 'STARTUP_FAILED' && (phase === 'finished' || phase === 'idle')
+    ? '任务启动失败，队首消息待处理'
+    : !input.facts.shared && typeof activity?.currentActionSummary === 'string'
+      ? activity.currentActionSummary.trim()
+      : undefined;
   return {
     session_id: input.key,
     device: input.device,
@@ -350,7 +356,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
-    ...(!input.facts.shared && input.queuedCount !== 0 && !input.queuePaused && input.queueBlock && { queue_block: input.queueBlock }),
+    ...(queueBlock && { queue_block: queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,
