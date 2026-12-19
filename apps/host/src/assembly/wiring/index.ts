@@ -14,6 +14,7 @@ import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-conse
 import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
+import { wireSafeStorage, type SafeStorageServices } from './safe-storage.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
 import { wireSessionShareImport, type SessionShareImportWiringServices } from './session-share-import.js';
@@ -60,6 +61,7 @@ type HostWiringServices =
   & DevicesOrcaServices
   & ImConnectionsServices
   & PluginOperationsServices
+  & SafeStorageServices
   & SessionHistoryOpsServices
   & SessionRecordsServices
   & SessionShareImportWiringServices
@@ -104,6 +106,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
     ...wireProviderDirectory(ports),
+    ...wireSafeStorage(ports),
     ...wireSessionHistoryOps(ports),
     ...wireSessionRecords(ports),
     ...wireSessionShareImport(ports),

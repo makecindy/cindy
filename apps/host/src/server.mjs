@@ -680,7 +680,8 @@ export function createHostServer(input) {
           () => deps.readSessionOwnerStamp?.(),
           () => request.aborted || response.destroyed,
         ) : undefined;
-        const avatarEdit = url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL) && isTrustedNativeClient();
+        const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
+          || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
         const webPrompt = /^\/api\/personalization\/(get|migrate|save)$/.exec(url.pathname);
         const promptMigration = (url.pathname === hostIpcPath('personalization:migrate') && isTrustedNativeClient()) || webPrompt?.[1] === 'migrate';
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)

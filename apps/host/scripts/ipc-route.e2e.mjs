@@ -181,6 +181,13 @@ try {
   await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
   assert.deepEqual(sent, []);
 
+  const groupId = randomUUID();
+  const avatar = 'https://avatars.invalid/avatar.png';
+  const cloudRoomCalls = new Map([
+    ['maker:chat-server:mask', [{ groupId }, { groupId, action: { type: 'stop' }, operationId: randomUUID() }]],
+    ['maker:chat-server:mentions', [{ groupId }, { groupId, readIds: [randomUUID()], operationId: randomUUID() }]],
+    ['maker:companion-avatar:resolve', [{ avatar }, { avatar, fetch: true }]],
+  ]);
   const forwardedEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
   for (const entry of forwardedEntries) {
     if (isModelPageChannel(entry.channel)) {
@@ -197,7 +204,8 @@ try {
       assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
       continue;
     }
-    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? (entry === providerUpdate ? providerEditArgs : []);
+    const connectionProbeArgs = connectionArgs.get(entry.channel) ?? cloudRoomCalls.get(entry.channel)?.slice(0, 1)
+      ?? (entry === providerUpdate ? providerEditArgs : []);
     if (HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(entry.channel, connectionProbeArgs)) {
       const requestsBefore = sent.length;
       const args = connectionProbeArgs;
@@ -228,6 +236,18 @@ try {
           currentOwner = signedOut();
         }
         connectionArgs.delete(entry.channel);
+      } else if (cloudRoomCalls.has(entry.channel)) {
+        await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'INVALID_PARAMS' }, entry.channel);
+        for (const input of cloudRoomCalls.get(entry.channel)) {
+          assert.equal(checkHostIpcArgs(entry, [input]), null, entry.channel);
+          await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
+          currentOwner = desktopOwner;
+          try {
+            await assert.rejects(pinnedProxy.invoke(entry, [input]), { code: 'PERMISSION_DENIED' }, entry.channel);
+            await assert.rejects(pinnedProxy.invoke(entry, [input], modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+          } finally { currentOwner = signedOut(); }
+        }
+        cloudRoomCalls.delete(entry.channel);
       } else if (entry.channel === 'maker:composer-draft:mutate') {
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: 'OWNER_CHANGED' }, entry.channel);
         currentOwner = desktopOwner;
@@ -275,6 +295,7 @@ try {
     }
   }
   assert.deepEqual([...connectionArgs.keys()], []);
+  assert.deepEqual([...cloudRoomCalls.keys()], []);
   {
     const requestsBefore = sent.length;
     const forwarded = [];

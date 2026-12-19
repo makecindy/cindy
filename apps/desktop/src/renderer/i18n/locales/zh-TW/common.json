@@ -17737,14 +17737,18 @@
       },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前需先為你準備帳號，請提前申請",
-        "groupNoLink": "使用 {{provider}} 前需先為你準備帳號，請透過公司內部流程申請",
+        "groupNoLink": "使用 {{provider}} 前需先為你準備帳號，請依組織流程申請",
         "row": "使用前需為你準備帳號，請提前申請",
-        "rowNoLink": "使用前需為你準備帳號，請透過公司內部流程申請",
+        "rowNoLink": "使用前需為你準備帳號，請依組織流程申請",
         "action": "前往申請",
         "title": "使用前需先準備帳號",
         "description": "使用 {{model}} 前，我們需要先為你準備好帳號，所以請提前申請。",
-        "descriptionNoLink": "使用 {{model}} 前，我們需要先為你準備好帳號，請透過公司內部流程申請。",
-        "dismiss": "知道了"
+        "descriptionNoLink": "使用 {{model}} 前，我們需要先為你準備好帳號，請依組織流程申請。",
+        "dismiss": "知道了",
+        "customTitle": "使用前須知",
+        "customHint": "使用前需先申請，點選查看說明",
+        "provider": "供應商：{{provider}}",
+        "destination": "將前往 {{domain}}"
       },
       "hidden": "已隱藏",
       "subscriptionDirectDisabled": {

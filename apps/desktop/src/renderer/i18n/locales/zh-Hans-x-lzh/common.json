@@ -17737,14 +17737,18 @@
       },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前须先为君备账号，请预先申请",
-        "groupNoLink": "使用 {{provider}} 前须先为君备账号，请循司内流程申请",
+        "groupNoLink": "使用 {{provider}} 前须先为君备账号，请循组织程式申请",
         "row": "使用前须为君备账号，请预先申请",
-        "rowNoLink": "使用前须为君备账号，请循司内流程申请",
+        "rowNoLink": "使用前须为君备账号，请循组织程式申请",
         "action": "前往申请",
         "title": "使用前须先备账号",
         "description": "使用 {{model}} 前，须先为君备妥账号，故请预先申请。",
-        "descriptionNoLink": "使用 {{model}} 前，须先为君备妥账号，请循司内流程申请。",
-        "dismiss": "知悉"
+        "descriptionNoLink": "使用 {{model}} 前，须先为君备妥账号，请循组织程式申请。",
+        "dismiss": "知悉",
+        "customTitle": "用前须知",
+        "customHint": "欲用先请，点此阅详",
+        "provider": "供应商：{{provider}}",
+        "destination": "将往 {{domain}}"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
