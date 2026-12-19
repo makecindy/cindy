@@ -82,7 +82,7 @@ export async function synchronize(reader: Reader, saved: Snapshot[]): Promise<Li
     if (
       device.isSelf ||
       ['ios', 'android', 'web'].includes(device.platform ?? '') ||
-      !device.remoteControlEnabled
+      (device.online && !device.remoteControlEnabled)
     ) {
       devices.delete(device.deviceId);
       next.delete(reader.identity(device.deviceId));
