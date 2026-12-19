@@ -3,7 +3,8 @@ import { FileTypeIcon, pickFileIcon } from '@/components/FileTypeIcon';
 import { FileTypeTile } from '@/components/FileTypeTile';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import * as Clipboard from 'expo-clipboard';
-import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { GeometryContext, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { fsWatchTopic } from '@cindy/device-link';
@@ -154,7 +155,16 @@ function RemoteFileBrowserContent() {
   const guardedPush = useGuardedPush();
   const systemBack = useSystemNavigationBack();
   const nativeHeader = usesNativeStackHeader() && !systemBack;
-  const fileWindow = useAdaptiveWindow();
+  const geometry = useAdaptiveWindow();
+  const fileWindow = useMemo(() => {
+    const division = Platform.OS === 'android' ? windowDivision(geometry) : null;
+    if (division?.axis !== 'vertical') return geometry;
+    const pane = division.first.width > division.second.width ? division.first : division.second;
+    return {
+      ...geometry,
+      insets: { ...geometry.insets, left: pane.x, right: geometry.width - pane.x - pane.width },
+    };
+  }, [geometry]);
   const screenWidth = fileWindow.width - fileWindow.insets.left - fileWindow.insets.right;
   const auth = useAuth();
   const { connectionEpoch, connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
@@ -786,7 +796,10 @@ function RemoteFileBrowserContent() {
   return (
     <SafeAreaView
       edges={nativeHeaderVisible ? simpleScreenSafeAreaEdges() : undefined}
-      style={styles.safeArea}
+      style={[styles.safeArea, fileWindow !== geometry && {
+        paddingLeft: fileWindow.insets.left - geometry.insets.left,
+        paddingRight: fileWindow.insets.right - geometry.insets.right,
+      }]}
       testID="files.screen"
     >
       {nativeHeader ? (
@@ -1020,33 +1033,35 @@ function RemoteFileBrowserContent() {
         </View>
       ) : null}
 
-      <TitleMenu
-        levels={pathLevels}
-        onClose={() => setTitleMenuOpen(false)}
-        onCopyCurrentPath={copyCurrentDirPath}
-        onJump={(target) => {
-          setTitleMenuOpen(false);
-          if (target !== relPath) openDirectory(target);
-        }}
-        onSendCurrentToSession={isRoot ? null : sendCurrentDirToSession}
-        onSetSort={setSortModePersist}
-        onSetView={setViewModePersist}
-        open={titleMenuOpen}
-        sortMode={sortMode}
-        viewMode={viewMode}
-      />
+      <GeometryContext.Provider value={fileWindow}>
+        <TitleMenu
+          levels={pathLevels}
+          onClose={() => setTitleMenuOpen(false)}
+          onCopyCurrentPath={copyCurrentDirPath}
+          onJump={(target) => {
+            setTitleMenuOpen(false);
+            if (target !== relPath) openDirectory(target);
+          }}
+          onSendCurrentToSession={isRoot ? null : sendCurrentDirToSession}
+          onSetSort={setSortModePersist}
+          onSetView={setViewModePersist}
+          open={titleMenuOpen}
+          sortMode={sortMode}
+          viewMode={viewMode}
+        />
 
-      <ContextMenu
-        item={contextItem}
-        onClose={() => setContextItem(null)}
-        onCopyPath={(item) => void copyItemPath(item)}
-        onPreview={(item) => {
-          setContextItem(null);
-          openItem(item);
-        }}
-        onSend={sendItemToSession}
-        onShare={shareItem}
-      />
+        <ContextMenu
+          item={contextItem}
+          onClose={() => setContextItem(null)}
+          onCopyPath={(item) => void copyItemPath(item)}
+          onPreview={(item) => {
+            setContextItem(null);
+            openItem(item);
+          }}
+          onSend={sendItemToSession}
+          onShare={shareItem}
+        />
+      </GeometryContext.Provider>
 
       {lightbox ? (
         <ImageLightbox
