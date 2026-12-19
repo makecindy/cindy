@@ -20965,6 +20965,7 @@
         "barShown": "Show",
         "barHidden": "Hide"
       },
+      "locateCurrentSession": "Locate current session",
       "foldAll": {
         "collapseGroups": "Collapse all groups",
         "collapseProjects": "Collapse project groups",

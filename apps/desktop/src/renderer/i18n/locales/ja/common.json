@@ -20853,6 +20853,7 @@
         "barShown": "表示",
         "barHidden": "非表示"
       },
+      "locateCurrentSession": "現在のタスクを表示",
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
         "collapseProjects": "プロジェクトグループを折りたたむ",

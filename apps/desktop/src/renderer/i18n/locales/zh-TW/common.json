@@ -20853,6 +20853,7 @@
         "barShown": "顯示",
         "barHidden": "隱藏"
       },
+      "locateCurrentSession": "定位目前任務",
       "foldAll": {
         "collapseGroups": "收起所有分組",
         "collapseProjects": "收起專案分組",

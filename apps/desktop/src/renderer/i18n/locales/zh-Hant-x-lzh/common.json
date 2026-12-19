@@ -20853,6 +20853,7 @@
         "barShown": "顯",
         "barHidden": "隱"
       },
+      "locateCurrentSession": "定位今差事",
       "foldAll": {
         "collapseGroups": "盡收諸組",
         "collapseProjects": "收案之分組",

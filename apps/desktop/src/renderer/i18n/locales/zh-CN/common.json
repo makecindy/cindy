@@ -20853,6 +20853,7 @@
         "barShown": "显示",
         "barHidden": "隐藏"
       },
+      "locateCurrentSession": "定位当前任务",
       "foldAll": {
         "collapseGroups": "收起所有分组",
         "collapseProjects": "收起项目分组",

@@ -20853,6 +20853,7 @@
         "barShown": "표시",
         "barHidden": "숨기기"
       },
+      "locateCurrentSession": "현재 작업 찾기",
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
         "collapseProjects": "프로젝트 그룹 접기",

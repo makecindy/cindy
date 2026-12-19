@@ -21187,6 +21187,7 @@
         "barShown": "Afficher",
         "barHidden": "Masquer"
       },
+      "locateCurrentSession": "Localiser la tâche actuelle",
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
         "collapseProjects": "Réduire les groupes de projets",

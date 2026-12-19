@@ -20967,6 +20967,7 @@
         "barShown": "Einblenden",
         "barHidden": "Ausblenden"
       },
+      "locateCurrentSession": "Aktuelle Aufgabe finden",
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
         "collapseProjects": "Projektgruppen einklappen",
