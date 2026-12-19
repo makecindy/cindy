@@ -24,8 +24,12 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-18
-verifiedRevision: a9d86d64f0d2912bbc70112c9f7c2e3379e986c2
+  - "apps/desktop/src/renderer/components/settings/usage/YearRecapButton.tsx"
+  - "apps/desktop/src/main/usage/recapProviderYears.ts"
+  - "packages/maker-shared/src/recapConnections.ts"
+  - "apps/mobile/src/recap/RecapTicket.tsx"
+verified: 2026-12-19
+verifiedRevision: 0b47021cd3a53c6da3f1e70687baf6072cda4695
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -36,6 +40,15 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Why does my year in review show fewer subscriptions than expected?
+
+Open **Settings → Usage history**, select a computer or **All devices**, then open the year in review and go to **My setup**.
+
+- **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
+- **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
+
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts without account identities.
 
 ## Antigravity account temporarily unavailable after a disconnection
 

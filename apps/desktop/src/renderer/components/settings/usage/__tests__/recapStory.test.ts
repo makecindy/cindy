@@ -4,14 +4,14 @@ import {
   displayName,
   displayRows,
   analyzeYear,
-  currentConnections,
+  prepareYearRecap,
   cursorPosition,
   timelinePosition,
   storyFrames,
   storyWords,
 } from '../recapStory';
 import { RECAP_FPS, buildYearRecaps, recapScenes, sceneDuration } from '../yearRecap';
-import type { ProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { readRecapConnections, type RecapSource } from '@cindy/maker-shared/recap-connections';
 
 const row = (
   day: string,
@@ -35,13 +35,14 @@ const sample = (modelDaily: ReturnType<typeof row>[], todayKey = '2026-01-07') =
     modelDaily,
     activeComputersByYear: { '2026': 3 },
   };
-  const [year] = buildYearRecaps(history);
-  return { year, history, story: analyzeYear(year, history)! };
+  const [data] = buildYearRecaps(history);
+  const year = prepareYearRecap(data, history);
+  return { year: { ...data, desk: year.desk }, history, story: year.story! };
 };
 
 describe('Cindy usage story', () => {
   it('joins the same public model across routes, keeping the real leading model / harness pair', () => {
-    const { story } = sample([
+    const { story, year } = sample([
       row('2025-12-31', 'Old', 900),
       row('2026-01-01', 'Alpha', 40),
       { ...row('2026-01-01', 'Alpha', 30, 'claude-code'), model: 'second route' },
@@ -58,7 +59,7 @@ describe('Cindy usage story', () => {
       { name: 'Codex', tokens: 40 },
     ]);
     expect(story.combo).toEqual({ model: 'Beta', engine: 'Claude Code', tokens: 52 });
-    expect(story.computers).toBe(3);
+    expect(year.desk?.computers).toBe(3);
     expect(story.periods[1].shares[1]).toBeCloseTo(52 / 55);
   });
   it('keeps gaps and tied days, counting only consecutive unambiguous changes', () => {
@@ -314,7 +315,7 @@ describe('Cindy usage story', () => {
     expect(JSON.stringify(story)).not.toContain('user@example');
     expect(analyzeYear(year, { ...history, modelDaily: [] })).toBeUndefined();
   });
-  it('deduplicates connected providers and known subscription keys, ignoring unavailable snapshots', () => {
+  it('deduplicates connected providers and known subscription keys, ignoring unavailable snapshots', async () => {
     const snapshot = {
       providers: [
         { id: 'a', connected: true, subscriptionAccountKeys: ['x', 'y'] },
@@ -323,11 +324,69 @@ describe('Cindy usage story', () => {
         { id: 'd', connected: false },
         { id: 'e', connected: true, removed: true },
       ],
-    } as ProvidersSnapshot;
-    expect(currentConnections(snapshot)).toEqual({ providers: 2, accounts: 2 });
-    expect(currentConnections({ ...snapshot, byokReadUnavailable: true })).toBeUndefined();
-    expect(currentConnections(null)).toBeUndefined();
+    };
+    const read = (catalog: RecapSource['catalog']) =>
+      readRecapConnections(
+        [
+          {
+            catalog,
+            engines: async () => [],
+            accounts: async (providerId) => ({ providerId, accounts: [] }),
+          },
+        ],
+        () => true,
+      );
+    expect((await read(async () => snapshot)).counts).toEqual({ providers: 2, accounts: 2 });
+    expect(
+      (await read(async () => ({ ...snapshot, byokReadUnavailable: true }))).counts,
+    ).toBeUndefined();
+    expect((await read(async () => null)).counts).toBeUndefined();
   });
+  it.each([1, 12])(
+    'shows verified providers for %i active days even without model rankings',
+    (count) => {
+      const { year, history } = sample(
+        Array.from({ length: count }, (_, i) =>
+          row('2026-01-' + String(i + 1).padStart(2, '0'), 'A', 10),
+        ),
+        '2026-01-20',
+      );
+      const data = prepareYearRecap(
+        year,
+        {
+          ...history,
+          modelDaily: [],
+          providersByYear: {
+            2026: { count: 6, partial: true },
+            2025: { count: 99, partial: false },
+          },
+        },
+        { providers: 4, accounts: 5 },
+        true,
+      );
+      expect(data.story).toBeUndefined();
+      expect(data.desk).toEqual({
+        computers: 1,
+        usedProviders: 6,
+        connections: { providers: 4, accounts: 5 },
+        partial: true,
+      });
+      const base = recapScenes(year, 'en', {
+        title: 'year',
+        first: 'start',
+        active: 'active',
+        cache: 'cache',
+        streak: 'streak',
+        peak: 'peak',
+      });
+      const pages = storyFrames(data, base, storyWords(String), 'en');
+      const desk = pages.at(-2)!;
+      expect(desk.chapter?.kind).toBe('setup');
+      expect(desk.value).toContain('usedProviders · 6');
+      expect(desk.note).toContain('accounts 5');
+      if (count > 7) expect(pages.filter((page) => page !== desk)).toEqual(base);
+    },
+  );
   it('keeps the five source pages and makes a date card for a single day without ranking a model against itself', () => {
     const { story, year } = sample([row('2026-01-01', 'Alpha', 54)], '2026-01-01');
     const base = recapScenes(year, 'en', {
@@ -344,10 +403,15 @@ describe('Cindy usage story', () => {
     expect(pages[1]).toMatchObject({ value: 'Alpha', note: 'Codex' });
     expect(pages.at(-1)).toMatchObject({ value: '54 tokens', stats: [], note: 'Jan 1' });
     expect(base[4].stats).toHaveLength(3);
-    const solo = storyFrames({ ...year, story: { ...story, computers: 1 } }, base, storyWords(String), 'en');
+    const solo = storyFrames(
+      { ...year, story, desk: { computers: 1, partial: false } },
+      base,
+      storyWords(String),
+      'en',
+    );
     expect(solo.map((p) => p.chapter?.kind)).toEqual(['intro', 'models', 'end']);
     expect(solo.reduce((n, p) => n + sceneDuration(p), 0)).toBe(9500);
-    const unknown = storyFrames(year, base, storyWords(String), 'en');
+    const unknown = storyFrames({ ...year, desk: undefined }, base, storyWords(String), 'en');
     expect(unknown.map((p) => p.chapter?.kind)).toEqual(['intro', 'end']);
     expect(unknown[1].exact).toBe('54 tokens');
   });

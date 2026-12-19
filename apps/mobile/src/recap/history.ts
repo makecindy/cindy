@@ -1,3 +1,8 @@
+import {
+  countYearlyProviders,
+  parseProviderYears,
+  type ProviderYears,
+} from '@cindy/maker-shared/recap-connections';
 import type { DeviceView } from '@cindy/device-link';
 
 export type UsageDay = {
@@ -7,8 +12,16 @@ export type UsageDay = {
   tokens: number;
   cacheReadTokens: number;
 };
-type Computer = Pick<DeviceView, 'deviceId' | 'isSelf' | 'platform' | 'remoteControlEnabled' | 'online'>;
-export type Snapshot = { id: string; rows: UsageDay[]; synced: number };
+type Computer = Pick<
+  DeviceView,
+  'deviceId' | 'isSelf' | 'platform' | 'remoteControlEnabled' | 'online'
+>;
+export type Snapshot = {
+  id: string;
+  rows: UsageDay[];
+  synced: number;
+  providerYears?: ProviderYears;
+};
 export type Library = { snapshots: Snapshot[]; partial: boolean };
 export type Reader = {
   list(): Promise<{ devices: Computer[]; stale?: boolean; partial?: boolean }>;
@@ -24,7 +37,12 @@ const isDay = (s: string) =>
   dayPattern.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
 
 export function parseRows(raw: string): UsageDay[] {
-  const input = JSON.parse(raw)?.modelRows;
+  return parseHistory(raw).rows;
+}
+
+function parseHistory(raw: string) {
+  const decoded = JSON.parse(raw);
+  const input = decoded?.modelRows;
   if (!Array.isArray(input)) throw new Error('Missing model history');
   const groups = new Map<string, UsageDay>();
   for (const row of input) {
@@ -47,14 +65,16 @@ export function parseRows(raw: string): UsageDay[] {
     if (!count(entry.tokens)) throw new Error('Invalid total');
     groups.set(key, entry);
   }
-  return [...groups.values()];
+  const providerYears = parseProviderYears(decoded.providerYears);
+  return { rows: [...groups.values()], ...(providerYears ? { providerYears } : {}) };
 }
 
 export function aggregate(snapshots: Snapshot[], todayKey: string) {
   const days = new Map<string, number>();
   const activeComputersByYear: Record<string, number> = {};
   const modelDaily: UsageDay[] = [];
-  for (const { rows } of snapshots) {
+  const sources = [];
+  for (const { rows, providerYears } of snapshots) {
     const years = new Set<string>();
     for (const row of rows) {
       if (row.day > todayKey || !row.tokens) continue;
@@ -62,14 +82,24 @@ export function aggregate(snapshots: Snapshot[], todayKey: string) {
       days.set(row.day, (days.get(row.day) ?? 0) + row.tokens);
       modelDaily.push(row);
     }
+    sources.push({ years, providers: parseProviderYears(providerYears) });
     for (const year of years) activeComputersByYear[year] = (activeComputersByYear[year] ?? 0) + 1;
   }
   return {
     todayKey,
     days: Array.from(days, ([day, tokens]) => ({ day, tokens })),
     activeComputersByYear,
+    providersByYear: countYearlyProviders(sources),
     modelDaily,
   };
+}
+
+export function isRecapComputer(device: Computer) {
+  return (
+    !device.isSelf &&
+    device.remoteControlEnabled &&
+    !['ios', 'android', 'web'].includes(device.platform ?? '')
+  );
 }
 
 export async function synchronize(reader: Reader, saved: Snapshot[]): Promise<Library> {
@@ -79,11 +109,7 @@ export async function synchronize(reader: Reader, saved: Snapshot[]): Promise<Li
   let partial = !!(roster.partial || roster.stale);
   const next = new Map(partial ? previous : []);
   for (const device of devices.values()) {
-    if (
-      device.isSelf ||
-      ['ios', 'android', 'web'].includes(device.platform ?? '') ||
-      !device.remoteControlEnabled
-    ) {
+    if (!isRecapComputer(device)) {
       devices.delete(device.deviceId);
       next.delete(reader.identity(device.deviceId));
     }
@@ -114,8 +140,8 @@ export async function synchronize(reader: Reader, saved: Snapshot[]): Promise<Li
           reply.rowsGz.length > 1_500_000
         )
           throw new Error('Invalid reply');
-        const rows = parseRows(await reader.inflate(reply.rowsGz, 32 * 1024 * 1024));
-        next.set(id, { id, rows, synced: Date.now() });
+        const data = parseHistory(await reader.inflate(reply.rowsGz, 32 * 1024 * 1024));
+        next.set(id, { id, ...data, synced: Date.now() });
       } catch {
         partial = true;
       }
@@ -130,36 +156,4 @@ export function festiveYear(date: Date) {
   if (date.getMonth() === 11 && date.getDate() >= 15) return date.getFullYear();
   if (date.getMonth() === 0 && date.getDate() <= 7) return date.getFullYear() - 1;
   return null;
-}
-
-export type ConnectionCounts = { providers: number; accounts: number };
-type Catalog = {
-  byokReadUnavailable?: boolean;
-  deferredProviderIds?: string[];
-  providers: {
-    id: string;
-    connected?: boolean;
-    removed?: boolean;
-    suspended?: boolean;
-    subscriptionPoolAlias?: unknown;
-    subscriptionReadUnavailable?: boolean;
-    subscriptionReadUnreachable?: boolean;
-    subscriptionAccountKeys?: readonly string[];
-  }[];
-};
-
-export function countConnections(catalogs: Catalog[]): ConnectionCounts | undefined {
-  if (!catalogs.length) return;
-  const providers = new Set<string>(),
-    accounts = new Set<string>();
-  for (const catalog of catalogs) {
-    if (catalog.byokReadUnavailable || catalog.deferredProviderIds?.length) return;
-    for (const p of catalog.providers) {
-      if (!p.connected || p.removed || p.suspended || p.subscriptionPoolAlias) continue;
-      if (p.subscriptionReadUnavailable || p.subscriptionReadUnreachable) return;
-      providers.add(p.id);
-      for (const key of p.subscriptionAccountKeys ?? []) if (key) accounts.add(key);
-    }
-  }
-  return { providers: providers.size, accounts: accounts.size };
 }

@@ -1279,6 +1279,22 @@ describe('multi-device scope', () => {
     });
   });
 
+  it('unions providers only for active years and the chosen computers, keeping legacy peers partial', async () => {
+    const year = TODAY.slice(0, 4);
+    const shared = 'a'.repeat(24);
+    const base = makeDeps({
+      getProviderYears: () => ({ [year]: [shared, 'b'.repeat(24)] }),
+      getModelUsageSince: async () => [modelRow(TODAY, 'codex', 'gpt-5.5', actual(0), { inputTokens: 10 })],
+    });
+    const remote = { ...peerRows, providerYears: { [year]: [shared, 'c'.repeat(24)], 2019: [shared] } };
+    const snapshot = { peerRows: new Map([['one', remote], ['legacy', peerRows]]) };
+    const read = (id: string) => readUsageHistoryWith(usageHistoryDepsForScope(base, id, snapshot), { modelDays: 'all' });
+    expect((await read('all')).providersByYear).toEqual({ [year]: { count: 3, partial: true } });
+    expect((await read('one')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await read('local')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await readUsageHistoryWith(base)).providersByYear).toBeUndefined();
+  });
+
   it('aggregates local plus peer rows for all devices, and only the peer for a device scope', async () => {
     const base = makeDeps({
       getAllSpendDays: async () => [{ day: TODAY, monies: [actual(2)] }],
