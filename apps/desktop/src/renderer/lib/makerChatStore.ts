@@ -8338,13 +8338,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
     if (event.type === 'session_id') {
       const persisted = payload.sdkSessionIdPersisted === true;
-      if (persisted && (ingress.remoteDeviceId || isRemoteSessionSticky(sessionId))) return;
+      const remote = Boolean(ingress.remoteDeviceId) || isRemoteSessionSticky(sessionId);
+      if (persisted && remote) return;
       const sdkSessionId = typeof event.data === 'string' ? event.data : undefined;
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
       const current = getOrCreateState(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
-      if (persisted || isSidebarWindow()) return;
+      if (persisted || remote || isSidebarWindow()) return;
       if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
       sessionService
         .update(sessionId, { sdkSessionId })

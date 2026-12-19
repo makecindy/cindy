@@ -104,11 +104,15 @@ export interface TaskDispatchOptions {
   effort?: string | null;
 }
 
+export const DISCORD_EXTENDED_UPLOAD_FEATURE = 'discord-upload-25m-v1';
+export const DISCORD_STANDARD_UPLOAD_LIMIT = 20 * 1024 * 1024;
 export const ATTACHMENT_UPLOAD_FEATURE = 'attachment-upload-v1';
 export const MAX_ATTACHMENT_UPLOADS = 128;
 export const ATTACHMENT_LIMITS = {
   telegram: 50 * 1024 * 1024,
-  discord: 20 * 1024 * 1024,
+  discord: 25 * 1024 * 1024 - 1,
+  wecom: 50 * 1024 * 1024,
+  dingtalk: 20 * 1024 * 1024,
   feishu: 30 * 1024 * 1024,
   slack: 1_000_000_000,
 } as const;

@@ -5,6 +5,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
 import { addTab, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
+import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
@@ -158,9 +159,7 @@ export async function openPluginPreviewInSidebar(
     }
     const { i18n } = await import('@/i18n');
     if (!canOpenBrowserTab(options)) return 'stale-context';
-    toast.error(code === 'RIGHT_SIDEBAR_TOO_MANY_TABS'
-      ? i18n.t('ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS')
-      : i18n.t('chat.remoteFile.previewFailed'));
+    toast.error(i18n.t(sidebarTabLimitMessageKey(error) ?? 'chat.remoteFile.previewFailed'));
     return 'failed';
   } finally {
     if (pluginPreview.remoteCard === 'relay' && outcome !== 'opened' && outcome !== 'routed')

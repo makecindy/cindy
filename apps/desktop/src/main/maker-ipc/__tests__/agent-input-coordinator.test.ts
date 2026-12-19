@@ -72,6 +72,9 @@ import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, perfor
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { createQueueReorderAdapter, createSessionQueueControlService } from '../sessionQueueControl.js';
+import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
+import { appliedContextWindowBudgets } from '../sessionContextWindowBudgetState.js';
 import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remotePreflight.js';
 import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
@@ -92,7 +95,7 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
+import { acquireSendToSessionLock, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -13318,6 +13321,235 @@ describe('AgentInputCoordinator steer transaction', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['released', 'paused', 'editing', 'generation', 'cancelled'])(
+    'stored steer waits for the last non-dispatch lock before stale FIFO recovery (%s)', async boundary => {
+      vi.useFakeTimers();
+      const sid = `stored-steer-lock-${boundary}`;
+      const budget = deferred<number>();
+      let applying: Promise<void> | undefined;
+      let releaseNext: (() => void) | undefined;
+      try {
+        const h = createHarness();
+        let generation = 0;
+        const live = {
+          isTurnRunning: () => false,
+          getTurnGeneration: () => generation,
+          capabilities: { sameTurnSteer: { supported: true } },
+        };
+        const adapter = createQueueReorderAdapter({
+          getLiveSession: () => live,
+          hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
+          getCoordinator: () => h.coordinator,
+        });
+        const control = createSessionQueueControlService({
+          getSnapshot: async () => ({ ...h.coordinator.getQueueControlSnapshot(sid), consumingClientIds: [] }),
+          steerQueuedMessage: adapter.steerStoredControlMessage,
+          moveQueuedMessage: adapter.moveStoredControlMessage,
+          replaceQueuedMessage: vi.fn(), removeQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(), releaseQueueHold: vi.fn(),
+        });
+        h.coordinator.enqueue(sid, makeItem('active', 'active'));
+        await flush();
+        h.setLiveRunning(true);
+        h.setRunning(true);
+        h.coordinator.enqueue(sid, makeItem('head', 'first'));
+        h.coordinator.enqueue(sid, makeItem('tail', 'second'));
+        await flush();
+        h.setLiveRunning(false);
+        h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+        h.reconcileTurnIdle.mockImplementation(() => {
+          h.setRunning(false);
+          h.setLiveRunning(null);
+          h.setTurnGeneration(1);
+          return true;
+        });
+        const { sessionContextWindowBudgetApplier } = createSessionContextWindowBudgetReconcile({
+          getMakerIfReady: () => ({ getSession: vi.fn().mockReturnValue(live) }),
+          readStoredSessionContextWindowBudget: () => budget.promise,
+          contextWindowBudgetChangesEffectiveWindow: vi.fn(),
+          getPendingCredentialSwitchTarget: vi.fn(), registerPendingCredentialSwitchForSession: vi.fn(),
+          runtimeMutationDeps: vi.fn(), log: { debug: vi.fn(), info: vi.fn() },
+        });
+        appliedContextWindowBudgets.set(sid, 8192);
+        applying = sessionContextWindowBudgetApplier(sid, { previous: null, next: 8192 });
+        await flush();
+        expect(hasSendToSessionLock(sid)).toBe(true);
+        const steer = () => control.steer({ sessionId: sid, queuedMessageId: 'tail', authorize: () => ({ ok: true }) });
+        for (const result of await Promise.all([steer(), steer()])) {
+          expect(result).toMatchObject({ ok: true, delivery: 'queued', reason: 'NO_ACTIVE_TURN' });
+        }
+        const next = acquireSendToSessionLock(sid);
+        budget.resolve(8192);
+        await applying;
+        releaseNext = await next;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+        if (boundary === 'paused') h.coordinator.setExecutionPaused(sid, true);
+        if (boundary === 'editing') h.coordinator.setEditLock(sid, 'head', true);
+        if (boundary === 'generation') h.setTurnGeneration(++generation);
+        if (boundary === 'cancelled') h.coordinator.remove(sid, 'tail');
+        releaseNext();
+        await sendToSessionLocks.get(sid);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.steerToAgent).not.toHaveBeenCalled();
+        if (boundary !== 'released' && boundary !== 'cancelled') {
+          expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+          { type: 'user', content: 'active' }, { type: 'user', content: 'first' },
+        ]);
+        h.setObservedCurrentTurnTerminal({ kind: 'none' });
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, {
+          sessionTurnGeneration: 1, sessionInstanceId: 'harness-session',
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(boundary === 'cancelled' ? 2 : 3);
+        if (boundary !== 'cancelled') expect(h.sendToAgent.mock.calls[2]?.[1]).toEqual({ type: 'user', content: 'second' });
+      } finally {
+        budget.resolve(8192);
+        releaseNext?.();
+        await applying;
+        appliedContextWindowBudgets.delete(sid);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('FB-1022 wakes the existing FIFO queue when stored steer finds the former live turn idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'stored-steer-lost-terminal';
+      const live = {
+        isTurnRunning: () => false,
+        getTurnGeneration: () => 0,
+        capabilities: { sameTurnSteer: { supported: true } },
+      };
+      const adapter = createQueueReorderAdapter({
+        getLiveSession: () => live,
+        hasSendToSessionLock: () => false,
+        getCoordinator: () => h.coordinator,
+      });
+
+      h.coordinator.enqueue(sid, makeItem('active', 'active'));
+      await flush();
+      h.setLiveRunning(true);
+      h.setRunning(true);
+      h.coordinator.enqueue(sid, makeItem('head', 'first queued'));
+      h.coordinator.enqueue(sid, makeItem('tail', 'second queued'));
+      await flush();
+      h.setLiveRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+      h.reconcileTurnIdle.mockImplementation(() => {
+        h.setRunning(false);
+        h.setLiveRunning(null);
+        h.setTurnGeneration(1);
+        return true;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flush();
+      expect(h.coordinator.getProjection(sid).turnInProgress).toBe(true);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      await expect(adapter.steerStoredControlMessage(sid, 'tail')).resolves.toEqual({
+        kind: 'queued', reason: 'NO_ACTIVE_TURN',
+      });
+      await expect(adapter.steerStoredControlMessage(sid, 'tail')).resolves.toEqual({
+        kind: 'queued', reason: 'NO_ACTIVE_TURN',
+      });
+      await flush();
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+      expect(h.reconcileTurnIdle).toHaveBeenCalledWith(sid);
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+        { type: 'user', content: 'active' }, { type: 'user', content: 'first queued' },
+      ]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['tail']);
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.abortSession).not.toHaveBeenCalled();
+      h.coordinator.onTurnEvent(sid, 'error', 'late terminal', undefined, {
+        sessionTurnGeneration: 0, sessionInstanceId: 'harness-session',
+      });
+      await flush();
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      h.setObservedCurrentTurnTerminal({ kind: 'none' });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, {
+        sessionTurnGeneration: 1, sessionInstanceId: 'harness-session',
+      });
+      await flush();
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+        { type: 'user', content: 'active' }, { type: 'user', content: 'first queued' },
+        { type: 'user', content: 'second queued' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['live-running', 'execution-paused', 'edit-locked', 'unknown-live', 'missing-live', 'send-locked', 'interaction', 'closed-during-grace', 'live-resumes-during-grace', 'missing-client'])(
+    'FB-1022 preserves queue when stored steer sees idle but %s blocks delivery', async boundary => {
+      vi.useFakeTimers();
+      try {
+        const h = createHarness();
+        const sid = `stored-steer-${boundary}`;
+        const adapter = createQueueReorderAdapter({
+          getLiveSession: () => null,
+          hasSendToSessionLock: () => boundary === 'send-locked' ? deferred<void>().promise : false,
+          getCoordinator: () => h.coordinator,
+        });
+        h.coordinator.enqueue(sid, makeItem('active', 'active'));
+        await flush();
+        h.setLiveRunning(true);
+        h.coordinator.enqueue(sid, makeItem('head', 'first queued'));
+        h.coordinator.enqueue(sid, makeItem('tail', 'second queued'));
+        await flush();
+        if (boundary === 'execution-paused') h.coordinator.setExecutionPaused(sid, true);
+        if (boundary === 'edit-locked') h.coordinator.setEditLock(sid, 'head', true);
+        if (boundary !== 'live-running') {
+          h.setLiveRunning(false);
+          h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+        }
+        if (boundary === 'unknown-live') h.setLiveRunning('unknown');
+        if (boundary === 'missing-live') h.setLiveSessionPresent(false);
+        if (boundary === 'interaction') h.setPendingInteraction(true);
+        h.reconcileTurnIdle.mockImplementation(() => {
+          h.setRunning(false);
+          return true;
+        });
+        const clientId = boundary === 'missing-client' ? 'missing' : 'tail';
+        await expect(adapter.steerStoredControlMessage(sid, clientId)).resolves.toEqual({
+          kind: 'queued', reason: 'NO_ACTIVE_TURN',
+        });
+        if (boundary === 'live-resumes-during-grace') {
+          await flush();
+          h.setLiveRunning(true);
+        }
+        if (boundary === 'closed-during-grace') {
+          await flush();
+          h.coordinator.onSessionClosed(sid);
+          h.setLiveSessionPresent(false);
+          h.setRunning(false);
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['head', 'tail']);
+        expect(h.steerToAgent).not.toHaveBeenCalled();
+        expect(h.abortSession).not.toHaveBeenCalled();
+        if (boundary !== 'execution-paused' && boundary !== 'edit-locked') {
+          expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('does not treat a second immediate drain as confirmation of a lost terminal', async () => {
     vi.useFakeTimers();

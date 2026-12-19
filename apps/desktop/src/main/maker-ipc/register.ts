@@ -20550,7 +20550,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const { steerStoredControlMessage, moveStoredControlMessage } = createQueueReorderAdapter({
     getLiveSession: (sessionId) => maker.getSession(sessionId),
-    hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
+    hasSendToSessionLock: (sessionId) => sendToSessionLocks.get(sessionId) ?? false,
     getCoordinator: () => inputCoordinator,
   });
 
